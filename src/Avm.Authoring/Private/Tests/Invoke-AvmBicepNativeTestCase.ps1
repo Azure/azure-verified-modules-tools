@@ -215,8 +215,22 @@ function Invoke-AvmBicepNativeTestCase {
                 }
                 $mode = $deployed.RetryMode
                 if ($mode -eq 'Fresh' -and $freshChangesRegion) { $unavailableRegions = $validated.AttemptedRegions }
-                Write-AvmLog -Level Warning -Message "Retrying '$($deployed.DeploymentName)' in $mode mode ($attempt/$attemptLimit); all resources remain until finalization."
-                Start-Sleep -Seconds $Item.RetryPolicy['limits']['delaySeconds']
+                $delay = $Item.RetryPolicy['limits']['delaySeconds']
+                if ($mode -eq 'InPlace') {
+                    $delays = $Item.RetryPolicy['modes']['InPlace']['delaySeconds']
+                    $delay = $delays[[Math]::Min($attempt - 1, $delays.Count - 1)]
+                }
+                $remaining = ($executionOptions.RecoveryDeadlineUtc - (Get-Date -AsUTC)).TotalSeconds
+                if ($delay -lt $remaining) {
+                    Write-AvmLog -Level Warning -Message "Retrying '$($deployed.DeploymentName)' in $mode mode ($attempt/$attemptLimit) after $delay seconds; all resources remain until finalization."
+                    Start-Sleep -Seconds $delay
+                }
+                if ($delay -ge $remaining -or (Get-Date -AsUTC) -ge $executionOptions.RecoveryDeadlineUtc) {
+                    Add-AvmBicepTestIssue -Issues $issues -File $Item.Case.RelativePath -Code 'retry-deadline-exceeded' `
+                        -Message "The recovery deadline does not permit another deployment after the retry delay. Cleanup state: '$($handle.Path)'."
+                    $retryBlocked = $true
+                    break
+                }
             }
             if ($deployed.Status -ne 'pass' -and -not $retryBlocked) {
                 $authorizationDetail = if ($deployed.ErrorKind -eq 'Forbidden') {
