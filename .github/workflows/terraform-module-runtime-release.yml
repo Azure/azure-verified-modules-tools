@@ -1,0 +1,85 @@
+name: 'Reusable: Terraform Module Runtime Release'
+
+on:
+  workflow_call:
+    inputs:
+      moduleId:
+        type: string
+        required: true
+      modulePath:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      expectedTag:
+        type: string
+        required: true
+      targetCommit:
+        type: string
+        required: true
+      baseCommit:
+        type: string
+        required: true
+      authoringArtifact:
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  release:
+    name: 'Create ${{ inputs.expectedTag }}'
+    runs-on: ubuntu-latest
+    environment: publish-approval
+    permissions:
+      contents: write
+    concurrency:
+      group: avm-publish-${{ inputs.moduleId }}
+      cancel-in-progress: false
+    if: github.repository == 'Azure/avm' && github.ref == 'refs/heads/main'
+    steps:
+      - name: Check out caller
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ inputs.targetCommit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download prepared authoring runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.authoringArtifact }}
+          path: ${{ runner.temp }}/avm-authoring
+      - name: Revalidate and create release tag
+        shell: pwsh
+        env:
+          MODULE_ID: ${{ inputs.moduleId }}
+          MODULE_PATH: ${{ inputs.modulePath }}
+          VERSION: ${{ inputs.version }}
+          EXPECTED_TAG: ${{ inputs.expectedTag }}
+          TARGET_COMMIT: ${{ inputs.targetCommit }}
+          BASE_COMMIT: ${{ inputs.baseCommit }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
+          if ($capabilities.TerraformMonorepoRelease -ne 1) {
+              throw 'Avm.Authoring does not provide TerraformMonorepoRelease = 1.'
+          }
+          if ($env:EXPECTED_TAG -cne "$($env:MODULE_PATH)/$($env:VERSION)") {
+              throw 'The selected release identity and tag disagree.'
+          }
+          $planned = @(Set-AvmTerraformReleaseTags -Root $env:GITHUB_WORKSPACE `
+              -ModulePath $env:MODULE_PATH -ExpectedTag $env:EXPECTED_TAG `
+              -BaseCommit $env:BASE_COMMIT -TargetCommit $env:TARGET_COMMIT `
+              -SkipModuleVersionCheck -WhatIf)
+          if ($planned.Count -ne 1 -or $planned[0].Tag -cne $env:EXPECTED_TAG -or
+              ($planned[0].ModuleId -and $planned[0].ModuleId -cne $env:MODULE_ID)) {
+              throw 'The release plan changed after approval.'
+          }
+          $result = Set-AvmTerraformReleaseTags -Root $env:GITHUB_WORKSPACE `
+              -ModulePath $env:MODULE_PATH -ExpectedTag $env:EXPECTED_TAG `
+              -BaseCommit $env:BASE_COMMIT -TargetCommit $env:TARGET_COMMIT `
+              -SkipModuleVersionCheck -Confirm:$false
+          Write-Output "$($result.Tag): created=$($result.Created), reused=$($result.Reused)"

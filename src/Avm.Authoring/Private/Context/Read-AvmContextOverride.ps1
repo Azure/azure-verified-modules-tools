@@ -19,7 +19,8 @@ function Read-AvmContextOverride {
             @{
                 Ecosystem = 'bicep'                # bicep | terraform
                 Kind      = 'bicep-monorepo'       # bicep-monorepo | bicep-module |
-                                                   # terraform-module-repo | terraform-module-path
+                                                   # terraform-module-repo | terraform-module-path |
+                                                   # terraform-monorepo-module
                 Scope     = 'res'                  # res | ptn | utl (bicep only)
                 Owner     = '@Azure/avm-core'      # optional
             }
@@ -36,7 +37,10 @@ function Read-AvmContextOverride {
     $ErrorActionPreference = 'Stop'
 
     $validEcosystems = @('bicep', 'terraform')
-    $validKinds = @('bicep-monorepo', 'bicep-module', 'terraform-module-repo', 'terraform-module-path')
+    $validKinds = @(
+        'bicep-monorepo', 'bicep-module', 'terraform-module-repo',
+        'terraform-module-path', 'terraform-monorepo-module'
+    )
     $validScopes = @('res', 'ptn', 'utl')
 
     $overridePath = Join-Path (Join-Path $Path '.avm') 'context.psd1'

@@ -45,7 +45,7 @@ Describe 'Repository sync candidate workflow' {
             ForEach-Object { $_.Groups[1].Value }) | Should -Be @('generate-matrix', 'sync-repository')
         $script:worker | Should -Match ([regex]::Escape('name: ''Manage repository and update files: ${{ matrix.repoName }}'''))
         $script:worker | Should -Match '(?m)^    environment: avm\r?$'
-        $script:worker | Should -Match ([regex]::Escape('group: repository-sync-state-${{ matrix.repoId }}'))
+        $script:worker | Should -Match ([regex]::Escape('group: avm-publish-${{ matrix.repoId }}'))
         $script:worker | Should -Match '(?m)^      cancel-in-progress: false\r?$'
         $script:worker | Should -Match '(?ms)^    defaults:\r?\n      run:\r?\n        working-directory: \./repository-management/repository-sync\r?$'
         $script:worker | Should -Match ([regex]::Escape("PROJECT_URL: 'https://github.com/orgs/Azure/projects/1011'"))

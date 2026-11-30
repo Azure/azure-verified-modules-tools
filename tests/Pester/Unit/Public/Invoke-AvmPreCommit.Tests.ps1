@@ -19,6 +19,53 @@ Describe 'Invoke-AvmPreCommit' {
         }
     }
 
+    It 'omits legacy managed-file sync for a mapped Terraform monorepo module' {
+        $dir = Join-Path $TestDrive ("precommit-tf-monorepo-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ D = $dir } {
+            param($D)
+            Mock Get-AvmModuleContextInternal {
+                [pscustomobject]@{
+                    Kind = 'terraform-monorepo-module'; Root = $D; Ecosystem = 'terraform'
+                    Scope = 'ptn'; Source = 'module-map'
+                }
+            }
+            Mock Invoke-AvmSync            { throw 'Legacy managed-file sync must not run.' }
+            Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmTransform       { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmFormat          { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmDocs            { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+
+            $run = Invoke-AvmPreCommit -Path $D -Ecosystem terraform -SkipModuleVersionCheck
+            Should -Invoke Invoke-AvmSync -Exactly 0
+            $run
+        }
+
+        $result.Status | Should -Be 'pass'
+        $result.Steps.Step | Should -Be @(
+            'metadata', 'initialize', 'check convention', 'transform', 'format', 'docs'
+        )
+    }
+
+    It 'rejects legacy managed-file options for a mapped Terraform monorepo module' {
+        $dir = Join-Path $TestDrive ("precommit-tf-monorepo-options-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+
+        InModuleScope 'Avm.Authoring' -Parameters @{ D = $dir } {
+            param($D)
+            Mock Get-AvmModuleContextInternal {
+                [pscustomobject]@{
+                    Kind = 'terraform-monorepo-module'; Root = $D; Ecosystem = 'terraform'
+                    Scope = 'ptn'; Source = 'module-map'
+                }
+            }
+
+            { Invoke-AvmPreCommit -Path $D -Ecosystem terraform -Upgrade -SkipModuleVersionCheck } |
+                Should -Throw '*do not accept legacy managed-files options*'
+        }
+    }
+
     It 'is wired into the verb registry as "avm pre-commit"' {
         $reg = InModuleScope 'Avm.Authoring' { Get-AvmVerbRegistry }
         $entry = $reg | Where-Object { $_.Path.Count -eq 1 -and $_.Path[0] -eq 'pre-commit' }

@@ -95,7 +95,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: avm
     concurrency:
-      group: repository-sync-state-${{ matrix.repoId }}
+      group: avm-publish-${{ matrix.repoId }}
       cancel-in-progress: false
     defaults:
       run:

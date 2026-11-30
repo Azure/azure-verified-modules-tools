@@ -83,25 +83,31 @@ An earlier name-reservation placeholder release exported a single function, `Get
 ### Context resolution
 
 `Get-AvmModuleContext` (and `avm context`) classifies a directory as one of
-`bicep-monorepo`, `bicep-module`, `terraform-module-repo` or
-`terraform-module-path`. Resolution order, highest precedence first:
+`bicep-monorepo`, `bicep-module`, `terraform-module-repo`,
+`terraform-module-path` or `terraform-monorepo-module`. Resolution order,
+highest precedence first:
 
 1. **Committed `.avm/context.psd1` override** at the authoritative root. Schema:
    ```powershell
    @{
        Ecosystem = 'bicep'         # bicep | terraform   (required)
        Kind      = 'bicep-module'  # bicep-monorepo | bicep-module |
-                                   # terraform-module-repo | terraform-module-path  (required)
+                                   # terraform-module-repo | terraform-module-path |
+                                   # terraform-monorepo-module (required)
        Scope     = 'res'           # res | ptn | utl     (optional, bicep only)
        Owner     = '@Azure/avm-core'  # optional, free-form
    }
    ```
    Use this when a repo's layout needs an explicit, audit-friendly
    classification. A conflicting `-Ecosystem` value throws.
-2. **Direct source at the root**: `*.bicep` selects `bicep-module`; `*.tf`
+2. **Terraform monorepo map**: a module root whose exact repository-relative
+   path is present in `tf/module-map.json` selects
+   `terraform-monorepo-module`. Paths and publishing identities must be unique,
+   internally consistent and free of overlap.
+3. **Direct source at the root**: `*.bicep` selects `bicep-module`; `*.tf`
    selects Terraform. `terraform.tf` selects `terraform-module-repo`, otherwise
    the kind is `terraform-module-path`.
-3. **Bicep monorepo signature**: `bicepconfig.json` plus at least one
+4. **Bicep monorepo signature**: `bicepconfig.json` plus at least one
    `avm/{res,ptn,utl}/` folder.
 
 PWD, or explicit `-Path <dir>`, is the authoritative root. Parent directories
@@ -110,6 +116,10 @@ detection. The full authoritative path is rejected if any directory segment is
 a known nested/admin name, with guidance to run from the module root. This can
 also reject a checkout whose higher parent directory happens to use a reserved
 name. Mixed direct Bicep and Terraform source requires explicit `-Ecosystem`.
+
+Mapped Terraform monorepo modules retain metadata, convention, transform,
+format and docs pre-commit work, but deliberately omit legacy managed-file
+sync. Legacy repositories keep their existing sync stage until migration.
 
 ## External fork E2E handoff
 

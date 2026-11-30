@@ -31,6 +31,29 @@ Describe 'terraform-module reusable workflow' {
         $script:workflow | Should -Match 'hasExamples:\s*\$\{\{ steps\.list\.outputs\.hasExamples \}\}'
     }
 
+    It 'requires explicit module identity and map membership for Azure/avm calls' {
+        foreach ($input in @('moduleId', 'modulePath', 'moduleType')) {
+            $script:workflow | Should -Match "(?m)^      ${input}:\r?$"
+        }
+        $script:workflow | Should -Match "\`$env:GITHUB_REPOSITORY -cne 'Azure/avm'"
+        $script:workflow | Should -Match "tf[/'] module-map|module-map\.json"
+        $script:workflow | Should -Match '\.path -cne \$env:MODULE_PATH'
+        $script:workflow | Should -Match 'moduleId, modulePath, and moduleType'
+    }
+
+    It 'runs module jobs from the selected monorepo path without changing legacy defaults' {
+        foreach ($job in @(
+            'unit-test', 'pr-check-fork', 'pr-check', 'integration-test',
+            'discover-examples', 'e2e-test'
+        )) {
+            $pattern = '(?ms)^  ' + [regex]::Escape($job) + ":\r?\n.*?working-directory: " +
+                '\$\{\{ inputs\.modulePath \|\| ''\.'' \}\}'
+            $script:workflow | Should -Match $pattern -Because "$job must run at the selected module root"
+        }
+        $script:workflow | Should -Match '\$moduleType = \$env:MODULE_TYPE'
+        $script:discoveryJob | Should -Match '\$moduleType = \$moduleTypeMatch\.Groups'
+    }
+
     It 'fans e2e out across a per-example matrix that does not fail fast' {
         $script:workflow | Should -Match 'fail-fast:\s*false'
         $script:workflow | Should -Match 'testCase:\s*\$\{\{ fromJson\(needs\.select-e2e-tests\.outputs\.deploymentMatrix\) \}\}'
@@ -920,7 +943,7 @@ Describe 'terraform-module automatic checks and fork isolation' {
             Should -Match 'github.event.pull_request.head.repo.fork == false'
         $script:definition.jobs['pr-check'].needs | Should -Be @('bootstrap', 'subscriptions')
         $script:definition.jobs.subscriptions.environment | Should -BeExactly 'no-approval'
-        $script:definition.jobs.subscriptions.Contains('needs') | Should -BeFalse
+        $script:definition.jobs.subscriptions.needs | Should -Be 'validate-inputs'
         foreach ($job in @('pr-check', 'pr-check-fork')) {
             foreach ($step in $script:definition.jobs[$job].steps) {
                 $step.Contains('if') | Should -BeFalse

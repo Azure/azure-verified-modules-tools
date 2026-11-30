@@ -58,6 +58,18 @@ on:
         description: 'Avm.Authoring reference: authoringSource=gallery uses a package version (blank = latest); authoringSource=repo uses a tools SHA, tag or branch (blank = latest stable tag).'
         type: string
         default: ''
+      moduleId:
+        description: 'Stable AVM Terraform module ID. Required for Azure/avm module-path calls.'
+        type: string
+        default: ''
+      modulePath:
+        description: 'Repository-relative module root. Required for Azure/avm module-path calls.'
+        type: string
+        default: ''
+      moduleType:
+        description: 'Module type: res, ptn, or utl. Required for Azure/avm module-path calls.'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -71,8 +83,61 @@ env:
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
+  validate-inputs:
+    name: Validate module context
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate trusted module identity
+        shell: pwsh
+        env:
+          MODULE_ID: ${{ inputs.moduleId }}
+          MODULE_PATH: ${{ inputs.modulePath }}
+          MODULE_TYPE: ${{ inputs.moduleType }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $values = @($env:MODULE_ID, $env:MODULE_PATH, $env:MODULE_TYPE)
+          if ($env:GITHUB_REPOSITORY -cne 'Azure/avm') {
+              if (@($values | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count -ne 0) {
+                  throw 'moduleId, modulePath, and moduleType are supported only for Azure/avm.'
+              }
+              exit 0
+          }
+          if (@($values | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -ne 0) {
+              throw 'Azure/avm calls must provide moduleId, modulePath, and moduleType.'
+          }
+          if ($env:MODULE_TYPE -cnotin @('res', 'ptn', 'utl') -or
+              $env:MODULE_ID -cnotmatch "^avm-$($env:MODULE_TYPE)-[a-z0-9]+(?:-[a-z0-9]+)*$") {
+              throw 'The module ID and type do not describe a valid AVM Terraform module.'
+          }
+          $pathPattern = if ($env:MODULE_TYPE -ceq 'res') {
+              '^tf/res/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*$'
+          } else {
+              "^tf/$($env:MODULE_TYPE)/[a-z0-9]+(?:-[a-z0-9]+)*$"
+          }
+          if ($env:MODULE_PATH -cnotmatch $pathPattern) {
+              throw 'The module path does not match the selected AVM Terraform module type.'
+          }
+          $mapPath = Join-Path $env:GITHUB_WORKSPACE 'tf' 'module-map.json'
+          $map = Get-Content -LiteralPath $mapPath -Raw | ConvertFrom-Json -AsHashtable
+          if ($null -eq $map -or -not $map.ContainsKey($env:MODULE_ID)) {
+              throw "The module map does not contain '$env:MODULE_ID'."
+          }
+          if ([string]$map[$env:MODULE_ID].path -cne $env:MODULE_PATH) {
+              throw 'The workflow module path does not match the reviewed module map.'
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $env:MODULE_PATH) -PathType Container)) {
+              throw 'The requested module path does not exist in the checked-out target.'
+          }
+
   bootstrap:
     name: Prepare authoring runtime
+    needs: validate-inputs
     permissions:
       contents: read
     uses: ./.github/workflows/authoring-bootstrap.yml
@@ -83,6 +148,7 @@ jobs:
 
   subscriptions:
     name: Select test subscription
+    needs: validate-inputs
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false)
     runs-on: ubuntu-latest
     environment: no-approval
@@ -210,6 +276,9 @@ jobs:
     name: Unit tests
     needs: bootstrap
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.modulePath || '.' }}
     permissions:
       contents: read
     env: &unprivileged-environment
@@ -251,6 +320,9 @@ jobs:
     if: github.event.pull_request.head.repo.fork == true
     needs: bootstrap
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.modulePath || '.' }}
     permissions:
       contents: read
     env: *unprivileged-environment
@@ -285,6 +357,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false)
     needs: [bootstrap, subscriptions]
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.modulePath || '.' }}
     environment: pr-check
     permissions:
       id-token: write
@@ -413,6 +488,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false)
     needs: [bootstrap, subscriptions]
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.modulePath || '.' }}
     environment: integration-test
     permissions:
       id-token: write
@@ -529,6 +607,9 @@ jobs:
     if: github.event.repository.name != 'terraform-azurerm-avm-template'
     needs: bootstrap
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.modulePath || '.' }}
     permissions:
       contents: read
       issues: read
@@ -564,6 +645,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_LABELS: ${{ steps.labels.outputs.names || '[]' }}
           IS_FORK: ${{ github.event.pull_request.head.repo.fork == true }}
+          MODULE_TYPE: ${{ inputs.moduleType }}
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
@@ -576,12 +658,15 @@ jobs:
           if ($parsed -isnot [array] -or @($parsed | Where-Object { $_ -isnot [string] -or [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
               throw [System.IO.InvalidDataException]::new('E2E discovery must return an array of nonempty example names.')
           }
-          $repositoryName = ($env:GITHUB_REPOSITORY -split '/')[-1]
-          $moduleTypeMatch = [regex]::Match($repositoryName, '^terraform-[a-z0-9]+-avm-(?<type>res|ptn|utl)-')
-          if (-not $moduleTypeMatch.Success) {
-              throw [System.IO.InvalidDataException]::new("Could not determine AVM module type from repository '$repositoryName'.")
+          $moduleType = $env:MODULE_TYPE
+          if ([string]::IsNullOrWhiteSpace($moduleType)) {
+              $repositoryName = ($env:GITHUB_REPOSITORY -split '/')[-1]
+              $moduleTypeMatch = [regex]::Match($repositoryName, '^terraform-[a-z0-9]+-avm-(?<type>res|ptn|utl)-')
+              if (-not $moduleTypeMatch.Success) {
+                  throw [System.IO.InvalidDataException]::new("Could not determine AVM module type from repository '$repositoryName'.")
+              }
+              $moduleType = $moduleTypeMatch.Groups['type'].Value
           }
-          $moduleType = $moduleTypeMatch.Groups['type'].Value
           $selection = Get-AvmE2eScenarioSelection -ModuleType $moduleType -Names $parsed -SkipModuleVersionCheck
           $existingNames = @()
           if (Test-Path -LiteralPath 'examples' -PathType Container) {
@@ -697,6 +782,9 @@ jobs:
       needs.select-e2e-tests.outputs.deploymentMatrix != '[]'
     needs: [bootstrap, subscriptions, discover-examples, select-e2e-tests]
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.modulePath || '.' }}
     environment: examples-test-execution
     permissions:
       id-token: write

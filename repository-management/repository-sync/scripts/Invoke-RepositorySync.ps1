@@ -85,6 +85,7 @@ if(!$repositoryCreationModeEnabled){
 
 $repositoryConfig = Get-Content -Path $repoConfigFilePath -Raw | ConvertFrom-Json
 $settings = Resolve-RepositorySettings -repositoryConfig $repositoryConfig -repoId $repoId
+$migration = $settings.Migration
 $selectedTestTenant = if ($repositoryCreationModeEnabled) { 'none' } else { $settings.TestTenant }
 if (-not $repositoryCreationModeEnabled -and $selectedTestTenant -cne 'bami') {
     throw [System.InvalidOperationException]::new('The legacy test tenant is retired. Normal repository sync requires testTenant bami.')
@@ -219,7 +220,7 @@ $issueLog = @(Invoke-RepositorySyncLogGroup -Name 'Terraform repository configur
 Write-Information ($planOnly ? 'Terraform plan completed; nothing applied.' : 'Terraform apply completed.') -InformationAction Continue
 
 $candidatePlan = $null
-if (-not $repositoryCreationModeEnabled -and $candidateOutputDirectory) {
+if (-not $repositoryCreationModeEnabled -and $candidateOutputDirectory -and $migration.Mode -ceq 'legacy') {
     $arguments = if ($planOnly) {
         @('show', '-json', (Join-Path $terraformModulePath "$repoId.tfplan"))
     } else {
@@ -278,9 +279,9 @@ if (!$repositoryCreationModeEnabled) {
     })
 }
 
-# Run the complete authoring pre-commit gauntlet after Terraform succeeds. Managed
-# files are fetched per repository so each one resolves the release tag recorded in
-# its own .avm/managed-files-version.json.
+# Legacy consumers keep the complete authoring pre-commit gauntlet. Frozen
+# consumers receive no file writes, and publishing-only consumers receive only
+# reviewed shared policy files.
 if (!$repositoryCreationModeEnabled) {
     if (@($issueLog | Where-Object { $_.severity -ne 'warning' }).Count -gt 0) {
         if ($candidateOutputDirectory) {
@@ -288,7 +289,18 @@ if (!$repositoryCreationModeEnabled) {
                 -Repository $orgAndRepoName -Phase skipped -PlanOnly $planOnly
         }
         Write-Warning "Skipping file updates for $orgAndRepoName because repository sync reported errors."
-    } else {
+    }
+    elseif ($migration.Mode -ceq 'frozen') {
+        Write-Information "Repository file writes are frozen for $orgAndRepoName." -InformationAction Continue
+    }
+    elseif ($migration.Mode -ceq 'publishing-only') {
+        $policyResult = Invoke-RepositorySyncLogGroup -Name 'Shared policy files' -Action {
+            Invoke-AvmPolicySyncForRepository -orgAndRepoName $orgAndRepoName `
+                -defaultBranch $repoTree.DefaultBranch -migration $migration -planOnly $planOnly
+        }
+        Write-Information "Shared policy synchronization status for ${orgAndRepoName}: $($policyResult.Status)." -InformationAction Continue
+    }
+    else {
         $useGalleryAuthoringModule = (
             -not $planOnly -and
             $allowExampleRepositoryBranchApply -and

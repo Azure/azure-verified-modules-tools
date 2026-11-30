@@ -73,6 +73,48 @@ Describe 'Get-AvmModuleContext' {
         $context.Ecosystem | Should -Be 'terraform'
     }
 
+    It 'detects a mapped Terraform monorepo module' {
+        $moduleRoot = Join-Path $script:testRoot 'tf' 'ptn' 'example-repo'
+        New-Item -ItemType Directory -Path (Join-Path $script:testRoot 'tf') -Force | Out-Null
+        New-Item -ItemType Directory -Path $moduleRoot -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') -Value 'terraform {}'
+        @'
+{
+  "avm-ptn-example-repo": {
+    "path": "tf/ptn/example-repo",
+    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
+    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
+  }
+}
+'@ | Set-Content -LiteralPath (Join-Path $script:testRoot 'tf' 'module-map.json')
+
+        $context = Get-AvmModuleContext -Path $moduleRoot
+
+        $context.Kind | Should -Be 'terraform-monorepo-module'
+        $context.Root | Should -Be $moduleRoot
+        $context.Ecosystem | Should -Be 'terraform'
+        $context.Scope | Should -Be 'ptn'
+    }
+
+    It 'rejects an undeclared Terraform path when a monorepo map exists' {
+        $moduleRoot = Join-Path $script:testRoot 'tf' 'ptn' 'unmapped'
+        New-Item -ItemType Directory -Path $moduleRoot -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') -Value 'terraform {}'
+        New-Item -ItemType Directory -Path (Join-Path $script:testRoot 'tf') -Force | Out-Null
+        @'
+{
+  "avm-ptn-example-repo": {
+    "path": "tf/ptn/example-repo",
+    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
+    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
+  }
+}
+'@ | Set-Content -LiteralPath (Join-Path $script:testRoot 'tf' 'module-map.json')
+
+        { Get-AvmModuleContext -Path $moduleRoot } |
+            Should -Throw '*not declared*'
+    }
+
     It 'does not use convention folders to select the Terraform kind' {
         Set-Content -LiteralPath (Join-Path $script:testRoot 'main.tf') -Value 'resource "null_resource" "example" {}'
         New-Item -ItemType Directory -Path (Join-Path $script:testRoot 'examples') -Force | Out-Null

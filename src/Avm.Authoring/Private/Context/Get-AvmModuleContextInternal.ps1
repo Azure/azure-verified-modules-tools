@@ -47,6 +47,7 @@ function Get-AvmModuleContextInternal {
         return $override
     }
 
+    $terraformMonorepoModule = Get-AvmTerraformMonorepoModule -Path $root
     $signature = Get-AvmContextRootSignature -Path $root
     $hasTerraform = $signature.HasTerraformSource
     $hasBicep = $signature.HasBicepSource -or $signature.HasBicepMonorepo
@@ -92,8 +93,14 @@ function Get-AvmModuleContextInternal {
     }
 
     if ($selectedEcosystem -eq 'terraform') {
-        $kind = if ($signature.HasTerraformRoot) { 'terraform-module-repo' } else { 'terraform-module-path' }
-        $scope = $null
+        if ($terraformMonorepoModule) {
+            $kind = 'terraform-monorepo-module'
+            $scope = $terraformMonorepoModule.ModuleType
+        }
+        else {
+            $kind = if ($signature.HasTerraformRoot) { 'terraform-module-repo' } else { 'terraform-module-path' }
+            $scope = $null
+        }
     }
     elseif ($signature.HasBicepSource) {
         $kind = 'bicep-module'

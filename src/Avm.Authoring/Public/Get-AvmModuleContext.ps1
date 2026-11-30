@@ -14,9 +14,11 @@ function Get-AvmModuleContext {
           3. A Bicep monorepo root signature: bicepconfig.json plus at least
              one avm/{res,ptn,utl}/ directory.
 
-        Terraform roots containing terraform.tf are classified as
-        terraform-module-repo; other direct Terraform source roots are
-        terraform-module-path. Direct Bicep source roots are bicep-module.
+        Mapped tf/... roots declared in an ancestor tf/module-map.json are
+        classified as terraform-monorepo-module. Other Terraform roots
+        containing terraform.tf are classified as terraform-module-repo; direct
+        Terraform source roots without terraform.tf are terraform-module-path.
+        Direct Bicep source roots are bicep-module.
         Convention folders such as tests, examples and modules do not
         participate in detection.
 

@@ -6,7 +6,7 @@ This reference is generated from the comment-based help on the public PowerShell
 
 | Cmdlet | CLI command(s) | Purpose |
 | --- | --- | --- |
-| [Invoke-AvmPreCommit](Invoke-AvmPreCommit.md) | `avm pre-commit` | Run the standard pre-commit gauntlet against the resolved module:<br>bicep:     metadata -> format -> transform -> docs.<br>terraform: metadata -> initialize -> sync -> check convention -> transform -> format -> docs. |
+| [Invoke-AvmPreCommit](Invoke-AvmPreCommit.md) | `avm pre-commit` | Run the standard pre-commit gauntlet against the resolved module:<br>bicep:     metadata -> format -> transform -> docs.<br>terraform: metadata -> initialize -> [sync] -> check convention -> transform -> format -> docs. |
 | [Invoke-AvmPrCheck](Invoke-AvmPrCheck.md) | `avm pr-check` | Run the pull-request linting and drift gauntlet against the resolved module:<br>metadata -> initialize -> validate -> sync (Terraform only) -> format -><br>transform -> docs -> lint -> check policy -> check convention. |
 | [Invoke-AvmTestUnit](Invoke-AvmTestUnit.md) | `avm test unit` | Run the module's Bicep Pester or Terraform unit-test tier. |
 | [Invoke-AvmTestIntegration](Invoke-AvmTestIntegration.md) | `avm test integration` | Run Bicep ARM validation/what-if or Terraform integration tests. |
@@ -32,6 +32,7 @@ This reference is generated from the comment-based help on the public PowerShell
 | [Invoke-AvmTransform](Invoke-AvmTransform.md) | `avm transform` | Transform the module's authored source into governed artifacts. |
 | [Invoke-AvmCheckPolicy](Invoke-AvmCheckPolicy.md) | `avm check policy` | Run policy checks against the resolved module. |
 | [Invoke-AvmCheckConvention](Invoke-AvmCheckConvention.md) | `avm check convention` | Run convention checks against the resolved module. |
+| [Export-AvmTerraformModule](Export-AvmTerraformModule.md) |  | Export one tagged Terraform AVM module from Azure/avm. |
 | [Get-AvmAuthoringPlaceholder](Get-AvmAuthoringPlaceholder.md) |  | Returns a placeholder message confirming the Avm.Authoring module is installed. |
 | [Get-AvmBicepAzureDependency](Get-AvmBicepAzureDependency.md) |  | List Azure PowerShell dependencies required for Bicep deployment tests. |
 | [Get-AvmBicepE2eDeploymentMatrix](Get-AvmBicepE2eDeploymentMatrix.md) |  | Build native Bicep E2E deployment selections without Azure access. |
@@ -43,8 +44,10 @@ This reference is generated from the comment-based help on the public PowerShell
 | [Get-AvmE2eScenarioSelection](Get-AvmE2eScenarioSelection.md) |  | Classify AVM E2E examples by module-specific requirements. |
 | [Initialize-AvmBicepReleaseMatrix](Initialize-AvmBicepReleaseMatrix.md) |  | Build a guarded top-level Bicep release matrix. |
 | [Initialize-AvmBicepWorkflowMatrix](Initialize-AvmBicepWorkflowMatrix.md) |  | Discover a checked-out Bicep workflow matrix for a push, pull request, or manual run. |
+| [Initialize-AvmTerraformReleaseMatrix](Initialize-AvmTerraformReleaseMatrix.md) |  | Build the guarded release matrix for Terraform AVM monorepo modules. |
 | [Invoke-Avm](Invoke-Avm.md) | `avm` | Avm CLI dispatcher. The 'avm' alias is the user-facing entry point. |
 | [New-AvmTelemetryIdPrefix](New-AvmTelemetryIdPrefix.md) |  | Generate a seven-character hexadecimal telemetry identifier. |
 | [Select-AvmTestSubscription](Select-AvmTestSubscription.md) |  | Select a Bicep test subscription using the repository's exact reservation map. |
 | [Set-AvmBicepReleaseTags](Set-AvmBicepReleaseTags.md) |  | Create guarded Bicep module release tags from a checked-out target. |
+| [Set-AvmTerraformReleaseTags](Set-AvmTerraformReleaseTags.md) |  | Create one guarded Terraform AVM monorepo release tag. |
 | [Write-AvmError](Write-AvmError.md) |  | Report an error through the shared AVM diagnostic output. |

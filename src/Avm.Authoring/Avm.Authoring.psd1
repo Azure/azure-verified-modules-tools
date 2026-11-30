@@ -21,10 +21,12 @@
         'Get-AvmModuleContext',
         'Get-AvmTool',
         'Get-AvmVersion',
+        'Export-AvmTerraformModule',
         'Initialize-AvmModule',
         'Initialize-AvmModuleMetadata',
         'Initialize-AvmBicepReleaseMatrix',
         'Initialize-AvmBicepWorkflowMatrix',
+        'Initialize-AvmTerraformReleaseMatrix',
         'Install-AvmTool',
         'New-AvmTelemetryIdPrefix',
         'Invoke-Avm',
@@ -48,6 +50,7 @@
         'Register-AvmFeature',
         'Select-AvmTestSubscription',
         'Set-AvmBicepReleaseTags',
+        'Set-AvmTerraformReleaseTags',
         'Test-AvmModuleMetadata',
         'Update-AvmAuthoring',
         'Write-AvmError'
@@ -63,6 +66,7 @@
             PowerShellModuleArchiveRecovery = 1
             BicepWorkflowOrchestration      = 1
             BicepReleaseSelection           = 1
+            TerraformMonorepoRelease        = 1
             BicepWorkflowE2eRuntime         = 1
             BicepAzureDependencyInventory   = 1
         }

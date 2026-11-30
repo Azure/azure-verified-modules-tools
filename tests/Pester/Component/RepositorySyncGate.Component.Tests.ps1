@@ -120,6 +120,10 @@ Describe 'Repository sync unified driver' -Tag Component {
             if ($fixture.FailAt -ceq 'files') { throw 'authoring pre-commit failed' }
             @{ HasChanges = $fixture.CandidateHasChanges; IssueLog = @($issueLog) }
         }.GetNewClosure())
+        Mock Invoke-AvmPolicySyncForRepository ({
+            $fixture.Events.Add('policy')
+            @{ Status = 'Planned'; HasChanges = $true }
+        }.GetNewClosure())
     }
 
     AfterEach {
@@ -185,6 +189,56 @@ Describe 'Repository sync unified driver' -Tag Component {
         $script:fixture.Events[-1] | Should -Be 'files'
         $variables = Get-Content -Raw -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') | ConvertFrom-Json -AsHashtable
         $variables.ContainsKey('state_layout') | Should -BeFalse
+    }
+
+    It 'does not run module authoring while the repository is frozen' {
+        $script:config.repositoryGroups += @{
+            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
+            migration = @{
+                mode = 'frozen'; moduleId = 'avm-ptn-example-repo'
+                modulePath = 'tf/ptn/example-repo'
+                repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                repositoryId = 1234; registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+                policySourceRepository = 'Azure/avm'; policySourceRef = $null
+                policyFiles = @(@{
+                    source = 'LICENSE'; target = 'LICENSE'
+                })
+            }
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+
+        $null = & $script:driver @script:arguments
+
+        Should -Invoke Invoke-AvmPreCommitForRepository -Exactly 0
+        Should -Invoke Invoke-AvmPolicySyncForRepository -Exactly 0
+        $script:fixture.Events | Should -Not -Contain 'files'
+        $script:fixture.Events | Should -Not -Contain 'policy'
+    }
+
+    It 'runs only policy sync in publishing-only mode' {
+        $script:config.repositoryGroups += @{
+            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
+            migration = @{
+                mode = 'publishing-only'; moduleId = 'avm-ptn-example-repo'
+                modulePath = 'tf/ptn/example-repo'
+                repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                repositoryId = 1234; registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+                policySourceRepository = 'Azure/avm'; policySourceRef = 'f' * 40
+                policyFiles = @(@{
+                    source = 'LICENSE'; target = 'LICENSE'
+                })
+            }
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+
+        $null = & $script:driver @script:arguments
+
+        Should -Invoke Invoke-AvmPreCommitForRepository -Exactly 0
+        Should -Invoke Invoke-AvmPolicySyncForRepository -Exactly 1 -ParameterFilter {
+            $orgAndRepoName -ceq 'Azure/terraform-azurerm-avm-ptn-example-repo' -and
+            $defaultBranch -ceq 'main' -and $migration.Mode -ceq 'publishing-only'
+        }
+        $script:fixture.Events[-1] | Should -Be 'policy'
     }
 
     It 'preserves the complete tagged input for Terraform filtering in plan-only <PlanOnly>' -ForEach @(

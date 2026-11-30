@@ -31,6 +31,42 @@ Describe 'Central test tenant group resolution' {
         & (Join-Path $script:root 'repository-management' 'repository-sync' 'scripts' 'Test-RepositoryConfig.ps1')
     }
 
+    It 'keeps the example migration in legacy mode with a trusted onboarding record' {
+        $settings = Resolve-RepositorySettings -repositoryConfig $script:config -repoId 'avm-ptn-example-repo'
+
+        $settings.Migration.Mode | Should -BeExactly 'legacy'
+        $settings.Migration.ModulePath | Should -BeExactly 'tf/ptn/example-repo'
+        $settings.Migration.Repository | Should -BeExactly 'Azure/terraform-azurerm-avm-ptn-example-repo'
+        $settings.Migration.RepositoryId | Should -Be 1015344414
+        $settings.Migration.RegistryAddress | Should -BeExactly 'Azure/avm-ptn-example-repo/azurerm'
+        $settings.Migration.PolicySourceRef | Should -BeNullOrEmpty
+        $settings.Migration.PolicyFiles.target | Should -Be @(
+            'LICENSE', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md', 'CONTRIBUTING.md'
+        )
+    }
+
+    It 'requires a pinned source for publishing-only migration mode' {
+        $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+        $group = $config.repositoryGroups |
+            Where-Object name -EQ 'terraform-monorepo-migration-example'
+        $group.migration.mode = 'publishing-only'
+
+        { Resolve-RepositorySettings -repositoryConfig $config -repoId 'avm-ptn-example-repo' } |
+            Should -Throw '*publishing-only mode requires a full policySourceRef*'
+    }
+
+    It 'rejects overlapping Terraform migration records' {
+        $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+        $duplicate = $config.repositoryGroups |
+            Where-Object name -EQ 'terraform-monorepo-migration-example' |
+            ConvertTo-Json -Depth 20 | ConvertFrom-Json
+        $duplicate.name = 'duplicate'
+        $config.repositoryGroups += $duplicate
+
+        { Resolve-RepositorySettings -repositoryConfig $config -repoId 'avm-ptn-example-repo' } |
+            Should -Throw '*more than one Terraform migration group*'
+    }
+
     It 'inherits the BAMI default while allowing an explicit higher-order legacy exception' {
         $config = [pscustomobject]@{
             repositoryGroups = @(

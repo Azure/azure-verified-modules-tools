@@ -213,6 +213,7 @@ Describe 'Existing repository-sync publication core' -Tag Component {
             HumanHead = $false
             NoChanges = $false
             RejectPush = $false
+            DirectCommit = $false
             CloneRetries = -1
             PrBody = $null
             CleanupFailureEnabled = $false
@@ -236,11 +237,15 @@ Describe 'Existing repository-sync publication core' -Tag Component {
         Mock Invoke-RepositoryGitHubApi { param($Endpoint) Invoke-CoreApi $Endpoint }
         Mock Get-RepositoryBranchHead {
             param($Repository, $Branch)
-            if ($Branch -eq 'main') { return $script:state.MainSha }
+            if ($Branch -eq 'main') {
+                if ($script:state.DirectCommit -and $script:state.RemoteHead) { return $script:state.RemoteHead }
+                return $script:state.MainSha
+            }
             $script:state.Branch = $Branch
             if ($Branch -match '^avm-bot/pre-commit-[0-9]{14}$' -and $script:state.RemoteHead -ceq ('b' * 40)) { return $null }
             return $script:state.RemoteHead
         }
+
         Mock Invoke-RepositoryGitHub {
             param($Arguments, $AsJson, $MaxRetries)
             $script:state.GhCalls.Add($Arguments)
@@ -264,6 +269,79 @@ Describe 'Existing repository-sync publication core' -Tag Component {
         Mock Invoke-AvmPreCommitWithUpgradeRetry {
             [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'main.tf'), 'prepared')
             [pscustomobject]@{ Status = 'pass'; Steps = @() }
+        }
+    }
+
+    It 'publishes only the allowed policy files as one direct bot commit' {
+        $script:state.Repo.full_name = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+        $script:state.Repo.id = 42
+        $script:state.DirectCommit = $true
+        $script:state.LocalPaths = @('LICENSE')
+        $script:state.RemotePaths = @('LICENSE')
+
+        $result = Invoke-RepositoryFileSync `
+            -Repository $script:state.Repo.full_name `
+            -DefaultBranch main `
+            -DirectCommit `
+            -ExpectedRepositoryId 42 `
+            -GeneratedFiles @{ LICENSE = 'reviewed license' } `
+            -AllowedPaths @('LICENSE') `
+            -CommitMessage 'chore: sync policy [skip ci]'
+
+        $result.Status | Should -Be 'DirectCommit'
+        $result.HeadSha | Should -Be ('c' * 40)
+        $push = @($script:state.GitCalls | Where-Object { $_[0] -eq 'push' })
+        $push | Should -HaveCount 1
+        $push[0] | Should -Be @('push', '--quiet', 'origin', 'HEAD:refs/heads/main')
+        $script:state.GhCalls | Should -HaveCount 0
+        $script:state.Branch | Should -BeNullOrEmpty
+        $commit = @($script:state.GitCalls | Where-Object { $_ -contains 'commit' })[0]
+        $commit | Should -Contain 'user.name=azure-verified-modules[bot]'
+        $commit[-2..-1] | Should -Be @('-m', 'chore: sync policy [skip ci]')
+    }
+
+    It 'projects only pinned shared policy files for publishing-only mode' {
+        $migration = @{
+            Mode = 'publishing-only'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            RepositoryId = 42
+            PolicySourceRepository = 'Azure/avm'
+            PolicySourceRef = 'f' * 40
+            PolicyFiles = @(
+                [pscustomobject]@{ source = 'LICENSE'; target = 'LICENSE' }
+                [pscustomobject]@{
+                    source = 'tf/repository-files/CONTRIBUTING.md'
+                    target = 'CONTRIBUTING.md'
+                }
+            )
+        }
+        Mock Get-RepositoryFilesAtCommit {
+            @{
+                'LICENSE' = [pscustomobject]@{ Content = 'license' }
+                'tf/repository-files/CONTRIBUTING.md' = [pscustomobject]@{ Content = 'redirect' }
+            }
+        }
+        Mock Invoke-RepositoryFileSync {
+            param($GeneratedFiles, $AllowedPaths, $DirectCommit, $ExpectedRepositoryId)
+            [pscustomobject]@{
+                Status = 'Planned'; HasChanges = $true
+                GeneratedFiles = $GeneratedFiles; AllowedPaths = $AllowedPaths
+                DirectCommit = $DirectCommit.IsPresent
+                ExpectedRepositoryId = $ExpectedRepositoryId
+            }
+        }
+
+        $result = Invoke-AvmPolicySyncForRepository `
+            -orgAndRepoName $migration.Repository -defaultBranch main `
+            -migration $migration -planOnly $true
+
+        $result.DirectCommit | Should -BeTrue
+        $result.ExpectedRepositoryId | Should -Be 42
+        $result.AllowedPaths | Should -Be @('LICENSE', 'CONTRIBUTING.md')
+        $result.GeneratedFiles['LICENSE'] | Should -Be 'license'
+        $result.GeneratedFiles['CONTRIBUTING.md'] | Should -Be 'redirect'
+        Should -Invoke Get-RepositoryFilesAtCommit -Exactly 1 -ParameterFilter {
+            $Repository -ceq 'Azure/avm' -and $Sha -ceq ('f' * 40)
         }
     }
 
