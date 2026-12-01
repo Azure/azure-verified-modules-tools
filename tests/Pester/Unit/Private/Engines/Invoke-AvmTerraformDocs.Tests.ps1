@@ -297,25 +297,24 @@ Keep this authored section.
             (Join-Path $script:moduleDir '_footer.md'),
             "## Custom legal notice`n`nKeep this notice.`n",
             [Text.UTF8Encoding]::new($false))
-        $workspace = Join-Path $TestDrive ('docs-fragments-' + [guid]::NewGuid().ToString('N'))
         $ctx = [pscustomobject]@{
             Kind = 'terraform-monorepo-module'; Root = $script:moduleDir
             Ecosystem = 'terraform'; Scope = 'ptn'
         }
 
         $first = InModuleScope 'Avm.Authoring' -Parameters @{
-            C = $ctx; T = $script:moduleDir; W = $workspace
+            T = $script:moduleDir
         } {
-            param($C, $T, $W)
+            param($T)
             Initialize-AvmTerraformDocsMonorepoTarget `
-                -Context $C -Target $T -TargetKind root -Workspace $W
+                -Target $T -TargetKind root
         }
         $second = InModuleScope 'Avm.Authoring' -Parameters @{
-            C = $ctx; T = $script:moduleDir; W = $workspace
+            T = $script:moduleDir
         } {
-            param($C, $T, $W)
+            param($T)
             Initialize-AvmTerraformDocsMonorepoTarget `
-                -Context $C -Target $T -TargetKind root -Workspace $W
+                -Target $T -TargetKind root
         }
 
         $first.Header | Should -BeExactly $second.Header
@@ -326,8 +325,47 @@ Keep this authored section.
         $first.Header | Should -Match 'Important note'
         $first.Footer | Should -Match 'Custom legal notice'
         $first.Footer | Should -Match 'Data Collection'
-        (Get-Content -LiteralPath $first.Config -Raw) | Should -Match 'header-from: "'
+        (Get-Content -LiteralPath $first.Config -Raw) | Should -Match 'header-from: "\.avm-docs-[^/"]+/header\.md"'
         (Get-Content -LiteralPath $first.Config -Raw) | Should -Not -Match '__AVM_HEADER__'
+        Remove-Item -LiteralPath $first.StageDirectory -Recurse -Force -ProgressAction SilentlyContinue
+        Remove-Item -LiteralPath $second.StageDirectory -Recurse -Force -ProgressAction SilentlyContinue
+    }
+
+    It 'keeps a legacy footer verbatim when it already contains the standard footer' {
+        Set-Content -LiteralPath (Join-Path $script:moduleDir 'metadata.json') -Value (@{
+                moduleDisplayName = 'Combined footer'
+                moduleDescription = 'Mapped description.'
+                canonicalType     = 'example'
+                owners            = @('owner')
+            } | ConvertTo-Json -Depth 5) -Encoding utf8NoBOM
+        $standard = Get-Content -LiteralPath (
+            Join-Path $script:moduleRoot 'Resources' 'terraform' 'docs' 'footer.md'
+        ) -Raw
+        $combined = "## Module legal notice`n`nKeep me.`n`n$standard"
+        [IO.File]::WriteAllText(
+            (Join-Path $script:moduleDir '_footer.md'),
+            $combined.Trim() + "`n",
+            [Text.UTF8Encoding]::new($false))
+        $ctx = [pscustomobject]@{
+            Kind = 'terraform-monorepo-module'; Root = $script:moduleDir
+            Ecosystem = 'terraform'; Scope = 'ptn'
+        }
+
+        $rendered = InModuleScope 'Avm.Authoring' -Parameters @{
+            T = $script:moduleDir
+        } {
+            param($T)
+            Initialize-AvmTerraformDocsMonorepoTarget `
+                -Target $T -TargetKind root
+        }
+        try {
+            $rendered.Footer | Should -BeExactly ($combined.Trim() + "`n")
+            ([regex]::Matches($rendered.Footer, '## Data Collection')).Count | Should -Be 1
+        }
+        finally {
+            Remove-Item -LiteralPath $rendered.StageDirectory -Recurse -Force `
+                -ProgressAction SilentlyContinue
+        }
     }
 
     It 'documents mapped roots, examples, and submodules with packaged configs and removes staging' {
@@ -390,6 +428,43 @@ Keep this authored section.
         }
     }
 
+    It 'uses main.tf.json for a JSON-only mapped example' {
+        Set-Content -LiteralPath (Join-Path $script:moduleDir 'metadata.json') -Value (@{
+                moduleDisplayName = 'Mapped module'
+                moduleDescription = 'Mapped description.'
+                canonicalType     = 'example'
+                owners            = @('owner')
+            } | ConvertTo-Json -Depth 5) -Encoding utf8NoBOM
+        $example = Join-Path $script:moduleDir 'examples' 'json-only'
+        New-Item -ItemType Directory -Path $example -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $example 'main.tf.json') `
+            -Value '{"variable":{"name":{"type":"string"}}}' -Encoding utf8NoBOM
+        [IO.File]::WriteAllText(
+            (Join-Path $example '_header.md'),
+            "# JSON-only example`n",
+            [Text.UTF8Encoding]::new($false))
+        $ctx = [pscustomobject]@{
+            Kind = 'terraform-monorepo-module'; Root = $script:moduleDir
+            Ecosystem = 'terraform'; Scope = 'ptn'
+        }
+
+        $config = InModuleScope 'Avm.Authoring' -Parameters @{ E = $example } {
+            param($E)
+            Initialize-AvmTerraformDocsMonorepoTarget `
+                -Target $E -TargetKind example
+        }
+        try {
+            $text = Get-Content -LiteralPath $config.Config -Raw
+            $text | Should -Match '```json'
+            $text | Should -Match '\{\{ include "main\.tf\.json" \}\}'
+            $text | Should -Not -Match '__AVM_EXAMPLE_'
+        }
+        finally {
+            Remove-Item -LiteralPath $config.StageDirectory -Recurse -Force `
+                -ProgressAction SilentlyContinue
+        }
+    }
+
     It 'fails with one Issue per stale README in drift mode' {
         $ctx = $script:context
         $readme = $script:readme
@@ -413,6 +488,90 @@ Keep this authored section.
         $result.Issues[0].Code | Should -Be 'avm.tf.docs-drift'
         $result.Issues[0].Severity | Should -Be 'error'
         $result.Issues[0].Message | Should -Match 'avm docs'
+    }
+
+    It 'snapshots and restores the configured mapped output when OutputFile is overridden' {
+        $metadata = @{
+            moduleDisplayName = 'Mapped output'
+            moduleDescription = 'Mapped output description.'
+            canonicalType     = 'example'
+            owners            = @('owner')
+        } | ConvertTo-Json -Depth 5
+        Set-Content -LiteralPath (Join-Path $script:moduleDir 'metadata.json') `
+            -Value $metadata -Encoding utf8NoBOM
+        $readme = Join-Path $script:moduleDir 'README.md'
+        $custom = Join-Path $script:moduleDir 'CUSTOM.md'
+        Set-Content -LiteralPath $readme -Value 'readme-original' -Encoding utf8NoBOM
+        Set-Content -LiteralPath $custom -Value 'custom-original' -Encoding utf8NoBOM
+        $readmeBefore = [IO.File]::ReadAllBytes($readme)
+        $customBefore = [IO.File]::ReadAllBytes($custom)
+        $ctx = [pscustomobject]@{
+            Kind = 'terraform-monorepo-module'; Root = $script:moduleDir
+            Ecosystem = 'terraform'; Scope = 'ptn'
+        }
+
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{
+            C = $ctx; D = $script:moduleDir
+        } {
+            param($C, $D)
+            Mock Resolve-AvmTool {
+                [pscustomobject]@{
+                    Name = 'terraform-docs'; Version = 'test'; Platform = 'linux-amd64'
+                    Source = 'cache'; Path = '/fake/terraform-docs'
+                }
+            }
+            Mock Invoke-AvmProcess {
+                param($ArgumentList, $WorkingDirectory)
+                $config = if ([IO.Path]::IsPathRooted($ArgumentList[1])) {
+                    $ArgumentList[1]
+                }
+                else {
+                    Join-Path $WorkingDirectory $ArgumentList[1]
+                }
+                $text = Get-Content -LiteralPath $config -Raw
+                $text | Should -Match 'file: "CUSTOM\.md"'
+                Set-Content -LiteralPath (Join-Path $D 'CUSTOM.md') `
+                    -Value 'custom-generated' -Encoding utf8NoBOM
+                [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+            }
+            Invoke-AvmTerraformDocs -Context $C -OutputFile 'CUSTOM.md' `
+                -OverrideOutputFile -CheckDrift
+        }
+
+        $result.Status | Should -Be 'fail'
+        $result.Changed | Should -Be @('CUSTOM.md')
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($custom)) |
+            Should -BeExactly ([Convert]::ToBase64String($customBefore))
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($readme)) |
+            Should -BeExactly ([Convert]::ToBase64String($readmeBefore))
+    }
+
+    It 'preserves a retained config output when no explicit output override is supplied' {
+        @'
+formatter: "markdown document"
+output:
+  file: "REFERENCE.md"
+  mode: replace
+'@ | Set-Content -LiteralPath (Join-Path $script:moduleDir '.terraform-docs.yml') -Encoding utf8NoBOM
+        $context = $script:context
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ C = $context } {
+            param($C)
+            Mock Resolve-AvmTool {
+                [pscustomobject]@{
+                    Name = 'terraform-docs'; Version = 'test'; Platform = 'linux-amd64'
+                    Source = 'cache'; Path = '/fake/terraform-docs'
+                }
+            }
+            Mock Invoke-AvmProcess {
+                Set-Content -LiteralPath (Join-Path $C.Root 'REFERENCE.md') `
+                    -Value 'generated' -Encoding utf8NoBOM
+                [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+            }
+            Invoke-AvmTerraformDocs -Context $C -CheckDrift
+        }
+
+        $result.Changed | Should -Be @('REFERENCE.md')
+        Test-Path -LiteralPath (Join-Path $script:moduleDir 'REFERENCE.md') | Should -BeFalse
     }
 
     It 'passes with no Issues in drift mode when the README is already current' {

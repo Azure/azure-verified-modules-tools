@@ -9,6 +9,7 @@ function script:Get-AvmIntegrationTestFile {
     $terraformNames = @(
         'Invoke-AvmTerraform.RealBinaries.Integration.Tests.ps1'
         'Invoke-AvmTerraform.UtilityMigration.Integration.Tests.ps1'
+        'TerraformDocsMonorepo.Integration.Tests.ps1'
     )
     $files = @(
         foreach ($file in Get-ChildItem -LiteralPath $Path -Filter '*.Tests.ps1' -File -Recurse) {

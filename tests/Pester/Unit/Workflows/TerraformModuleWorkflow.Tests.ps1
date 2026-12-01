@@ -5,6 +5,13 @@ Describe 'terraform-module reusable workflow' {
     BeforeAll {
         $script:workflowPath = Join-Path $PSScriptRoot '..' '..' '..' '..' '.github' 'workflows' 'terraform-module.yml'
         $script:workflow = Get-Content -LiteralPath $script:workflowPath -Raw
+        $modulePath = Join-Path $PSScriptRoot '..' '..' '..' '..' 'src' 'Avm.Authoring' 'Avm.Authoring.psd1'
+        $module = Import-Module $modulePath -Force -PassThru
+        $null = & $module { Import-AvmPowerShellModule -Name powershell-yaml -Global }
+        $script:definition = ConvertFrom-Yaml $script:workflow
+        $validateStep = @($script:definition.jobs['validate-inputs'].steps |
+                Where-Object { $_.name -ceq 'Validate trusted module identity' })[0]
+        $script:validateInputScript = [scriptblock]::Create([string]$validateStep.run)
 
         $jobMatch = [regex]::Match($script:workflow, '(?ms)^  e2e-test:\r?\n.*?(?=^  [A-Za-z][\w-]*:\r?\n|\z)')
         if (-not $jobMatch.Success) { throw 'Could not isolate the e2e-test job block.' }
@@ -41,6 +48,9 @@ Describe 'terraform-module reusable workflow' {
         $script:workflow | Should -Match 'moduleId, modulePath, and moduleType'
         $script:workflow | Should -Match 'exact approved caller head SHA'
         $script:workflow | Should -Match '\$env:APPROVED_MODULE_SHA -cne \$env:EVENT_HEAD_SHA'
+        $script:workflow | Should -Match '\(& git rev-parse HEAD\)\.Trim\(\) -cne \$env:APPROVED_MODULE_SHA'
+        $script:definition.jobs['validate-inputs'].environment |
+            Should -Match "format\('tf-\{0\}', inputs\.moduleId\)"
     }
 
     It 'pins mapped credentialed jobs to an approved module SHA and protected module environment' {
@@ -57,6 +67,85 @@ Describe 'terraform-module reusable workflow' {
                 '(?ms)^  ' + [regex]::Escape($job) + ":\r?\n.*?(?=^  [A-Za-z][\w-]*:\r?\n|\z)"
             ).Value
             $block | Should -Match 'ref: \$\{\{ inputs\.approvedModuleSha \|\| github\.sha \}\}'
+        }
+        $script:definition.jobs['validate-inputs'].steps[0].with.ref |
+            Should -Be '${{ inputs.approvedModuleSha || github.sha }}'
+    }
+
+    It 'validates the reviewed map only at the exact approved checkout' {
+        $root = Join-Path $TestDrive ('approved-map-' + [guid]::NewGuid().ToString('N'))
+        $module = Join-Path $root 'tf' 'ptn' 'example-repo'
+        New-Item -ItemType Directory -Path $module -Force | Out-Null
+        & git -C $root init --quiet -b main
+        & git -C $root config user.name 'AVM Workflow Tests'
+        & git -C $root config user.email 'avm-workflow-tests@example.invalid'
+        @'
+{
+  "avm-ptn-example-repo": {
+    "path": "tf/ptn/other",
+    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
+    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
+  }
+}
+'@ | Set-Content -LiteralPath (Join-Path $root 'tf' 'module-map.json') -Encoding utf8NoBOM
+        & git -C $root add --all
+        & git -C $root commit --quiet -m 'Merge checkout map'
+        $mergeSha = (& git -C $root rev-parse HEAD).Trim()
+        New-Item -ItemType Directory -Path $module -Force | Out-Null
+        @'
+{
+  "avm-ptn-example-repo": {
+    "path": "tf/ptn/example-repo",
+    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
+    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
+  }
+}
+'@ | Set-Content -LiteralPath (Join-Path $root 'tf' 'module-map.json') -Encoding utf8NoBOM
+        Set-Content -LiteralPath (Join-Path $module 'main.tf') -Value 'terraform {}' -Encoding utf8NoBOM
+        & git -C $root add --all
+        & git -C $root commit --quiet -m 'Approved checkout map'
+        $approvedSha = (& git -C $root rev-parse HEAD).Trim()
+
+        $previousWorkspace = $env:GITHUB_WORKSPACE
+        $previousRepository = $env:GITHUB_REPOSITORY
+        try {
+            $env:GITHUB_WORKSPACE = $root
+            $env:GITHUB_REPOSITORY = 'Azure/avm'
+            $env:MODULE_ID = 'avm-ptn-example-repo'
+            $env:MODULE_PATH = 'tf/ptn/example-repo'
+            $env:MODULE_TYPE = 'ptn'
+            $env:APPROVED_MODULE_SHA = $approvedSha
+            $env:EVENT_HEAD_SHA = $approvedSha
+            Push-Location $root
+            try {
+                { & $script:validateInputScript } | Should -Not -Throw
+
+                & git checkout --quiet $mergeSha
+                { & $script:validateInputScript } | Should -Throw '*exact approved caller head SHA*'
+            }
+            finally {
+                Pop-Location
+            }
+        }
+        finally {
+            if ($null -eq $previousWorkspace) {
+                Remove-Item Env:GITHUB_WORKSPACE -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:GITHUB_WORKSPACE = $previousWorkspace
+            }
+            if ($null -eq $previousRepository) {
+                Remove-Item Env:GITHUB_REPOSITORY -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:GITHUB_REPOSITORY = $previousRepository
+            }
+            foreach ($name in @(
+                    'MODULE_ID', 'MODULE_PATH', 'MODULE_TYPE',
+                    'APPROVED_MODULE_SHA', 'EVENT_HEAD_SHA'
+                )) {
+                Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+            }
         }
     }
 

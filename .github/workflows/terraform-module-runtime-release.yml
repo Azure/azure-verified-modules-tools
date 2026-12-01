@@ -34,6 +34,7 @@ jobs:
     environment: ${{ format('tf-{0}-release', inputs.moduleId) }}
     permissions:
       contents: write
+      actions: read
     concurrency:
       group: avm-publish-${{ inputs.moduleId }}
       cancel-in-progress: false
@@ -65,6 +66,16 @@ jobs:
               -not $versionMatch.Success) {
               throw 'The release module ID or stable SemVer is invalid.'
           }
+          $resourceRoot = Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Resources'
+          $protectionPath = Join-Path $resourceRoot 'terraform' 'release-protection.json'
+          $schemaPath = Join-Path $resourceRoot 'Schemas' 'v1' `
+              'avm-terraform-release-protection.schema.json'
+          $protectionJson = Get-Content -LiteralPath $protectionPath -Raw
+          $schema = Get-Content -LiteralPath $schemaPath -Raw
+          if (-not (Test-Json -Json $protectionJson -Schema $schema -ErrorAction SilentlyContinue)) {
+              throw 'The packaged Terraform release protection configuration is invalid.'
+          }
+          $releaseProtection = ConvertFrom-Json -InputObject $protectionJson
           $environmentName = "tf-$($env:MODULE_ID)-release"
           $environmentJson = & gh api "repos/Azure/avm/environments/$environmentName"
           if ($LASTEXITCODE -ne 0) {
@@ -75,20 +86,22 @@ jobs:
           if ($reviewRule.Count -ne 1 -or @($reviewRule[0].reviewers).Count -eq 0) {
               throw "Release environment '$environmentName' must have exactly one required-reviewer protection rule."
           }
-          if (-not $environment.deployment_branch_policy.protected_branches) {
+          if ($environment.deployment_branch_policy.protected_branches -isnot [bool] -or
+              -not $environment.deployment_branch_policy.protected_branches -or
+              $environment.deployment_branch_policy.custom_branch_policies) {
               throw "Release environment '$environmentName' must be limited to protected branches."
           }
+          if (-not $environment.PSObject.Properties['can_admins_bypass'] -or
+              $environment.can_admins_bypass -isnot [bool] -or
+              $environment.can_admins_bypass) {
+              throw "Release environment '$environmentName' must disable administrator bypass."
+          }
           if ([int]$versionMatch.Groups['major'].Value -ge 1) {
-              $teamJson = & gh api 'orgs/Azure/teams/azure-verified-modules-engineering-owners'
-              if ($LASTEXITCODE -ne 0) {
-                  throw 'The engineering-owner reviewer team could not be verified.'
-              }
-              $team = $teamJson | ConvertFrom-Json
-              $reviewers = @($reviewRule[0].reviewers | Where-Object {
-                  $_.type -ceq 'Team' -and [long]$_.reviewer.id -eq [long]$team.id
-              })
-              if ($reviewers.Count -ne 1) {
-                  throw "v1+ release environment '$environmentName' must require the AVM engineering-owner team."
+              $reviewers = @($reviewRule[0].reviewers)
+              if ($reviewers.Count -ne 1 -or $reviewers[0].type -cne 'Team' -or
+                  [long]$reviewers[0].reviewer.id -ne
+                  [long]$releaseProtection.engineeringOwnerTeamId) {
+                  throw "v1+ release environment '$environmentName' must have the configured engineering-owner team as its sole reviewer."
               }
           }
           Write-Output "Verified release approval protection for $environmentName."

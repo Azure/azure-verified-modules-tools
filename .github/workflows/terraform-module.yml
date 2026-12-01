@@ -89,6 +89,7 @@ env:
 jobs:
   validate-inputs:
     name: Validate module context
+    environment: ${{ github.repository == 'Azure/avm' && format('tf-{0}', inputs.moduleId) || 'no-approval' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -96,6 +97,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.approvedModuleSha || github.sha }}
           persist-credentials: false
       - name: Validate trusted module identity
         shell: pwsh
@@ -119,7 +121,8 @@ jobs:
               throw 'Azure/avm calls must provide moduleId, modulePath, and moduleType.'
           }
           if ($env:APPROVED_MODULE_SHA -cnotmatch '^[0-9a-f]{40}$' -or
-              $env:APPROVED_MODULE_SHA -cne $env:EVENT_HEAD_SHA) {
+              $env:APPROVED_MODULE_SHA -cne $env:EVENT_HEAD_SHA -or
+              (& git rev-parse HEAD).Trim() -cne $env:APPROVED_MODULE_SHA) {
               throw 'Azure/avm credentialed checks require the exact approved caller head SHA.'
           }
           if ($env:MODULE_TYPE -cnotin @('res', 'ptn', 'utl') -or

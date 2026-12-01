@@ -146,6 +146,7 @@ jobs:
     if: ${{ !inputs.initializeOnly && needs.initialize.outputs.hasModules == 'true' }}
     permissions:
       contents: write
+      actions: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}

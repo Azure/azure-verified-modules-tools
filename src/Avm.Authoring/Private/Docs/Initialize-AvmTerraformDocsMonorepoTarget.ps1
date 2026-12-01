@@ -35,11 +35,10 @@ function Initialize-AvmTerraformDocsMonorepoTarget {
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
-        [Parameter(Mandatory)] [pscustomobject] $Context,
         [Parameter(Mandatory)] [string] $Target,
         [Parameter(Mandatory)] [ValidateSet('root', 'example', 'module')] [string] $TargetKind,
-        [Parameter(Mandatory)] [string] $Workspace,
-        [string] $BaseConfig
+        [string] $BaseConfig,
+        [string] $OutputFile
     )
 
     Set-StrictMode -Version 3.0
@@ -101,16 +100,16 @@ function Initialize-AvmTerraformDocsMonorepoTarget {
         -Path (Join-Path $Target '_footer.md') -Name '_footer.md'
     if ($legacyFooter) {
         $trimmedLegacy = $legacyFooter.Trim()
-        if ($trimmedLegacy -cne $footer -and
-            -not $trimmedLegacy.Contains($footer, [StringComparison]::Ordinal)) {
+        if ($trimmedLegacy.Contains($footer, [StringComparison]::Ordinal)) {
+            $footer = $trimmedLegacy
+        }
+        elseif ($trimmedLegacy -cne $footer) {
             $footer = $trimmedLegacy + "`n`n" + $footer
         }
     }
 
-    $relative = [IO.Path]::GetRelativePath($Context.Root, $Target).Replace('\', '-').
-    Replace('/', '-')
-    $targetName = if ($relative -ceq '.') { 'root' } else { $relative }
-    $targetWorkspace = Join-Path $Workspace $targetName
+    $stageName = '.avm-docs-' + [guid]::NewGuid().ToString('N')
+    $targetWorkspace = Join-Path $Target $stageName
     $null = New-Item -ItemType Directory -Path $targetWorkspace -Force
     $headerPath = Join-Path $targetWorkspace 'header.md'
     $footerPath = Join-Path $targetWorkspace 'footer.md'
@@ -135,8 +134,8 @@ function Initialize-AvmTerraformDocsMonorepoTarget {
         }
         Get-Content -LiteralPath (Join-Path $resourceRoot $templateName) -Raw
     }
-    $headerLiteral = ConvertTo-Json -InputObject $headerPath -Compress
-    $footerLiteral = ConvertTo-Json -InputObject $footerPath -Compress
+    $headerLiteral = ConvertTo-Json -InputObject "$stageName/header.md" -Compress
+    $footerLiteral = ConvertTo-Json -InputObject "$stageName/footer.md" -Compress
     foreach ($setting in @(
             @{ Name = 'header-from'; Value = $headerLiteral },
             @{ Name = 'footer-from'; Value = $footerLiteral }
@@ -150,12 +149,50 @@ function Initialize-AvmTerraformDocsMonorepoTarget {
             $template += "`n$($setting.Name): $($setting.Value)`n"
         }
     }
+    $outputPattern = '(?m)^(?<indent>\s*)file:.*$'
+    if ($OutputFile) {
+        $outputLiteral = ConvertTo-Json -InputObject $OutputFile -Compress
+        if ([regex]::IsMatch($template, $outputPattern)) {
+            $template = [regex]::Replace(
+                $template, $outputPattern, '${indent}file: ' + $outputLiteral)
+        }
+        else {
+            throw [AvmConfigurationException]::new(
+                "Terraform docs config for '$Target' must declare output.file.")
+        }
+    }
+    if ($TargetKind -ceq 'example' -and
+        $template.Contains('__AVM_EXAMPLE_SOURCE__', [StringComparison]::Ordinal)) {
+        $mainTf = Join-Path $Target 'main.tf'
+        $mainJson = Join-Path $Target 'main.tf.json'
+        $sourceFile = if (Test-Path -LiteralPath $mainTf -PathType Leaf) {
+            'main.tf'
+        }
+        elseif (Test-Path -LiteralPath $mainJson -PathType Leaf) {
+            'main.tf.json'
+        }
+        else {
+            throw [AvmConfigurationException]::new(
+                "Terraform example '$Target' requires main.tf or main.tf.json for documentation.")
+        }
+        $language = if ($sourceFile.EndsWith('.json')) { 'json' } else { 'hcl' }
+        $template = $template.Replace('__AVM_EXAMPLE_SOURCE__', $sourceFile).
+        Replace('__AVM_EXAMPLE_LANGUAGE__', $language)
+    }
     $configPath = Join-Path $targetWorkspace '.terraform-docs.yml'
     [IO.File]::WriteAllText($configPath, $template, $utf8)
+    $effectiveOutputFile = if ($OutputFile) {
+        $OutputFile
+    }
+    else {
+        Get-AvmTerraformDocsOutputFile -Config $configPath -Default 'README.md'
+    }
 
     [pscustomobject]@{
-        Config = $configPath
-        Header = $header.Trim() + "`n"
-        Footer = $footer.Trim() + "`n"
+        Config         = $configPath
+        StageDirectory = $targetWorkspace
+        Header         = $header.Trim() + "`n"
+        Footer         = $footer.Trim() + "`n"
+        OutputFile     = $effectiveOutputFile
     }
 }

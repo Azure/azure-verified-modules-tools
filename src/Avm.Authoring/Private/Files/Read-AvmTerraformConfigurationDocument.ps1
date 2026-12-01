@@ -4,7 +4,7 @@ function Read-AvmTerraformConfigurationDocument {
     param(
         [Parameter(Mandatory)] [string] $Path,
         [Parameter(Mandatory)] [string] $StageRoot,
-        [Parameter(Mandatory)] [string] $ConftestPath
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $ConftestPath
     )
 
     Set-StrictMode -Version 3.0

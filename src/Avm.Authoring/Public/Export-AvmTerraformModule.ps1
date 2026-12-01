@@ -81,19 +81,43 @@ function Export-AvmTerraformModule {
         }
     }
 
-    $terraformFiles = @(Get-ChildItem -LiteralPath $source -Recurse -File -Force |
+    $excludedRoots = @('.github', '.devcontainer', '.vscode', '.copilot', '.terraform')
+    $excludedFiles = @('AGENTS.md', 'tfplan', 'tfplan.json')
+    $exportFiles = @(
+        Get-ChildItem -LiteralPath $source -Recurse -File -Force |
+            Where-Object {
+                $relative = [IO.Path]::GetRelativePath($source, $_.FullName).Replace('\', '/')
+                $segments = $relative -split '/'
+                $segments -notcontains '.git' -and $segments[0] -notin $excludedRoots -and
+                $_.Name -notin $excludedFiles -and $_.Name -notlike '*.tfstate*'
+            } |
+            ForEach-Object {
+                [pscustomobject]@{
+                    File         = $_
+                    RelativePath = [IO.Path]::GetRelativePath(
+                        $source, $_.FullName).Replace('\', '/')
+                }
+            }
+    )
+    $terraformFiles = @($exportFiles | ForEach-Object File |
             Where-Object {
                 ($_.Name -clike '*.tf' -or $_.Name -clike '*.tf.json') -and
                 @([IO.Path]::GetRelativePath($source, $_.FullName) -split '[\\/]') -notcontains '.terraform'
             })
     if ($terraformFiles.Count -gt 0) {
-        $conftest = Resolve-AvmTool -Name conftest -ModuleRoot $source `
-            -AllowPathFallback:$AllowPathFallback
+        $hasHcl = @($terraformFiles | Where-Object { $_.Name -clike '*.tf' }).Count -gt 0
+        $conftestPath = if ($hasHcl) {
+            (Resolve-AvmTool -Name conftest -ModuleRoot $source `
+                -AllowPathFallback:$AllowPathFallback).Path
+        }
+        else {
+            ''
+        }
         $terraformDirectories = @($terraformFiles | ForEach-Object DirectoryName |
                 Sort-Object -Unique)
         foreach ($terraformDirectory in $terraformDirectories) {
             $configuration = Read-AvmTerraformConfigurationDocument `
-                -Path $terraformDirectory -StageRoot $repositoryRoot -ConftestPath $conftest.Path
+                -Path $terraformDirectory -StageRoot $repositoryRoot -ConftestPath $conftestPath
             foreach ($document in @($configuration.Documents)) {
                 if (-not $document.Contains('module')) { continue }
                 if ($document.module -isnot [System.Collections.IDictionary]) {
@@ -107,20 +131,34 @@ function Export-AvmTerraformModule {
                             throw [AvmConfigurationException]::new(
                                 "Module declarations in '$terraformDirectory' require a static source.")
                         }
-                        $moduleSource = [string]$call.source
+                        $moduleSource = ([string]$call.source).Replace('\', '/')
                         if (-not $moduleSource.StartsWith('./', [StringComparison]::Ordinal) -and
                             -not $moduleSource.StartsWith('../', [StringComparison]::Ordinal)) {
                             continue
                         }
-                        $local = [IO.Path]::GetFullPath((Join-Path $terraformDirectory $moduleSource))
+                        $local = [IO.Path]::GetFullPath((Join-Path $terraformDirectory `
+                                    $moduleSource.Replace('/', [IO.Path]::DirectorySeparatorChar)))
                         $localPrefix = [IO.Path]::TrimEndingDirectorySeparator($local) +
                         [IO.Path]::DirectorySeparatorChar
-                        if (-not $localPrefix.StartsWith(
-                                $sourceFull,
-                                [StringComparison]::OrdinalIgnoreCase) -or
-                            -not (Test-Path -LiteralPath $local -PathType Container)) {
+                        $insideSource = $localPrefix.StartsWith(
+                            $sourceFull, [StringComparison]::OrdinalIgnoreCase)
+                        $projectedPath = if ($insideSource) {
+                            [IO.Path]::GetRelativePath($source, $local).Replace('\', '/').TrimEnd('/')
+                        }
+                        else {
+                            $null
+                        }
+                        $existsInProjection = $projectedPath -and @(
+                            $exportFiles | Where-Object {
+                                $_.RelativePath.StartsWith(
+                                    "$projectedPath/", [StringComparison]::OrdinalIgnoreCase)
+                            }
+                        ).Count -gt 0
+                        if (-not $insideSource -or
+                            -not (Test-Path -LiteralPath $local -PathType Container) -or
+                            -not $existsInProjection) {
                             throw [AvmConfigurationException]::new(
-                                "Terraform configuration in '$terraformDirectory' references local source '$moduleSource' outside '$ModulePath' or outside the exported tree.")
+                                "Terraform configuration in '$terraformDirectory' references local source '$moduleSource' outside '$ModulePath' or outside the exported projection.")
                         }
                     }
                 }
@@ -129,16 +167,10 @@ function Export-AvmTerraformModule {
     }
 
     $null = New-Item -ItemType Directory -Path $destinationFull -Force
-    $excludedRoots = @('.github', '.devcontainer', '.vscode', '.copilot', '.terraform')
-    $excludedFiles = @('AGENTS.md', 'tfplan', 'tfplan.json')
     $copied = 0
-    foreach ($file in @(Get-ChildItem -LiteralPath $source -Recurse -File -Force)) {
-        $relative = [IO.Path]::GetRelativePath($source, $file.FullName).Replace('\', '/')
-        $segments = $relative -split '/'
-        if ($segments -contains '.git' -or $segments[0] -in $excludedRoots -or
-            $file.Name -in $excludedFiles -or $file.Name -like '*.tfstate*') {
-            continue
-        }
+    foreach ($exportFile in $exportFiles) {
+        $file = $exportFile.File
+        $relative = $exportFile.RelativePath
         if ($file.LinkType -and $file.LinkType -cne 'HardLink') {
             throw [AvmConfigurationException]::new(
                 "Terraform module '$ModulePath' contains unsupported linked file '$relative'.")

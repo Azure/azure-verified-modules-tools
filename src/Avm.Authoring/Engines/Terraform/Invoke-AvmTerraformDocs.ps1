@@ -74,6 +74,42 @@ function Get-AvmTerraformDocsChildModule {
             }
 }
 
+function Get-AvmTerraformDocsOutputFile {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [string] $Config,
+        [Parameter(Mandatory)] [string] $Default
+    )
+
+    if (-not $Config) { return $Default }
+    $text = Get-Content -LiteralPath $Config -Raw -ErrorAction Stop
+    $output = [regex]::Match(
+        $text,
+        '(?ms)^\s*output:\s*\r?\n(?<body>(?:^[ \t]+.*(?:\r?\n|$))*)')
+    if (-not $output.Success) {
+        return $Default
+    }
+    $file = [regex]::Match(
+        $output.Groups['body'].Value,
+        '(?m)^[ \t]*file:[ \t]*(?:"(?<double>[^"]+)"|''(?<single>[^'']+)''|(?<plain>[^#\s][^#\r\n]*?))[ \t]*(?:#.*)?$')
+    $value = if ($file.Groups['double'].Success) {
+        $file.Groups['double'].Value
+    }
+    elseif ($file.Groups['single'].Success) {
+        $file.Groups['single'].Value
+    }
+    else {
+        $file.Groups['plain'].Value.Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($value) -or
+        $value -cmatch '(^/|^[A-Za-z]:|\\|(^|/)\.\.?(/|$)|\r|\n)') {
+        throw [AvmConfigurationException]::new(
+            "Terraform docs config '$Config' output.file must be a safe relative path.")
+    }
+    return $value
+}
+
 function Invoke-AvmTerraformDocs {
     <#
     .SYNOPSIS
@@ -111,6 +147,11 @@ function Invoke-AvmTerraformDocs {
         terraform-docs exit codes:
           0 - success
           others - tool error, surfaced as AvmProcessException.
+
+        For mapped Terraform monorepo modules, packaged fragment templates are
+        staged beneath each target, so terraform-docs never receives an
+        absolute cross-volume header/footer path. A retained config owns its
+        output.file unless -OutputFile is explicitly supplied by the caller.
 
         Drift mode (-CheckDrift, used by pr-check): terraform-docs has no
         dry-run for inject/replace mode, so generation still runs and any
@@ -152,6 +193,8 @@ function Invoke-AvmTerraformDocs {
 
         [string] $OutputFile = 'README.md',
 
+        [switch] $OverrideOutputFile,
+
         [switch] $CheckDrift
     )
 
@@ -172,23 +215,31 @@ function Invoke-AvmTerraformDocs {
     # '' for the legacy table fallback) and the positional path passed to
     # terraform-docs (relative to $root so the invocation matches upstream).
     $targets = [System.Collections.Generic.List[pscustomobject]]::new()
-    $monorepoWorkspace = $null
+    $stagedPaths = [System.Collections.Generic.List[string]]::new()
     try {
         if ($Context.Kind -ceq 'terraform-monorepo-module') {
-            $monorepoWorkspace = Join-Path ([IO.Path]::GetTempPath()) `
-            ("avm-terraform-docs-" + [guid]::NewGuid().ToString('N'))
-            $null = New-Item -ItemType Directory -Path $monorepoWorkspace -Force
-            $rootDocs = Initialize-AvmTerraformDocsMonorepoTarget -Context $Context `
-                -Target $root -TargetKind root -Workspace $monorepoWorkspace
+            $rootDocs = Initialize-AvmTerraformDocsMonorepoTarget `
+                -Target $root -TargetKind root `
+                -OutputFile $(if ($OverrideOutputFile) { $OutputFile } else { '' })
+            $stagedPaths.Add($rootDocs.StageDirectory)
             $targets.Add([pscustomobject]@{
-                    Dir    = $root
-                    Config = $rootDocs.Config
+                    Dir        = $root
+                    Config     = $rootDocs.Config
+                    OutputFile = $rootDocs.OutputFile
                 })
         }
         else {
+            $rootConfig = Get-AvmTerraformDocsConfig -Directory $root
+            $rootOutput = if ($OverrideOutputFile -or -not $rootConfig) {
+                $OutputFile
+            }
+            else {
+                Get-AvmTerraformDocsOutputFile -Config $rootConfig -Default $OutputFile
+            }
             $targets.Add([pscustomobject]@{
-                    Dir    = $root
-                    Config = (Get-AvmTerraformDocsConfig -Directory $root)
+                    Dir        = $root
+                    Config     = $rootConfig
+                    OutputFile = $rootOutput
                 })
         }
 
@@ -203,22 +254,33 @@ function Invoke-AvmTerraformDocs {
                 $config = $groupConfig
                 if ($Context.Kind -ceq 'terraform-monorepo-module') {
                     $kind = if ($group -ceq 'examples') { 'example' } else { 'module' }
-                    $childDocs = Initialize-AvmTerraformDocsMonorepoTarget -Context $Context `
-                        -Target $childDir -TargetKind $kind -Workspace $monorepoWorkspace `
-                        -BaseConfig $groupConfig
+                    $childDocs = Initialize-AvmTerraformDocsMonorepoTarget `
+                        -Target $childDir -TargetKind $kind `
+                        -BaseConfig $groupConfig `
+                        -OutputFile $(if ($OverrideOutputFile) { $OutputFile } else { '' })
+                    $stagedPaths.Add($childDocs.StageDirectory)
                     $config = $childDocs.Config
+                    $effectiveOutput = $childDocs.OutputFile
+                }
+                else {
+                    $effectiveOutput = if ($OverrideOutputFile -or -not $config) {
+                        $OutputFile
+                    }
+                    else {
+                        Get-AvmTerraformDocsOutputFile -Config $config -Default $OutputFile
+                    }
                 }
                 $targets.Add([pscustomobject]@{
-                        Dir    = $childDir
-                        Config = $config
+                        Dir        = $childDir
+                        Config     = $config
+                        OutputFile = $effectiveOutput
                     })
             }
         }
     }
     catch {
-        if ($null -ne $monorepoWorkspace -and
-            (Test-Path -LiteralPath $monorepoWorkspace -PathType Container)) {
-            Remove-Item -LiteralPath $monorepoWorkspace -Recurse -Force `
+        foreach ($stagePath in $stagedPaths) {
+            Remove-Item -LiteralPath $stagePath -Recurse -Force `
                 -ErrorAction SilentlyContinue -ProgressAction SilentlyContinue
         }
         throw
@@ -235,12 +297,13 @@ function Invoke-AvmTerraformDocs {
     if ($CheckDrift) {
         try {
             Write-AvmLog ("docs: check-drift mode; snapshotting {0} output file(s)" -f $targets.Count) -Level Verbose | Out-Null
-            $snapshot = Get-AvmFileSnapshot -Path @($targets | ForEach-Object { Join-Path $_.Dir $OutputFile })
+            $snapshot = Get-AvmFileSnapshot -Path @($targets | ForEach-Object {
+                    Join-Path $_.Dir $_.OutputFile
+                })
         }
         catch {
-            if ($null -ne $monorepoWorkspace -and
-                (Test-Path -LiteralPath $monorepoWorkspace -PathType Container)) {
-                Remove-Item -LiteralPath $monorepoWorkspace -Recurse -Force `
+            foreach ($stagePath in $stagedPaths) {
+                Remove-Item -LiteralPath $stagePath -Recurse -Force `
                     -ErrorAction SilentlyContinue -ProgressAction SilentlyContinue
             }
             throw
@@ -249,7 +312,7 @@ function Invoke-AvmTerraformDocs {
 
     try {
         foreach ($target in $targets) {
-            $readmePath = Join-Path $target.Dir $OutputFile
+            $readmePath = Join-Path $target.Dir $target.OutputFile
             $beforeHash = if (Test-Path -LiteralPath $readmePath) {
                 (Get-FileHash -LiteralPath $readmePath -Algorithm SHA256).Hash
             }
@@ -306,9 +369,8 @@ function Invoke-AvmTerraformDocs {
             Write-AvmLog 'docs: restoring output snapshot after drift check' -Level Verbose | Out-Null
             Restore-AvmFileSnapshot -Snapshot $snapshot
         }
-        if ($null -ne $monorepoWorkspace -and
-            (Test-Path -LiteralPath $monorepoWorkspace -PathType Container)) {
-            Remove-Item -LiteralPath $monorepoWorkspace -Recurse -Force `
+        foreach ($stagePath in $stagedPaths) {
+            Remove-Item -LiteralPath $stagePath -Recurse -Force `
                 -ErrorAction SilentlyContinue -ProgressAction SilentlyContinue
         }
     }
