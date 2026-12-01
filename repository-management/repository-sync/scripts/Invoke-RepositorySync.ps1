@@ -56,11 +56,11 @@ $libDir = Join-Path $PSScriptRoot "lib"
 
 if (!$repositoryCreationModeEnabled) {
     $stateBackend = @{
-        TenantId = $stateTenantId
-        SubscriptionId = $stateSubscriptionId
-        ClientId = $stateClientId
+        TenantId           = $stateTenantId
+        SubscriptionId     = $stateSubscriptionId
+        ClientId           = $stateClientId
         StorageAccountName = $stateStorageAccountName
-        ContainerName = $stateContainerName
+        ContainerName      = $stateContainerName
     }
     $null = Resolve-RepositorySyncStateConfiguration -Backend $stateBackend
 }
@@ -71,20 +71,26 @@ $moduleName = $repoId
 
 $moduleMetaData = $null
 
-if(!$repositoryCreationModeEnabled){
+if (!$repositoryCreationModeEnabled) {
     $moduleMetaData = $repoMetaData
-    if($moduleMetaData) {
+    if ($moduleMetaData) {
         $moduleName = $moduleMetaData.moduleDisplayName
     }
-} elseif($repoMetaData) {
+}
+elseif ($repoMetaData) {
     $moduleMetaData = $repoMetaData
-    if($moduleMetaData.moduleDisplayName) {
+    if ($moduleMetaData.moduleDisplayName) {
         $moduleName = $moduleMetaData.moduleDisplayName
     }
 }
 
 $repositoryConfig = Get-Content -Path $repoConfigFilePath -Raw | ConvertFrom-Json
 $settings = Resolve-RepositorySettings -repositoryConfig $repositoryConfig -repoId $repoId
+$migration = $settings.Migration
+if (-not $repositoryCreationModeEnabled -and -not $planOnly -and $migration.Mode -cne 'legacy') {
+    throw [System.InvalidOperationException]::new(
+        "Repository migration mode '$($migration.Mode)' is rehearsal-only and cannot be applied.")
+}
 $selectedTestTenant = if ($repositoryCreationModeEnabled) { 'none' } else { $settings.TestTenant }
 if (-not $repositoryCreationModeEnabled -and $selectedTestTenant -cne 'bami') {
     throw [System.InvalidOperationException]::new('The legacy test tenant is retired. Normal repository sync requires testTenant bami.')
@@ -103,9 +109,13 @@ $orgAndRepoName = "$orgName/$repoName"
 if (-not $PSCmdlet.ShouldProcess($orgAndRepoName, ($planOnly ? 'Plan repository sync' : 'Apply repository sync'))) {
     return [pscustomobject]@{ Status = 'Preview'; Repository = $orgAndRepoName }
 }
-if ($candidateOutputDirectory) {
+if ($candidateOutputDirectory -and $migration.Mode -ceq 'legacy') {
     Set-RepositorySyncCandidatePhase -Directory $candidateOutputDirectory `
         -Repository $orgAndRepoName -Phase initializing -PlanOnly $planOnly
+}
+elseif ($candidateOutputDirectory) {
+    Set-RepositorySyncCandidatePhase -Directory $candidateOutputDirectory `
+        -Repository $orgAndRepoName -Phase skipped -PlanOnly $planOnly
 }
 Write-Information "Repository: $orgAndRepoName; plan only: $planOnly; force file update: $($forceFileUpdate.IsPresent)." -InformationAction Continue
 $discovery = Invoke-RepositorySyncLogGroup -Name 'GitHub repository and team discovery' -Action {
@@ -120,9 +130,9 @@ $discovery = Invoke-RepositorySyncLogGroup -Name 'GitHub repository and team dis
     $teams = Resolve-GitHubTeams -orgName $orgName -orgAndRepoName $orgAndRepoName `
         -teams $settings.Teams -issueLog $issueLog
     @{
-        Context = $context
-        Tree = $tree
-        Teams = $teams.GithubTeams
+        Context  = $context
+        Tree     = $tree
+        Teams    = $teams.GithubTeams
         IssueLog = @($teams.IssueLog)
     }
 }
@@ -138,14 +148,14 @@ if (!$skipCleanup) {
 
 $terraformVariables = @{
     repository_creation_mode_enabled = $repositoryCreationModeEnabled.IsPresent
-    github_repository_owner = $orgName
-    github_repository_name = $repoName
-    module_id = $repoId
-    module_name = $moduleName
-    is_protected_repo = $true
-    github_teams = $githubTeams
-    pull_request_bypass_teams = $settings.PullRequestBypassTeams
-    topics = $settings.Topics
+    github_repository_owner          = $orgName
+    github_repository_name           = $repoName
+    module_id                        = $repoId
+    module_name                      = $moduleName
+    is_protected_repo                = $true
+    github_teams                     = $githubTeams
+    pull_request_bypass_teams        = $settings.PullRequestBypassTeams
+    topics                           = $settings.Topics
 }
 
 if ($null -ne $testTenant.Settings) {
@@ -154,10 +164,10 @@ if ($null -ne $testTenant.Settings) {
 }
 if ($null -ne $existingIdentity) {
     $terraformVariables["existing_identity"] = @{
-        name = $existingIdentity['name']
-        resource_id = $existingIdentity['resource_id']
-        client_id = $existingIdentity['client_id']
-        principal_id = $existingIdentity['principal_id']
+        name                = $existingIdentity['name']
+        resource_id         = $existingIdentity['resource_id']
+        client_id           = $existingIdentity['client_id']
+        principal_id        = $existingIdentity['principal_id']
         federation_name_key = 'terraform-sub-vending'
         manage_entra_groups = $existingIdentity['manage_entra_groups']
     }
@@ -176,70 +186,72 @@ $terraformVariables | ConvertTo-Json -Depth 100 |
 
 $environment = Get-RepositorySyncTerraformEnvironment -Root $terraformModulePath -Settings $testTenant.Settings
 $issueLog = @(Invoke-RepositorySyncLogGroup -Name 'Terraform repository configuration and test identity' -Action {
-    $issues = @(Invoke-TerraformInit `
-        -terraformModulePath $terraformModulePath `
-        -repositoryCreationModeEnabled $repositoryCreationModeEnabled.IsPresent `
-        -repoId $repoId `
-        -orgAndRepoName $orgAndRepoName `
-        -stateStorageAccountName $stateStorageAccountName `
-        -stateContainerName $stateContainerName `
-        -stateTenantId $stateTenantId `
-        -stateSubscriptionId $stateSubscriptionId `
-        -stateClientId $stateClientId `
-        -environment $environment `
-        -issueLog $issueLog)
-    $planParameters = @{
-        terraformModulePath = $terraformModulePath
-        repoId = $repoId
-        orgAndRepoName = $orgAndRepoName
-        planOnly = $planOnly
-        resourceTypesThatCannotBeDestroyed = $resourceTypesThatCannotBeDestroyed
-        environment = $environment
-        bamiSettings = $testTenant.Settings
-        entraGroupNames = @($settings.EntraGroups)
-        existingIdentity = $existingIdentity
-        issueLog = $issues
-    }
-    if ($null -ne $repositorySyncContext) {
-        $planParameters.repository = $repositorySyncContext.Repository
-        $planParameters.repositorySyncRepositoryId = $repositorySyncContext.RepositoryId
-    }
-    if ($settings.WorkloadIdentityFederationSubjectClaimOverrides.ContainsKey('jobWorkflowPath')) {
-        $planParameters.jobWorkflowPath = $settings.WorkloadIdentityFederationSubjectClaimOverrides['jobWorkflowPath']
-    }
-    if (-not $repositoryCreationModeEnabled) {
-        $planParameters.stateStorageAccountName = $stateStorageAccountName
-        $planParameters.stateContainerName = $stateContainerName
-        $planParameters.stateSubscriptionId = $stateSubscriptionId
-        $planParameters.stateTenantId = $stateTenantId
-        $planParameters.stateClientId = $stateClientId
-    }
-    Invoke-TerraformPlanAndApply @planParameters -Confirm:$false
-})
+        $issues = @(Invoke-TerraformInit `
+                -terraformModulePath $terraformModulePath `
+                -repositoryCreationModeEnabled $repositoryCreationModeEnabled.IsPresent `
+                -repoId $repoId `
+                -orgAndRepoName $orgAndRepoName `
+                -stateStorageAccountName $stateStorageAccountName `
+                -stateContainerName $stateContainerName `
+                -stateTenantId $stateTenantId `
+                -stateSubscriptionId $stateSubscriptionId `
+                -stateClientId $stateClientId `
+                -environment $environment `
+                -issueLog $issueLog)
+        $planParameters = @{
+            terraformModulePath                = $terraformModulePath
+            repoId                             = $repoId
+            orgAndRepoName                     = $orgAndRepoName
+            planOnly                           = $planOnly
+            resourceTypesThatCannotBeDestroyed = $resourceTypesThatCannotBeDestroyed
+            environment                        = $environment
+            bamiSettings                       = $testTenant.Settings
+            entraGroupNames                    = @($settings.EntraGroups)
+            existingIdentity                   = $existingIdentity
+            issueLog                           = $issues
+        }
+        if ($null -ne $repositorySyncContext) {
+            $planParameters.repository = $repositorySyncContext.Repository
+            $planParameters.repositorySyncRepositoryId = $repositorySyncContext.RepositoryId
+        }
+        if ($settings.WorkloadIdentityFederationSubjectClaimOverrides.ContainsKey('jobWorkflowPath')) {
+            $planParameters.jobWorkflowPath = $settings.WorkloadIdentityFederationSubjectClaimOverrides['jobWorkflowPath']
+        }
+        if (-not $repositoryCreationModeEnabled) {
+            $planParameters.stateStorageAccountName = $stateStorageAccountName
+            $planParameters.stateContainerName = $stateContainerName
+            $planParameters.stateSubscriptionId = $stateSubscriptionId
+            $planParameters.stateTenantId = $stateTenantId
+            $planParameters.stateClientId = $stateClientId
+        }
+        Invoke-TerraformPlanAndApply @planParameters -Confirm:$false
+    })
 Write-Information ($planOnly ? 'Terraform plan completed; nothing applied.' : 'Terraform apply completed.') -InformationAction Continue
 
 $candidatePlan = $null
-if (-not $repositoryCreationModeEnabled -and $candidateOutputDirectory) {
+if (-not $repositoryCreationModeEnabled -and $candidateOutputDirectory -and $migration.Mode -ceq 'legacy') {
     $arguments = if ($planOnly) {
         @('show', '-json', (Join-Path $terraformModulePath "$repoId.tfplan"))
-    } else {
+    }
+    else {
         @('output', '-json')
     }
     $candidatePlan = Invoke-RepositorySyncTerraform -Arguments $arguments `
         -Root $terraformModulePath -Environment $environment -Json
     if ($planOnly) {
         $pendingIdentityChanges = @($candidatePlan['resource_changes'] | Where-Object {
-            $_['mode'] -ceq 'managed' -and
-            $_['address'].StartsWith('module.bami[0].', [StringComparison]::Ordinal) -and
-            (@($_['change']['actions']) -join ',') -cne 'no-op'
-        })
+                $_['mode'] -ceq 'managed' -and
+                $_['address'].StartsWith('module.bami[0].', [StringComparison]::Ordinal) -and
+                (@($_['change']['actions']) -join ',') -cne 'no-op'
+            })
         if ($pendingIdentityChanges.Count -gt 0) {
             Set-RepositorySyncCandidatePhase -Directory $candidateOutputDirectory `
                 -Repository $orgAndRepoName -Phase skipped -PlanOnly $planOnly
             Write-Warning "${orgAndRepoName}: PendingCandidateIdentity. Reconcile the test identity before preparing a validation candidate."
             return [pscustomobject]@{ Status = 'PendingCandidateIdentity'; ConsumerSettings = $null }
         }
-    } else {
+    }
+    else {
         $candidatePlan = @{ planned_values = @{ outputs = $candidatePlan } }
     }
     $outputs = $candidatePlan['planned_values']['outputs']
@@ -261,26 +273,26 @@ if (-not $repositoryCreationModeEnabled -and $candidateOutputDirectory) {
 
 if (!$repositoryCreationModeEnabled) {
     $issueLog = @(Invoke-RepositorySyncLogGroup -Name 'GitHub policy and access cleanup' -Action {
-        $null = Set-RepositoryForkApprovalPolicy -Repository $orgAndRepoName -PlanOnly $planOnly -Confirm:$false
-        $issues = @((Remove-LegacyBranchProtection `
-            -orgAndRepoName $orgAndRepoName -defaultBranch $repoTree.DefaultBranch `
-            -planOnly $planOnly -issueLog $issueLog).IssueLog)
-        if ($repoTree -and $repoTree.Success) {
-            $issues = @((Remove-UnmanagedRulesets -orgAndRepoName $orgAndRepoName `
-                -planOnly $planOnly -issueLog $issues).IssueLog)
-            $issues = @((Disable-CodeQlDefaultSetup -orgAndRepoName $orgAndRepoName `
-                -planOnly $planOnly -issueLog $issues).IssueLog)
-        }
-        $issues = @(Remove-DirectCollaborators -orgAndRepoName $orgAndRepoName `
-            -moduleMetaData $moduleMetaData -planOnly $planOnly -issueLog $issues)
-        Remove-UnmanagedRepositoryTeams -orgName $orgName -orgAndRepoName $orgAndRepoName `
-            -githubTeams $githubTeams -extraTeamsToIgnore $extraTeamsToIgnore -planOnly $planOnly -issueLog $issues
-    })
+            $null = Set-RepositoryForkApprovalPolicy -Repository $orgAndRepoName -PlanOnly $planOnly -Confirm:$false
+            $issues = @((Remove-LegacyBranchProtection `
+                        -orgAndRepoName $orgAndRepoName -defaultBranch $repoTree.DefaultBranch `
+                        -planOnly $planOnly -issueLog $issueLog).IssueLog)
+            if ($repoTree -and $repoTree.Success) {
+                $issues = @((Remove-UnmanagedRulesets -orgAndRepoName $orgAndRepoName `
+                            -planOnly $planOnly -issueLog $issues).IssueLog)
+                $issues = @((Disable-CodeQlDefaultSetup -orgAndRepoName $orgAndRepoName `
+                            -planOnly $planOnly -issueLog $issues).IssueLog)
+            }
+            $issues = @(Remove-DirectCollaborators -orgAndRepoName $orgAndRepoName `
+                    -moduleMetaData $moduleMetaData -planOnly $planOnly -issueLog $issues)
+            Remove-UnmanagedRepositoryTeams -orgName $orgName -orgAndRepoName $orgAndRepoName `
+                -githubTeams $githubTeams -extraTeamsToIgnore $extraTeamsToIgnore -planOnly $planOnly -issueLog $issues
+        })
 }
 
-# Run the complete authoring pre-commit gauntlet after Terraform succeeds. Managed
-# files are fetched per repository so each one resolves the release tag recorded in
-# its own .avm/managed-files-version.json.
+# Legacy consumers keep the complete authoring pre-commit gauntlet. Frozen
+# consumers receive no file writes, and publishing-only consumers receive only
+# reviewed shared policy files.
 if (!$repositoryCreationModeEnabled) {
     if (@($issueLog | Where-Object { $_.severity -ne 'warning' }).Count -gt 0) {
         if ($candidateOutputDirectory) {
@@ -288,7 +300,18 @@ if (!$repositoryCreationModeEnabled) {
                 -Repository $orgAndRepoName -Phase skipped -PlanOnly $planOnly
         }
         Write-Warning "Skipping file updates for $orgAndRepoName because repository sync reported errors."
-    } else {
+    }
+    elseif ($migration.Mode -ceq 'frozen') {
+        Write-Information "Repository file writes are frozen for $orgAndRepoName." -InformationAction Continue
+    }
+    elseif ($migration.Mode -ceq 'publishing-only') {
+        $policyResult = Invoke-RepositorySyncLogGroup -Name 'Shared policy files' -Action {
+            Invoke-AvmPolicySyncForRepository -orgAndRepoName $orgAndRepoName `
+                -defaultBranch $repoTree.DefaultBranch -migration $migration -planOnly $planOnly
+        }
+        Write-Information "Shared policy synchronization status for ${orgAndRepoName}: $($policyResult.Status)." -InformationAction Continue
+    }
+    else {
         $useGalleryAuthoringModule = (
             -not $planOnly -and
             $allowExampleRepositoryBranchApply -and
@@ -302,18 +325,18 @@ if (!$repositoryCreationModeEnabled) {
         $candidateAuthoringModulePath = if ($useGalleryAuthoringModule) { '' } else { $authoringModulePath }
         $preCommitResult = Invoke-RepositorySyncLogGroup -Name 'Managed files and authoring checks' -Action {
             Invoke-AvmPreCommitForRepository `
-            -orgAndRepoName $orgAndRepoName `
-            -repoId $repoId `
-            -repositoryConfigDir (Split-Path -Parent (Resolve-Path $repoConfigFilePath).Path) `
-            -codeOwnersDefaultTeams $settings.CodeOwnersDefaultTeams `
-            -codeOwnersFileProtectionTeams $settings.CodeOwnersFileProtectionTeams `
-            -defaultBranch $repoTree.DefaultBranch `
-            -planOnly $planOnly `
-            -forceFileUpdate $forceFileUpdate.IsPresent `
-            -candidateOutputDirectory $candidateOutputDirectory `
-            -authoringModulePath $candidateAuthoringModulePath `
-            -useGalleryAuthoringModule:$useGalleryAuthoringModule `
-            -issueLog $issueLog
+                -orgAndRepoName $orgAndRepoName `
+                -repoId $repoId `
+                -repositoryConfigDir (Split-Path -Parent (Resolve-Path $repoConfigFilePath).Path) `
+                -codeOwnersDefaultTeams $settings.CodeOwnersDefaultTeams `
+                -codeOwnersFileProtectionTeams $settings.CodeOwnersFileProtectionTeams `
+                -defaultBranch $repoTree.DefaultBranch `
+                -planOnly $planOnly `
+                -forceFileUpdate $forceFileUpdate.IsPresent `
+                -candidateOutputDirectory $candidateOutputDirectory `
+                -authoringModulePath $candidateAuthoringModulePath `
+                -useGalleryAuthoringModule:$useGalleryAuthoringModule `
+                -issueLog $issueLog
         }
         $issueLog = @($preCommitResult.IssueLog)
         if ($candidateOutputDirectory -and $preCommitResult.HasChanges) {
@@ -325,7 +348,8 @@ if (!$repositoryCreationModeEnabled) {
 
 if ($issueLog.Count -eq 0) {
     Write-Information "Repository sync completed for $orgAndRepoName." -InformationAction Continue
-} else {
+}
+else {
     ConvertTo-Json -InputObject $issueLog -Depth 100 |
         Set-Content -LiteralPath (Join-Path $outputDirectory 'issue.log.json') -Encoding utf8NoBOM
     foreach ($issue in $issueLog) {

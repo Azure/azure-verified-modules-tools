@@ -51,6 +51,45 @@
       ]
     },
     {
+      "name": "terraform-monorepo-migration-example",
+      "order": 30,
+      "repositories": [
+        "avm-ptn-example-repo"
+      ],
+      "migration": {
+        "mode": "legacy",
+        "moduleId": "avm-ptn-example-repo",
+        "modulePath": "tf/ptn/example-repo",
+        "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
+        "repositoryId": 1015344414,
+        "registryAddress": "Azure/avm-ptn-example-repo/azurerm",
+        "policySourceRepository": "Azure/avm",
+        "policySourceRef": null,
+        "policyFiles": [
+          {
+            "source": "LICENSE",
+            "target": "LICENSE"
+          },
+          {
+            "source": "SECURITY.md",
+            "target": "SECURITY.md"
+          },
+          {
+            "source": "CODE_OF_CONDUCT.md",
+            "target": "CODE_OF_CONDUCT.md"
+          },
+          {
+            "source": "SUPPORT.md",
+            "target": "SUPPORT.md"
+          },
+          {
+            "source": "tf/repository-files/CONTRIBUTING.md",
+            "target": "CONTRIBUTING.md"
+          }
+        ]
+      }
+    },
+    {
       "name": "fabric",
       "repositories": [
         "avm-ptn-unified-data-platform"
