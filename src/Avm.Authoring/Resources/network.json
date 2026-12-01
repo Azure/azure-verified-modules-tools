@@ -20,6 +20,7 @@
     "\\bcontext deadline exceeded\\b",
     "client\\.timeout exceeded while awaiting headers",
     "failed to retrieve cryptographic signature for provider",
+    "\\bgithub\\.com:\\s+bad response code:\\s*618\\b",
     "\\b(?:provider|registry)\\b.*\\b(?:500 internal server error|502 bad gateway|503 service unavailable|504 gateway time-?out)\\b",
     "\\(http (?:408|429|5\\d\\d)\\)",
     "\\breturned error: (?:408|429|5\\d\\d)\\b",

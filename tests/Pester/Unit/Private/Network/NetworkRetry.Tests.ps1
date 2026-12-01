@@ -203,6 +203,8 @@ Describe 'Shared network retry' {
             @{ Name = 'a git authentication error'; Kind = 'Permanent'; Factory = "[AvmProcessException]::new('fatal: Authentication failed for https://github.com/x/')" }
             @{ Name = 'wrapped Terraform provider output'; Kind = 'Transient'; Factory = "[System.Exception]::new(`"`$([char]0x1B)[31m`$([char]0x2502) Error: Failed to install provider``n`$([char]0x2502) context deadline``n`$([char]0x2502) exceeded (Client.Timeout exceeded while awaiting``n`$([char]0x2502) headers)`")" }
             @{ Name = 'a provider download TCP dial timeout'; Kind = 'Transient'; Factory = "[AvmProcessException]::new('Error while installing azure/azapi: dial tcp 20.29.134.23:443: i/o timeout')" }
+            @{ Name = 'a GitHub provider download 618'; Kind = 'Transient'; Factory = "[AvmProcessException]::new('Error while installing azure/modtm v0.3.5: github.com: bad response code: 618')" }
+            @{ Name = 'a GitHub provider download 403'; Kind = 'Permanent'; Factory = "[AvmProcessException]::new('Error while installing azure/modtm v0.3.5: github.com: bad response code: 403')" }
             @{ Name = 'an application I/O timeout'; Kind = 'Permanent'; Factory = "[AvmProcessException]::new('I/O timeout while waiting for a deployment')" }
             @{ Name = 'a configuration error'; Kind = 'Permanent'; Factory = "[AvmConfigurationException]::new('connection reset in config text')" }
         ) {
@@ -416,6 +418,7 @@ Describe 'Shared network retry' {
         It 'reruns a process whose output reports <Failure>' -TestCases @(
             @{ Failure = 'a reset connection'; Message = 'fatal: Connection reset by peer' }
             @{ Failure = 'a provider download TCP dial timeout'; Message = 'Error while installing azure/azapi: dial tcp 20.29.134.23:443: i/o timeout' }
+            @{ Failure = 'a GitHub provider download 618'; Message = 'Error while installing azure/modtm v0.3.5: github.com: bad response code: 618' }
         ) {
             param($Failure, $Message)
 
