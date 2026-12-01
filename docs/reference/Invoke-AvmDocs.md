@@ -98,8 +98,9 @@ LF line endings.
 
 ### -OutputFile
 
-README path relative to a Terraform module. Bicep documentation
-always targets README.md in each source-bearing module.
+Output path relative to each Terraform module. A retained
+terraform-docs config owns output.file unless this parameter is
+explicitly supplied. Bicep always targets README.md.
 
 | Property | Value |
 | --- | --- |

@@ -18,7 +18,8 @@ Describe 'Integration group selection' {
         $bicep | Should -Contain (Join-Path $path 'BicepTestSubscriptionSelection.Integration.Tests.ps1')
         $bicep | Should -Contain (Join-Path $path 'BicepMetadataPackaged.Integration.Tests.ps1')
         $bicep | Should -Contain (Join-Path $path 'BicepModuleMetadata.Integration.Tests.ps1')
-        $terraform.Count | Should -Be 2
+        $terraform.Count | Should -Be 3
+        $terraform | Should -Contain (Join-Path $path 'TerraformDocsMonorepo.Integration.Tests.ps1')
         @($bicep | Where-Object { $_ -in $terraform }) | Should -HaveCount 0
         @(Compare-Object $all @($bicep + $terraform)) | Should -HaveCount 0
         foreach ($file in $bicep) {

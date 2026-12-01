@@ -32,6 +32,7 @@ This reference is generated from the comment-based help on the public PowerShell
 | [Invoke-AvmTransform](Invoke-AvmTransform.md) | `avm transform` | Transform the module's authored source into governed artifacts. |
 | [Invoke-AvmCheckPolicy](Invoke-AvmCheckPolicy.md) | `avm check policy` | Run policy checks against the resolved module. |
 | [Invoke-AvmCheckConvention](Invoke-AvmCheckConvention.md) | `avm check convention` | Run convention checks against the resolved module. |
+| [Export-AvmTerraformModule](Export-AvmTerraformModule.md) |  | Export one tagged Terraform AVM module from Azure/avm. |
 | [Get-AvmAuthoringPlaceholder](Get-AvmAuthoringPlaceholder.md) |  | Returns a placeholder message confirming the Avm.Authoring module is installed. |
 | [Get-AvmBicepAzureDependency](Get-AvmBicepAzureDependency.md) |  | List Azure PowerShell dependencies required for Bicep deployment tests. |
 | [Get-AvmBicepE2eDeploymentMatrix](Get-AvmBicepE2eDeploymentMatrix.md) |  | Build native Bicep E2E deployment selections without Azure access. |
