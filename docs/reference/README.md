@@ -44,8 +44,10 @@ This reference is generated from the comment-based help on the public PowerShell
 | [Get-AvmE2eScenarioSelection](Get-AvmE2eScenarioSelection.md) |  | Classify AVM E2E examples by module-specific requirements. |
 | [Initialize-AvmBicepReleaseMatrix](Initialize-AvmBicepReleaseMatrix.md) |  | Build a guarded top-level Bicep release matrix. |
 | [Initialize-AvmBicepWorkflowMatrix](Initialize-AvmBicepWorkflowMatrix.md) |  | Discover a checked-out Bicep workflow matrix for a push, pull request, or manual run. |
+| [Initialize-AvmTerraformReleaseMatrix](Initialize-AvmTerraformReleaseMatrix.md) |  | Build the guarded release matrix for Terraform AVM monorepo modules. |
 | [Invoke-Avm](Invoke-Avm.md) | `avm` | Avm CLI dispatcher. The 'avm' alias is the user-facing entry point. |
 | [New-AvmTelemetryIdPrefix](New-AvmTelemetryIdPrefix.md) |  | Generate a seven-character hexadecimal telemetry identifier. |
 | [Select-AvmTestSubscription](Select-AvmTestSubscription.md) |  | Select a Bicep test subscription using the repository's exact reservation map. |
 | [Set-AvmBicepReleaseTags](Set-AvmBicepReleaseTags.md) |  | Create guarded Bicep module release tags from a checked-out target. |
+| [Set-AvmTerraformReleaseTags](Set-AvmTerraformReleaseTags.md) |  | Create one guarded Terraform AVM monorepo release tag. |
 | [Write-AvmError](Write-AvmError.md) |  | Report an error through the shared AVM diagnostic output. |
