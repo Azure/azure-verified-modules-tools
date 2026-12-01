@@ -585,13 +585,15 @@ jobs:
           $selection = Get-AvmE2eScenarioSelection -ModuleType $moduleType -Names $parsed -SkipModuleVersionCheck
           $existingNames = @()
           if (Test-Path -LiteralPath 'examples' -PathType Container) {
-              $existingNames = @(Get-ChildItem -LiteralPath 'examples' -Directory -Force | ForEach-Object Name)
+              $existingNames = @(Get-ChildItem -LiteralPath 'examples' -Directory -Force |
+                  Where-Object { -not (Test-Path -LiteralPath (Join-Path $_.FullName '.e2eignore')) } |
+                  ForEach-Object Name)
           }
           $existingSelection = Get-AvmE2eScenarioSelection -ModuleType $moduleType `
               -Names $existingNames -SkipModuleVersionCheck
           foreach ($name in $existingSelection.Required) {
               if ($parsed -cnotcontains $name) {
-                  throw [System.InvalidOperationException]::new("Required E2E example '$name' exists but is not runnable; remove its ignore marker or repair the example.")
+                  throw [System.InvalidOperationException]::new("Required E2E example '$name' exists but is not runnable; repair the example.")
               }
           }
           $required = @($selection.Required)
