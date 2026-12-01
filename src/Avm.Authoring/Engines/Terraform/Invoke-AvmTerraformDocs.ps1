@@ -79,29 +79,38 @@ function Get-AvmTerraformDocsOutputFile {
     [OutputType([string])]
     param(
         [Parameter(Mandatory)] [string] $Config,
-        [Parameter(Mandatory)] [string] $Default
+        [Parameter(Mandatory)] [string] $Default,
+        [Parameter(Mandatory)] [string] $ModuleRoot
     )
 
     if (-not $Config) { return $Default }
     $text = Get-Content -LiteralPath $Config -Raw -ErrorAction Stop
-    $output = [regex]::Match(
-        $text,
-        '(?ms)^\s*output:\s*\r?\n(?<body>(?:^[ \t]+.*(?:\r?\n|$))*)')
-    if (-not $output.Success) {
+    try {
+        $version = Get-AvmPowerShellModulePin -Name 'powershell-yaml' -ModuleRoot $ModuleRoot
+        $parser = @(Get-Module -All -Name powershell-yaml |
+                Where-Object { $_.Version -eq [version]$version }) |
+                Select-Object -First 1
+        if ($null -eq $parser) {
+            $parser = Import-AvmPowerShellModule -Name 'powershell-yaml' -ModuleRoot $ModuleRoot
+        }
+        $command = $parser.ExportedCommands['ConvertFrom-Yaml']
+        if ($null -eq $command) {
+            throw [AvmConfigurationException]::new(
+                'powershell-yaml does not export ConvertFrom-Yaml.')
+        }
+        $document = & $command -Yaml $text -ErrorAction Stop
+    }
+    catch {
+        throw [AvmConfigurationException]::new(
+            "Terraform docs config '$Config' could not be parsed: $($_.Exception.Message)")
+    }
+    if ($document -isnot [System.Collections.IDictionary] -or
+        -not $document.Contains('output') -or
+        $document.output -isnot [System.Collections.IDictionary] -or
+        -not $document.output.Contains('file')) {
         return $Default
     }
-    $file = [regex]::Match(
-        $output.Groups['body'].Value,
-        '(?m)^[ \t]*file:[ \t]*(?:"(?<double>[^"]+)"|''(?<single>[^'']+)''|(?<plain>[^#\s][^#\r\n]*?))[ \t]*(?:#.*)?$')
-    $value = if ($file.Groups['double'].Success) {
-        $file.Groups['double'].Value
-    }
-    elseif ($file.Groups['single'].Success) {
-        $file.Groups['single'].Value
-    }
-    else {
-        $file.Groups['plain'].Value.Trim()
-    }
+    $value = [string]$document.output.file
     if ([string]::IsNullOrWhiteSpace($value) -or
         $value -cmatch '(^/|^[A-Za-z]:|\\|(^|/)\.\.?(/|$)|\r|\n)') {
         throw [AvmConfigurationException]::new(
@@ -234,7 +243,8 @@ function Invoke-AvmTerraformDocs {
                 $OutputFile
             }
             else {
-                Get-AvmTerraformDocsOutputFile -Config $rootConfig -Default $OutputFile
+                Get-AvmTerraformDocsOutputFile -Config $rootConfig -Default $OutputFile `
+                    -ModuleRoot $root
             }
             $targets.Add([pscustomobject]@{
                     Dir        = $root
@@ -267,7 +277,8 @@ function Invoke-AvmTerraformDocs {
                         $OutputFile
                     }
                     else {
-                        Get-AvmTerraformDocsOutputFile -Config $config -Default $OutputFile
+                        Get-AvmTerraformDocsOutputFile -Config $config -Default $OutputFile `
+                            -ModuleRoot $root
                     }
                 }
                 $targets.Add([pscustomobject]@{
@@ -325,6 +336,13 @@ function Invoke-AvmTerraformDocs {
             if ($target.Config) {
                 $configArg = [System.IO.Path]::GetRelativePath($root, $target.Config)
                 $argumentList = @('--config', $configArg, $positional)
+                if ($OverrideOutputFile) {
+                    $argumentList = @(
+                        '--config', $configArg,
+                        '--output-file', $target.OutputFile,
+                        $positional
+                    )
+                }
                 Write-AvmLog ("docs: target {0} uses config {1}" -f $positional, $configArg) -Level Verbose | Out-Null
             }
             else {

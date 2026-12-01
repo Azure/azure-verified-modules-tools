@@ -138,5 +138,121 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
             Test-Path -LiteralPath (Join-Path $result.Destination 'modules' 'child' 'main.tf') |
                 Should -BeTrue
         }
+
+        It 'accepts an example module source that resolves to the exported projection root' {
+            $root = Join-Path $TestDrive 'projection-root-reference'
+            $module = Join-Path $root 'tf' 'ptn' 'root-reference'
+            $example = Join-Path $module 'examples' 'root'
+            New-Item -ItemType Directory -Path $example -Force | Out-Null
+            & git -C $root init --quiet -b main
+            @'
+{
+  "avm-ptn-root-reference": {
+    "path": "tf/ptn/root-reference",
+    "repository": "Azure/terraform-azurerm-avm-ptn-root-reference",
+    "registryAddress": "Azure/avm-ptn-root-reference/azurerm"
+  }
+}
+'@ | Set-Content -LiteralPath (Join-Path $root 'tf' 'module-map.json') -Encoding utf8NoBOM
+            Set-Content -LiteralPath (Join-Path $module 'README.md') -Value '# Root reference' -Encoding utf8NoBOM
+            Set-Content -LiteralPath (Join-Path $module 'main.tf') -Value 'variable "name" {}' -Encoding utf8NoBOM
+            @'
+{
+  "module": {
+    "root": {
+      "source": "../.."
+    }
+  }
+}
+'@ | Set-Content -LiteralPath (Join-Path $example 'main.tf.json') -Encoding utf8NoBOM
+
+            $result = Export-AvmTerraformModule -Root $root -ModulePath 'tf/ptn/root-reference' `
+                -Destination (Join-Path $TestDrive 'root-reference-export') `
+                -SkipModuleVersionCheck
+
+            Test-Path -LiteralPath (Join-Path $result.Destination 'main.tf') | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $result.Destination 'examples' 'root' 'main.tf.json') |
+                Should -BeTrue
+        }
+
+        It 'renders inline output YAML and a non-main Terraform example source' {
+            $root = Join-Path $TestDrive 'inline-output'
+            $module = Join-Path $root 'tf' 'ptn' 'inline-output'
+            $example = Join-Path $module 'examples' 'named'
+            New-Item -ItemType Directory -Path $example -Force | Out-Null
+            @'
+{
+  "avm-ptn-inline-output": {
+    "path": "tf/ptn/inline-output",
+    "repository": "Azure/terraform-azurerm-avm-ptn-inline-output",
+    "registryAddress": "Azure/avm-ptn-inline-output/azurerm"
+  }
+}
+'@ | Set-Content -LiteralPath (Join-Path $root 'tf' 'module-map.json') -Encoding utf8NoBOM
+            @'
+{
+  "moduleDisplayName": "Inline output",
+  "moduleDescription": "Inline output description.",
+  "canonicalType": "example",
+  "owners": ["owner"]
+}
+'@ | Set-Content -LiteralPath (Join-Path $module 'metadata.json') -Encoding utf8NoBOM
+            Set-Content -LiteralPath (Join-Path $module 'main.tf') -Value 'variable "name" {}' -Encoding utf8NoBOM
+            Set-Content -LiteralPath (Join-Path $module 'README.md') `
+                -Value "<!-- BEGIN_TF_DOCS -->`n<!-- END_TF_DOCS -->`n" -Encoding utf8NoBOM
+            [IO.File]::WriteAllText(
+                (Join-Path $example '_header.md'),
+                "# Named example`n",
+                [Text.UTF8Encoding]::new($false))
+            Set-Content -LiteralPath (Join-Path $example 'example.tf') `
+                -Value 'variable "example" { type = string }' -Encoding utf8NoBOM
+            Set-Content -LiteralPath (Join-Path $example 'README.md') `
+                -Value "<!-- BEGIN_TF_DOCS -->`n<!-- END_TF_DOCS -->`n" -Encoding utf8NoBOM
+            @'
+formatter: "markdown document"
+header-from: _header.md
+output: { file: CUSTOM.md, mode: replace }
+content: |-
+  {{ .Header }}
+
+  ```hcl
+  {{ include "__AVM_EXAMPLE_SOURCE__" }}
+  ```
+'@ | Set-Content -LiteralPath (Join-Path $module 'examples' '.terraform-docs.yml') -Encoding utf8NoBOM
+
+            $result = Invoke-AvmDocs -Path $module -Ecosystem terraform `
+                -SkipModuleVersionCheck
+
+            $result.FilesProcessed | Should -Be 2
+            $custom = Join-Path $example 'CUSTOM.md'
+            Test-Path -LiteralPath $custom | Should -BeTrue
+            $rendered = Get-Content -LiteralPath $custom -Raw
+            $rendered | Should -Match '# Named example'
+            $rendered | Should -Match 'variable "example"'
+        }
+
+        It 'honors an explicit output override for a legacy inline config' {
+            $module = Join-Path $TestDrive 'legacy-inline-output'
+            New-Item -ItemType Directory -Path $module -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $module 'main.tf') `
+                -Value 'variable "name" { type = string }' -Encoding utf8NoBOM
+            Set-Content -LiteralPath (Join-Path $module 'README.md') `
+                -Value "<!-- BEGIN_TF_DOCS -->`n<!-- END_TF_DOCS -->`n" -Encoding utf8NoBOM
+            @'
+formatter: "markdown document"
+output: { file: CUSTOM.md, mode: replace }
+content: |-
+  {{ .Inputs }}
+'@ | Set-Content -LiteralPath (Join-Path $module '.terraform-docs.yml') -Encoding utf8NoBOM
+
+            $result = Invoke-AvmDocs -Path $module -Ecosystem terraform `
+                -OutputFile 'OVERRIDE.md' -SkipModuleVersionCheck
+
+            $result.Status | Should -Be 'pass'
+            Test-Path -LiteralPath (Join-Path $module 'OVERRIDE.md') | Should -BeTrue
+            Get-Content -LiteralPath (Join-Path $module 'OVERRIDE.md') -Raw |
+                Should -Match 'name'
+            Test-Path -LiteralPath (Join-Path $module 'CUSTOM.md') | Should -BeFalse
+        }
     }
 }

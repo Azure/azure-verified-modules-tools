@@ -24,7 +24,7 @@ Describe 'Terraform acceptance discovery' -Tag Component {
         }
         $azure = $inventories['terraform-azure-avm-res-mock']
         $azurerm = $inventories['terraform-azurerm-avm-res-mock']
-        $azure | Should -HaveCount 5
+        $azure | Should -HaveCount 8
         $azurerm | Should -HaveCount 1
         @($azure | Where-Object { $_ -in $azurerm }) | Should -HaveCount 0
         @(Compare-Object $inventories[''] @($azure + $azurerm)) | Should -HaveCount 0
@@ -35,6 +35,6 @@ Describe 'Terraform acceptance discovery' -Tag Component {
         }
         @($azure | Where-Object {
                 $_ -like 'Integration: Terraform monorepo docs with pinned terraform-docs.*'
-            }) | Should -HaveCount 3
+            }) | Should -HaveCount 6
     }
 }

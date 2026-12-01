@@ -4,6 +4,9 @@
 BeforeAll {
     $script:moduleRoot = Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..' '..' 'src' 'Avm.Authoring')
     Import-Module (Join-Path $script:moduleRoot 'Avm.Authoring.psd1') -Force
+    $null = InModuleScope 'Avm.Authoring' {
+        Import-AvmPowerShellModule -Name 'powershell-yaml'
+    }
 }
 
 AfterAll {
@@ -528,8 +531,8 @@ Keep this authored section.
                 else {
                     Join-Path $WorkingDirectory $ArgumentList[1]
                 }
-                $text = Get-Content -LiteralPath $config -Raw
-                $text | Should -Match 'file: "CUSTOM\.md"'
+                $ArgumentList | Should -Contain '--output-file'
+                $ArgumentList | Should -Contain 'CUSTOM.md'
                 Set-Content -LiteralPath (Join-Path $D 'CUSTOM.md') `
                     -Value 'custom-generated' -Encoding utf8NoBOM
                 [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
@@ -572,6 +575,87 @@ output:
 
         $result.Changed | Should -Be @('REFERENCE.md')
         Test-Path -LiteralPath (Join-Path $script:moduleDir 'REFERENCE.md') | Should -BeFalse
+    }
+
+    It 'uses inline YAML output.file for the renderer and drift snapshot' {
+        @'
+formatter: "markdown document"
+output: { file: CUSTOM.md, mode: replace }
+'@ | Set-Content -LiteralPath (Join-Path $script:moduleDir '.terraform-docs.yml') -Encoding utf8NoBOM
+        $custom = Join-Path $script:moduleDir 'CUSTOM.md'
+        Set-Content -LiteralPath $custom -Value 'original' -Encoding utf8NoBOM
+        $before = [IO.File]::ReadAllBytes($custom)
+        $ctx = $script:context
+
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ C = $ctx } {
+            param($C)
+            Mock Resolve-AvmTool {
+                [pscustomobject]@{
+                    Name = 'terraform-docs'; Version = 'test'; Platform = 'linux-amd64'
+                    Source = 'cache'; Path = '/fake/terraform-docs'
+                }
+            }
+            Mock Invoke-AvmProcess {
+                Set-Content -LiteralPath (Join-Path $C.Root 'CUSTOM.md') `
+                    -Value 'generated' -Encoding utf8NoBOM
+                [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+            }
+            Invoke-AvmTerraformDocs -Context $C -CheckDrift
+        }
+
+        $result.Changed | Should -Be @('CUSTOM.md')
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($custom)) |
+            Should -BeExactly ([Convert]::ToBase64String($before))
+    }
+
+    It 'cleans mapped docs staging when inline output setup fails' {
+        Set-Content -LiteralPath (Join-Path $script:moduleDir 'metadata.json') -Value (@{
+                moduleDisplayName = 'Cleanup failure'
+                moduleDescription = 'Cleanup description.'
+                canonicalType = 'example'
+                owners = @('owner')
+            } | ConvertTo-Json -Depth 5) -Encoding utf8NoBOM
+        @'
+formatter: "markdown document"
+output: { file: ../unsafe.md, mode: replace }
+'@ | Set-Content -LiteralPath (Join-Path $script:moduleDir '.terraform-docs.yml') -Encoding utf8NoBOM
+
+        { InModuleScope 'Avm.Authoring' -Parameters @{ T = $script:moduleDir } {
+                param($T)
+                Initialize-AvmTerraformDocsMonorepoTarget -Target $T -TargetKind root
+            } } | Should -Throw '*safe relative path*'
+        @(Get-ChildItem -LiteralPath $script:moduleDir -Directory -Force |
+                Where-Object Name -Like '.avm-docs-*') | Should -HaveCount 0
+    }
+
+    It 'uses the first deterministic Terraform source when main files are absent' {
+        Set-Content -LiteralPath (Join-Path $script:moduleDir 'metadata.json') -Value (@{
+                moduleDisplayName = 'Fallback source'
+                moduleDescription = 'Fallback description.'
+                canonicalType = 'example'
+                owners = @('owner')
+            } | ConvertTo-Json -Depth 5) -Encoding utf8NoBOM
+        $example = Join-Path $script:moduleDir 'examples' 'fallback'
+        New-Item -ItemType Directory -Path $example -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $example 'z.tf') -Value 'variable "z" {}' -Encoding utf8NoBOM
+        Set-Content -LiteralPath (Join-Path $example 'a.tf') -Value 'variable "a" {}' -Encoding utf8NoBOM
+        [IO.File]::WriteAllText(
+            (Join-Path $example '_header.md'),
+            "# Fallback`n",
+            [Text.UTF8Encoding]::new($false))
+
+        $config = InModuleScope 'Avm.Authoring' -Parameters @{ E = $example } {
+            param($E)
+            Initialize-AvmTerraformDocsMonorepoTarget -Target $E -TargetKind example
+        }
+        try {
+            $text = Get-Content -LiteralPath $config.Config -Raw
+            $text | Should -Match '\{\{ include "a\.tf" \}\}'
+        }
+        finally {
+            Remove-Item -LiteralPath $config.StageDirectory -Recurse -Force `
+                -ProgressAction SilentlyContinue
+        }
     }
 
     It 'passes with no Issues in drift mode when the README is already current' {

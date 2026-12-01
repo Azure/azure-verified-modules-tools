@@ -148,12 +148,20 @@ function Export-AvmTerraformModule {
                         else {
                             $null
                         }
-                        $existsInProjection = $projectedPath -and @(
-                            $exportFiles | Where-Object {
-                                $_.RelativePath.StartsWith(
-                                    "$projectedPath/", [StringComparison]::OrdinalIgnoreCase)
-                            }
-                        ).Count -gt 0
+                        $existsInProjection = if ($projectedPath -ceq '.') {
+                            $exportFiles.Count -gt 0
+                        }
+                        elseif ($projectedPath) {
+                            @(
+                                $exportFiles | Where-Object {
+                                    $_.RelativePath.StartsWith(
+                                        "$projectedPath/", [StringComparison]::OrdinalIgnoreCase)
+                                }
+                            ).Count -gt 0
+                        }
+                        else {
+                            $false
+                        }
                         if (-not $insideSource -or
                             -not (Test-Path -LiteralPath $local -PathType Container) -or
                             -not $existsInProjection) {
