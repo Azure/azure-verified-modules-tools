@@ -22,6 +22,10 @@ function Export-AvmTerraformModule {
     .PARAMETER SkipModuleVersionCheck
         Skip the PowerShell Gallery version check for source or offline callers.
 
+    .PARAMETER AllowPathFallback
+        Allow a path-resolved Conftest binary with the lock-pinned version when
+        parsing Terraform configuration.
+
     .OUTPUTS
         A PSCustomObject describing the resolved source and exported file count.
 
@@ -34,6 +38,7 @@ function Export-AvmTerraformModule {
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $ModulePath,
         [Parameter(Mandatory)] [string] $Destination,
+        [switch] $AllowPathFallback,
         [switch] $SkipModuleVersionCheck
     )
 
@@ -76,6 +81,53 @@ function Export-AvmTerraformModule {
         }
     }
 
+    $terraformFiles = @(Get-ChildItem -LiteralPath $source -Recurse -File -Force |
+            Where-Object {
+                ($_.Name -clike '*.tf' -or $_.Name -clike '*.tf.json') -and
+                @([IO.Path]::GetRelativePath($source, $_.FullName) -split '[\\/]') -notcontains '.terraform'
+            })
+    if ($terraformFiles.Count -gt 0) {
+        $conftest = Resolve-AvmTool -Name conftest -ModuleRoot $source `
+            -AllowPathFallback:$AllowPathFallback
+        $terraformDirectories = @($terraformFiles | ForEach-Object DirectoryName |
+                Sort-Object -Unique)
+        foreach ($terraformDirectory in $terraformDirectories) {
+            $configuration = Read-AvmTerraformConfigurationDocument `
+                -Path $terraformDirectory -StageRoot $repositoryRoot -ConftestPath $conftest.Path
+            foreach ($document in @($configuration.Documents)) {
+                if (-not $document.Contains('module')) { continue }
+                if ($document.module -isnot [System.Collections.IDictionary]) {
+                    throw [AvmConfigurationException]::new(
+                        "Cannot inspect module declarations in '$terraformDirectory'.")
+                }
+                foreach ($module in $document.module.Values) {
+                    foreach ($call in @($module)) {
+                        if ($call -isnot [System.Collections.IDictionary] -or
+                            -not $call.Contains('source') -or $call.source -isnot [string]) {
+                            throw [AvmConfigurationException]::new(
+                                "Module declarations in '$terraformDirectory' require a static source.")
+                        }
+                        $moduleSource = [string]$call.source
+                        if (-not $moduleSource.StartsWith('./', [StringComparison]::Ordinal) -and
+                            -not $moduleSource.StartsWith('../', [StringComparison]::Ordinal)) {
+                            continue
+                        }
+                        $local = [IO.Path]::GetFullPath((Join-Path $terraformDirectory $moduleSource))
+                        $localPrefix = [IO.Path]::TrimEndingDirectorySeparator($local) +
+                        [IO.Path]::DirectorySeparatorChar
+                        if (-not $localPrefix.StartsWith(
+                                $sourceFull,
+                                [StringComparison]::OrdinalIgnoreCase) -or
+                            -not (Test-Path -LiteralPath $local -PathType Container)) {
+                            throw [AvmConfigurationException]::new(
+                                "Terraform configuration in '$terraformDirectory' references local source '$moduleSource' outside '$ModulePath' or outside the exported tree.")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     $null = New-Item -ItemType Directory -Path $destinationFull -Force
     $excludedRoots = @('.github', '.devcontainer', '.vscode', '.copilot', '.terraform')
     $excludedFiles = @('AGENTS.md', 'tfplan', 'tfplan.json')
@@ -97,21 +149,6 @@ function Export-AvmTerraformModule {
         if ($prefix.StartsWith('version https://git-lfs.github.com/spec/v1', [StringComparison]::Ordinal)) {
             throw [AvmConfigurationException]::new(
                 "Terraform module '$ModulePath' contains unsupported Git LFS file '$relative'.")
-        }
-        if ($file.Extension -ieq '.tf') {
-            $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
-            foreach ($match in [regex]::Matches($text, '(?m)^\s*source\s*=\s*"(?<source>\.{1,2}/[^"]+)"\s*$')) {
-                $local = [IO.Path]::GetFullPath(
-                    (Join-Path $file.DirectoryName $match.Groups['source'].Value))
-                $localPrefix = [IO.Path]::TrimEndingDirectorySeparator($local) +
-                [IO.Path]::DirectorySeparatorChar
-                if (-not $localPrefix.StartsWith(
-                        $sourceFull,
-                        [StringComparison]::OrdinalIgnoreCase)) {
-                    throw [AvmConfigurationException]::new(
-                        "Terraform file '$relative' references local source '$($match.Groups['source'].Value)' outside '$ModulePath'.")
-                }
-            }
         }
         $target = Join-Path $destinationFull ($relative.Replace('/', [IO.Path]::DirectorySeparatorChar))
         $null = New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force

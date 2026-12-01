@@ -137,7 +137,7 @@ Describe 'Invoke-AvmTerraformDocs' {
                 $ArgumentList[0] -eq '--config' -and `
                     $ArgumentList[1] -eq '.terraform-docs.yml' -and `
                     $ArgumentList[-1] -eq '.' -and `
-                    ($ArgumentList -notcontains 'markdown')
+                ($ArgumentList -notcontains 'markdown')
             }
         }
     }
@@ -265,6 +265,131 @@ Describe 'Invoke-AvmTerraformDocs' {
             }
         }
     }
+
+    It 'packages deterministic monorepo fragments while preserving authored details' {
+        $metadata = @{
+            '$schema'         = 'fixture'
+            moduleDisplayName = 'Example module'
+            moduleDescription = 'Standard generated introduction.'
+            canonicalType     = 'example'
+            owners            = @('owner')
+        } | ConvertTo-Json -Depth 5
+        Set-Content -LiteralPath (Join-Path $script:moduleDir 'metadata.json') `
+            -Value $metadata -Encoding utf8NoBOM
+        $legacyHeader = @'
+# Example module
+
+Standard generated introduction.
+
+## Module-specific details
+
+Keep this authored section.
+'@
+        [IO.File]::WriteAllText(
+            (Join-Path $script:moduleDir '_header.md'),
+            $legacyHeader + "`n",
+            [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText(
+            (Join-Path $script:moduleDir 'README.notes.md'),
+            "## Important note`n`nKeep this sidecar.`n",
+            [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText(
+            (Join-Path $script:moduleDir '_footer.md'),
+            "## Custom legal notice`n`nKeep this notice.`n",
+            [Text.UTF8Encoding]::new($false))
+        $workspace = Join-Path $TestDrive ('docs-fragments-' + [guid]::NewGuid().ToString('N'))
+        $ctx = [pscustomobject]@{
+            Kind = 'terraform-monorepo-module'; Root = $script:moduleDir
+            Ecosystem = 'terraform'; Scope = 'ptn'
+        }
+
+        $first = InModuleScope 'Avm.Authoring' -Parameters @{
+            C = $ctx; T = $script:moduleDir; W = $workspace
+        } {
+            param($C, $T, $W)
+            Initialize-AvmTerraformDocsMonorepoTarget `
+                -Context $C -Target $T -TargetKind root -Workspace $W
+        }
+        $second = InModuleScope 'Avm.Authoring' -Parameters @{
+            C = $ctx; T = $script:moduleDir; W = $workspace
+        } {
+            param($C, $T, $W)
+            Initialize-AvmTerraformDocsMonorepoTarget `
+                -Context $C -Target $T -TargetKind root -Workspace $W
+        }
+
+        $first.Header | Should -BeExactly $second.Header
+        $first.Footer | Should -BeExactly $second.Footer
+        ([regex]::Matches($first.Header, '# Example module')).Count | Should -Be 1
+        $first.Header | Should -Match 'Standard generated introduction.'
+        $first.Header | Should -Match 'Module-specific details'
+        $first.Header | Should -Match 'Important note'
+        $first.Footer | Should -Match 'Custom legal notice'
+        $first.Footer | Should -Match 'Data Collection'
+        (Get-Content -LiteralPath $first.Config -Raw) | Should -Match 'header-from: "'
+        (Get-Content -LiteralPath $first.Config -Raw) | Should -Not -Match '__AVM_HEADER__'
+    }
+
+    It 'documents mapped roots, examples, and submodules with packaged configs and removes staging' {
+        Set-Content -LiteralPath (Join-Path $script:moduleDir 'metadata.json') -Value (@{
+                moduleDisplayName = 'Mapped module'
+                moduleDescription = 'Mapped description.'
+                canonicalType     = 'example'
+                owners            = @('owner')
+            } | ConvertTo-Json -Depth 5) -Encoding utf8NoBOM
+        foreach ($relative in @('examples/defaults', 'modules/child')) {
+            $directory = Join-Path $script:moduleDir $relative
+            New-Item -ItemType Directory -Path $directory -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $directory 'main.tf') `
+                -Value 'variable "x" {}' -Encoding utf8NoBOM
+            [IO.File]::WriteAllText(
+                (Join-Path $directory '_header.md'),
+                "# $relative`n`nAuthored description.`n",
+                [Text.UTF8Encoding]::new($false))
+            Set-Content -LiteralPath (Join-Path $directory 'README.md') `
+                -Value "<!-- BEGIN_TF_DOCS -->`n<!-- END_TF_DOCS -->`n" -Encoding utf8NoBOM
+        }
+        $ctx = [pscustomobject]@{
+            Kind = 'terraform-monorepo-module'; Root = $script:moduleDir
+            Ecosystem = 'terraform'; Scope = 'ptn'
+        }
+        $stagedConfigPaths = [System.Collections.Generic.List[string]]::new()
+
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{
+            C = $ctx; P = $stagedConfigPaths
+        } {
+            param($C, $P)
+            Mock Resolve-AvmTool {
+                [pscustomobject]@{
+                    Name = 'terraform-docs'; Version = 'test'; Platform = 'linux-amd64'
+                    Source = 'cache'; Path = '/fake/terraform-docs'
+                }
+            }
+            Mock Invoke-AvmProcess {
+                param($ArgumentList, $WorkingDirectory)
+                if ($ArgumentList[0] -ceq '--config') {
+                    $configPath = if ([IO.Path]::IsPathRooted($ArgumentList[1])) {
+                        $ArgumentList[1]
+                    }
+                    else {
+                        Join-Path $WorkingDirectory $ArgumentList[1]
+                    }
+                    $P.Add($configPath)
+                    Test-Path -LiteralPath $configPath -PathType Leaf |
+                        Should -BeTrue
+                }
+                [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+            }
+            Invoke-AvmTerraformDocs -Context $C
+        }
+
+        $result.FilesProcessed | Should -Be 3
+        $stagedConfigPaths | Should -HaveCount 3
+        foreach ($path in $stagedConfigPaths) {
+            Test-Path -LiteralPath $path | Should -BeFalse
+        }
+    }
+
     It 'fails with one Issue per stale README in drift mode' {
         $ctx = $script:context
         $readme = $script:readme

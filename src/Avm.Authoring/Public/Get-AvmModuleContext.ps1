@@ -9,9 +9,12 @@ function Get-AvmModuleContext {
         directories are never searched for module context.
 
         Resolution order (highest precedence first):
-          1. A committed .avm/context.psd1 override at the authoritative root.
-          2. Direct *.tf or *.bicep source files at that root.
-          3. A Bicep monorepo root signature: bicepconfig.json plus at least
+          1. A validated tf/module-map.json entry for the authoritative path.
+             A compatible same-root Terraform override may supply Owner; an
+             incompatible override fails closed.
+          2. A committed .avm/context.psd1 override at the authoritative root.
+          3. Direct *.tf or *.bicep source files at that root.
+          4. A Bicep monorepo root signature: bicepconfig.json plus at least
              one avm/{res,ptn,utl}/ directory.
 
         Mapped tf/... roots declared in an ancestor tf/module-map.json are

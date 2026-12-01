@@ -87,7 +87,12 @@ An earlier name-reservation placeholder release exported a single function, `Get
 `terraform-module-path` or `terraform-monorepo-module`. Resolution order,
 highest precedence first:
 
-1. **Committed `.avm/context.psd1` override** at the authoritative root. Schema:
+1. **Terraform monorepo map**: a module root whose exact repository-relative
+   path is present in `tf/module-map.json` selects
+   `terraform-monorepo-module`. Paths and publishing identities must be unique,
+   internally consistent and free of overlap. The validated map controls
+   Kind/Ecosystem/Scope; a compatible same-root override may supply Owner.
+2. **Committed `.avm/context.psd1` override** at the authoritative root. Schema:
    ```powershell
    @{
        Ecosystem = 'bicep'         # bicep | terraform   (required)
@@ -100,10 +105,6 @@ highest precedence first:
    ```
    Use this when a repo's layout needs an explicit, audit-friendly
    classification. A conflicting `-Ecosystem` value throws.
-2. **Terraform monorepo map**: a module root whose exact repository-relative
-   path is present in `tf/module-map.json` selects
-   `terraform-monorepo-module`. Paths and publishing identities must be unique,
-   internally consistent and free of overlap.
 3. **Direct source at the root**: `*.bicep` selects `bicep-module`; `*.tf`
    selects Terraform. `terraform.tf` selects `terraform-module-repo`, otherwise
    the kind is `terraform-module-path`.
@@ -119,7 +120,11 @@ name. Mixed direct Bicep and Terraform source requires explicit `-Ecosystem`.
 
 Mapped Terraform monorepo modules retain metadata, convention, transform,
 format and docs pre-commit work, but deliberately omit legacy managed-file
-sync. Legacy repositories keep their existing sync stage until migration.
+sync. Their docs use versioned resources packaged with Avm.Authoring: a
+metadata-derived heading, an optional Bicep-style `README.notes.md` sidecar,
+and a shared footer. Existing `_header.md` and `_footer.md` content remains
+author input. Legacy repositories keep their existing docs configuration and
+managed-file sync stage until migration.
 
 ## External fork E2E handoff
 

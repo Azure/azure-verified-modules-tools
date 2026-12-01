@@ -143,11 +143,29 @@ function Get-AvmTerraformReleasePlanInternal {
     $changedPaths = [System.Collections.Generic.HashSet[string]]::new(
         [string[]]$changed.StdOut.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries),
         [StringComparer]::Ordinal)
+    $previousMapResult = Invoke-AvmTerraformReleaseGit -Root $resolvedRoot `
+        -Arguments @('show', "${BaseCommit}:tf/module-map.json") -AllowFailure
+    $previousMap = if ($previousMapResult.ExitCode -eq 0) {
+        ConvertFrom-AvmStrictJson -Json $previousMapResult.StdOut `
+            -Description "Terraform module map at $BaseCommit"
+    }
+    else {
+        $null
+    }
     $entries = Read-AvmTerraformModuleMap -RepositoryRoot $resolvedRoot
     $plan = [System.Collections.Generic.List[object]]::new()
     foreach ($entry in $entries) {
         $changelogPath = "$($entry.ModulePath)/CHANGELOG.md"
         if (-not $changedPaths.Contains($changelogPath)) { continue }
+        if ($null -eq $previousMap -or
+            -not $previousMap.Contains($entry.ModuleId) -or
+            [string]$previousMap[$entry.ModuleId].path -cne $entry.ModulePath) {
+            Write-AvmLog (
+                "release: treating {0} at {1} as an onboarding baseline, not release intent." -f
+                $entry.ModuleId, $TargetCommit
+            ) -Level Info | Out-Null
+            continue
+        }
         $fullPath = Join-Path $resolvedRoot $changelogPath.Replace('/', [IO.Path]::DirectorySeparatorChar)
         $changelog = Get-AvmTerraformReleaseChangelog -Path $fullPath
         $tag = "$($entry.ModulePath)/$($changelog.Version)"

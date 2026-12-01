@@ -31,7 +31,7 @@ jobs:
   release:
     name: 'Create ${{ inputs.expectedTag }}'
     runs-on: ubuntu-latest
-    environment: publish-approval
+    environment: ${{ format('tf-{0}-release', inputs.moduleId) }}
     permissions:
       contents: write
     concurrency:
@@ -50,6 +50,48 @@ jobs:
         with:
           name: ${{ inputs.authoringArtifact }}
           path: ${{ runner.temp }}/avm-authoring
+      - name: Verify release approval protection
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODULE_ID: ${{ inputs.moduleId }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $versionMatch = [regex]::Match(
+              $env:VERSION,
+              '^v(?<major>(?:0|[1-9]\d*))\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$')
+          if ($env:MODULE_ID -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$' -or
+              -not $versionMatch.Success) {
+              throw 'The release module ID or stable SemVer is invalid.'
+          }
+          $environmentName = "tf-$($env:MODULE_ID)-release"
+          $environmentJson = & gh api "repos/Azure/avm/environments/$environmentName"
+          if ($LASTEXITCODE -ne 0) {
+              throw "Release environment '$environmentName' could not be verified; no tag will be written."
+          }
+          $environment = $environmentJson | ConvertFrom-Json
+          $reviewRule = @($environment.protection_rules | Where-Object { $_.type -ceq 'required_reviewers' })
+          if ($reviewRule.Count -ne 1 -or @($reviewRule[0].reviewers).Count -eq 0) {
+              throw "Release environment '$environmentName' must have exactly one required-reviewer protection rule."
+          }
+          if (-not $environment.deployment_branch_policy.protected_branches) {
+              throw "Release environment '$environmentName' must be limited to protected branches."
+          }
+          if ([int]$versionMatch.Groups['major'].Value -ge 1) {
+              $teamJson = & gh api 'orgs/Azure/teams/azure-verified-modules-engineering-owners'
+              if ($LASTEXITCODE -ne 0) {
+                  throw 'The engineering-owner reviewer team could not be verified.'
+              }
+              $team = $teamJson | ConvertFrom-Json
+              $reviewers = @($reviewRule[0].reviewers | Where-Object {
+                  $_.type -ceq 'Team' -and [long]$_.reviewer.id -eq [long]$team.id
+              })
+              if ($reviewers.Count -ne 1) {
+                  throw "v1+ release environment '$environmentName' must require the AVM engineering-owner team."
+              }
+          }
+          Write-Output "Verified release approval protection for $environmentName."
       - name: Revalidate and create release tag
         shell: pwsh
         env:

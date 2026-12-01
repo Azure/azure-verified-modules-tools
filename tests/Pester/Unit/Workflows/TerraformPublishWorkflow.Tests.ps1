@@ -10,6 +10,9 @@ Describe 'Terraform standalone publication rehearsal workflow' {
         $script:release = Get-Content -LiteralPath (
             Join-Path $root '.github' 'workflows' 'terraform-module-runtime-release.yml'
         ) -Raw
+        $module = Import-Module (Join-Path $root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -PassThru
+        $null = & $module { Import-AvmPowerShellModule -Name powershell-yaml -Global }
+        $script:publishDefinition = ConvertFrom-Yaml $script:publish
     }
 
     It 'scans only publishing-only modules on schedule or manual dispatch' {
@@ -26,14 +29,20 @@ Describe 'Terraform standalone publication rehearsal workflow' {
         $script:publish | Should -Match 'later target version exists'
         $script:publish | Should -Match 'matrix: \$\{\{ fromJSON\(needs\.prepare\.outputs\.matrix\) \}\}'
         $script:publish | Should -Match 'fail-fast: false'
+        $script:publish | Should -Match 'Get-Refs -Repository \$migration\.Repository\)'
+        $script:publish | Should -Match 'refs/tags/\$normalizedVersion'
+        $script:publish | Should -Match 'refs/tags/v\$normalizedVersion'
+        $script:publish | Should -Match 'newer than the mapped source'
     }
 
     It 'rechecks target tags immediately before isolated export rehearsal' {
-        $script:publish | Should -Match 'git ls-remote --tags --refs'
+        $script:publish | Should -Match "'ls-remote', '--tags', '--refs'"
         $script:publish | Should -Match 'Export-AvmTerraformModule'
         $script:publish | Should -Match 'POLICY_SOURCE_REF'
         $script:publish | Should -Match 'trusted target repository ID changed'
         $script:publish | Should -Match '\.Repository -cne \$env:REPOSITORY'
+        $script:publish | Should -Match 'The scanned source tag.*changed'
+        $script:publish | Should -Match 'if \(\$LASTEXITCODE -ne 0\)'
     }
 
     It 'serializes release, publisher and policy work by stable module ID' {
@@ -47,5 +56,12 @@ Describe 'Terraform standalone publication rehearsal workflow' {
     It 'does not mutate production refs in the rehearsal foundation' {
         $script:publish | Should -Not -Match 'git (?:push|tag)|gh release create|refs/heads/main'
         $script:publish | Should -Not -Match 'terraform test|Invoke-AvmPrCheck|Invoke-AvmPreCommit'
+    }
+
+    It 'keeps both inline PowerShell workflow bodies parseable' {
+        foreach ($job in @('prepare', 'rehearse')) {
+            $body = $script:publishDefinition.jobs[$job].steps[-1].run
+            { [scriptblock]::Create([string]$body) } | Should -Not -Throw
+        }
     }
 }

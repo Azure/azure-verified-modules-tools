@@ -115,6 +115,59 @@ Describe 'Get-AvmModuleContext' {
             Should -Throw '*not declared*'
     }
 
+    It 'uses a validated Terraform map over a compatible imported legacy override' {
+        $moduleRoot = Join-Path $script:testRoot 'tf' 'ptn' 'example-repo'
+        New-Item -ItemType Directory -Path (Join-Path $moduleRoot '.avm') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') -Value 'terraform {}'
+        @'
+@{
+    Ecosystem = 'terraform'
+    Kind = 'terraform-module-repo'
+    Scope = 'ptn'
+    Owner = '@Azure/example-owner'
+}
+'@ | Set-Content -LiteralPath (Join-Path $moduleRoot '.avm' 'context.psd1')
+        @'
+{
+  "avm-ptn-example-repo": {
+    "path": "tf/ptn/example-repo",
+    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
+    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
+  }
+}
+'@ | Set-Content -LiteralPath (Join-Path $script:testRoot 'tf' 'module-map.json')
+
+        $context = Get-AvmModuleContext -Path $moduleRoot
+
+        $context.Kind | Should -Be 'terraform-monorepo-module'
+        $context.Scope | Should -Be 'ptn'
+        $context.Owner | Should -Be '@Azure/example-owner'
+    }
+
+    It 'rejects an incompatible imported legacy override for a mapped Terraform module' {
+        $moduleRoot = Join-Path $script:testRoot 'tf' 'ptn' 'example-repo'
+        New-Item -ItemType Directory -Path (Join-Path $moduleRoot '.avm') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') -Value 'terraform {}'
+        @'
+@{
+    Ecosystem = 'bicep'
+    Kind = 'bicep-module'
+}
+'@ | Set-Content -LiteralPath (Join-Path $moduleRoot '.avm' 'context.psd1')
+        @'
+{
+  "avm-ptn-example-repo": {
+    "path": "tf/ptn/example-repo",
+    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
+    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
+  }
+}
+'@ | Set-Content -LiteralPath (Join-Path $script:testRoot 'tf' 'module-map.json')
+
+        { Get-AvmModuleContext -Path $moduleRoot } |
+            Should -Throw '*conflicts with mapped Terraform module*'
+    }
+
     It 'does not use convention folders to select the Terraform kind' {
         Set-Content -LiteralPath (Join-Path $script:testRoot 'main.tf') -Value 'resource "null_resource" "example" {}'
         New-Item -ItemType Directory -Path (Join-Path $script:testRoot 'examples') -Force | Out-Null

@@ -35,6 +35,16 @@ module "child" {
             -Value 'variable "name" {}' -Encoding utf8NoBOM
         Set-Content -LiteralPath (Join-Path $script:module '.github' 'workflows' 'ci.yml') `
             -Value 'name: old' -Encoding utf8NoBOM
+        Mock Resolve-AvmTool -ModuleName Avm.Authoring {
+            [pscustomobject]@{ Path = 'conftest-fixture' }
+        }
+        Mock Read-AvmTerraformConfigurationDocument -ModuleName Avm.Authoring {
+            [pscustomobject]@{
+                Path      = $Path
+                Files     = @()
+                Documents = @()
+            }
+        }
     }
 
     It 'exports one clean module and keeps local child modules' {
@@ -60,10 +70,55 @@ module "sibling" {
 '@ | Set-Content -LiteralPath (Join-Path $script:module 'main.tf') -Encoding utf8NoBOM
         & git -C $script:source add --all
         $destination = Join-Path $TestDrive 'outside'
+        Mock Read-AvmTerraformConfigurationDocument -ModuleName Avm.Authoring {
+            [pscustomobject]@{
+                Path      = $Path
+                Files     = @()
+                Documents = @(
+                    @{
+                        module = @{
+                            sibling = @(@{ source = '../../sibling' })
+                        }
+                    }
+                )
+            }
+        }
 
         { Export-AvmTerraformModule -Root $script:source `
-            -ModulePath 'tf/ptn/example-repo' -Destination $destination -SkipModuleVersionCheck } |
+                -ModulePath 'tf/ptn/example-repo' -Destination $destination -SkipModuleVersionCheck } |
             Should -Throw '*outside*'
+    }
+
+    It 'uses parsed module sources for HCL trailing comments and Terraform JSON' {
+        @'
+{
+  "module": {
+    "json_child": {
+      "source": "../outside-json"
+    }
+  }
+}
+'@ | Set-Content -LiteralPath (Join-Path $script:module 'json.tf.json') -Encoding utf8NoBOM
+        & git -C $script:source add --all
+        $destination = Join-Path $TestDrive 'parsed'
+        Mock Read-AvmTerraformConfigurationDocument -ModuleName Avm.Authoring {
+            [pscustomobject]@{
+                Path      = $Path
+                Files     = @()
+                Documents = @(
+                    @{
+                        module = @{
+                            commented = @(@{ source = './modules/child' })
+                            json      = @(@{ source = '../outside-json' })
+                        }
+                    }
+                )
+            }
+        }
+
+        { Export-AvmTerraformModule -Root $script:source `
+                -ModulePath 'tf/ptn/example-repo' -Destination $destination `
+                -SkipModuleVersionCheck } | Should -Throw '*outside*'
     }
 
     It 'rejects Git LFS content instead of publishing a pointer' {
@@ -73,7 +128,7 @@ module "sibling" {
         $destination = Join-Path $TestDrive 'lfs'
 
         { Export-AvmTerraformModule -Root $script:source `
-            -ModulePath 'tf/ptn/example-repo' -Destination $destination -SkipModuleVersionCheck } |
+                -ModulePath 'tf/ptn/example-repo' -Destination $destination -SkipModuleVersionCheck } |
             Should -Throw '*Git LFS*'
     }
 }

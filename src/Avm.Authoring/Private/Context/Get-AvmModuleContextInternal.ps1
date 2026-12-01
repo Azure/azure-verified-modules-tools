@@ -38,6 +38,32 @@ function Get-AvmModuleContextInternal {
     }
 
     $override = Read-AvmContextOverride -Path $root
+    $terraformMonorepoModule = Get-AvmTerraformMonorepoModule -Path $root
+    if ($terraformMonorepoModule) {
+        if ($Ecosystem -ceq 'bicep') {
+            throw [AvmContextException]::new(
+                "Ecosystem 'bicep' conflicts with mapped Terraform module '$($terraformMonorepoModule.ModulePath)'.")
+        }
+        if ($override -and (
+                $override.Ecosystem -cne 'terraform' -or
+                $override.Kind -notin @('terraform-module-repo', 'terraform-module-path', 'terraform-monorepo-module') -or
+                ($override.PSObject.Properties['Scope'] -and $override.Scope -and
+                [string]$override.Scope -cne $terraformMonorepoModule.ModuleType))) {
+            throw [AvmContextException]::new(
+                "The same-root .avm/context.psd1 conflicts with mapped Terraform module '$($terraformMonorepoModule.ModulePath)'.")
+        }
+        Write-AvmLog (
+            "context: mapped Terraform module id={0}; root={1}; scope={2}" -f
+            $terraformMonorepoModule.ModuleId, $root, $terraformMonorepoModule.ModuleType
+        ) -Level Verbose | Out-Null
+        return [pscustomobject]@{
+            Kind      = 'terraform-monorepo-module'
+            Root      = $root
+            Ecosystem = 'terraform'
+            Scope     = $terraformMonorepoModule.ModuleType
+            Owner     = if ($override) { $override.Owner } else { $null }
+        }
+    }
     if ($override) {
         Write-AvmLog ("context: override resolved kind={0}; ecosystem={1}; root={2}" -f $override.Kind, $override.Ecosystem, $override.Root) -Level Verbose | Out-Null
         if ($Ecosystem -ne 'auto' -and $override.Ecosystem -ne $Ecosystem) {
@@ -47,7 +73,6 @@ function Get-AvmModuleContextInternal {
         return $override
     }
 
-    $terraformMonorepoModule = Get-AvmTerraformMonorepoModule -Path $root
     $signature = Get-AvmContextRootSignature -Path $root
     $hasTerraform = $signature.HasTerraformSource
     $hasBicep = $signature.HasBicepSource -or $signature.HasBicepMonorepo
@@ -93,14 +118,8 @@ function Get-AvmModuleContextInternal {
     }
 
     if ($selectedEcosystem -eq 'terraform') {
-        if ($terraformMonorepoModule) {
-            $kind = 'terraform-monorepo-module'
-            $scope = $terraformMonorepoModule.ModuleType
-        }
-        else {
-            $kind = if ($signature.HasTerraformRoot) { 'terraform-module-repo' } else { 'terraform-module-path' }
-            $scope = $null
-        }
+        $kind = if ($signature.HasTerraformRoot) { 'terraform-module-repo' } else { 'terraform-module-path' }
+        $scope = $null
     }
     elseif ($signature.HasBicepSource) {
         $kind = 'bicep-module'

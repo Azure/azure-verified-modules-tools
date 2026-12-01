@@ -21,11 +21,13 @@ function Read-AvmContextOverride {
                 Kind      = 'bicep-monorepo'       # bicep-monorepo | bicep-module |
                                                    # terraform-module-repo | terraform-module-path |
                                                    # terraform-monorepo-module
-                Scope     = 'res'                  # res | ptn | utl (bicep only)
+                Scope     = 'res'                  # res | ptn | utl
                 Owner     = '@Azure/avm-core'      # optional
             }
 
-        $Path is used as the Root.
+        $Path is used as the Root. For a path declared by tf/module-map.json,
+        the validated map controls Kind/Ecosystem/Scope; only a compatible Owner
+        override is retained.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]

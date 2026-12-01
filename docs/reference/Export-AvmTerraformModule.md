@@ -17,10 +17,24 @@ Shared publishing-repository policy files are owned by the caller.
 ## Syntax
 
 ```powershell
-Export-AvmTerraformModule [-Root] <string> [-ModulePath] <string> [-Destination] <string> [-SkipModuleVersionCheck] [-WhatIf] [-Confirm] [<CommonParameters>]
+Export-AvmTerraformModule [-Root] <string> [-ModulePath] <string> [-Destination] <string> [-AllowPathFallback] [-SkipModuleVersionCheck] [-WhatIf] [-Confirm] [<CommonParameters>]
 ```
 
 ## Parameters
+
+### -AllowPathFallback
+
+Allow a path-resolved Conftest binary with the lock-pinned version when
+parsing Terraform configuration.
+
+| Property | Value |
+| --- | --- |
+| Type | `Switch` |
+| Required | false |
+| Position | named |
+| Default value | False |
+| Accept pipeline input | false |
+| Accept wildcard characters | false |
 
 ### -Destination
 

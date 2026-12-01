@@ -66,9 +66,12 @@ function Get-AvmTerraformDocsChildModule {
     Get-ChildItem -LiteralPath $Parent -Directory -Force |
         Sort-Object -Property Name |
         ForEach-Object {
-            $hasTf = @(Get-ChildItem -LiteralPath $_.FullName -Filter '*.tf' -File -Force).Count -gt 0
-            if ($hasTf) { $_.FullName }
-        }
+            $hasTf = @(
+                Get-ChildItem -LiteralPath $_.FullName -File -Force |
+                    Where-Object { $_.Name -clike '*.tf' -or $_.Name -clike '*.tf.json' }
+                ).Count -gt 0
+                if ($hasTf) { $_.FullName }
+            }
 }
 
 function Invoke-AvmTerraformDocs {
@@ -169,23 +172,56 @@ function Invoke-AvmTerraformDocs {
     # '' for the legacy table fallback) and the positional path passed to
     # terraform-docs (relative to $root so the invocation matches upstream).
     $targets = [System.Collections.Generic.List[pscustomobject]]::new()
-
-    $targets.Add([pscustomobject]@{
-            Dir    = $root
-            Config = (Get-AvmTerraformDocsConfig -Directory $root)
-        })
-
-    foreach ($group in @('examples', 'modules')) {
-        $parent = Join-Path $root $group
-        $groupConfig = Get-AvmTerraformDocsConfig -Directory $parent
-        if (-not $groupConfig) { continue }
-
-        foreach ($childDir in @(Get-AvmTerraformDocsChildModule -Parent $parent)) {
+    $monorepoWorkspace = $null
+    try {
+        if ($Context.Kind -ceq 'terraform-monorepo-module') {
+            $monorepoWorkspace = Join-Path ([IO.Path]::GetTempPath()) `
+            ("avm-terraform-docs-" + [guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $monorepoWorkspace -Force
+            $rootDocs = Initialize-AvmTerraformDocsMonorepoTarget -Context $Context `
+                -Target $root -TargetKind root -Workspace $monorepoWorkspace
             $targets.Add([pscustomobject]@{
-                    Dir    = $childDir
-                    Config = $groupConfig
+                    Dir    = $root
+                    Config = $rootDocs.Config
                 })
         }
+        else {
+            $targets.Add([pscustomobject]@{
+                    Dir    = $root
+                    Config = (Get-AvmTerraformDocsConfig -Directory $root)
+                })
+        }
+
+        foreach ($group in @('examples', 'modules')) {
+            $parent = Join-Path $root $group
+            $groupConfig = Get-AvmTerraformDocsConfig -Directory $parent
+            if ($Context.Kind -cne 'terraform-monorepo-module' -and -not $groupConfig) {
+                continue
+            }
+
+            foreach ($childDir in @(Get-AvmTerraformDocsChildModule -Parent $parent)) {
+                $config = $groupConfig
+                if ($Context.Kind -ceq 'terraform-monorepo-module') {
+                    $kind = if ($group -ceq 'examples') { 'example' } else { 'module' }
+                    $childDocs = Initialize-AvmTerraformDocsMonorepoTarget -Context $Context `
+                        -Target $childDir -TargetKind $kind -Workspace $monorepoWorkspace `
+                        -BaseConfig $groupConfig
+                    $config = $childDocs.Config
+                }
+                $targets.Add([pscustomobject]@{
+                        Dir    = $childDir
+                        Config = $config
+                    })
+            }
+        }
+    }
+    catch {
+        if ($null -ne $monorepoWorkspace -and
+            (Test-Path -LiteralPath $monorepoWorkspace -PathType Container)) {
+            Remove-Item -LiteralPath $monorepoWorkspace -Recurse -Force `
+                -ErrorAction SilentlyContinue -ProgressAction SilentlyContinue
+        }
+        throw
     }
     Write-AvmLog ("docs: discovered {0} documentation target(s)" -f $targets.Count) -Level Verbose | Out-Null
 
@@ -197,8 +233,18 @@ function Invoke-AvmTerraformDocs {
     # drift) while the tree is left byte-identical even if the tool throws.
     $snapshot = $null
     if ($CheckDrift) {
-        Write-AvmLog ("docs: check-drift mode; snapshotting {0} output file(s)" -f $targets.Count) -Level Verbose | Out-Null
-        $snapshot = Get-AvmFileSnapshot -Path @($targets | ForEach-Object { Join-Path $_.Dir $OutputFile })
+        try {
+            Write-AvmLog ("docs: check-drift mode; snapshotting {0} output file(s)" -f $targets.Count) -Level Verbose | Out-Null
+            $snapshot = Get-AvmFileSnapshot -Path @($targets | ForEach-Object { Join-Path $_.Dir $OutputFile })
+        }
+        catch {
+            if ($null -ne $monorepoWorkspace -and
+                (Test-Path -LiteralPath $monorepoWorkspace -PathType Container)) {
+                Remove-Item -LiteralPath $monorepoWorkspace -Recurse -Force `
+                    -ErrorAction SilentlyContinue -ProgressAction SilentlyContinue
+            }
+            throw
+        }
     }
 
     try {
@@ -259,6 +305,11 @@ function Invoke-AvmTerraformDocs {
         if ($null -ne $snapshot) {
             Write-AvmLog 'docs: restoring output snapshot after drift check' -Level Verbose | Out-Null
             Restore-AvmFileSnapshot -Snapshot $snapshot
+        }
+        if ($null -ne $monorepoWorkspace -and
+            (Test-Path -LiteralPath $monorepoWorkspace -PathType Container)) {
+            Remove-Item -LiteralPath $monorepoWorkspace -Recurse -Force `
+                -ErrorAction SilentlyContinue -ProgressAction SilentlyContinue
         }
     }
 

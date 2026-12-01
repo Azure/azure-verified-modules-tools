@@ -32,22 +32,41 @@ Describe 'terraform-module reusable workflow' {
     }
 
     It 'requires explicit module identity and map membership for Azure/avm calls' {
-        foreach ($input in @('moduleId', 'modulePath', 'moduleType')) {
+        foreach ($input in @('moduleId', 'modulePath', 'moduleType', 'approvedModuleSha')) {
             $script:workflow | Should -Match "(?m)^      ${input}:\r?$"
         }
         $script:workflow | Should -Match "\`$env:GITHUB_REPOSITORY -cne 'Azure/avm'"
         $script:workflow | Should -Match "tf[/'] module-map|module-map\.json"
         $script:workflow | Should -Match '\.path -cne \$env:MODULE_PATH'
         $script:workflow | Should -Match 'moduleId, modulePath, and moduleType'
+        $script:workflow | Should -Match 'exact approved caller head SHA'
+        $script:workflow | Should -Match '\$env:APPROVED_MODULE_SHA -cne \$env:EVENT_HEAD_SHA'
+    }
+
+    It 'pins mapped credentialed jobs to an approved module SHA and protected module environment' {
+        foreach ($job in @('subscriptions', 'pr-check', 'integration-test', 'select-e2e-tests', 'e2e-test')) {
+            $block = [regex]::Match(
+                $script:workflow,
+                '(?ms)^  ' + [regex]::Escape($job) + ":\r?\n.*?(?=^  [A-Za-z][\w-]*:\r?\n|\z)"
+            ).Value
+            $block | Should -Match "format\('tf-\{0\}', inputs\.moduleId\)"
+        }
+        foreach ($job in @('pr-check', 'integration-test', 'discover-examples', 'e2e-test')) {
+            $block = [regex]::Match(
+                $script:workflow,
+                '(?ms)^  ' + [regex]::Escape($job) + ":\r?\n.*?(?=^  [A-Za-z][\w-]*:\r?\n|\z)"
+            ).Value
+            $block | Should -Match 'ref: \$\{\{ inputs\.approvedModuleSha \|\| github\.sha \}\}'
+        }
     }
 
     It 'runs module jobs from the selected monorepo path without changing legacy defaults' {
         foreach ($job in @(
-            'unit-test', 'pr-check-fork', 'pr-check', 'integration-test',
-            'discover-examples', 'e2e-test'
-        )) {
+                'unit-test', 'pr-check-fork', 'pr-check', 'integration-test',
+                'discover-examples', 'e2e-test'
+            )) {
             $pattern = '(?ms)^  ' + [regex]::Escape($job) + ":\r?\n.*?working-directory: " +
-                '\$\{\{ inputs\.modulePath \|\| ''\.'' \}\}'
+            '\$\{\{ inputs\.modulePath \|\| ''\.'' \}\}'
             $script:workflow | Should -Match $pattern -Because "$job must run at the selected module root"
         }
         $script:workflow | Should -Match '\$moduleType = \$env:MODULE_TYPE'
@@ -66,7 +85,7 @@ Describe 'terraform-module reusable workflow' {
     }
 
     It 'keeps e2e execution on a static environment separate from unprivileged discovery' {
-        $script:e2eJob | Should -Match '(?m)^    environment: examples-test-execution\r?$'
+        $script:e2eJob | Should -Match "environment:.*format\('tf-\{0\}', inputs\.moduleId\).*examples-test-execution"
         $script:workflow | Should -Not -Match 'environment:\s*.*\$\{\{\s*matrix\.'
     }
 
@@ -101,7 +120,7 @@ Describe 'terraform-module reusable workflow' {
 
         $gate | Should -Match '(?m)^    name: Report check status\r?$'
         $gate | Should -Match '(?m)^    if: always\(\)\r?$'
-        $gate | Should -Match '(?m)^    needs: \[bootstrap, subscriptions, unit-test, pr-check, pr-check-fork, integration-test, discover-examples, select-e2e-tests, e2e-test\]\r?$'
+        $gate | Should -Match '(?m)^    needs: \[validate-inputs, bootstrap, subscriptions, unit-test, pr-check, pr-check-fork, integration-test, discover-examples, select-e2e-tests, e2e-test\]\r?$'
         $gate | Should -Match '(?m)^    permissions:\r?\n      pull-requests: write\r?$'
         ([regex]::Matches($gate, '(?m)^      - name:')).Count | Should -Be 1
         ([regex]::Matches($gate, '(?m)^\s+uses:\s+Azure/azure-verified-modules-tools/\.github/actions/report-check-status@[0-9a-f]{40}\r?$')).Count | Should -Be 1
@@ -126,9 +145,9 @@ Describe 'Terraform E2E label routing and merge gates' {
     BeforeEach {
         $script:gateEnvironment = @{}
         foreach ($name in @(
-            'EVENT_NAME', 'PR_LABELS', 'IS_FORK', 'RUNNER_TEMP', 'GITHUB_OUTPUT', 'GITHUB_REPOSITORY',
-            'E2E_EXAMPLE', 'SUBSCRIPTIONS', 'SUBSCRIPTION_OVERRIDE', 'REQUIRED_EXAMPLES', 'OPTIONAL_EXAMPLES', 'RUN_OPTIONAL'
-        )) {
+                'EVENT_NAME', 'PR_LABELS', 'IS_FORK', 'RUNNER_TEMP', 'GITHUB_OUTPUT', 'GITHUB_REPOSITORY',
+                'E2E_EXAMPLE', 'SUBSCRIPTIONS', 'SUBSCRIPTION_OVERRIDE', 'REQUIRED_EXAMPLES', 'OPTIONAL_EXAMPLES', 'RUN_OPTIONAL'
+            )) {
             $script:gateEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
         }
         $env:EVENT_NAME = 'pull_request'
@@ -377,11 +396,11 @@ Describe 'Terraform General subscription selection' {
         $script:previousEnvironment = @{}
         $script:bundle = New-AvmTestBamiSettings
         foreach ($name in @($script:bundle.Keys) + @(
-            'TEST_SUBSCRIPTION_IDS', 'FALLBACK_SUBSCRIPTION_ID_SECRET', 'FALLBACK_SUBSCRIPTION_ID_VAR',
-            'GITHUB_OUTPUT', 'GITHUB_ENV', 'GITHUB_WORKSPACE', 'SUBSCRIPTION_IDS', 'SELECTED_SUBSCRIPTION_ID',
-            'SUBSCRIPTION_ORDER', 'JOB_INDEX',
-            'SECRETS_CONTEXT', 'VARS_CONTEXT', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL'
-        )) {
+                'TEST_SUBSCRIPTION_IDS', 'FALLBACK_SUBSCRIPTION_ID_SECRET', 'FALLBACK_SUBSCRIPTION_ID_VAR',
+                'GITHUB_OUTPUT', 'GITHUB_ENV', 'GITHUB_WORKSPACE', 'SUBSCRIPTION_IDS', 'SELECTED_SUBSCRIPTION_ID',
+                'SUBSCRIPTION_ORDER', 'JOB_INDEX',
+                'SECRETS_CONTEXT', 'VARS_CONTEXT', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL'
+            )) {
             $script:previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
             [Environment]::SetEnvironmentVariable($name, [NullString]::Value, 'Process')
         }
@@ -389,7 +408,7 @@ Describe 'Terraform General subscription selection' {
         $env:GITHUB_ENV = 'fixture-environment'
         $env:GITHUB_WORKSPACE = $script:root
         $script:written = @{
-            'fixture-output' = [System.Collections.Generic.List[string]]::new()
+            'fixture-output'      = [System.Collections.Generic.List[string]]::new()
             'fixture-environment' = [System.Collections.Generic.List[string]]::new()
         }
         Mock Out-File {
@@ -625,24 +644,24 @@ Describe 'Terraform General subscription selection' {
         $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN = 'oidc-token'
         $env:ACTIONS_ID_TOKEN_REQUEST_URL = 'oidc-url'
         $vars = @{
-            ARM_CLIENT_ID = 'standard-client'
-            ARM_TENANT_ID = 'standard-tenant'
+            ARM_CLIENT_ID       = 'standard-client'
+            ARM_TENANT_ID       = 'standard-tenant'
             ARM_SUBSCRIPTION_ID = $script:reserved.id
-            MODULE_SETTING = 'variable-value'
-            PATH = 'unsafe-path'
+            MODULE_SETTING      = 'variable-value'
+            PATH                = 'unsafe-path'
         }
         $secrets = @{
-            ARM_CLIENT_ID = 'legacy-client'
-            ARM_TENANT_ID = 'legacy-tenant'
-            MODULE_SETTING = 'secret-value'
+            ARM_CLIENT_ID         = 'legacy-client'
+            ARM_TENANT_ID         = 'legacy-tenant'
+            MODULE_SETTING        = 'secret-value'
             TEST_SUBSCRIPTION_IDS = (ConvertTo-Json -InputObject @($script:reserved, $script:general, $script:untagged) -Compress)
         }
         $overrides = @{
-            ARM_CLIENT_ID_OVERRIDE = 'untrusted-client'
-            ARM_TENANT_ID_OVERRIDE = 'untrusted-tenant'
-            ARM_SUBSCRIPTION_ID_OVERRIDE = $(if ($Pool -eq 'inside') { $script:untagged.id } else { $script:reserved.id })
-            TF_VAR_arm_client_id_override = 'untrusted-tf-client'
-            TF_VAR_ARM_TENANT_ID_OVERRIDE = 'untrusted-tf-tenant'
+            ARM_CLIENT_ID_OVERRIDE              = 'untrusted-client'
+            ARM_TENANT_ID_OVERRIDE              = 'untrusted-tenant'
+            ARM_SUBSCRIPTION_ID_OVERRIDE        = $(if ($Pool -eq 'inside') { $script:untagged.id } else { $script:reserved.id })
+            TF_VAR_arm_client_id_override       = 'untrusted-tf-client'
+            TF_VAR_ARM_TENANT_ID_OVERRIDE       = 'untrusted-tf-tenant'
             TF_VAR_ARM_SUBSCRIPTION_ID_OVERRIDE = 'untrusted-tf-subscription'
         }
         if ($Source -eq 'secret') { $overrides.GetEnumerator() | ForEach-Object { $secrets[$_.Key] = $_.Value } }
@@ -676,18 +695,18 @@ Describe 'Terraform General subscription selection' {
         $env:SUBSCRIPTION_IDS = ConvertTo-Json -InputObject @($script:general) -Compress
         $env:SELECTED_SUBSCRIPTION_ID = $script:general.id
         $env:VARS_CONTEXT = ConvertTo-Json -InputObject @{
-            ARM_CLIENT_ID = 'variable-client'
-            ARM_TENANT_ID = 'variable-tenant'
+            ARM_CLIENT_ID         = 'variable-client'
+            ARM_TENANT_ID         = 'variable-tenant'
             TEST_SUBSCRIPTION_IDS = $env:SUBSCRIPTION_IDS
-            ARM_CLIENT_SECRET = 'variable-placeholder'
-            MODULE_SETTING = 'variable-setting'
+            ARM_CLIENT_SECRET     = 'variable-placeholder'
+            MODULE_SETTING        = 'variable-setting'
         } -Compress
         $env:SECRETS_CONTEXT = ConvertTo-Json -InputObject @{
-            ARM_CLIENT_ID = 'stale-secret-client'
-            ARM_TENANT_ID = 'stale-secret-tenant'
+            ARM_CLIENT_ID         = 'stale-secret-client'
+            ARM_TENANT_ID         = 'stale-secret-tenant'
             TEST_SUBSCRIPTION_IDS = 'stale-secret-pool'
-            ARM_CLIENT_SECRET = 'fixture-secret'
-            MODULE_SETTING = 'secret-setting'
+            ARM_CLIENT_SECRET     = 'fixture-secret'
+            MODULE_SETTING        = 'secret-setting'
         } -Compress
         & $script:reservationScripts[$Job]
         $writes = $script:written['fixture-environment'] -join "`n"
@@ -725,10 +744,10 @@ Describe 'Terraform General subscription selection' {
         $env:SUBSCRIPTION_IDS = ConvertTo-Json -InputObject @($script:general, $script:untagged) -Compress
         $env:SELECTED_SUBSCRIPTION_ID = $script:general.id
         $vars = @{
-            ARM_SUBSCRIPTION_ID = $script:reserved.id
+            ARM_SUBSCRIPTION_ID          = $script:reserved.id
             ARM_SUBSCRIPTION_ID_OVERRIDE = $script:untagged.id
-            ARM_CLIENT_ID_OVERRIDE = 'variable-client'
-            ARM_TENANT_ID_OVERRIDE = 'variable-tenant'
+            ARM_CLIENT_ID_OVERRIDE       = 'variable-client'
+            ARM_TENANT_ID_OVERRIDE       = 'variable-tenant'
         }
         $secrets = @{
             TEST_SUBSCRIPTION_IDS = (ConvertTo-Json -InputObject @($script:reserved, $script:general, $script:untagged) -Compress)
@@ -790,10 +809,10 @@ Describe 'Terraform General subscription selection' {
         $env:SUBSCRIPTION_IDS = ConvertTo-Json -InputObject @($script:general) -Compress
         $env:SELECTED_SUBSCRIPTION_ID = $script:general.id
         $env:VARS_CONTEXT = ConvertTo-Json -InputObject @{
-            TF_VAR_AKS_ARC_NAME = 'policy-only-cluster'
+            TF_VAR_AKS_ARC_NAME        = 'policy-only-cluster'
             TF_VAR_RESOURCE_GROUP_NAME = 'policy-only-rg'
-            TF_VAR_lowercase = 'already-lowercase'
-            TF_VAR_SUBSCRIPTION_ID = $script:reserved.id
+            TF_VAR_lowercase           = 'already-lowercase'
+            TF_VAR_SUBSCRIPTION_ID     = $script:reserved.id
         } -Compress
         $env:SECRETS_CONTEXT = '{"TF_VAR_AKS_ARC_NAME":"secret-cluster"}'
 
@@ -942,7 +961,8 @@ Describe 'terraform-module automatic checks and fork isolation' {
         $script:definition.jobs.subscriptions['if'] |
             Should -Match 'github.event.pull_request.head.repo.fork == false'
         $script:definition.jobs['pr-check'].needs | Should -Be @('bootstrap', 'subscriptions')
-        $script:definition.jobs.subscriptions.environment | Should -BeExactly 'no-approval'
+        $script:definition.jobs.subscriptions.environment |
+            Should -Match "format\('tf-\{0\}', inputs\.moduleId\).*no-approval"
         $script:definition.jobs.subscriptions.needs | Should -Be 'validate-inputs'
         foreach ($job in @('pr-check', 'pr-check-fork')) {
             foreach ($step in $script:definition.jobs[$job].steps) {
@@ -1012,7 +1032,7 @@ Describe 'terraform-module automatic checks and fork isolation' {
     }
 
     It 'preserves normal-branch pr-check credentials, OIDC environment, and the full command' {
-        $script:jobs['pr-check'] | Should -Match '(?m)^    environment: pr-check\r?$'
+        $script:jobs['pr-check'] | Should -Match "environment:.*format\('tf-\{0\}', inputs\.moduleId\).*pr-check"
         $script:jobs['pr-check'] | Should -Match '(?m)^    needs: \[bootstrap, subscriptions\]\r?$'
         $script:jobs['pr-check'] | Should -Match '(?m)^      id-token: write\r?$'
         $script:jobs['pr-check'] | Should -Match '(?m)^          avm -SkipModuleVersionCheck pr-check\r?$'
@@ -1048,8 +1068,10 @@ Describe 'terraform-module required Azure feature registration' {
     It 'adds pinned Azure login only to the two protected deployment test jobs' {
         ([regex]::Matches($script:workflow, 'uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c')).Count |
             Should -Be 2
-        $script:jobs['integration-test'] | Should -Match '(?m)^    environment: integration-test\r?$'
-        $script:jobs['e2e-test'] | Should -Match '(?m)^    environment: examples-test-execution\r?$'
+        $script:jobs['integration-test'] |
+            Should -Match "environment:.*format\('tf-\{0\}', inputs\.moduleId\).*integration-test"
+        $script:jobs['e2e-test'] |
+            Should -Match "environment:.*format\('tf-\{0\}', inputs\.moduleId\).*examples-test-execution"
         $script:workflow | Should -Not -Match '(?i)feature unregister|provider unregister'
     }
 
@@ -1191,11 +1213,11 @@ Describe 'CI workflow' {
 
     It 'uses the prerequisite installer in every CI test job type' {
         ([regex]::Matches(
-                $script:ci,
-                '\./scripts/Install-AvmBuildPrerequisites\.ps1')).Count | Should -Be 6
+            $script:ci,
+            '\./scripts/Install-AvmBuildPrerequisites\.ps1')).Count | Should -Be 6
         ([regex]::Matches(
-                $script:workflowCi,
-                '\./scripts/Install-AvmBuildPrerequisites\.ps1')).Count | Should -Be 1
+            $script:workflowCi,
+            '\./scripts/Install-AvmBuildPrerequisites\.ps1')).Count | Should -Be 1
     }
 
     It 'installs pinned Bicep policy dependencies before integration acceptance only' {
@@ -1230,9 +1252,9 @@ Describe 'Release workflow' {
         $script:release | Should -Match '(?m)^  schedule:\r?$'
         $script:release | Should -Match '(?m)^  workflow_dispatch:\r?$'
         $script:release | Should -Match '(?ms)^      release_tag:\r?\n' +
-            '        description: .+\r?\n' +
-            '        required: false\r?\n' +
-            '        type: string\r?$'
+        '        description: .+\r?\n' +
+        '        required: false\r?\n' +
+        '        type: string\r?$'
     }
 
     It 'checks out trusted default-branch publisher code' {
