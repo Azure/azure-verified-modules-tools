@@ -19,6 +19,92 @@ Describe 'Invoke-AvmPreCommit' {
         }
     }
 
+    It 'omits legacy managed-file sync for a mapped Terraform monorepo module' {
+        $dir = Join-Path $TestDrive ("precommit-tf-monorepo-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ D = $dir } {
+            param($D)
+            Mock Get-AvmModuleContextInternal {
+                [pscustomobject]@{
+                    Kind = 'terraform-monorepo-module'; Root = $D; Ecosystem = 'terraform'
+                    Scope = 'ptn'; Source = 'module-map'
+                }
+            }
+            Mock Invoke-AvmSync { throw 'Legacy managed-file sync must not run.' }
+            Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmTransform { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmFormat { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+
+            $run = Invoke-AvmPreCommit -Path $D -Ecosystem terraform -SkipModuleVersionCheck
+            Should -Invoke Invoke-AvmSync -Exactly 0
+            $run
+        }
+
+        $result.Status | Should -Be 'pass'
+        $result.Steps.Step | Should -Be @(
+            'metadata', 'initialize', 'check convention', 'transform', 'format', 'docs'
+        )
+    }
+
+    It 'omits legacy sync when an imported override remains in a mapped module' {
+        $root = Join-Path $TestDrive ("precommit-mapped-override-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        $moduleRoot = Join-Path $root 'tf' 'ptn' 'example-repo'
+        New-Item -ItemType Directory -Path (Join-Path $moduleRoot '.avm') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') -Value 'terraform {}'
+        @'
+@{
+    Ecosystem = 'terraform'
+    Kind = 'terraform-module-repo'
+    Scope = 'ptn'
+}
+'@ | Set-Content -LiteralPath (Join-Path $moduleRoot '.avm' 'context.psd1')
+        @'
+{
+  "avm-ptn-example-repo": {
+    "path": "tf/ptn/example-repo",
+    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
+    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
+  }
+}
+'@ | Set-Content -LiteralPath (Join-Path $root 'tf' 'module-map.json')
+
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ D = $moduleRoot } {
+            param($D)
+            Mock Invoke-AvmSync { throw 'Mapped module sync must not run.' }
+            Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Status = 'pass' } }
+            Mock Invoke-AvmTransform { [pscustomobject]@{ Status = 'pass' } }
+            Mock Invoke-AvmFormat { [pscustomobject]@{ Status = 'pass' } }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Status = 'pass' } }
+            $run = Invoke-AvmPreCommit -Path $D -Ecosystem terraform -SkipModuleVersionCheck
+            Should -Invoke Invoke-AvmSync -Exactly 0
+            $run
+        }
+
+        $result.Steps.Step | Should -Be @(
+            'metadata', 'initialize', 'check convention', 'transform', 'format', 'docs'
+        )
+    }
+
+    It 'rejects legacy managed-file options for a mapped Terraform monorepo module' {
+        $dir = Join-Path $TestDrive ("precommit-tf-monorepo-options-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+
+        InModuleScope 'Avm.Authoring' -Parameters @{ D = $dir } {
+            param($D)
+            Mock Get-AvmModuleContextInternal {
+                [pscustomobject]@{
+                    Kind = 'terraform-monorepo-module'; Root = $D; Ecosystem = 'terraform'
+                    Scope = 'ptn'; Source = 'module-map'
+                }
+            }
+
+            { Invoke-AvmPreCommit -Path $D -Ecosystem terraform -Upgrade -SkipModuleVersionCheck } |
+                Should -Throw '*do not accept legacy managed-files options*'
+        }
+    }
+
     It 'is wired into the verb registry as "avm pre-commit"' {
         $reg = InModuleScope 'Avm.Authoring' { Get-AvmVerbRegistry }
         $entry = $reg | Where-Object { $_.Path.Count -eq 1 -and $_.Path[0] -eq 'pre-commit' }
@@ -103,7 +189,8 @@ Describe 'Invoke-AvmPreCommit' {
                             [pscustomobject]@{ Severity = 'error'; File = (Join-Path $D 'main.bicep'); Line = 4; Column = 5; Code = 'format-error'; Message = 'Format error.' }
                             [pscustomobject]@{ Severity = 'error'; File = (Join-Path $D 'main.bicep'); Line = 4; Column = 5; Code = 'format-error'; Message = 'Format error.' }
                             [pscustomobject]@{ Severity = 'notice'; Message = 'Additional detail.' }
-                        ) }
+                        )
+                    }
                 }
                 Mock Invoke-AvmTransform { [pscustomobject]@{ Status = 'pass' } }
                 Mock Invoke-AvmDocs { [pscustomobject]@{ Status = 'pass' } }
@@ -111,13 +198,13 @@ Describe 'Invoke-AvmPreCommit' {
                 $result = $output | Where-Object { $null -ne $_.PSObject.Properties['Steps'] } | Select-Object -Last 1
                 $verboseOutput = @(Invoke-AvmPreCommit -Path $D -Verbose 4>&1 6>&1)
                 [pscustomobject]@{
-                    Result = $result
+                    Result   = $result
                     Messages = @($output | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } |
                             ForEach-Object { [string]$_.MessageData })
-                    Verbose = @($verboseOutput | Where-Object { $_ -is [System.Management.Automation.VerboseRecord] } |
+                    Verbose  = @($verboseOutput | Where-Object { $_ -is [System.Management.Automation.VerboseRecord] } |
                             ForEach-Object { [string]$_ })
-                    Summary = @(ConvertTo-AvmResultLine -Result $result -Verb 'pre-commit' -ExcludePresentedIssues)
-                    Full = @(ConvertTo-AvmResultLine -Result $result -Verb 'pre-commit')
+                    Summary  = @(ConvertTo-AvmResultLine -Result $result -Verb 'pre-commit' -ExcludePresentedIssues)
+                    Full     = @(ConvertTo-AvmResultLine -Result $result -Verb 'pre-commit')
                 }
             }
             finally {
@@ -132,7 +219,7 @@ Describe 'Invoke-AvmPreCommit' {
         ($observed.Full -join "`n") | Should -Match 'format-error|Additional detail|2 runs'
         ($observed.Verbose -join "`n") | Should -Match 'Additional detail'
         ($observed.Verbose -join "`n") | Should -Match '2 runs, 1 passed, 1 failed'
-        ($observed.Result.Steps | Where-Object Step -eq 'format').Result.Issues | Should -HaveCount 3
+        ($observed.Result.Steps | Where-Object Step -EQ 'format').Result.Issues | Should -HaveCount 3
     }
 
     It 'accepts every managed-files sync option the engine exposes' {
@@ -141,7 +228,7 @@ Describe 'Invoke-AvmPreCommit' {
         $engineOptions = InModuleScope 'Avm.Authoring' {
             (Get-Command Sync-AvmManagedFile).Parameters.Values |
                 Where-Object { $_.ParameterType -eq [string] } |
-                    Select-Object -ExpandProperty Name
+                Select-Object -ExpandProperty Name
         }
 
         $engineOptions | Should -Not -BeNullOrEmpty
@@ -227,10 +314,10 @@ Describe 'Invoke-AvmPreCommit' {
                 }
             }
             Mock Invoke-AvmFormat { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
-            Mock Invoke-AvmLint   { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
-            Mock Invoke-AvmTest   { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
+            Mock Invoke-AvmLint { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
+            Mock Invoke-AvmTest { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
             Mock Invoke-AvmTransform { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
-            Mock Invoke-AvmDocs   { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
             $r = Invoke-AvmPreCommit -Path $D
             Should -Invoke Invoke-AvmTransform -Exactly 1 -ParameterFilter {
                 $Ecosystem -eq 'bicep' -and -not $CheckDrift
@@ -267,10 +354,10 @@ Describe 'Invoke-AvmPreCommit' {
                 }
             }
             Mock Invoke-AvmFormat { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
-            Mock Invoke-AvmLint   { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
-            Mock Invoke-AvmTest   { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
+            Mock Invoke-AvmLint { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
+            Mock Invoke-AvmTest { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
             Mock Invoke-AvmTransform { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
-            Mock Invoke-AvmDocs   { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Engine = 'bicep'; Status = 'pass' } }
             Invoke-AvmPreCommit -Path $D
         }
 
@@ -298,15 +385,15 @@ Describe 'Invoke-AvmPreCommit' {
                     Kind = 'terraform-module'; Root = $D; Ecosystem = 'terraform'; Source = 'path-heuristic'
                 }
             }
-            Mock Invoke-AvmSync            { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
+            Mock Invoke-AvmSync { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
             Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmTransform       { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmFormat          { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmDocs            { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmTransform { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmFormat { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
             # lint + test are pr-check-only on the terraform chain; pre-commit
             # must never call them. Mock them so the -Times 0 guard is meaningful.
-            Mock Invoke-AvmLint            { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmTest            { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmLint { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmTest { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
             $r = Invoke-AvmPreCommit -Path $D -ThrottleLimit 5
 
             Should -Invoke Invoke-AvmSync            -Exactly 1 -ParameterFilter { $Ecosystem -eq 'terraform' }
@@ -355,11 +442,11 @@ Describe 'Invoke-AvmPreCommit' {
                     Kind = 'terraform-module'; Root = $D; Ecosystem = 'terraform'; Source = 'path-heuristic'
                 }
             }
-            Mock Invoke-AvmSync            { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
+            Mock Invoke-AvmSync { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
             Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmTransform       { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmFormat          { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmDocs            { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmTransform { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmFormat { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
 
             $r = Invoke-AvmPreCommit `
                 -Path $D `
@@ -416,11 +503,11 @@ Describe 'Invoke-AvmPreCommit' {
                     Kind = 'terraform-module'; Root = $D; Ecosystem = 'terraform'; Source = 'path-heuristic'
                 }
             }
-            Mock Invoke-AvmSync            { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
+            Mock Invoke-AvmSync { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
             Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmTransform       { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmFormat          { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmDocs            { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmTransform { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmFormat { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
 
             $r = Invoke-AvmPreCommit -Path $D -Ecosystem terraform -Upgrade -SkipManagedFilesVersionCheck
 
@@ -448,11 +535,11 @@ Describe 'Invoke-AvmPreCommit' {
                     Kind = 'terraform-module'; Root = $D; Ecosystem = 'terraform'; Source = 'path-heuristic'
                 }
             }
-            Mock Invoke-AvmSync            { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
+            Mock Invoke-AvmSync { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
             Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmTransform       { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmFormat          { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmDocs            { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmTransform { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmFormat { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
 
             $null = Invoke-AvmPreCommit -Path $D -Ecosystem terraform
 
@@ -480,9 +567,9 @@ Describe 'Invoke-AvmPreCommit' {
                     "managed files are pinned to 1.4.2 but major release 2.0.0 is available; re-run with -Upgrade to adopt it")
             }
             Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmTransform       { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmFormat          { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmDocs            { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmTransform { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmFormat { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
             Invoke-AvmPreCommit -Path $D -Ecosystem terraform
         }
 
@@ -493,7 +580,7 @@ Describe 'Invoke-AvmPreCommit' {
         $result.Steps[2].Error    | Should -Match 'major release 2\.0\.0'
         $result.Steps[2].Error    | Should -Match '-Upgrade'
         # An adoption gap must not abort the chain the way 'error' does.
-        ($result.Steps | Where-Object Step -ne 'sync' | ForEach-Object Status | Select-Object -Unique) | Should -Be 'pass'
+        ($result.Steps | Where-Object Step -NE 'sync' | ForEach-Object Status | Select-Object -Unique) | Should -Be 'pass'
     }
 
     It 'uses a retry failure error detail for the sync step' {
@@ -537,19 +624,19 @@ Describe 'Invoke-AvmPreCommit' {
                     Kind = 'terraform-module'; Root = $D; Ecosystem = 'terraform'; Source = 'path-heuristic'
                 }
             }
-            Mock Invoke-AvmSync            { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
+            Mock Invoke-AvmSync { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
             Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmTransform       { throw [AvmNotSupportedException]::new('transform engine not wired yet') }
-            Mock Invoke-AvmFormat          { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmDocs            { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmTransform { throw [AvmNotSupportedException]::new('transform engine not wired yet') }
+            Mock Invoke-AvmFormat { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
             Invoke-AvmPreCommit -Path $D
         }
 
         $result.Status                                                 | Should -Be 'pass'
         $result.Steps.Count                                            | Should -Be 7
-        ($result.Steps | Where-Object Status -eq 'skipped').Count      | Should -Be 1
-        ($result.Steps | Where-Object Step -eq 'transform').Status     | Should -Be 'skipped'
-        ($result.Steps | Where-Object Step -eq 'transform').Error      | Should -Match 'not wired'
+        ($result.Steps | Where-Object Status -EQ 'skipped').Count      | Should -Be 1
+        ($result.Steps | Where-Object Step -EQ 'transform').Status     | Should -Be 'skipped'
+        ($result.Steps | Where-Object Step -EQ 'transform').Error      | Should -Match 'not wired'
     }
 
     # F39b: a plain AvmConfigurationException means the repo is misconfigured, not
@@ -566,16 +653,16 @@ Describe 'Invoke-AvmPreCommit' {
                     Kind = 'terraform-module'; Root = $D; Ecosystem = 'terraform'; Source = 'path-heuristic'
                 }
             }
-            Mock Invoke-AvmSync            { throw [AvmConfigurationException]::new('managed-files repo id could not be resolved') }
+            Mock Invoke-AvmSync { throw [AvmConfigurationException]::new('managed-files repo id could not be resolved') }
             Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmTransform       { throw [AvmNotSupportedException]::new('transform engine not wired yet') }
-            Mock Invoke-AvmFormat          { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmDocs            { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmTransform { throw [AvmNotSupportedException]::new('transform engine not wired yet') }
+            Mock Invoke-AvmFormat { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
             Invoke-AvmPreCommit -Path $D
         }
 
-        ($result.Steps | Where-Object Step -eq 'sync').Status      | Should -Be 'fail'
-        ($result.Steps | Where-Object Step -eq 'transform').Status | Should -Be 'skipped'
+        ($result.Steps | Where-Object Step -EQ 'sync').Status      | Should -Be 'fail'
+        ($result.Steps | Where-Object Step -EQ 'transform').Status | Should -Be 'skipped'
         $result.Status                                            | Should -Be 'fail'
 
         # 'fail' must not abort the chain the way 'error' does - the remaining
@@ -594,18 +681,18 @@ Describe 'Invoke-AvmPreCommit' {
                     Kind = 'terraform-module'; Root = $D; Ecosystem = 'terraform'; Source = 'path-heuristic'
                 }
             }
-            Mock Invoke-AvmSync            { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
+            Mock Invoke-AvmSync { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
             Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmTransform       { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmFormat          { [pscustomobject]@{ Engine = 'terraform'; Status = 'fail' } }
-            Mock Invoke-AvmDocs            { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmTransform { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmFormat { [pscustomobject]@{ Engine = 'terraform'; Status = 'fail' } }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
             Invoke-AvmPreCommit -Path $D
         }
 
         $result.Status                                          | Should -Be 'fail'
         $result.Steps.Count                                     | Should -Be 7
-        ($result.Steps | Where-Object Step -eq 'format').Status | Should -Be 'fail'
-        ($result.Steps | Where-Object Step -eq 'docs').Status   | Should -Be 'pass'
+        ($result.Steps | Where-Object Step -EQ 'format').Status | Should -Be 'fail'
+        ($result.Steps | Where-Object Step -EQ 'docs').Status   | Should -Be 'pass'
     }
 
     It '-StopOnFail aborts the chain after the first Status=fail' {
@@ -619,11 +706,11 @@ Describe 'Invoke-AvmPreCommit' {
                     Kind = 'terraform-module'; Root = $D; Ecosystem = 'terraform'; Source = 'path-heuristic'
                 }
             }
-            Mock Invoke-AvmSync            { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
+            Mock Invoke-AvmSync { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
             Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmTransform       { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmFormat          { [pscustomobject]@{ Engine = 'terraform'; Status = 'fail' } }
-            Mock Invoke-AvmDocs            { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmTransform { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmFormat { [pscustomobject]@{ Engine = 'terraform'; Status = 'fail' } }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
             Invoke-AvmPreCommit -Path $D -StopOnFail
         }
 
@@ -648,11 +735,11 @@ Describe 'Invoke-AvmPreCommit' {
                     Kind = 'terraform-module'; Root = $D; Ecosystem = 'terraform'; Source = 'path-heuristic'
                 }
             }
-            Mock Invoke-AvmSync            { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
+            Mock Invoke-AvmSync { [pscustomobject]@{ Engine = 'terraform'; Tool = 'managed-files'; Status = 'pass' } }
             Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmTransform       { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
-            Mock Invoke-AvmFormat          { throw [System.InvalidOperationException]::new('engine blew up') }
-            Mock Invoke-AvmDocs            { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmTransform { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
+            Mock Invoke-AvmFormat { throw [System.InvalidOperationException]::new('engine blew up') }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Engine = 'terraform'; Status = 'pass' } }
             Invoke-AvmPreCommit -Path $D
         }
 
