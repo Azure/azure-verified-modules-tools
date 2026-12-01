@@ -1,0 +1,293 @@
+name: 'Terraform: Publish rehearsal'
+
+on:
+  workflow_dispatch:
+    inputs:
+      modules:
+        description: 'Comma-separated AVM module IDs, or All for every publishing-only module.'
+        type: string
+        default: All
+  schedule:
+    - cron: '17 */4 * * 1-5'
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Scan pending module tags
+    runs-on: ubuntu-latest
+    environment: avm
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      hasModules: ${{ steps.matrix.outputs.hasModules }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build ordered publication matrix
+        id: matrix
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_MODULES: ${{ inputs.modules || 'All' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . (Join-Path $env:GITHUB_WORKSPACE 'repository-management' 'repository-sync' 'scripts' 'lib' 'RepositoryConfig.ps1')
+          $config = Get-Content -LiteralPath (
+              Join-Path $env:GITHUB_WORKSPACE 'repository-management' 'repository-config' 'config.json'
+          ) -Raw | ConvertFrom-Json
+          $requested = ([string]$env:REQUESTED_MODULES).Trim()
+          $filter = if ([string]::IsNullOrWhiteSpace($requested) -or $requested -ieq 'All') {
+              $null
+          } else {
+              @($requested -split ',' | ForEach-Object { $_.Trim() } |
+                  Where-Object { $_ } | Select-Object -Unique)
+          }
+          $ids = @(
+              $config.repositoryGroups |
+                  Where-Object {
+                      $_.PSObject.Properties['migration'] -and
+                      $_.migration.mode -ceq 'publishing-only'
+                  } |
+                  ForEach-Object { [string]$_.migration.moduleId } |
+                  Select-Object -Unique |
+                  Sort-Object
+          )
+          if ($null -ne $filter) {
+              $unknown = @($filter | Where-Object { $_ -cnotin $ids })
+              if ($unknown.Count -gt 0) {
+                  throw "The requested modules are not publishing-only: $($unknown -join ', ')"
+              }
+              $ids = @($ids | Where-Object { $_ -cin $filter })
+          }
+          function Get-Refs {
+              param([string] $Repository, [string] $Prefix)
+              $endpoint = "repos/$Repository/git/matching-refs/tags"
+              if ($Prefix) { $endpoint += "/$Prefix" }
+              $output = & gh api $endpoint --paginate --jq '.[] | {ref,sha:.object.sha,type:.object.type}'
+              if ($LASTEXITCODE -ne 0) {
+                  throw "GitHub tag discovery failed for '$Repository'."
+              }
+              $refs = @(($output | ForEach-Object { $_ | ConvertFrom-Json }))
+              foreach ($reference in $refs) {
+                  if ([string]$reference.ref -notmatch '^refs/tags/.+' -or
+                      [string]$reference.sha -cnotmatch '^[0-9a-f]{40}$' -or
+                      [string]$reference.type -cnotin @('commit', 'tag')) {
+                      throw "GitHub returned an invalid tag reference for '$Repository'."
+                  }
+              }
+              $refs
+          }
+          function Get-ComparableVersion {
+              param([Parameter(Mandatory)] [string] $Value)
+              $match = [regex]::Match(
+                  $Value, '^v?(?<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$')
+              if (-not $match.Success) { return $null }
+              [pscustomobject]@{
+                  Text = $match.Groups['version'].Value
+                  Number = [version]$match.Groups['version'].Value
+              }
+          }
+          $matrix = [System.Collections.Generic.List[object]]::new()
+          foreach ($moduleId in $ids) {
+              $migration = (Resolve-RepositorySettings -repositoryConfig $config -repoId $moduleId).Migration
+              $sourceRefs = @(Get-Refs -Repository 'Azure/avm' -Prefix $migration.ModulePath)
+              $sourcePattern = '^refs/tags/' + [regex]::Escape($migration.ModulePath) +
+                  '/(?<version>v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$'
+              $source = @($sourceRefs | ForEach-Object {
+                  $match = [regex]::Match([string]$_.ref, $sourcePattern)
+                  if ($match.Success) {
+                      if ([string]$_.type -cne 'commit') {
+                          throw "Source release tag '$($_.ref)' must be a lightweight commit tag."
+                      }
+                      [pscustomobject]@{
+                          Version = $match.Groups['version'].Value
+                          NumericVersion = (Get-ComparableVersion $match.Groups['version'].Value).Number
+                          SourceTag = ([string]$_.ref).Substring('refs/tags/'.Length)
+                          SourceSha = [string]$_.sha
+                      }
+                  }
+              } | Sort-Object NumericVersion)
+              $targetRefs = @(Get-Refs -Repository $migration.Repository)
+              $targetVersions = @{}
+              foreach ($reference in $targetRefs) {
+                  $name = ([string]$reference.ref).Substring('refs/tags/'.Length)
+                  $version = Get-ComparableVersion -Value $name
+                  if ($null -ne $version) {
+                      if (-not $targetVersions.ContainsKey($version.Text)) {
+                          $targetVersions[$version.Text] = [pscustomobject]@{
+                              Number = $version.Number
+                              Names = [System.Collections.Generic.List[string]]::new()
+                          }
+                      }
+                      $targetVersions[$version.Text].Names.Add($name)
+                  }
+              }
+              if ($source.Count -eq 0) {
+                  if ($targetVersions.Count -gt 0) {
+                      throw "Target '$($migration.Repository)' has stable versions without mapped Azure/avm source tags for '$moduleId'."
+                  }
+                  continue
+              }
+              $maximumSource = @($source | Sort-Object NumericVersion -Descending)[0].NumericVersion
+              $unmapped = @(
+                  $targetVersions.Values |
+                      Where-Object { $_.Number -gt $maximumSource } |
+                      ForEach-Object { $_.Names -join '/' }
+              )
+              if ($unmapped.Count -gt 0) {
+                  throw "Target has version(s) newer than the mapped source for '$moduleId': $($unmapped -join ', ')."
+              }
+              $pending = @()
+              foreach ($candidate in $source) {
+                  $normalized = (Get-ComparableVersion $candidate.Version).Text
+                  if ($targetVersions.ContainsKey($normalized)) { continue }
+                  $laterExists = @(
+                      $targetVersions.Values |
+                          Where-Object { $_.Number -gt $candidate.NumericVersion }
+                  )
+                  if ($laterExists.Count -gt 0) {
+                      throw "A later target version exists while '$($candidate.Version)' is unresolved for '$moduleId'."
+                  }
+                  $pending += $candidate
+              }
+              if ($pending.Count -eq 0) { continue }
+              $matrix.Add(@{
+                  moduleId = $migration.ModuleId
+                  modulePath = $migration.ModulePath
+                  repository = $migration.Repository
+                  repositoryId = $migration.RepositoryId
+                  registryAddress = $migration.RegistryAddress
+                  policySourceRepository = $migration.PolicySourceRepository
+                  policySourceRef = $migration.PolicySourceRef
+                  policyFiles = @($migration.PolicyFiles)
+                  pendingVersions = ConvertTo-Json -InputObject @($pending) -Depth 10 -Compress
+              })
+          }
+          $matrixJson = ConvertTo-Json -InputObject @{ include = @($matrix) } -Depth 20 -Compress
+          "matrix=$matrixJson" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $hasModules = ($matrix.Count -gt 0).ToString().ToLowerInvariant()
+          "hasModules=$hasModules" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY `
+              -Value "Selected $($matrix.Count) module(s) with pending publication work." -Encoding utf8
+
+  rehearse:
+    name: 'Rehearse ${{ matrix.moduleId }} publication'
+    needs: prepare
+    if: needs.prepare.outputs.hasModules == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: avm-publish-${{ matrix.moduleId }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Recheck tags and validate isolated exports
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODULE_ID: ${{ matrix.moduleId }}
+          MODULE_PATH: ${{ matrix.modulePath }}
+          REPOSITORY: ${{ matrix.repository }}
+          REPOSITORY_ID: ${{ matrix.repositoryId }}
+          POLICY_SOURCE_REPOSITORY: ${{ matrix.policySourceRepository }}
+          POLICY_SOURCE_REF: ${{ matrix.policySourceRef }}
+          POLICY_FILES: ${{ toJSON(matrix.policyFiles) }}
+          PENDING_VERSIONS: ${{ matrix.pendingVersions }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module (Join-Path $env:GITHUB_WORKSPACE 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
+          function Invoke-CheckedNative {
+              param(
+                  [Parameter(Mandatory)] [string] $FilePath,
+                  [Parameter(Mandatory)] [string[]] $ArgumentList
+              )
+              $output = & $FilePath @ArgumentList
+              if ($LASTEXITCODE -ne 0) {
+                  throw "'$FilePath $($ArgumentList -join ' ')' failed with exit code $LASTEXITCODE."
+              }
+              $output
+          }
+          $repositoryJson = Invoke-CheckedNative -FilePath gh `
+              -ArgumentList @('api', "repos/$env:REPOSITORY")
+          $repository = $repositoryJson | ConvertFrom-Json
+          if ([long]$repository.id -ne [long]$env:REPOSITORY_ID -or
+              [string]$repository.full_name -cne $env:REPOSITORY) {
+              throw 'The trusted target repository ID changed; publication rehearsal is blocked.'
+          }
+          $pending = @(ConvertFrom-Json -InputObject $env:PENDING_VERSIONS)
+          foreach ($candidate in $pending) {
+              $versionText = [string]$candidate.Version
+              $normalizedVersion = $versionText.TrimStart('v')
+              $matching = @(
+                  Invoke-CheckedNative -FilePath git -ArgumentList @(
+                      'ls-remote', '--tags', '--refs',
+                      "https://github.com/$env:REPOSITORY.git",
+                      "refs/tags/$normalizedVersion",
+                      "refs/tags/v$normalizedVersion"
+                  )
+              )
+              if (@($matching | Where-Object {
+                    -not [string]::IsNullOrWhiteSpace([string]$_)
+                  }).Count -gt 0) {
+                  Write-Output "Target $($candidate.Version) already exists; skipping this rehearsal candidate."
+                  continue
+              }
+              $workspace = Join-Path $env:RUNNER_TEMP ("tf-publish-$([guid]::NewGuid().ToString('N'))")
+              $source = Join-Path $workspace 'source'
+              $export = Join-Path $workspace 'export'
+              $null = New-Item -ItemType Directory -Path $workspace -Force
+              try {
+                  $null = Invoke-CheckedNative -FilePath git -ArgumentList @(
+                      'clone', '--quiet', '--filter=blob:none', '--no-checkout',
+                      'https://github.com/Azure/avm.git', $source
+                  )
+                  $null = Invoke-CheckedNative -FilePath git -ArgumentList @(
+                      '-C', $source, 'fetch', '--quiet', '--depth', '1', 'origin',
+                      "refs/tags/$($candidate.SourceTag):refs/tags/$($candidate.SourceTag)"
+                  )
+                  $sourceRef = Invoke-CheckedNative -FilePath git -ArgumentList @(
+                      '-C', $source, 'rev-parse', "$($candidate.SourceTag)^{}"
+                  )
+                  if (([string]$sourceRef).Trim() -cne [string]$candidate.SourceSha) {
+                      throw "The scanned source tag '$($candidate.SourceTag)' changed or did not resolve to its recorded commit."
+                  }
+                  $null = Invoke-CheckedNative -FilePath git -ArgumentList @(
+                      '-C', $source, 'checkout', '--quiet', '--detach', $candidate.SourceSha
+                  )
+                  $projected = Export-AvmTerraformModule -Root $source `
+                      -ModulePath $env:MODULE_PATH -Destination $export -SkipModuleVersionCheck
+                  if ($projected.Repository -cne $env:REPOSITORY) {
+                      throw 'The tagged module map retargeted the publisher.'
+                  }
+                  foreach ($file in @(ConvertFrom-Json -InputObject $env:POLICY_FILES)) {
+                      $payloadJson = Invoke-CheckedNative -FilePath gh -ArgumentList @(
+                          'api',
+                          "repos/$env:POLICY_SOURCE_REPOSITORY/contents/$($file.source)?ref=$env:POLICY_SOURCE_REF"
+                      )
+                      $payload = $payloadJson | ConvertFrom-Json
+                      if ($payload.encoding -cne 'base64') {
+                          throw 'The pinned shared policy file did not return base64 content.'
+                      }
+                      [IO.File]::WriteAllBytes(
+                          (Join-Path $export $file.target),
+                          [Convert]::FromBase64String($payload.content))
+                  }
+                  Write-Output "Validated $($candidate.SourceTag) for $env:REPOSITORY as $($candidate.Version)."
+              }
+              finally {
+                  Remove-Item -LiteralPath $workspace -Recurse -Force -ErrorAction SilentlyContinue
+              }
+          }
+
