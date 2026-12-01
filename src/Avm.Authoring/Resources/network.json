@@ -6,7 +6,7 @@
     "maxRetryAfterSeconds": 120,
     "advisoryMaxAttempts": 2
   },
-  "transientHttpStatusCodes": [408, 429, 500, 502, 503, 504],
+  "transientHttpStatusCodes": [408, 429, 500, 502, 503, 504, 618],
   "transientMessagePatterns": [
     "\\b(?:timed out|timeout expired|operation has timed out)\\b",
     "\\bdial tcp\\s+\\S+:\\s+i/o timeout\\b",

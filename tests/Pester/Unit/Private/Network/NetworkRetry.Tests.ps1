@@ -269,6 +269,51 @@ Describe 'Shared network retry' {
             }
         }
 
+        It 'retries an expired release-asset token from the original URL and verifies the download' {
+            InModuleScope 'Avm.Authoring' -Parameters @{ Destination = (Join-Path $TestDrive 'release-asset.bin') } {
+                param($Destination)
+                $response = [System.Net.Http.HttpResponseMessage]::new([System.Enum]::ToObject([System.Net.HttpStatusCode], 618))
+                $failure = [Microsoft.PowerShell.Commands.HttpResponseException]::new('jwt:expired', $response)
+                $state = @{ Calls = 0 }
+                Mock Invoke-WebRequest {
+                    param($OutFile)
+                    $state.Calls++
+                    if ($state.Calls -eq 1) { throw $failure }
+                    [System.IO.File]::WriteAllText($OutFile, 'downloaded', [System.Text.UTF8Encoding]::new($false))
+                }
+                $sha = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData(
+                        [System.Text.Encoding]::UTF8.GetBytes('downloaded'))).ToLowerInvariant()
+                try {
+                    Invoke-AvmHttp -Url 'https://example.invalid/release' -Destination $Destination -ExpectedSha256 $sha |
+                        Should -Be $Destination
+                    Get-Content -LiteralPath $Destination -Raw | Should -Be 'downloaded'
+                    Should -Invoke Invoke-WebRequest -Exactly 2 -ParameterFilter { $Uri -eq 'https://example.invalid/release' }
+                    Should -Invoke Wait-AvmRetryDelay -Exactly 1
+                }
+                finally { $response.Dispose() }
+            }
+        }
+
+        It 'preserves an expired-token failure after the retry limit' {
+            InModuleScope 'Avm.Authoring' -Parameters @{ Destination = (Join-Path $TestDrive 'failed-release-asset.bin') } {
+                param($Destination)
+                $env:AVM_NETWORK_RETRY_MAX_ATTEMPTS = '2'
+                $response = [System.Net.Http.HttpResponseMessage]::new([System.Enum]::ToObject([System.Net.HttpStatusCode], 618))
+                $failure = [Microsoft.PowerShell.Commands.HttpResponseException]::new('jwt:expired', $response)
+                Mock Invoke-WebRequest { throw $failure }
+                $caught = $null
+                try {
+                    try { Invoke-AvmHttp -Url 'https://example.invalid/release' -Destination $Destination -ExpectedSha256 ('a' * 64) }
+                    catch { $caught = $_.Exception }
+                    $caught | Should -Be $failure
+                    Should -Invoke Invoke-WebRequest -Exactly 2 -ParameterFilter { $Uri -eq 'https://example.invalid/release' }
+                    Should -Invoke Wait-AvmRetryDelay -Exactly 1
+                    $Destination | Should -Not -Exist
+                }
+                finally { $response.Dispose() }
+            }
+        }
+
         It 'retries a thrown 429 with a populated <HeaderKind> header and verifies the download' -ForEach @(
             @{ HeaderKind = 'Delta' }
             @{ HeaderKind = 'Date' }
