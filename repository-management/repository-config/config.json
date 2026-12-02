@@ -63,8 +63,6 @@
         "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
         "repositoryId": 1015344414,
         "registryAddress": "Azure/avm-ptn-example-repo/azurerm",
-        "policySourceRepository": "Azure/avm",
-        "policySourceRef": null,
         "policyFiles": [
           {
             "source": "LICENSE",
@@ -75,15 +73,7 @@
             "target": "SECURITY.md"
           },
           {
-            "source": "CODE_OF_CONDUCT.md",
-            "target": "CODE_OF_CONDUCT.md"
-          },
-          {
-            "source": "SUPPORT.md",
-            "target": "SUPPORT.md"
-          },
-          {
-            "source": "tf/repository-files/CONTRIBUTING.md",
+            "source": "CONTRIBUTING.md",
             "target": "CONTRIBUTING.md"
           }
         ]

@@ -300,26 +300,18 @@ Describe 'Existing repository-sync publication core' -Tag Component {
         $commit[-2..-1] | Should -Be @('-m', 'chore: sync policy [skip ci]')
     }
 
-    It 'projects only pinned shared policy files for publishing-only mode' {
+    It 'projects Tools-owned shared files for publishing-only mode' {
         $migration = @{
             Mode = 'publishing-only'
             Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
             RepositoryId = 42
-            PolicySourceRepository = 'Azure/avm'
-            PolicySourceRef = 'f' * 40
             PolicyFiles = @(
                 [pscustomobject]@{ source = 'LICENSE'; target = 'LICENSE' }
                 [pscustomobject]@{
-                    source = 'tf/repository-files/CONTRIBUTING.md'
+                    source = 'CONTRIBUTING.md'
                     target = 'CONTRIBUTING.md'
                 }
             )
-        }
-        Mock Get-RepositoryFilesAtCommit {
-            @{
-                'LICENSE' = [pscustomobject]@{ Content = 'license' }
-                'tf/repository-files/CONTRIBUTING.md' = [pscustomobject]@{ Content = 'redirect' }
-            }
         }
         Mock Invoke-RepositoryFileSync {
             param($GeneratedFiles, $AllowedPaths, $DirectCommit, $ExpectedRepositoryId)
@@ -333,16 +325,15 @@ Describe 'Existing repository-sync publication core' -Tag Component {
 
         $result = Invoke-AvmPolicySyncForRepository `
             -orgAndRepoName $migration.Repository -defaultBranch main `
-            -migration $migration -planOnly $true
+            -migration $migration -codeOwnersFileProtectionTeams @('engineering-reviewers') `
+            -planOnly $true
 
         $result.DirectCommit | Should -BeTrue
         $result.ExpectedRepositoryId | Should -Be 42
-        $result.AllowedPaths | Should -Be @('LICENSE', 'CONTRIBUTING.md')
-        $result.GeneratedFiles['LICENSE'] | Should -Be 'license'
-        $result.GeneratedFiles['CONTRIBUTING.md'] | Should -Be 'redirect'
-        Should -Invoke Get-RepositoryFilesAtCommit -Exactly 1 -ParameterFilter {
-            $Repository -ceq 'Azure/avm' -and $Sha -ceq ('f' * 40)
-        }
+        $result.AllowedPaths | Should -Be @('LICENSE', 'CONTRIBUTING.md', '.github/CODEOWNERS')
+        $result.GeneratedFiles['LICENSE'] | Should -Match 'MIT License'
+        $result.GeneratedFiles['CONTRIBUTING.md'] | Should -Match 'Azure/avm'
+        $result.GeneratedFiles['.github/CODEOWNERS'] | Should -Not -Match '(?m)^\* '
     }
 
     It 'publishes receipt-qualified Terraform preparation with the original publication defaults' {

@@ -239,7 +239,7 @@ Describe 'The Terraform repository-sync entry point uses the shared publication 
         Should -Invoke Set-TerraformCodeowners -Times 0
     }
 
-    It 'requires explicit ownership inputs instead of silently dropping file protection' {
+    It 'requires explicit ownership inputs for legacy repository sync' {
         $command = Get-Command Invoke-AvmPreCommitForRepository
         foreach ($name in @('codeOwnersDefaultTeams', 'codeOwnersFileProtectionTeams')) {
             $parameter = $command.Parameters[$name]
@@ -249,7 +249,8 @@ Describe 'The Terraform repository-sync entry point uses the shared publication 
     }
 
     It 'rejects invalid ownership before the shared core can clone or publish' {
-        { Invoke-AvmPreCommitForRepository -codeOwnersDefaultTeams @('bad team') -codeOwnersFileProtectionTeams @('reviewers') `
+        { Invoke-AvmPreCommitForRepository -codeOwnersDefaultTeams @('module-reviewers') `
+            -codeOwnersFileProtectionTeams @('bad team') `
             -orgAndRepoName 'Azure/terraform-test' -defaultBranch main -issueLog @() } | Should -Throw '*team slug*'
         Should -Invoke Invoke-RepositoryFileSync -Times 0
     }

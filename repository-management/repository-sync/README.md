@@ -63,22 +63,25 @@ Dedicated migration groups carry a reviewed module path, Registry and GitHub
 repository identity, numeric GitHub repository ID, and shared-file projection.
 The identity fields are onboarding fallback for commits that predate monorepo
 metadata. When a derived metadata index is supplied, it must match that reviewed
-record and becomes the active module identity. Unlisted repositories remain
-`legacy`.
+record and becomes the active module identity after the group leaves `legacy`.
+Unlisted repositories and groups still in `legacy` remain isolated from
+monorepo metadata and preserve the existing repository and review behavior.
 
 1. `legacy` keeps managed-file upgrades, module pre-commit, bot pull requests,
    and module PR checks.
 1. `frozen` applies repository configuration while suppressing all file and
    module publication work.
-1. `publishing-only` skips module authoring and copies only the allowlisted
-   policy files from one pinned `Azure/avm` commit. Those files are applied as
-   one direct bot commit with the expected repository ID and base branch tip;
-   no module tag or release is created by repository sync.
+1. `publishing-only` skips module authoring and copies only the reviewed files
+   under `repository-sync/publishing-files/`. Repository sync also writes an
+   administrative-only CODEOWNERS file with no wildcard module-owner rule. The
+   files are applied as one direct bot commit with the expected repository ID
+   and base branch tip; no module tag or release is created by repository sync.
 
 `publishing-only` shares the same `avm-publish-<moduleId>` concurrency group as
-the monorepo release and standalone publisher workflows. The mode cannot start
-without a full 40-character shared-file source SHA. Publication, settings, and
-policy work remain separate operations.
+the monorepo release and standalone publisher workflows. The checked-in Tools
+revision is the source pin for these files; no external repository or managed
+files process is consulted. Publication, settings, and policy work remain
+separate operations.
 
 ## Unified BAMI ownership
 
