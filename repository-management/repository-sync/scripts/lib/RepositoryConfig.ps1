@@ -14,7 +14,8 @@
 function Resolve-AvmRepositoryMigration {
     param(
         [Parameter(Mandatory)] [object] $RepositoryConfig,
-        [Parameter(Mandatory)] [string] $RepositoryId
+        [Parameter(Mandatory)] [string] $RepositoryId,
+        [AllowEmptyCollection()] [object[]] $TerraformModule = @()
     )
 
     $configured = @(
@@ -128,13 +129,34 @@ function Resolve-AvmRepositoryMigration {
             "Repository '$RepositoryId' policySourceRef must be empty or a full commit SHA.")
     }
 
+    $moduleMatches = @(
+        $TerraformModule | Where-Object {
+            $_.ModuleId -ceq $RepositoryId -or $_.ModulePath -ceq $migration.modulePath
+        }
+    )
+    if ($moduleMatches.Count -gt 1) {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' matches more than one Terraform monorepo metadata entry.")
+    }
+    if ($moduleMatches.Count -eq 1) {
+        $module = $moduleMatches[0]
+        if ([string]$module.ModuleId -cne $migration.moduleId -or
+            [string]$module.ModulePath -cne $migration.modulePath -or
+            [string]$module.Repository -cne $migration.repository -or
+            [string]$module.RegistryAddress -cne $migration.registryAddress) {
+            throw [System.ArgumentException]::new(
+                "Repository '$RepositoryId' trusted onboarding identity conflicts with Terraform monorepo metadata.")
+        }
+    }
+
     return @{
         Mode = [string]$migration.mode
-        ModuleId = [string]$migration.moduleId
-        ModulePath = [string]$migration.modulePath
-        Repository = [string]$migration.repository
+        ModuleId = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].ModuleId } else { [string]$migration.moduleId }
+        ModulePath = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].ModulePath } else { [string]$migration.modulePath }
+        Repository = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].Repository } else { [string]$migration.repository }
         RepositoryId = [long]$migration.repositoryId
-        RegistryAddress = [string]$migration.registryAddress
+        RegistryAddress = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].RegistryAddress } else { [string]$migration.registryAddress }
+        IdentitySource = if ($moduleMatches.Count -eq 1) { 'metadata' } else { 'onboarding' }
         PolicySourceRepository = [string]$migration.policySourceRepository
         PolicySourceRef = $sourceRef
         PolicyFiles = @($policyFiles)
@@ -154,7 +176,8 @@ function Resolve-AvmRepositoryEntraGroups {
 function Resolve-RepositorySettings {
     param(
         [object]$repositoryConfig,
-        [string]$repoId
+        [string]$repoId,
+        [AllowEmptyCollection()] [object[]] $TerraformModule = @()
     )
 
     # A group whose `repositories` contains "*" matches every repository. The
@@ -271,6 +294,6 @@ function Resolve-RepositorySettings {
         TestTenant                                      = Resolve-AvmGroupTestTenant -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
         EntraGroups                                     = Resolve-AvmRepositoryEntraGroups -Groups $repositoryConfig.repositoryGroups -RepositoryId $repoId
         ExistingIdentity                                = Resolve-AvmGroupExistingIdentity -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
-        Migration                                       = Resolve-AvmRepositoryMigration -RepositoryConfig $repositoryConfig -RepositoryId $repoId
+        Migration                                       = Resolve-AvmRepositoryMigration -RepositoryConfig $repositoryConfig -RepositoryId $repoId -TerraformModule $TerraformModule
     }
 }

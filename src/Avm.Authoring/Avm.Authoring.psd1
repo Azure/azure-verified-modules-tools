@@ -19,6 +19,7 @@
         'Get-AvmCatalogTelemetryPrefix',
         'Get-AvmE2eScenarioSelection',
         'Get-AvmModuleContext',
+        'Get-AvmTerraformMonorepoModuleIndex',
         'Get-AvmTool',
         'Get-AvmVersion',
         'Export-AvmTerraformModule',

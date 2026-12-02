@@ -132,6 +132,18 @@ Describe 'Get-AvmModuleContext' {
         $context.Scope | Should -Be 'ptn'
     }
 
+    It 'exports a validated Terraform monorepo metadata index' {
+        $moduleRoot = Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
+            -RelativePath 'tf/ptn/example-repo'
+
+        $index = @(Get-AvmTerraformMonorepoModuleIndex -RepositoryRoot $script:testRoot `
+                -SkipModuleVersionCheck)
+
+        $index | Should -HaveCount 1
+        $index[0].ModulePath | Should -Be 'tf/ptn/example-repo'
+        $index[0].MetadataPath | Should -Be (Join-Path $moduleRoot 'metadata.json')
+    }
+
     It 'rejects an undeclared Terraform path when monorepo metadata exists' {
         Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
             -RelativePath 'tf/ptn/example-repo'

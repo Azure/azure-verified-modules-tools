@@ -18,6 +18,7 @@ param(
     [string]$outputDirectory = ".",
     [string]$repoConfigFilePath = "../repository-config/config.json",
     [object]$repoMetaData = $null,
+    [AllowEmptyCollection()][object[]]$terraformMonorepoModule = @(),
     [string]$terraformModulePath = "./terraform",
     [string[]]$resourceTypesThatCannotBeDestroyed = @(
         "github_repository"
@@ -85,7 +86,8 @@ elseif ($repoMetaData) {
 }
 
 $repositoryConfig = Get-Content -Path $repoConfigFilePath -Raw | ConvertFrom-Json
-$settings = Resolve-RepositorySettings -repositoryConfig $repositoryConfig -repoId $repoId
+$settings = Resolve-RepositorySettings -repositoryConfig $repositoryConfig -repoId $repoId `
+    -TerraformModule $terraformMonorepoModule
 $migration = $settings.Migration
 if (-not $repositoryCreationModeEnabled -and -not $planOnly -and $migration.Mode -cne 'legacy') {
     throw [System.InvalidOperationException]::new(
