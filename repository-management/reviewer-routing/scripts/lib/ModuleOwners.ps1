@@ -48,6 +48,26 @@ function Get-AvmBicepTopLevelModulePath {
     return $topLevelModulePath
 }
 
+function Get-AvmTerraformMonorepoTopLevelModulePath {
+    <#
+    .SYNOPSIS
+    Reduces an Azure/avm Terraform path to its root module metadata folder.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [string] $Path)
+
+    $relative = $Path.Trim('/').Replace('\', '/')
+    $match = [regex]::Match(
+        $relative,
+        '^(?<module>tf/(?:res/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*|(?:ptn|utl)/[a-z0-9]+(?:-[a-z0-9]+)*))(?:/|$)'
+    )
+    if (-not $match.Success) {
+        return $null
+    }
+    return $match.Groups['module'].Value
+}
+
 function ConvertTo-AvmReviewerRoutingOwner {
     <#
     .SYNOPSIS
@@ -243,7 +263,7 @@ function Get-AvmModuleOwners {
 
     .PARAMETER TopLevelModulePath
     The module's top-level folder, e.g. 'avm/res/storage/storage-account',
-    or '.' for a Terraform repository root.
+    a Terraform monorepo tf/... path, or '.' for a standalone Terraform root.
 
     .PARAMETER ForceMetadataLookup
     Set when the pull request itself changes this module's metadata.json,

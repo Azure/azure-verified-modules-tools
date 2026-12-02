@@ -309,7 +309,9 @@ if (!$repositoryCreationModeEnabled) {
     elseif ($migration.Mode -ceq 'publishing-only') {
         $policyResult = Invoke-RepositorySyncLogGroup -Name 'Shared policy files' -Action {
             Invoke-AvmPolicySyncForRepository -orgAndRepoName $orgAndRepoName `
-                -defaultBranch $repoTree.DefaultBranch -migration $migration -planOnly $planOnly
+                -defaultBranch $repoTree.DefaultBranch -migration $migration `
+                -codeOwnersFileProtectionTeams $settings.CodeOwnersFileProtectionTeams `
+                -planOnly $planOnly
         }
         Write-Information "Shared policy synchronization status for ${orgAndRepoName}: $($policyResult.Status)." -InformationAction Continue
     }

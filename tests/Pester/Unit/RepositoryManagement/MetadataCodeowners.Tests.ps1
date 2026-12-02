@@ -4,8 +4,8 @@ BeforeAll {
     . (Join-Path $terraformRoot 'scripts' 'lib' 'TerraformCodeowners.ps1')
     $script:metadataRule = 'metadata.json @Azure/azure-verified-modules-engineering-owners @Azure/azure-verified-modules-module-owners'
     $script:template = Get-Content -LiteralPath (Join-Path $terraformRoot 'CODEOWNERS.template') -Raw
-    $script:content = ConvertTo-TerraformCodeowners -Organization Azure -DefaultTeams @('module-reviewers') `
-        -FileProtectionTeams @('file-reviewers') -Template $script:template
+    $script:content = ConvertTo-TerraformCodeowners -Organization Azure `
+        -DefaultTeams @() -FileProtectionTeams @('file-reviewers') -Template $script:template
 
     function Get-TestCodeownersForPath {
         param([string] $Content, [string] $Path)
@@ -53,20 +53,15 @@ Describe 'Metadata CODEOWNERS scope and last-match precedence' {
     }
 
     It 'preserves unrelated ownership for <Path>' -ForEach @(
-        @{ Path = 'main.tf'; Owners = '@Azure/module-reviewers' }
-        @{ Path = 'modules/child/main.tf'; Owners = '@Azure/module-reviewers' }
         @{ Path = '.github/CODEOWNERS'; Owners = '@Azure/file-reviewers' }
-        @{ Path = 'modules/child/metadata.json.bak'; Owners = '@Azure/module-reviewers' }
-        @{ Path = 'modules/child/other-metadata.json'; Owners = '@Azure/module-reviewers' }
-        @{ Path = 'modules/child/Metadata.json'; Owners = '@Azure/module-reviewers' }
     ) {
         $actual = @(Get-TestCodeownersForPath -Content $script:content -Path $Path)
         ($actual -join ' ') | Should -BeExactly $Owners
     }
 
     It 'protects metadata without introducing a default owner when Terraform team lists are empty' {
-        $content = ConvertTo-TerraformCodeowners -Organization Azure -DefaultTeams @() `
-            -FileProtectionTeams @() -Template $script:template
+        $content = ConvertTo-TerraformCodeowners -Organization Azure `
+            -DefaultTeams @() -FileProtectionTeams @() -Template $script:template
         @(Get-TestCodeownersForPath -Content $content -Path 'modules/child/metadata.json') |
             Should -Be @('@Azure/azure-verified-modules-engineering-owners', '@Azure/azure-verified-modules-module-owners')
         @(Get-TestCodeownersForPath -Content $content -Path 'modules/child/main.tf') | Should -BeNullOrEmpty

@@ -36,7 +36,7 @@ function Resolve-AvmRepositoryMigration {
     $migration = $configured[0].migration
     $required = @(
         'mode', 'moduleId', 'modulePath', 'repository', 'repositoryId',
-        'registryAddress', 'policySourceRepository', 'policyFiles'
+        'registryAddress', 'policyFiles'
     )
     foreach ($name in $required) {
         if (-not $migration.PSObject.Properties[$name]) {
@@ -86,10 +86,6 @@ function Resolve-AvmRepositoryMigration {
         throw [System.ArgumentException]::new(
             "Repository '$RepositoryId' migration repositoryId must be positive.")
     }
-    if ($migration.policySourceRepository -cne 'Azure/avm') {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' policySourceRepository must be exactly Azure/avm.")
-    }
     $policyFiles = @($migration.policyFiles)
     if ($policyFiles.Count -eq 0) {
         throw [System.ArgumentException]::new(
@@ -98,9 +94,7 @@ function Resolve-AvmRepositoryMigration {
     $allowed = @{
         'LICENSE'        = 'LICENSE'
         'SECURITY.md'    = 'SECURITY.md'
-        'CODE_OF_CONDUCT.md' = 'CODE_OF_CONDUCT.md'
-        'SUPPORT.md'     = 'SUPPORT.md'
-        'CONTRIBUTING.md' = 'tf/repository-files/CONTRIBUTING.md'
+        'CONTRIBUTING.md' = 'CONTRIBUTING.md'
     }
     $sources = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $targets = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -114,29 +108,21 @@ function Resolve-AvmRepositoryMigration {
                 "Repository '$RepositoryId' migration policyFiles contain an unsupported, inconsistent, or duplicate mapping.")
         }
     }
-    $sourceRef = if ($migration.PSObject.Properties['policySourceRef']) {
-        [string]$migration.policySourceRef
-    } else {
-        ''
-    }
-    if ($migration.mode -ceq 'publishing-only' -and $sourceRef -cnotmatch '^[0-9a-f]{40}$') {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' publishing-only mode requires a full policySourceRef commit SHA.")
-    }
-    if ($migration.mode -cne 'publishing-only' -and
-        -not [string]::IsNullOrEmpty($sourceRef) -and $sourceRef -cnotmatch '^[0-9a-f]{40}$') {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' policySourceRef must be empty or a full commit SHA.")
-    }
-
-    $moduleMatches = @(
-        $TerraformModule | Where-Object {
-            $_.ModuleId -ceq $RepositoryId -or $_.ModulePath -ceq $migration.modulePath
+    $moduleMatches = @(if ($migration.mode -ceq 'legacy') {
+            @()
         }
-    )
+        else {
+            $TerraformModule | Where-Object {
+                $_.ModuleId -ceq $RepositoryId -or $_.ModulePath -ceq $migration.modulePath
+            }
+        })
     if ($moduleMatches.Count -gt 1) {
         throw [System.ArgumentException]::new(
             "Repository '$RepositoryId' matches more than one Terraform monorepo metadata entry.")
+    }
+    if ($migration.mode -cne 'legacy' -and $moduleMatches.Count -ne 1) {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' migration mode '$($migration.mode)' requires one matching Terraform monorepo metadata entry.")
     }
     if ($moduleMatches.Count -eq 1) {
         $module = $moduleMatches[0]
@@ -157,8 +143,6 @@ function Resolve-AvmRepositoryMigration {
         RepositoryId = [long]$migration.repositoryId
         RegistryAddress = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].RegistryAddress } else { [string]$migration.registryAddress }
         IdentitySource = if ($moduleMatches.Count -eq 1) { 'metadata' } else { 'onboarding' }
-        PolicySourceRepository = [string]$migration.policySourceRepository
-        PolicySourceRef = $sourceRef
         PolicyFiles = @($policyFiles)
     }
 }
@@ -224,13 +208,10 @@ function Resolve-RepositorySettings {
     }
     $pullRequestBypassTeams = @($pullRequestBypassTeams | Select-Object -Unique)
 
-    # Collect the CODEOWNERS default teams from every repository group that
-    # contains this repo. These teams become required reviewers for all files
-    # in the repo (e.g. tier 1 modules require review from the engineering
-    # owners team).
     $codeOwnersDefaultTeams = @()
     foreach ($repositoryGroup in $repositoryGroups) {
-        if ($repositoryGroup.PSObject.Properties.Name -contains 'codeOwnersTeams' -and $repositoryGroup.codeOwnersTeams) {
+        if ($repositoryGroup.PSObject.Properties.Name -contains 'codeOwnersTeams' -and
+            $repositoryGroup.codeOwnersTeams) {
             $codeOwnersDefaultTeams += $repositoryGroup.codeOwnersTeams
         }
     }

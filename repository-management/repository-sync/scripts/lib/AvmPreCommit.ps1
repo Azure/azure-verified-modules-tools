@@ -206,7 +206,8 @@ function Invoke-AvmPreCommitForRepository {
         }
         $template = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..' '..' 'CODEOWNERS.template') -Raw -ErrorAction Stop
         $codeowners = ConvertTo-TerraformCodeowners -Organization $orgAndRepoName.Split('/')[0] `
-            -DefaultTeams $codeOwnersDefaultTeams -FileProtectionTeams $codeOwnersFileProtectionTeams -Template $template
+            -DefaultTeams $codeOwnersDefaultTeams -FileProtectionTeams $codeOwnersFileProtectionTeams `
+            -Template $template
         if (-not $planOnly -and [string]::IsNullOrWhiteSpace($candidateOutputDirectory)) {
             throw [System.InvalidOperationException]::new('Terraform apply requires candidate staging followed by successful candidate validation and publication.')
         }
@@ -262,6 +263,7 @@ function Invoke-AvmPolicySyncForRepository {
         [Parameter(Mandatory)] [string] $orgAndRepoName,
         [Parameter(Mandatory)] [string] $defaultBranch,
         [Parameter(Mandatory)] [hashtable] $migration,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $codeOwnersFileProtectionTeams,
         [bool] $planOnly
     )
 
@@ -273,27 +275,29 @@ function Invoke-AvmPolicySyncForRepository {
         throw [System.InvalidOperationException]::new(
             "Repository policy sync destination '$orgAndRepoName' does not match the trusted migration record.")
     }
-    if ([string]$migration.PolicySourceRef -cnotmatch '^[0-9a-f]{40}$') {
-        throw [System.InvalidOperationException]::new(
-            "Repository policy sync for '$orgAndRepoName' requires a pinned Azure/avm commit.")
-    }
-
-    $sourcePaths = @($migration.PolicyFiles | ForEach-Object { [string]$_.source })
-    $files = Get-RepositoryFilesAtCommit -Repository $migration.PolicySourceRepository `
-        -Sha $migration.PolicySourceRef -Paths $sourcePaths
+    $publishingFilesRoot = Join-Path $PSScriptRoot '..' '..' 'publishing-files'
     $generated = @{}
     $allowedPaths = @()
     foreach ($entry in $migration.PolicyFiles) {
-        if (-not $files.ContainsKey([string]$entry.source)) {
+        $sourcePath = Join-Path $publishingFilesRoot ([string]$entry.source)
+        if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
             throw [System.IO.InvalidDataException]::new(
-                "Pinned policy source '$($entry.source)' was not loaded for '$orgAndRepoName'.")
+                "Publishing file '$($entry.source)' was not found for '$orgAndRepoName'.")
         }
-        $generated[[string]$entry.target] = [string]$files[[string]$entry.source].Content
+        $generated[[string]$entry.target] = [System.IO.File]::ReadAllText(
+            $sourcePath, [System.Text.UTF8Encoding]::new($false, $true))
         $allowedPaths += [string]$entry.target
     }
+    $template = Get-Content -LiteralPath (
+        Join-Path $PSScriptRoot '..' '..' 'CODEOWNERS.template'
+    ) -Raw -ErrorAction Stop
+    $generated['.github/CODEOWNERS'] = ConvertTo-TerraformCodeowners `
+        -Organization $orgAndRepoName.Split('/')[0] -DefaultTeams @() `
+        -FileProtectionTeams $codeOwnersFileProtectionTeams -Template $template
+    $allowedPaths += '.github/CODEOWNERS'
     Invoke-RepositoryFileSync -Repository $orgAndRepoName -DefaultBranch $defaultBranch `
         -PlanOnly:$planOnly -DirectCommit -ExpectedRepositoryId $migration.RepositoryId `
         -GeneratedFiles $generated -AllowedPaths $allowedPaths `
         -Title 'chore: sync shared AVM repository files [skip ci]' `
-        -CommitMessage "chore: sync shared AVM repository files at $($migration.PolicySourceRef) [skip ci]"
+        -CommitMessage 'chore: sync shared AVM repository files [skip ci]'
 }

@@ -46,6 +46,12 @@ Describe 'Repository sync unified driver' -Tag Component {
             stateContainerName         = 'tme-state'
             bamiSettings               = New-AvmTestBamiSettings
             repositorySyncRepositoryId = '1239632211'
+            terraformMonorepoModule = @([pscustomobject]@{
+                    ModuleId = 'avm-ptn-example-repo'
+                    ModulePath = 'tf/ptn/example-repo'
+                    Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                    RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+                })
         }
         $script:fixture = @{
             Events              = [System.Collections.Generic.List[string]]::new()
@@ -199,7 +205,6 @@ Describe 'Repository sync unified driver' -Tag Component {
                 modulePath  = 'tf/ptn/example-repo'
                 repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
                 repositoryId = 1234; registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
-                policySourceRepository = 'Azure/avm'; policySourceRef = $null
                 policyFiles = @(@{
                         source = 'LICENSE'; target = 'LICENSE'
                     })
@@ -224,7 +229,6 @@ Describe 'Repository sync unified driver' -Tag Component {
                 modulePath  = 'tf/ptn/example-repo'
                 repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
                 repositoryId = 1234; registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
-                policySourceRepository = 'Azure/avm'; policySourceRef = $null
                 policyFiles = @(@{
                         source = 'LICENSE'; target = 'LICENSE'
                     })
@@ -249,7 +253,6 @@ Describe 'Repository sync unified driver' -Tag Component {
                 modulePath  = 'tf/ptn/example-repo'
                 repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
                 repositoryId = 1234; registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
-                policySourceRepository = 'Azure/avm'; policySourceRef = $null
                 policyFiles = @(@{
                         source = 'LICENSE'; target = 'LICENSE'
                     })
@@ -276,7 +279,6 @@ Describe 'Repository sync unified driver' -Tag Component {
                 modulePath  = 'tf/ptn/example-repo'
                 repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
                 repositoryId = 1234; registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
-                policySourceRepository = 'Azure/avm'; policySourceRef = 'f' * 40
                 policyFiles = @(@{
                         source = 'LICENSE'; target = 'LICENSE'
                     })

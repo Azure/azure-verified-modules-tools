@@ -40,13 +40,12 @@ Describe 'Central test tenant group resolution' {
         $settings.Migration.RepositoryId | Should -Be 1015344414
         $settings.Migration.RegistryAddress | Should -BeExactly 'Azure/avm-ptn-example-repo/azurerm'
         $settings.Migration.IdentitySource | Should -BeExactly 'onboarding'
-        $settings.Migration.PolicySourceRef | Should -BeNullOrEmpty
         $settings.Migration.PolicyFiles.target | Should -Be @(
-            'LICENSE', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md', 'CONTRIBUTING.md'
+            'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md'
         )
     }
 
-    It 'uses matching monorepo metadata instead of the onboarding record' {
+    It 'keeps legacy identity isolated from monorepo metadata until the group cuts over' {
         $module = [pscustomobject]@{
             ModuleId = 'avm-ptn-example-repo'
             ModulePath = 'tf/ptn/example-repo'
@@ -57,11 +56,31 @@ Describe 'Central test tenant group resolution' {
         $settings = Resolve-RepositorySettings -repositoryConfig $script:config `
             -repoId 'avm-ptn-example-repo' -TerraformModule @($module)
 
+        $settings.Migration.IdentitySource | Should -BeExactly 'onboarding'
+    }
+
+    It 'uses matching monorepo metadata after the migration group cuts over' {
+        $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+        ($config.repositoryGroups |
+                Where-Object name -EQ 'terraform-monorepo-migration-example').migration.mode = 'publishing-only'
+        $module = [pscustomobject]@{
+            ModuleId = 'avm-ptn-example-repo'
+            ModulePath = 'tf/ptn/example-repo'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+        }
+
+        $settings = Resolve-RepositorySettings -repositoryConfig $config `
+            -repoId 'avm-ptn-example-repo' -TerraformModule @($module)
+
         $settings.Migration.IdentitySource | Should -BeExactly 'metadata'
         $settings.Migration.ModulePath | Should -BeExactly $module.ModulePath
     }
 
     It 'rejects onboarding identity that conflicts with monorepo metadata' {
+        $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+        ($config.repositoryGroups |
+                Where-Object name -EQ 'terraform-monorepo-migration-example').migration.mode = 'publishing-only'
         $module = [pscustomobject]@{
             ModuleId = 'avm-ptn-example-repo'
             ModulePath = 'tf/ptn/example-repo-renamed'
@@ -69,19 +88,37 @@ Describe 'Central test tenant group resolution' {
             RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
         }
 
-        { Resolve-RepositorySettings -repositoryConfig $script:config `
+        { Resolve-RepositorySettings -repositoryConfig $config `
                 -repoId 'avm-ptn-example-repo' -TerraformModule @($module) } |
             Should -Throw '*conflicts with Terraform monorepo metadata*'
     }
 
-    It 'requires a pinned source for publishing-only migration mode' {
+    It 'uses Tools-owned publishing files for publishing-only mode' {
         $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
         $group = $config.repositoryGroups |
             Where-Object name -EQ 'terraform-monorepo-migration-example'
         $group.migration.mode = 'publishing-only'
 
-        { Resolve-RepositorySettings -repositoryConfig $config -repoId 'avm-ptn-example-repo' } |
-            Should -Throw '*publishing-only mode requires a full policySourceRef*'
+        $settings = Resolve-RepositorySettings -repositoryConfig $config `
+            -repoId 'avm-ptn-example-repo' -TerraformModule @([pscustomobject]@{
+                    ModuleId = 'avm-ptn-example-repo'
+                    ModulePath = 'tf/ptn/example-repo'
+                    Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                    RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+                })
+
+        $settings.Migration.PolicyFiles.source |
+            Should -Be @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md')
+    }
+
+    It 'requires matching metadata after the migration group leaves legacy' {
+        $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+        ($config.repositoryGroups |
+                Where-Object name -EQ 'terraform-monorepo-migration-example').migration.mode = 'publishing-only'
+
+        { Resolve-RepositorySettings -repositoryConfig $config `
+                -repoId 'avm-ptn-example-repo' } |
+            Should -Throw '*requires one matching Terraform monorepo metadata entry*'
     }
 
     It 'rejects overlapping Terraform migration records' {
