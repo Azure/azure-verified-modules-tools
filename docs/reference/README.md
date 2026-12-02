@@ -42,6 +42,7 @@ This reference is generated from the comment-based help on the public PowerShell
 | [Get-AvmBicepWorkflowTestFiles](Get-AvmBicepWorkflowTestFiles.md) |  | Discover native Bicep test files and policy candidates for one module. |
 | [Get-AvmCatalogTelemetryPrefix](Get-AvmCatalogTelemetryPrefix.md) |  | Read current and historical telemetry prefixes from the public AVM catalog. |
 | [Get-AvmE2eScenarioSelection](Get-AvmE2eScenarioSelection.md) |  | Classify AVM E2E examples by module-specific requirements. |
+| [Get-AvmTerraformMonorepoModuleIndex](Get-AvmTerraformMonorepoModuleIndex.md) |  | Derive validated Terraform monorepo module identity from metadata. |
 | [Initialize-AvmBicepReleaseMatrix](Initialize-AvmBicepReleaseMatrix.md) |  | Build a guarded top-level Bicep release matrix. |
 | [Initialize-AvmBicepWorkflowMatrix](Initialize-AvmBicepWorkflowMatrix.md) |  | Discover a checked-out Bicep workflow matrix for a push, pull request, or manual run. |
 | [Initialize-AvmTerraformReleaseMatrix](Initialize-AvmTerraformReleaseMatrix.md) |  | Build the guarded release matrix for Terraform AVM monorepo modules. |

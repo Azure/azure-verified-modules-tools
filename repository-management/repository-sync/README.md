@@ -61,7 +61,10 @@ approval for that consequence before running manual canaries.
 
 Dedicated migration groups carry a reviewed module path, Registry and GitHub
 repository identity, numeric GitHub repository ID, and shared-file projection.
-Unlisted repositories remain `legacy`.
+The identity fields are onboarding fallback for commits that predate monorepo
+metadata. When a derived metadata index is supplied, it must match that reviewed
+record and becomes the active module identity. Unlisted repositories remain
+`legacy`.
 
 1. `legacy` keeps managed-file upgrades, module pre-commit, bot pull requests,
    and module PR checks.

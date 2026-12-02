@@ -4,17 +4,18 @@ function Export-AvmTerraformModule {
         Export one tagged Terraform AVM module from Azure/avm.
 
     .DESCRIPTION
-        Resolves the exact tf/module-map.json entry, copies only the mapped module
-        tree, rejects unsupported links, Git LFS, submodules, development-only
-        workflow content, and relative Terraform sources outside the module root,
-        then adds an idempotent development-location banner to README.md.
-        Shared publishing-repository policy files are owned by the caller.
+        Resolves the exact tf/.../metadata.json module identity, copies only that
+        module tree, rejects unsupported links, Git LFS, submodules,
+        development-only workflow content, and relative Terraform sources outside
+        the module root, then adds an idempotent development-location banner to
+        README.md. Shared publishing-repository policy files are owned by the
+        caller.
 
     .PARAMETER Root
         Azure/avm checkout root at the selected release tag.
 
     .PARAMETER ModulePath
-        Exact repository-relative mapped module root.
+        Exact repository-relative metadata-declared module root.
 
     .PARAMETER Destination
         Empty or nonexistent directory that receives the isolated module tree.

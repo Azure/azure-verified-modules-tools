@@ -53,6 +53,18 @@ function Get-AvmMetadataValidationInput {
         Telemetry         = @{ properties = @{ telemetryIdPrefix = $prefix; alternativeTelemetryIdPrefixes = @{ items = $prefix } } }
         History           = $history
         RequiredTelemetry = $required
+        TerraformIdentity = if ($Ecosystem -eq 'bicep') {
+            @{
+                not = @{
+                    anyOf = @(
+                        @{ required = @('moduleId') }
+                        @{ required = @('repository') }
+                        @{ required = @('registryAddress') }
+                    )
+                }
+            }
+        }
+        else { @{} }
         Owners            = @{ properties = @{ owners = @{ uniqueItems = $true } } }
     }
     foreach ($name in @($schemas.Keys)) {

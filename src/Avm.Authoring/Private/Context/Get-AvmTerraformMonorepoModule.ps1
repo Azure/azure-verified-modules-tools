@@ -1,4 +1,84 @@
-function Read-AvmTerraformModuleMap {
+function Assert-AvmTerraformMonorepoIdentity {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][string] $ModuleId,
+        [Parameter(Mandatory)][string] $ModulePath,
+        [Parameter(Mandatory)][string] $Repository,
+        [Parameter(Mandatory)][string] $RegistryAddress,
+        [Parameter(Mandatory)][string] $MetadataPath
+    )
+
+    $pathPattern = '^tf/(res/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*|(ptn|utl)/[a-z0-9]+(?:-[a-z0-9]+)*)$'
+    if (-not $ModulePath -cmatch $pathPattern) {
+        throw [AvmConfigurationException]::new(
+            "$MetadataPath declares a Terraform module at unsupported path '$ModulePath'.")
+    }
+    if ($ModuleId -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$') {
+        throw [AvmConfigurationException]::new(
+            "$MetadataPath declares invalid Terraform module ID '$ModuleId'.")
+    }
+    $moduleKind = $ModuleId.Split('-')[1]
+    $pathKind = ($ModulePath -split '/')[1]
+    if ($moduleKind -cne $pathKind) {
+        throw [AvmConfigurationException]::new(
+            "$MetadataPath declares '$ModuleId' at '$ModulePath' with a different module kind.")
+    }
+    if ($Repository -cnotmatch ('^Azure/terraform-(azure|azapi|azurerm)-' + [regex]::Escape($ModuleId) + '$') -or
+        $RegistryAddress -cnotmatch ('^Azure/' + [regex]::Escape($ModuleId) + '/(azure|azapi|azurerm)$')) {
+        throw [AvmConfigurationException]::new(
+            "$MetadataPath declares an invalid repository or Registry identity for '$ModuleId'.")
+    }
+    $provider = $RegistryAddress.Split('/')[-1]
+    if ($Repository -cne "Azure/terraform-$provider-$ModuleId" -or
+        $RegistryAddress -cne "Azure/$ModuleId/$provider") {
+        throw [AvmConfigurationException]::new(
+            "$MetadataPath declares inconsistent repository and Registry identities for '$ModuleId'.")
+    }
+    return $moduleKind
+}
+
+function ConvertTo-AvmTerraformMonorepoModule {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string] $Json,
+        [Parameter(Mandatory)][System.Collections.IDictionary] $Metadata,
+        [Parameter(Mandatory)][string] $MetadataPath,
+        [Parameter(Mandatory)][string] $ModulePath,
+        [Parameter(Mandatory)][string] $RepositoryRoot
+    )
+
+    $identityFields = @('moduleId', 'repository', 'registryAddress')
+    $missingIdentityFields = @($identityFields | Where-Object { -not $Metadata.Contains($_) })
+    if ($missingIdentityFields.Count -gt 0) {
+        throw [AvmConfigurationException]::new(
+            "$MetadataPath is missing Terraform monorepo identity fields: $($missingIdentityFields -join ', ').")
+    }
+    $moduleId = [string]$Metadata.moduleId
+    $moduleKind = Assert-AvmTerraformMonorepoIdentity -ModuleId $moduleId -ModulePath $ModulePath `
+        -Repository ([string]$Metadata.repository) -RegistryAddress ([string]$Metadata.registryAddress) `
+        -MetadataPath $MetadataPath
+    $pathKind = ($ModulePath -split '/')[1]
+    $moduleType = @{ res = 'resource'; ptn = 'pattern'; utl = 'utility' }[$pathKind]
+    $validation = Test-AvmMetadataContent -Json $Json -Ecosystem terraform -ModuleType $moduleType
+    if ($validation.Issues.Count -gt 0) {
+        throw [AvmConfigurationException]::new(
+            "$MetadataPath is not valid Terraform module metadata. " +
+            ($validation.Issues.Message -join ' '))
+    }
+    return [pscustomobject]@{
+        ModuleId        = $moduleId
+        ModulePath      = $ModulePath
+        Repository      = [string]$Metadata.repository
+        RegistryAddress = [string]$Metadata.registryAddress
+        RepositoryRoot  = $RepositoryRoot
+        MetadataPath    = $MetadataPath
+        ModuleType      = $moduleKind
+    }
+}
+
+function Get-AvmTerraformMonorepoIndex {
     [CmdletBinding()]
     [OutputType([pscustomobject[]])]
     param(
@@ -10,56 +90,81 @@ function Read-AvmTerraformModuleMap {
     $ErrorActionPreference = 'Stop'
 
     $repositoryRoot = (Resolve-Path -LiteralPath $RepositoryRoot -ErrorAction Stop).ProviderPath
-    $mapPath = Join-Path -Path $repositoryRoot -ChildPath 'tf' `
-        -AdditionalChildPath 'module-map.json'
-    $json = [System.IO.File]::ReadAllText($mapPath, [System.Text.UTF8Encoding]::new($false, $true))
-    $schemaPath = Join-Path -Path $PSScriptRoot -ChildPath '..' `
-        -AdditionalChildPath '..', 'Resources', 'Schemas', 'v1', 'avm-terraform-module-map.schema.json'
-    $schema = Get-Content -LiteralPath $schemaPath -Raw
-    if (-not (Test-Json -Json $json -Schema $schema -ErrorAction SilentlyContinue)) {
-        throw [AvmConfigurationException]::new(
-            "$mapPath is not a valid Terraform AVM module map.")
+    $tfRoot = Join-Path -Path $repositoryRoot -ChildPath 'tf'
+    $pathPattern = '^tf/(res/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*|(ptn|utl)/[a-z0-9]+(?:-[a-z0-9]+)*)$'
+    $identityFields = @('moduleId', 'repository', 'registryAddress')
+    $moduleMetadata = @(
+        Get-ChildItem -LiteralPath $tfRoot -Filter 'metadata.json' -File -Recurse -Force |
+            Where-Object { $_.Name -ceq 'metadata.json' }
+    )
+    $discovered = [System.Collections.Generic.List[object]]::new()
+    foreach ($metadataFile in $moduleMetadata) {
+        $modulePath = [System.IO.Path]::GetRelativePath($repositoryRoot, $metadataFile.DirectoryName).Replace('\', '/')
+        try {
+            $json = Read-AvmMetadataJson -Path $metadataFile.FullName
+            $metadata = ConvertFrom-AvmMetadataJson -Json $json
+        }
+        catch [System.ArgumentException] {
+            throw [AvmConfigurationException]::new(
+                "$($metadataFile.FullName) is not valid Terraform module metadata.", $_.Exception)
+        }
+        $presentIdentityFields = @($identityFields | Where-Object { $metadata.Contains($_) })
+        if ($presentIdentityFields.Count -eq 0) {
+            if ($modulePath -cmatch $pathPattern) {
+                throw [AvmConfigurationException]::new(
+                    "$($metadataFile.FullName) is a Terraform monorepo module root and must declare moduleId, repository, and registryAddress.")
+            }
+            continue
+        }
+        $missingIdentityFields = @($identityFields | Where-Object { -not $metadata.Contains($_) })
+        if ($missingIdentityFields.Count -gt 0) {
+            throw [AvmConfigurationException]::new(
+                "$($metadataFile.FullName) is missing Terraform monorepo identity fields: $($missingIdentityFields -join ', ').")
+        }
+        $discovered.Add([pscustomobject]@{
+                Json         = $json
+                Metadata     = $metadata
+                MetadataPath = $metadataFile.FullName
+                ModulePath   = $modulePath
+            })
     }
-    $map = ConvertFrom-AvmStrictJson -Json $json -Description $mapPath
+
+    $moduleIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $paths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $repositories = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $registryAddresses = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $entries = [System.Collections.Generic.List[object]]::new()
-    foreach ($moduleId in $map.Keys) {
-        $entry = $map[$moduleId]
-        if (-not $paths.Add([string]$entry.path)) {
-            throw [AvmConfigurationException]::new(
-                "$mapPath contains duplicate module path '$($entry.path)'.")
+    $ordered = @($discovered | Sort-Object { $_.ModulePath.Length }, ModulePath)
+    for ($index = 0; $index -lt $ordered.Count; $index++) {
+        $current = $ordered[$index]
+        if ($index -eq 0) { continue }
+        foreach ($ancestor in $ordered[0..($index - 1)]) {
+            if ($current.ModulePath.StartsWith($ancestor.ModulePath + '/', [StringComparison]::Ordinal)) {
+                throw [AvmConfigurationException]::new(
+                    "Terraform module roots '$($ancestor.ModulePath)' and '$($current.ModulePath)' overlap.")
+            }
         }
-        if (-not $repositories.Add([string]$entry.repository)) {
+    }
+    foreach ($item in $ordered) {
+        $entry = ConvertTo-AvmTerraformMonorepoModule -Json $item.Json -Metadata $item.Metadata `
+            -MetadataPath $item.MetadataPath -ModulePath $item.ModulePath -RepositoryRoot $repositoryRoot
+        if (-not $paths.Add($item.ModulePath)) {
             throw [AvmConfigurationException]::new(
-                "$mapPath contains duplicate repository '$($entry.repository)'.")
+                "Terraform monorepo metadata contains duplicate module path '$($item.ModulePath)'.")
         }
-        if (-not $registryAddresses.Add([string]$entry.registryAddress)) {
+        if (-not $moduleIds.Add($entry.ModuleId)) {
             throw [AvmConfigurationException]::new(
-                "$mapPath contains duplicate Registry address '$($entry.registryAddress)'.")
+                "Terraform monorepo metadata contains duplicate module ID '$($entry.ModuleId)'.")
         }
-        $moduleKind = $moduleId.Split('-')[1]
-        $pathKind = ([string]$entry.path -split '/')[1]
-        if ($moduleKind -cne $pathKind) {
+        if (-not $repositories.Add($entry.Repository)) {
             throw [AvmConfigurationException]::new(
-                "$mapPath maps '$moduleId' to '$($entry.path)' with a different module kind.")
+                "Terraform monorepo metadata contains duplicate repository '$($entry.Repository)'.")
         }
-        $provider = ([string]$entry.registryAddress).Split('/')[-1]
-        if ([string]$entry.repository -cne "Azure/terraform-$provider-$moduleId" -or
-            [string]$entry.registryAddress -cne "Azure/$moduleId/$provider") {
+        if (-not $registryAddresses.Add($entry.RegistryAddress)) {
             throw [AvmConfigurationException]::new(
-                "$mapPath maps '$moduleId' to inconsistent repository and Registry identities.")
+                "Terraform monorepo metadata contains duplicate Registry address '$($entry.RegistryAddress)'.")
         }
-        $entries.Add([pscustomobject]@{
-                ModuleId        = $moduleId
-                ModulePath      = [string]$entry.path
-                Repository      = [string]$entry.repository
-                RegistryAddress = [string]$entry.registryAddress
-                RepositoryRoot  = $repositoryRoot
-                MapPath         = $mapPath
-                ModuleType      = $moduleKind
-            })
+        $entries.Add($entry)
     }
     return $entries.ToArray()
 }
@@ -67,7 +172,7 @@ function Read-AvmTerraformModuleMap {
 function Get-AvmTerraformMonorepoModule {
     <#
     .SYNOPSIS
-        Resolve an authoritative Terraform monorepo module mapping.
+        Resolve an authoritative Terraform monorepo module from metadata.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -84,9 +189,14 @@ function Get-AvmTerraformMonorepoModule {
     $candidate = if ($directory.PSIsContainer) { $directory.FullName } else { $directory.Directory.FullName }
     $repositoryRoot = $null
     while ($null -ne $candidate) {
-        $mapProbe = Join-Path -Path $candidate -ChildPath 'tf' `
-            -AdditionalChildPath 'module-map.json'
-        if (Test-Path -LiteralPath $mapProbe -PathType Leaf) {
+        $tfProbe = Join-Path -Path $candidate -ChildPath 'tf'
+        $tfMetadata = @()
+        if (Test-Path -LiteralPath $tfProbe -PathType Container) {
+            $tfMetadata = @(
+                Get-ChildItem -LiteralPath $tfProbe -Filter 'metadata.json' -File -Recurse -Force
+            )
+        }
+        if ($tfMetadata.Count -gt 0) {
             $repositoryRoot = $candidate
             break
         }
@@ -102,13 +212,11 @@ function Get-AvmTerraformMonorepoModule {
     if (-not $relativePath.StartsWith('tf/', [StringComparison]::Ordinal)) {
         return $null
     }
-    $matched = @(Read-AvmTerraformModuleMap -RepositoryRoot $repositoryRoot |
+    $matched = @(Get-AvmTerraformMonorepoIndex -RepositoryRoot $repositoryRoot |
             Where-Object { $_.ModulePath -ceq $relativePath })
     if ($matched.Count -ne 1) {
-        $mapPath = Join-Path -Path $repositoryRoot -ChildPath 'tf' `
-            -AdditionalChildPath 'module-map.json'
         throw [AvmConfigurationException]::new(
-            "Terraform path '$relativePath' is not declared in '$mapPath'.")
+            "Terraform path '$relativePath' is not declared by module metadata in '$repositoryRoot/tf'.")
     }
     return $matched[0]
 }

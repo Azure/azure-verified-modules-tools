@@ -39,10 +39,39 @@ Describe 'Central test tenant group resolution' {
         $settings.Migration.Repository | Should -BeExactly 'Azure/terraform-azurerm-avm-ptn-example-repo'
         $settings.Migration.RepositoryId | Should -Be 1015344414
         $settings.Migration.RegistryAddress | Should -BeExactly 'Azure/avm-ptn-example-repo/azurerm'
+        $settings.Migration.IdentitySource | Should -BeExactly 'onboarding'
         $settings.Migration.PolicySourceRef | Should -BeNullOrEmpty
         $settings.Migration.PolicyFiles.target | Should -Be @(
             'LICENSE', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md', 'CONTRIBUTING.md'
         )
+    }
+
+    It 'uses matching monorepo metadata instead of the onboarding record' {
+        $module = [pscustomobject]@{
+            ModuleId = 'avm-ptn-example-repo'
+            ModulePath = 'tf/ptn/example-repo'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+        }
+
+        $settings = Resolve-RepositorySettings -repositoryConfig $script:config `
+            -repoId 'avm-ptn-example-repo' -TerraformModule @($module)
+
+        $settings.Migration.IdentitySource | Should -BeExactly 'metadata'
+        $settings.Migration.ModulePath | Should -BeExactly $module.ModulePath
+    }
+
+    It 'rejects onboarding identity that conflicts with monorepo metadata' {
+        $module = [pscustomobject]@{
+            ModuleId = 'avm-ptn-example-repo'
+            ModulePath = 'tf/ptn/example-repo-renamed'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+        }
+
+        { Resolve-RepositorySettings -repositoryConfig $script:config `
+                -repoId 'avm-ptn-example-repo' -TerraformModule @($module) } |
+            Should -Throw '*conflicts with Terraform monorepo metadata*'
     }
 
     It 'requires a pinned source for publishing-only migration mode' {

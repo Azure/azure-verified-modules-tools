@@ -5,6 +5,31 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
     BeforeAll {
         $script:repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..')).Path
         Import-Module (Join-Path $script:repoRoot 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
+
+        function Set-TestTerraformMonorepoMetadata {
+            param(
+                [Parameter(Mandatory)][string] $RepositoryRoot,
+                [Parameter(Mandatory)][string] $ModulePath,
+                [string] $DisplayName = 'Example module',
+                [string] $Description = 'Example module description.'
+            )
+
+            $moduleId = 'avm-ptn-' + (($ModulePath -split '/')[2])
+            $moduleRoot = Join-Path $RepositoryRoot $ModulePath
+            New-Item -ItemType Directory -Path $moduleRoot -Force | Out-Null
+            @{
+                '$schema' = 'https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/avm-module-metadata.schema.json'
+                moduleDisplayName = $DisplayName
+                moduleDescription = $Description
+                canonicalType = 'example/module'
+                owners = @()
+                telemetryIdPrefix = '46d3xtrf.ptn.a1b2c3d'
+                moduleId = $moduleId
+                repository = "Azure/terraform-azurerm-$moduleId"
+                registryAddress = "Azure/$moduleId/azurerm"
+            } | ConvertTo-Json -Depth 10 |
+                Set-Content -LiteralPath (Join-Path $moduleRoot 'metadata.json') -Encoding utf8NoBOM
+        }
     }
 
     AfterAll {
@@ -22,23 +47,9 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
             $module = Join-Path $root 'tf' 'ptn' 'example-repo'
             $example = Join-Path $module 'examples' 'json-only'
             New-Item -ItemType Directory -Path $example -Force | Out-Null
-            @'
-{
-  "avm-ptn-example-repo": {
-    "path": "tf/ptn/example-repo",
-    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
-    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
-  }
-}
-'@ | Set-Content -LiteralPath (Join-Path $root 'tf' 'module-map.json') -Encoding utf8NoBOM
-            @'
-{
-  "moduleDisplayName": "Pinned docs module",
-  "moduleDescription": "Generated from metadata.",
-  "canonicalType": "example",
-  "owners": ["owner"]
-}
-'@ | Set-Content -LiteralPath (Join-Path $module 'metadata.json') -Encoding utf8NoBOM
+            Set-TestTerraformMonorepoMetadata -RepositoryRoot $root `
+                -ModulePath 'tf/ptn/example-repo' -DisplayName 'Pinned docs module' `
+                -Description 'Generated from metadata.'
             Set-Content -LiteralPath (Join-Path $module 'main.tf') `
                 -Value 'variable "name" { type = string }' -Encoding utf8NoBOM
             Set-Content -LiteralPath (Join-Path $module 'README.md') `
@@ -74,15 +85,8 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
             $local = Join-Path $module '.github' 'local'
             New-Item -ItemType Directory -Path $local -Force | Out-Null
             & git -C $root init --quiet -b main
-            @'
-{
-  "avm-ptn-projection": {
-    "path": "tf/ptn/projection",
-    "repository": "Azure/terraform-azurerm-avm-ptn-projection",
-    "registryAddress": "Azure/avm-ptn-projection/azurerm"
-  }
-}
-'@ | Set-Content -LiteralPath (Join-Path $root 'tf' 'module-map.json') -Encoding utf8NoBOM
+            Set-TestTerraformMonorepoMetadata -RepositoryRoot $root `
+                -ModulePath 'tf/ptn/projection'
             Set-Content -LiteralPath (Join-Path $module 'README.md') `
                 -Value '# Projection' -Encoding utf8NoBOM
             @'
@@ -108,15 +112,8 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
             $local = Join-Path $module 'modules' 'child'
             New-Item -ItemType Directory -Path $local -Force | Out-Null
             & git -C $root init --quiet -b main
-            @'
-{
-  "avm-ptn-projected": {
-    "path": "tf/ptn/projected",
-    "repository": "Azure/terraform-azurerm-avm-ptn-projected",
-    "registryAddress": "Azure/avm-ptn-projected/azurerm"
-  }
-}
-'@ | Set-Content -LiteralPath (Join-Path $root 'tf' 'module-map.json') -Encoding utf8NoBOM
+            Set-TestTerraformMonorepoMetadata -RepositoryRoot $root `
+                -ModulePath 'tf/ptn/projected'
             Set-Content -LiteralPath (Join-Path $module 'README.md') `
                 -Value '# Projected' -Encoding utf8NoBOM
             @'
@@ -145,15 +142,8 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
             $example = Join-Path $module 'examples' 'root'
             New-Item -ItemType Directory -Path $example -Force | Out-Null
             & git -C $root init --quiet -b main
-            @'
-{
-  "avm-ptn-root-reference": {
-    "path": "tf/ptn/root-reference",
-    "repository": "Azure/terraform-azurerm-avm-ptn-root-reference",
-    "registryAddress": "Azure/avm-ptn-root-reference/azurerm"
-  }
-}
-'@ | Set-Content -LiteralPath (Join-Path $root 'tf' 'module-map.json') -Encoding utf8NoBOM
+            Set-TestTerraformMonorepoMetadata -RepositoryRoot $root `
+                -ModulePath 'tf/ptn/root-reference'
             Set-Content -LiteralPath (Join-Path $module 'README.md') -Value '# Root reference' -Encoding utf8NoBOM
             Set-Content -LiteralPath (Join-Path $module 'main.tf') -Value 'variable "name" {}' -Encoding utf8NoBOM
             @'
@@ -180,23 +170,9 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
             $module = Join-Path $root 'tf' 'ptn' 'inline-output'
             $example = Join-Path $module 'examples' 'named'
             New-Item -ItemType Directory -Path $example -Force | Out-Null
-            @'
-{
-  "avm-ptn-inline-output": {
-    "path": "tf/ptn/inline-output",
-    "repository": "Azure/terraform-azurerm-avm-ptn-inline-output",
-    "registryAddress": "Azure/avm-ptn-inline-output/azurerm"
-  }
-}
-'@ | Set-Content -LiteralPath (Join-Path $root 'tf' 'module-map.json') -Encoding utf8NoBOM
-            @'
-{
-  "moduleDisplayName": "Inline output",
-  "moduleDescription": "Inline output description.",
-  "canonicalType": "example",
-  "owners": ["owner"]
-}
-'@ | Set-Content -LiteralPath (Join-Path $module 'metadata.json') -Encoding utf8NoBOM
+            Set-TestTerraformMonorepoMetadata -RepositoryRoot $root `
+                -ModulePath 'tf/ptn/inline-output' -DisplayName 'Inline output' `
+                -Description 'Inline output description.'
             Set-Content -LiteralPath (Join-Path $module 'main.tf') -Value 'variable "name" {}' -Encoding utf8NoBOM
             Set-Content -LiteralPath (Join-Path $module 'README.md') `
                 -Value "<!-- BEGIN_TF_DOCS -->`n<!-- END_TF_DOCS -->`n" -Encoding utf8NoBOM

@@ -25,8 +25,8 @@ function Read-AvmContextOverride {
                 Owner     = '@Azure/avm-core'      # optional
             }
 
-        $Path is used as the Root. For a path declared by tf/module-map.json,
-        the validated map controls Kind/Ecosystem/Scope; only a compatible Owner
+        $Path is used as the Root. For a path declared by Terraform module
+        metadata, that metadata controls Kind/Ecosystem/Scope; only a compatible Owner
         override is retained.
     #>
     [CmdletBinding()]
