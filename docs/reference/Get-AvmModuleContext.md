@@ -13,7 +13,7 @@ returns a context object the rest of the CLI consumes. Parent
 directories are never searched for module context.
 
 Resolution order (highest precedence first):
-  1. A validated tf/module-map.json entry for the authoritative path.
+  1. Validated Terraform monorepo metadata for the authoritative path.
      A compatible same-root Terraform override may supply Owner; an
      incompatible override fails closed.
   2. A committed .avm/context.psd1 override at the authoritative root.
@@ -21,7 +21,7 @@ Resolution order (highest precedence first):
   4. A Bicep monorepo root signature: bicepconfig.json plus at least
      one avm/{res,ptn,utl}/ directory.
 
-Mapped tf/... roots declared in an ancestor tf/module-map.json are
+Terraform tf/... roots declared by metadata in an ancestor repository are
 classified as terraform-monorepo-module. Other Terraform roots
 containing terraform.tf are classified as terraform-module-repo; direct
 Terraform source roots without terraform.tf are terraform-module-path.

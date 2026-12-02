@@ -27,6 +27,7 @@ function Test-AvmMetadataContent {
         Telemetry         = 'AVM_METADATA_TELEMETRY'
         History           = 'AVM_METADATA_TELEMETRY'
         RequiredTelemetry = 'AVM_METADATA_TELEMETRY'
+        TerraformIdentity = 'AVM_METADATA_SCHEMA'
         Owners            = 'AVM_METADATA_OWNER'
     }
     foreach ($name in $inputData.Schemas.Keys) {
