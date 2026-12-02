@@ -37,7 +37,7 @@ function Set-AvmTerraformReleaseTags {
         A release-tag result record.
 
     .EXAMPLE
-        PS> Set-AvmTerraformReleaseTags -Root . -ModulePath 'tf/ptn/example-repo' -ExpectedTag 'tf/ptn/example-repo/v0.1.4' -BaseCommit $base -TargetCommit $head
+        PS> Set-AvmTerraformReleaseTags -Root . -ModulePath 'tf/ptn/example-repo' -ExpectedTag 'tf/ptn/example-repo/0.1.4' -BaseCommit $base -TargetCommit $head
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSShouldProcess', '',
