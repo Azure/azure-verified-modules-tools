@@ -146,24 +146,24 @@ function Get-AvmTerraformMonorepoIndex {
         }
     }
     foreach ($item in $ordered) {
-        $entry = ConvertTo-AvmTerraformMonorepoModule -Json $item.Json -Metadata $item.Metadata `
-            -MetadataPath $item.MetadataPath -ModulePath $item.ModulePath -RepositoryRoot $repositoryRoot
         if (-not $paths.Add($item.ModulePath)) {
             throw [AvmConfigurationException]::new(
                 "Terraform monorepo metadata contains duplicate module path '$($item.ModulePath)'.")
         }
-        if (-not $moduleIds.Add($entry.ModuleId)) {
+        if (-not $moduleIds.Add([string]$item.Metadata.moduleId)) {
             throw [AvmConfigurationException]::new(
-                "Terraform monorepo metadata contains duplicate module ID '$($entry.ModuleId)'.")
+                "Terraform monorepo metadata contains duplicate module ID '$($item.Metadata.moduleId)'.")
         }
-        if (-not $repositories.Add($entry.Repository)) {
+        if (-not $repositories.Add([string]$item.Metadata.repository)) {
             throw [AvmConfigurationException]::new(
-                "Terraform monorepo metadata contains duplicate repository '$($entry.Repository)'.")
+                "Terraform monorepo metadata contains duplicate repository '$($item.Metadata.repository)'.")
         }
-        if (-not $registryAddresses.Add($entry.RegistryAddress)) {
+        if (-not $registryAddresses.Add([string]$item.Metadata.registryAddress)) {
             throw [AvmConfigurationException]::new(
-                "Terraform monorepo metadata contains duplicate Registry address '$($entry.RegistryAddress)'.")
+                "Terraform monorepo metadata contains duplicate Registry address '$($item.Metadata.registryAddress)'.")
         }
+        $entry = ConvertTo-AvmTerraformMonorepoModule -Json $item.Json -Metadata $item.Metadata `
+            -MetadataPath $item.MetadataPath -ModulePath $item.ModulePath -RepositoryRoot $repositoryRoot
         $entries.Add($entry)
     }
     return $entries.ToArray()
