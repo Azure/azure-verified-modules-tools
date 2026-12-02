@@ -57,7 +57,7 @@ Describe 'Component: native shared metadata assertions' -Tag Component {
                 -Ecosystem bicep -ModuleType resource
             $warnings = @()
             $result = Invoke-AvmMetadataValidation -Validations @($inputData) -WarningVariable warnings
-            $result.Tests | Should -HaveCount 6
+            $result.Tests | Should -HaveCount 7
             $result.Issues | Should -HaveCount 0
             @($warnings) | Should -HaveCount 0
             Should -Invoke Import-Module -Times 2 -Exactly -ParameterFilter {
@@ -66,7 +66,7 @@ Describe 'Component: native shared metadata assertions' -Tag Component {
         }
     }
 
-    It 'runs the same six independent requirements for both ecosystems in one suite' {
+    It 'runs the same seven independent requirements for both ecosystems in one suite' {
         InModuleScope Avm.Authoring -Parameters @{ Fixture = $script:metadataFixture } {
             param($Fixture)
             $json = Get-Content -LiteralPath $Fixture -Raw
@@ -77,16 +77,17 @@ Describe 'Component: native shared metadata assertions' -Tag Component {
             )
             $result = Invoke-AvmMetadataValidation -Validations $inputs
             $result.Issues | Should -HaveCount 0
-            $result.Tests | Should -HaveCount 12
+            $result.Tests | Should -HaveCount 14
             @($result.Tests | Where-Object Result -NE 'Passed') | Should -HaveCount 0
             foreach ($ecosystem in @('bicep', 'terraform')) {
                 $names = @($result.Tests | Where-Object Name -Like "Module metadata: $ecosystem.*" | ForEach-Object Name)
-                $names | Should -HaveCount 6
+                $names | Should -HaveCount 7
                 $names | Should -Contain "Module metadata: $ecosystem.matches the packaged root or child schema"
                 $names | Should -Contain "Module metadata: $ecosystem.identifies the requested module kind"
                 $names | Should -Contain "Module metadata: $ecosystem.uses the ecosystem and module-kind telemetry marker"
                 $names | Should -Contain "Module metadata: $ecosystem.does not repeat the current telemetry prefix in its history"
                 $names | Should -Contain "Module metadata: $ecosystem.supplies telemetry when required for this scope"
+                $names | Should -Contain "Module metadata: $ecosystem.reserves monorepo identity for Terraform roots"
                 $names | Should -Contain "Module metadata: $ecosystem.has unique owner handles ignoring case"
             }
         }
