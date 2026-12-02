@@ -8,14 +8,16 @@ Build the guarded release matrix for Terraform AVM monorepo modules.
 
 ## Description
 
-Validates the Azure/avm checkout and source commits, maps changed
-changelogs through tf/module-map.json, and returns reviewed stable SemVer
-release requests. Historical or already-tagged versions are omitted.
+Validates the Azure/avm checkout and source commits, resolves module
+identity from root metadata at the target and base commits, and returns
+reviewed stable SemVer release requests. Trusted onboarding records are
+used only when a base commit predates module metadata. Historical or
+already-tagged versions are omitted.
 
 ## Syntax
 
 ```powershell
-Initialize-AvmTerraformReleaseMatrix [-Root] <string> [-TargetCommit] <string> [-BaseCommit] <string> [-SkipModuleVersionCheck] [<CommonParameters>]
+Initialize-AvmTerraformReleaseMatrix [-Root] <string> [-TargetCommit] <string> [-BaseCommit] <string> [[-OnboardingModule] <Object[]>] [-SkipModuleVersionCheck] [<CommonParameters>]
 ```
 
 ## Parameters
@@ -30,6 +32,20 @@ Full lowercase ancestor SHA used to isolate release requests.
 | Required | true |
 | Position | 3 |
 | Default value |  |
+| Accept pipeline input | false |
+| Accept wildcard characters | false |
+
+### -OnboardingModule
+
+Reviewed migration records with ModuleId, ModulePath, Repository and
+RegistryAddress. Used only when the base commit has no module metadata.
+
+| Property | Value |
+| --- | --- |
+| Type | `Object[]` |
+| Required | false |
+| Position | 4 |
+| Default value | @() |
 | Accept pipeline input | false |
 | Accept wildcard characters | false |
 

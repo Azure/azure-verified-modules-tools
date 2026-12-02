@@ -126,11 +126,79 @@ function Get-AvmTerraformReleaseRemoteTag {
     return $parts[0]
 }
 
+function Read-AvmTerraformReleaseOnboardingIndex {
+    param(
+        [AllowEmptyCollection()][object[]] $OnboardingModule = @()
+    )
+
+    $moduleIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $paths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $entries = [System.Collections.Generic.List[object]]::new()
+    foreach ($record in $OnboardingModule) {
+        if ($null -eq $record) {
+            throw [AvmConfigurationException]::new('Terraform onboarding records cannot be null.')
+        }
+        $values = @{}
+        foreach ($name in @('ModuleId', 'ModulePath', 'Repository', 'RegistryAddress')) {
+            $propertyValue = if ($record -is [System.Collections.IDictionary]) {
+                if ($record.Contains($name)) { $record[$name] } else { $null }
+            }
+            else {
+                $property = $record.PSObject.Properties[$name]
+                if ($null -ne $property) { $property.Value } else { $null }
+            }
+            if ($propertyValue -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$propertyValue)) {
+                throw [AvmConfigurationException]::new(
+                    "Terraform onboarding records require a non-empty '$name'.")
+            }
+            $values[$name] = [string]$propertyValue
+        }
+        $null = Assert-AvmTerraformMonorepoIdentity -ModuleId $values.ModuleId -ModulePath $values.ModulePath `
+            -Repository $values.Repository -RegistryAddress $values.RegistryAddress `
+            -MetadataPath 'trusted Terraform onboarding record'
+        if (-not $moduleIds.Add($values.ModuleId)) {
+            throw [AvmConfigurationException]::new(
+                "Terraform onboarding records contain duplicate module ID '$($values.ModuleId)'.")
+        }
+        if (-not $paths.Add($values.ModulePath)) {
+            throw [AvmConfigurationException]::new(
+                "Terraform onboarding records contain duplicate module path '$($values.ModulePath)'.")
+        }
+        $entries.Add([pscustomobject]$values)
+    }
+    return $entries.ToArray()
+}
+
+function Get-AvmTerraformReleaseBaseModule {
+    param(
+        [Parameter(Mandatory)] [string] $Root,
+        [Parameter(Mandatory)] [string] $BaseCommit,
+        [Parameter(Mandatory)] [pscustomobject] $Entry
+    )
+
+    $metadataPath = "$($Entry.ModulePath)/metadata.json"
+    $result = Invoke-AvmTerraformReleaseGit -Root $Root `
+        -Arguments @('show', "${BaseCommit}:$metadataPath") -AllowFailure
+    if ($result.ExitCode -ne 0) {
+        return $null
+    }
+    try {
+        $metadata = ConvertFrom-AvmMetadataJson -Json $result.StdOut
+        return ConvertTo-AvmTerraformMonorepoModule -Json $result.StdOut -Metadata $metadata `
+            -MetadataPath "$BaseCommit`:$metadataPath" -ModulePath $Entry.ModulePath -RepositoryRoot $Root
+    }
+    catch [System.ArgumentException] {
+        throw [AvmConfigurationException]::new(
+            "$BaseCommit`:$metadataPath is not valid Terraform module metadata.", $_.Exception)
+    }
+}
+
 function Get-AvmTerraformReleasePlanInternal {
     param(
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $TargetCommit,
-        [Parameter(Mandatory)] [string] $BaseCommit
+        [Parameter(Mandatory)] [string] $BaseCommit,
+        [AllowEmptyCollection()][object[]] $OnboardingModule = @()
     )
 
     Assert-AvmTerraformReleaseContext -Root $Root -TargetCommit $TargetCommit -BaseCommit $BaseCommit
@@ -143,23 +211,41 @@ function Get-AvmTerraformReleasePlanInternal {
     $changedPaths = [System.Collections.Generic.HashSet[string]]::new(
         [string[]]$changed.StdOut.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries),
         [StringComparer]::Ordinal)
-    $previousMapResult = Invoke-AvmTerraformReleaseGit -Root $resolvedRoot `
-        -Arguments @('show', "${BaseCommit}:tf/module-map.json") -AllowFailure
-    $previousMap = if ($previousMapResult.ExitCode -eq 0) {
-        ConvertFrom-AvmStrictJson -Json $previousMapResult.StdOut `
-            -Description "Terraform module map at $BaseCommit"
-    }
-    else {
-        $null
-    }
-    $entries = Read-AvmTerraformModuleMap -RepositoryRoot $resolvedRoot
+    $entries = Get-AvmTerraformMonorepoIndex -RepositoryRoot $resolvedRoot
+    $onboarding = Read-AvmTerraformReleaseOnboardingIndex -OnboardingModule $OnboardingModule
     $plan = [System.Collections.Generic.List[object]]::new()
     foreach ($entry in $entries) {
         $changelogPath = "$($entry.ModulePath)/CHANGELOG.md"
         if (-not $changedPaths.Contains($changelogPath)) { continue }
-        if ($null -eq $previousMap -or
-            -not $previousMap.Contains($entry.ModuleId) -or
-            [string]$previousMap[$entry.ModuleId].path -cne $entry.ModulePath) {
+        $previousModule = Get-AvmTerraformReleaseBaseModule -Root $resolvedRoot `
+            -BaseCommit $BaseCommit -Entry $entry
+        $trustedOnboarding = @(
+            $onboarding | Where-Object {
+                $_.ModuleId -ceq $entry.ModuleId -or $_.ModulePath -ceq $entry.ModulePath
+            }
+        )
+        if ($null -ne $previousModule) {
+            if ($previousModule.ModuleId -cne $entry.ModuleId -or
+                $previousModule.ModulePath -cne $entry.ModulePath -or
+                $previousModule.Repository -cne $entry.Repository -or
+                $previousModule.RegistryAddress -cne $entry.RegistryAddress) {
+                throw [AvmConfigurationException]::new(
+                    "Terraform module '$($entry.ModulePath)' changed publishing identity between $BaseCommit and $TargetCommit.")
+            }
+        }
+        elseif ($trustedOnboarding.Count -gt 1) {
+            throw [AvmConfigurationException]::new(
+                "Terraform onboarding records for '$($entry.ModulePath)' are ambiguous.")
+        }
+        elseif ($trustedOnboarding.Count -eq 1 -and (
+                $trustedOnboarding[0].ModuleId -cne $entry.ModuleId -or
+                $trustedOnboarding[0].ModulePath -cne $entry.ModulePath -or
+                $trustedOnboarding[0].Repository -cne $entry.Repository -or
+                $trustedOnboarding[0].RegistryAddress -cne $entry.RegistryAddress)) {
+            throw [AvmConfigurationException]::new(
+                "Trusted Terraform onboarding identity for '$($entry.ModulePath)' conflicts with current metadata.")
+        }
+        elseif ($trustedOnboarding.Count -eq 0) {
             Write-AvmLog (
                 "release: treating {0} at {1} as an onboarding baseline, not release intent." -f
                 $entry.ModuleId, $TargetCommit
@@ -225,11 +311,12 @@ function Set-AvmTerraformReleaseTagsInternal {
         [Parameter(Mandatory)] [string] $ModulePath,
         [Parameter(Mandatory)] [string] $ExpectedTag,
         [Parameter(Mandatory)] [string] $TargetCommit,
-        [Parameter(Mandatory)] [string] $BaseCommit
+        [Parameter(Mandatory)] [string] $BaseCommit,
+        [AllowEmptyCollection()][object[]] $OnboardingModule = @()
     )
 
     $plan = @(Get-AvmTerraformReleasePlanInternal -Root $Root `
-            -TargetCommit $TargetCommit -BaseCommit $BaseCommit |
+            -TargetCommit $TargetCommit -BaseCommit $BaseCommit -OnboardingModule $OnboardingModule |
             Where-Object { $_.ModulePath -ceq $ModulePath })
     if ($plan.Count -eq 0 -and
         (Get-AvmTerraformReleaseRemoteTag -Root $Root -Tag $ExpectedTag) -ceq $TargetCommit) {

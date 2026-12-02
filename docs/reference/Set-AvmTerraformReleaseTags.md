@@ -8,14 +8,14 @@ Create one guarded Terraform AVM monorepo release tag.
 
 ## Description
 
-Revalidates the selected changelog request, module mapping, source
+Revalidates the selected changelog request, module metadata, source
 commits, and exact expected tag immediately before creating the tag.
 Existing matching remote tags are reused without another mutation.
 
 ## Syntax
 
 ```powershell
-Set-AvmTerraformReleaseTags [-Root] <string> [-ModulePath] <string> [-ExpectedTag] <string> [-TargetCommit] <string> [-BaseCommit] <string> [-SkipModuleVersionCheck] [-WhatIf] [-Confirm] [<CommonParameters>]
+Set-AvmTerraformReleaseTags [-Root] <string> [-ModulePath] <string> [-ExpectedTag] <string> [-TargetCommit] <string> [-BaseCommit] <string> [[-OnboardingModule] <Object[]>] [-SkipModuleVersionCheck] [-WhatIf] [-Confirm] [<CommonParameters>]
 ```
 
 ## Parameters
@@ -48,7 +48,7 @@ Exact module-path-prefixed tag selected during release planning.
 
 ### -ModulePath
 
-Exact mapped module root.
+Exact metadata-declared module root.
 
 | Property | Value |
 | --- | --- |
@@ -56,6 +56,20 @@ Exact mapped module root.
 | Required | true |
 | Position | 2 |
 | Default value |  |
+| Accept pipeline input | false |
+| Accept wildcard characters | false |
+
+### -OnboardingModule
+
+Reviewed migration records used when the base commit predates metadata.
+Pass the same records used during release planning.
+
+| Property | Value |
+| --- | --- |
+| Type | `Object[]` |
+| Required | false |
+| Position | 6 |
+| Default value | @() |
 | Accept pipeline input | false |
 | Accept wildcard characters | false |
 

@@ -1,3 +1,83 @@
+function Assert-AvmTerraformMonorepoIdentity {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][string] $ModuleId,
+        [Parameter(Mandatory)][string] $ModulePath,
+        [Parameter(Mandatory)][string] $Repository,
+        [Parameter(Mandatory)][string] $RegistryAddress,
+        [Parameter(Mandatory)][string] $MetadataPath
+    )
+
+    $pathPattern = '^tf/(res/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*|(ptn|utl)/[a-z0-9]+(?:-[a-z0-9]+)*)$'
+    if (-not $ModulePath -cmatch $pathPattern) {
+        throw [AvmConfigurationException]::new(
+            "$MetadataPath declares a Terraform module at unsupported path '$ModulePath'.")
+    }
+    if ($ModuleId -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$') {
+        throw [AvmConfigurationException]::new(
+            "$MetadataPath declares invalid Terraform module ID '$ModuleId'.")
+    }
+    $moduleKind = $ModuleId.Split('-')[1]
+    $pathKind = ($ModulePath -split '/')[1]
+    if ($moduleKind -cne $pathKind) {
+        throw [AvmConfigurationException]::new(
+            "$MetadataPath declares '$ModuleId' at '$ModulePath' with a different module kind.")
+    }
+    if ($Repository -cnotmatch ('^Azure/terraform-(azure|azapi|azurerm)-' + [regex]::Escape($ModuleId) + '$') -or
+        $RegistryAddress -cnotmatch ('^Azure/' + [regex]::Escape($ModuleId) + '/(azure|azapi|azurerm)$')) {
+        throw [AvmConfigurationException]::new(
+            "$MetadataPath declares an invalid repository or Registry identity for '$ModuleId'.")
+    }
+    $provider = $RegistryAddress.Split('/')[-1]
+    if ($Repository -cne "Azure/terraform-$provider-$ModuleId" -or
+        $RegistryAddress -cne "Azure/$ModuleId/$provider") {
+        throw [AvmConfigurationException]::new(
+            "$MetadataPath declares inconsistent repository and Registry identities for '$ModuleId'.")
+    }
+    return $moduleKind
+}
+
+function ConvertTo-AvmTerraformMonorepoModule {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string] $Json,
+        [Parameter(Mandatory)][System.Collections.IDictionary] $Metadata,
+        [Parameter(Mandatory)][string] $MetadataPath,
+        [Parameter(Mandatory)][string] $ModulePath,
+        [Parameter(Mandatory)][string] $RepositoryRoot
+    )
+
+    $identityFields = @('moduleId', 'repository', 'registryAddress')
+    $missingIdentityFields = @($identityFields | Where-Object { -not $Metadata.Contains($_) })
+    if ($missingIdentityFields.Count -gt 0) {
+        throw [AvmConfigurationException]::new(
+            "$MetadataPath is missing Terraform monorepo identity fields: $($missingIdentityFields -join ', ').")
+    }
+    $moduleId = [string]$Metadata.moduleId
+    $moduleKind = Assert-AvmTerraformMonorepoIdentity -ModuleId $moduleId -ModulePath $ModulePath `
+        -Repository ([string]$Metadata.repository) -RegistryAddress ([string]$Metadata.registryAddress) `
+        -MetadataPath $MetadataPath
+    $pathKind = ($ModulePath -split '/')[1]
+    $moduleType = @{ res = 'resource'; ptn = 'pattern'; utl = 'utility' }[$pathKind]
+    $validation = Test-AvmMetadataContent -Json $Json -Ecosystem terraform -ModuleType $moduleType
+    if ($validation.Issues.Count -gt 0) {
+        throw [AvmConfigurationException]::new(
+            "$MetadataPath is not valid Terraform module metadata. " +
+            ($validation.Issues.Message -join ' '))
+    }
+    return [pscustomobject]@{
+        ModuleId        = $moduleId
+        ModulePath      = $ModulePath
+        Repository      = [string]$Metadata.repository
+        RegistryAddress = [string]$Metadata.registryAddress
+        RepositoryRoot  = $RepositoryRoot
+        MetadataPath    = $MetadataPath
+        ModuleType      = $moduleKind
+    }
+}
+
 function Get-AvmTerraformMonorepoIndex {
     [CmdletBinding()]
     [OutputType([pscustomobject[]])]
@@ -66,55 +146,25 @@ function Get-AvmTerraformMonorepoIndex {
         }
     }
     foreach ($item in $ordered) {
-        $moduleId = [string]$item.Metadata.moduleId
-        if (-not $item.ModulePath -cmatch $pathPattern) {
-            throw [AvmConfigurationException]::new(
-                "$($item.MetadataPath) declares a Terraform module at unsupported path '$($item.ModulePath)'.")
-        }
-        $moduleKind = $moduleId.Split('-')[1]
-        $pathKind = ($item.ModulePath -split '/')[1]
-        $moduleType = @{ res = 'resource'; ptn = 'pattern'; utl = 'utility' }[$pathKind]
-        $validation = Test-AvmMetadataContent -Json $item.Json -Ecosystem terraform -ModuleType $moduleType
-        if ($validation.Issues.Count -gt 0) {
-            throw [AvmConfigurationException]::new(
-                "$($item.MetadataPath) is not valid Terraform module metadata. " +
-                ($validation.Issues.Message -join ' '))
-        }
+        $entry = ConvertTo-AvmTerraformMonorepoModule -Json $item.Json -Metadata $item.Metadata `
+            -MetadataPath $item.MetadataPath -ModulePath $item.ModulePath -RepositoryRoot $repositoryRoot
         if (-not $paths.Add($item.ModulePath)) {
             throw [AvmConfigurationException]::new(
                 "Terraform monorepo metadata contains duplicate module path '$($item.ModulePath)'.")
         }
-        if (-not $moduleIds.Add($moduleId)) {
+        if (-not $moduleIds.Add($entry.ModuleId)) {
             throw [AvmConfigurationException]::new(
-                "Terraform monorepo metadata contains duplicate module ID '$moduleId'.")
+                "Terraform monorepo metadata contains duplicate module ID '$($entry.ModuleId)'.")
         }
-        if (-not $repositories.Add([string]$item.Metadata.repository)) {
+        if (-not $repositories.Add($entry.Repository)) {
             throw [AvmConfigurationException]::new(
-                "Terraform monorepo metadata contains duplicate repository '$($item.Metadata.repository)'.")
+                "Terraform monorepo metadata contains duplicate repository '$($entry.Repository)'.")
         }
-        if (-not $registryAddresses.Add([string]$item.Metadata.registryAddress)) {
+        if (-not $registryAddresses.Add($entry.RegistryAddress)) {
             throw [AvmConfigurationException]::new(
-                "Terraform monorepo metadata contains duplicate Registry address '$($item.Metadata.registryAddress)'.")
+                "Terraform monorepo metadata contains duplicate Registry address '$($entry.RegistryAddress)'.")
         }
-        if ($moduleKind -cne $pathKind) {
-            throw [AvmConfigurationException]::new(
-                "$($item.MetadataPath) declares '$moduleId' at '$($item.ModulePath)' with a different module kind.")
-        }
-        $provider = ([string]$item.Metadata.registryAddress).Split('/')[-1]
-        if ([string]$item.Metadata.repository -cne "Azure/terraform-$provider-$moduleId" -or
-            [string]$item.Metadata.registryAddress -cne "Azure/$moduleId/$provider") {
-            throw [AvmConfigurationException]::new(
-                "$($item.MetadataPath) declares inconsistent repository and Registry identities for '$moduleId'.")
-        }
-        $entries.Add([pscustomobject]@{
-                ModuleId        = $moduleId
-                ModulePath      = $item.ModulePath
-                Repository      = [string]$item.Metadata.repository
-                RegistryAddress = [string]$item.Metadata.registryAddress
-                RepositoryRoot  = $repositoryRoot
-                MetadataPath    = $item.MetadataPath
-                ModuleType      = $moduleKind
-            })
+        $entries.Add($entry)
     }
     return $entries.ToArray()
 }
