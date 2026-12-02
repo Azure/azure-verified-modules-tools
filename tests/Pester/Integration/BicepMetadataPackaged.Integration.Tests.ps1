@@ -34,7 +34,7 @@ Describe 'Integration: packaged native metadata' -Tag Integration {
                 -Path $Path -Ecosystem bicep -ModuleType resource -CheckSource
             $inputData.SourceParser | Should -BeLike "$Package*"
             $result = Invoke-AvmMetadataValidation -Validations @($inputData)
-            $result.Tests | Should -HaveCount 10
+            $result.Tests | Should -HaveCount 11
             @($result.Tests | Where-Object Result -NE 'Passed') | Should -HaveCount 0
             $result.Issues | Should -HaveCount 0
             $result.Tests.Name | Should -Contain "Module metadata: $Path.declares a literal source metadata description"
