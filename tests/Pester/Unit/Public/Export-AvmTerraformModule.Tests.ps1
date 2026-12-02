@@ -18,13 +18,17 @@ Describe 'Export-AvmTerraformModule' {
         & git -C $script:source config user.email 'avm-export-tests@example.invalid'
         @'
 {
-  "avm-ptn-example-repo": {
-    "path": "tf/ptn/example-repo",
-    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
-    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
-  }
+  "$schema": "https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/avm-module-metadata.schema.json",
+  "moduleDisplayName": "Example repository",
+  "moduleDescription": "Example repository.",
+  "canonicalType": "example/repository",
+  "owners": [],
+  "telemetryIdPrefix": "46d3xtrf.ptn.a1b2c3d",
+  "moduleId": "avm-ptn-example-repo",
+  "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
+  "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
 }
-'@ | Set-Content -LiteralPath (Join-Path $script:source 'tf' 'module-map.json') -Encoding utf8NoBOM
+'@ | Set-Content -LiteralPath (Join-Path $script:module 'metadata.json') -Encoding utf8NoBOM
         Set-Content -LiteralPath (Join-Path $script:module 'README.md') -Value '# Example' -Encoding utf8NoBOM
         @'
 module "child" {

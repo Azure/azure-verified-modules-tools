@@ -2,6 +2,53 @@ Describe 'Get-AvmModuleContext' {
     BeforeAll {
         $script:moduleRoot = Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..' 'src' 'Avm.Authoring')
         Import-Module (Join-Path $script:moduleRoot 'Avm.Authoring.psd1') -Force
+
+        function Set-TestTerraformMonorepoModule {
+            param(
+                [Parameter(Mandatory)][string] $RepositoryRoot,
+                [Parameter(Mandatory)][string] $RelativePath,
+                [string] $ModuleId = 'avm-ptn-example-repo',
+                [string] $Repository,
+                [string] $RegistryAddress,
+                [switch] $OmitIdentity
+            )
+
+            $moduleRoot = Join-Path $RepositoryRoot $RelativePath
+            New-Item -ItemType Directory -Path $moduleRoot -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') -Value 'terraform {}'
+            if ($OmitIdentity) {
+                $metadata = @{
+                    '$schema' = 'https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/avm-module-metadata.schema.json'
+                    moduleDisplayName = 'Example repository'
+                    moduleDescription = 'Example repository.'
+                    canonicalType = 'example/repository'
+                    owners = @()
+                    telemetryIdPrefix = '46d3xtrf.ptn.a1b2c3d'
+                }
+            }
+            else {
+                if (-not $Repository) {
+                    $Repository = "Azure/terraform-azurerm-$ModuleId"
+                }
+                if (-not $RegistryAddress) {
+                    $RegistryAddress = "Azure/$ModuleId/azurerm"
+                }
+                $metadata = @{
+                    '$schema' = 'https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/avm-module-metadata.schema.json'
+                    moduleDisplayName = 'Example repository'
+                    moduleDescription = 'Example repository.'
+                    canonicalType = 'example/repository'
+                    owners = @()
+                    telemetryIdPrefix = '46d3xtrf.ptn.a1b2c3d'
+                    moduleId = $ModuleId
+                    repository = $Repository
+                    registryAddress = $RegistryAddress
+                }
+            }
+            $metadata | ConvertTo-Json -Depth 10 |
+                Set-Content -LiteralPath (Join-Path $moduleRoot 'metadata.json') -Encoding utf8NoBOM
+            $moduleRoot
+        }
     }
 
     AfterAll {
@@ -74,19 +121,8 @@ Describe 'Get-AvmModuleContext' {
     }
 
     It 'detects a mapped Terraform monorepo module' {
-        $moduleRoot = Join-Path $script:testRoot 'tf' 'ptn' 'example-repo'
-        New-Item -ItemType Directory -Path (Join-Path $script:testRoot 'tf') -Force | Out-Null
-        New-Item -ItemType Directory -Path $moduleRoot -Force | Out-Null
-        Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') -Value 'terraform {}'
-        @'
-{
-  "avm-ptn-example-repo": {
-    "path": "tf/ptn/example-repo",
-    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
-    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
-  }
-}
-'@ | Set-Content -LiteralPath (Join-Path $script:testRoot 'tf' 'module-map.json')
+        $moduleRoot = Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
+            -RelativePath 'tf/ptn/example-repo'
 
         $context = Get-AvmModuleContext -Path $moduleRoot
 
@@ -96,29 +132,21 @@ Describe 'Get-AvmModuleContext' {
         $context.Scope | Should -Be 'ptn'
     }
 
-    It 'rejects an undeclared Terraform path when a monorepo map exists' {
+    It 'rejects an undeclared Terraform path when monorepo metadata exists' {
+        Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
+            -RelativePath 'tf/ptn/example-repo'
         $moduleRoot = Join-Path $script:testRoot 'tf' 'ptn' 'unmapped'
         New-Item -ItemType Directory -Path $moduleRoot -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') -Value 'terraform {}'
-        New-Item -ItemType Directory -Path (Join-Path $script:testRoot 'tf') -Force | Out-Null
-        @'
-{
-  "avm-ptn-example-repo": {
-    "path": "tf/ptn/example-repo",
-    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
-    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
-  }
-}
-'@ | Set-Content -LiteralPath (Join-Path $script:testRoot 'tf' 'module-map.json')
 
         { Get-AvmModuleContext -Path $moduleRoot } |
             Should -Throw '*not declared*'
     }
 
-    It 'uses a validated Terraform map over a compatible imported legacy override' {
-        $moduleRoot = Join-Path $script:testRoot 'tf' 'ptn' 'example-repo'
+    It 'uses validated Terraform metadata over a compatible imported legacy override' {
+        $moduleRoot = Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
+            -RelativePath 'tf/ptn/example-repo'
         New-Item -ItemType Directory -Path (Join-Path $moduleRoot '.avm') -Force | Out-Null
-        Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') -Value 'terraform {}'
         @'
 @{
     Ecosystem = 'terraform'
@@ -127,15 +155,6 @@ Describe 'Get-AvmModuleContext' {
     Owner = '@Azure/example-owner'
 }
 '@ | Set-Content -LiteralPath (Join-Path $moduleRoot '.avm' 'context.psd1')
-        @'
-{
-  "avm-ptn-example-repo": {
-    "path": "tf/ptn/example-repo",
-    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
-    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
-  }
-}
-'@ | Set-Content -LiteralPath (Join-Path $script:testRoot 'tf' 'module-map.json')
 
         $context = Get-AvmModuleContext -Path $moduleRoot
 
@@ -145,27 +164,81 @@ Describe 'Get-AvmModuleContext' {
     }
 
     It 'rejects an incompatible imported legacy override for a mapped Terraform module' {
-        $moduleRoot = Join-Path $script:testRoot 'tf' 'ptn' 'example-repo'
+        $moduleRoot = Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
+            -RelativePath 'tf/ptn/example-repo'
         New-Item -ItemType Directory -Path (Join-Path $moduleRoot '.avm') -Force | Out-Null
-        Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') -Value 'terraform {}'
         @'
 @{
     Ecosystem = 'bicep'
     Kind = 'bicep-module'
 }
 '@ | Set-Content -LiteralPath (Join-Path $moduleRoot '.avm' 'context.psd1')
-        @'
-{
-  "avm-ptn-example-repo": {
-    "path": "tf/ptn/example-repo",
-    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
-    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
-  }
-}
-'@ | Set-Content -LiteralPath (Join-Path $script:testRoot 'tf' 'module-map.json')
 
         { Get-AvmModuleContext -Path $moduleRoot } |
             Should -Throw '*conflicts with mapped Terraform module*'
+    }
+
+    It 'requires monorepo identity in a Terraform root metadata file' {
+        $moduleRoot = Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
+            -RelativePath 'tf/ptn/example-repo' -OmitIdentity
+
+        { Get-AvmModuleContext -Path $moduleRoot } |
+            Should -Throw '*must declare moduleId, repository, and registryAddress*'
+    }
+
+    It 'rejects overlapping Terraform module metadata roots' {
+        $moduleRoot = Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
+            -RelativePath 'tf/ptn/example-repo'
+        Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
+            -RelativePath 'tf/ptn/example-repo/nested' -ModuleId 'avm-ptn-nested'
+
+        { Get-AvmModuleContext -Path $moduleRoot } |
+            Should -Throw '*module roots*overlap*'
+    }
+
+    It 'rejects duplicate Terraform <Identity> identities' -ForEach @(
+        @{ Identity = 'module ID'; FirstId = 'avm-ptn-shared'; SecondId = 'avm-ptn-shared'; Expected = '*duplicate module ID*' }
+        @{
+            Identity = 'repository'; FirstId = 'avm-ptn-first'; SecondId = 'avm-ptn-second'
+            SecondRepository = 'Azure/terraform-azurerm-avm-ptn-first'; Expected = '*duplicate repository*'
+        }
+        @{
+            Identity = 'Registry address'; FirstId = 'avm-ptn-first'; SecondId = 'avm-ptn-second'
+            SecondRegistryAddress = 'Azure/avm-ptn-first/azurerm'; Expected = '*duplicate Registry address*'
+        }
+    ) {
+        param($FirstId, $SecondId, $SecondRepository, $SecondRegistryAddress, $Expected)
+        $moduleRoot = Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
+            -RelativePath 'tf/ptn/first' -ModuleId $FirstId
+        Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
+            -RelativePath 'tf/ptn/second' -ModuleId $SecondId `
+            -Repository $SecondRepository -RegistryAddress $SecondRegistryAddress
+
+        { Get-AvmModuleContext -Path $moduleRoot } |
+            Should -Throw $Expected
+    }
+
+    It 'rejects inconsistent Terraform metadata identities' {
+        $moduleRoot = Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
+            -RelativePath 'tf/ptn/example-repo' `
+            -Repository 'Azure/terraform-azapi-avm-ptn-example-repo'
+
+        { Get-AvmModuleContext -Path $moduleRoot } |
+            Should -Throw '*inconsistent repository and Registry identities*'
+    }
+
+    It 'rejects duplicate derived Terraform module paths' {
+        $moduleRoot = Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
+            -RelativePath 'tf/ptn/example-repo'
+        $metadataFile = Get-Item -LiteralPath (Join-Path $moduleRoot 'metadata.json')
+
+        InModuleScope Avm.Authoring -Parameters @{ Root = $script:testRoot; MetadataFile = $metadataFile } {
+            param($Root, $MetadataFile)
+            Mock Get-ChildItem { @($MetadataFile, $MetadataFile) }
+
+            { Get-AvmTerraformMonorepoIndex -RepositoryRoot $Root } |
+                Should -Throw '*duplicate module path*'
+        }
     }
 
     It 'does not use convention folders to select the Terraform kind' {
