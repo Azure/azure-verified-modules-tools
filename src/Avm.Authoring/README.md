@@ -87,10 +87,11 @@ An earlier name-reservation placeholder release exported a single function, `Get
 `terraform-module-path` or `terraform-monorepo-module`. Resolution order,
 highest precedence first:
 
-1. **Terraform monorepo map**: a module root whose exact repository-relative
-   path is present in `tf/module-map.json` selects
-   `terraform-monorepo-module`. Paths and publishing identities must be unique,
-   internally consistent and free of overlap. The validated map controls
+1. **Terraform monorepo metadata**: a `tf/.../metadata.json` root that declares
+   `moduleId`, `repository` and `registryAddress` selects
+   `terraform-monorepo-module`. The module path is derived from the metadata
+   location. Paths and publishing identities must be unique, internally
+   consistent and free of overlap. The validated metadata controls
    Kind/Ecosystem/Scope; a compatible same-root override may supply Owner.
 2. **Committed `.avm/context.psd1` override** at the authoritative root. Schema:
    ```powershell

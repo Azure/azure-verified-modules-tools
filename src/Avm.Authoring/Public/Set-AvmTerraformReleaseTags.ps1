@@ -4,7 +4,7 @@ function Set-AvmTerraformReleaseTags {
         Create one guarded Terraform AVM monorepo release tag.
 
     .DESCRIPTION
-        Revalidates the selected changelog request, module mapping, source
+        Revalidates the selected changelog request, module metadata, source
         commits, and exact expected tag immediately before creating the tag.
         Existing matching remote tags are reused without another mutation.
 
@@ -12,7 +12,7 @@ function Set-AvmTerraformReleaseTags {
         Existing Azure/avm repository root checked out at TargetCommit.
 
     .PARAMETER ModulePath
-        Exact mapped module root.
+        Exact metadata-declared module root.
 
     .PARAMETER ExpectedTag
         Exact module-path-prefixed tag selected during release planning.
@@ -22,6 +22,10 @@ function Set-AvmTerraformReleaseTags {
 
     .PARAMETER BaseCommit
         Full lowercase ancestor SHA used to select the request.
+
+    .PARAMETER OnboardingModule
+        Reviewed migration records used when the base commit predates metadata.
+        Pass the same records used during release planning.
 
     .PARAMETER WhatIf
         Revalidate and report the selected tag without mutating Git state.
@@ -47,6 +51,7 @@ function Set-AvmTerraformReleaseTags {
         [Parameter(Mandatory)] [string] $ExpectedTag,
         [Parameter(Mandatory)] [string] $TargetCommit,
         [Parameter(Mandatory)] [string] $BaseCommit,
+        [AllowEmptyCollection()][object[]] $OnboardingModule = @(),
         [switch] $SkipModuleVersionCheck
     )
 

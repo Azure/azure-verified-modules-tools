@@ -24,7 +24,7 @@ Describe 'Module metadata: <Scope>' -ForEach @($Validations | ForEach-Object {
     }
 
     if ($Validation.ShapeValid) {
-        if ($null -ne $Convention) { $Convention.NativeMetadataExpected += 5 }
+        if ($null -ne $Convention) { $Convention.NativeMetadataExpected += 6 }
         It 'identifies the requested module kind' -Tag 'AVM_METADATA_KIND' {
             Test-Json -Json $Validation.Json -Schema $Validation.Schemas.Kind -ErrorAction SilentlyContinue |
                 Should -BeTrue -Because 'canonicalType must identify the requested kind, or a permitted child helper'
@@ -43,6 +43,11 @@ Describe 'Module metadata: <Scope>' -ForEach @($Validations | ForEach-Object {
         It 'supplies telemetry when required for this scope' -Tag 'AVM_METADATA_TELEMETRY' {
             Test-Json -Json $Validation.Json -Schema $Validation.Schemas.RequiredTelemetry -ErrorAction SilentlyContinue |
                 Should -BeTrue -Because 'published or instrumented non-helper modules require telemetryIdPrefix'
+        }
+
+        It 'reserves monorepo identity for Terraform roots' -Tag 'AVM_METADATA_SCHEMA' {
+            Test-Json -Json $Validation.Json -Schema $Validation.Schemas.TerraformIdentity -ErrorAction SilentlyContinue |
+                Should -BeTrue -Because 'moduleId, repository and registryAddress are Terraform monorepo identity fields'
         }
 
         It 'has unique owner handles ignoring case' -Tag 'AVM_METADATA_OWNER' {
