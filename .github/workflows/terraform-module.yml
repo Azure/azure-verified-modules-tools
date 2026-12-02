@@ -137,13 +137,13 @@ jobs:
           if ($env:MODULE_PATH -cnotmatch $pathPattern) {
               throw 'The module path does not match the selected AVM Terraform module type.'
           }
-          $mapPath = Join-Path $env:GITHUB_WORKSPACE 'tf' 'module-map.json'
-          $map = Get-Content -LiteralPath $mapPath -Raw | ConvertFrom-Json -AsHashtable
-          if ($null -eq $map -or -not $map.ContainsKey($env:MODULE_ID)) {
-              throw "The module map does not contain '$env:MODULE_ID'."
+          $metadataPath = Join-Path $env:GITHUB_WORKSPACE $env:MODULE_PATH 'metadata.json'
+          if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) {
+              throw "The selected module does not contain '$env:MODULE_PATH/metadata.json'."
           }
-          if ([string]$map[$env:MODULE_ID].path -cne $env:MODULE_PATH) {
-              throw 'The workflow module path does not match the reviewed module map.'
+          $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json -AsHashtable
+          if ([string]$metadata.moduleId -cne $env:MODULE_ID) {
+              throw 'The workflow module ID does not match the approved module metadata.'
           }
           if (-not (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $env:MODULE_PATH) -PathType Container)) {
               throw 'The requested module path does not exist in the checked-out target.'

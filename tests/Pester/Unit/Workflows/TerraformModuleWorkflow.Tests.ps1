@@ -38,13 +38,13 @@ Describe 'terraform-module reusable workflow' {
         $script:workflow | Should -Match 'hasExamples:\s*\$\{\{ steps\.list\.outputs\.hasExamples \}\}'
     }
 
-    It 'requires explicit module identity and map membership for Azure/avm calls' {
+    It 'requires explicit module identity and metadata membership for Azure/avm calls' {
         foreach ($input in @('moduleId', 'modulePath', 'moduleType', 'approvedModuleSha')) {
             $script:workflow | Should -Match "(?m)^      ${input}:\r?$"
         }
         $script:workflow | Should -Match "\`$env:GITHUB_REPOSITORY -cne 'Azure/avm'"
-        $script:workflow | Should -Match "tf[/'] module-map|module-map\.json"
-        $script:workflow | Should -Match '\.path -cne \$env:MODULE_PATH'
+        $script:workflow | Should -Match 'metadata\.json'
+        $script:workflow | Should -Match '\$metadata\.moduleId -cne \$env:MODULE_ID'
         $script:workflow | Should -Match 'moduleId, modulePath, and moduleType'
         $script:workflow | Should -Match 'exact approved caller head SHA'
         $script:workflow | Should -Match '\$env:APPROVED_MODULE_SHA -cne \$env:EVENT_HEAD_SHA'
@@ -72,8 +72,8 @@ Describe 'terraform-module reusable workflow' {
             Should -Be '${{ inputs.approvedModuleSha || github.sha }}'
     }
 
-    It 'validates the reviewed map only at the exact approved checkout' {
-        $root = Join-Path $TestDrive ('approved-map-' + [guid]::NewGuid().ToString('N'))
+    It 'validates reviewed metadata only at the exact approved checkout' {
+        $root = Join-Path $TestDrive ('approved-metadata-' + [guid]::NewGuid().ToString('N'))
         $module = Join-Path $root 'tf' 'ptn' 'example-repo'
         New-Item -ItemType Directory -Path $module -Force | Out-Null
         & git -C $root init --quiet -b main
@@ -81,29 +81,31 @@ Describe 'terraform-module reusable workflow' {
         & git -C $root config user.email 'avm-workflow-tests@example.invalid'
         @'
 {
-  "avm-ptn-example-repo": {
-    "path": "tf/ptn/other",
-    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
-    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
-  }
+  "moduleId": "avm-ptn-other",
+  "moduleDisplayName": "Other",
+  "moduleDescription": "Other.",
+  "canonicalType": "example/other",
+  "owners": []
 }
-'@ | Set-Content -LiteralPath (Join-Path $root 'tf' 'module-map.json') -Encoding utf8NoBOM
+'@ | Set-Content -LiteralPath (Join-Path $module 'metadata.json') -Encoding utf8NoBOM
         & git -C $root add --all
-        & git -C $root commit --quiet -m 'Merge checkout map'
+        & git -C $root commit --quiet -m 'Merge checkout metadata'
         $mergeSha = (& git -C $root rev-parse HEAD).Trim()
         New-Item -ItemType Directory -Path $module -Force | Out-Null
         @'
 {
-  "avm-ptn-example-repo": {
-    "path": "tf/ptn/example-repo",
-    "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
-    "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
-  }
+  "moduleId": "avm-ptn-example-repo",
+  "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
+  "registryAddress": "Azure/avm-ptn-example-repo/azurerm",
+  "moduleDisplayName": "Example",
+  "moduleDescription": "Example.",
+  "canonicalType": "example/repository",
+  "owners": []
 }
-'@ | Set-Content -LiteralPath (Join-Path $root 'tf' 'module-map.json') -Encoding utf8NoBOM
+'@ | Set-Content -LiteralPath (Join-Path $module 'metadata.json') -Encoding utf8NoBOM
         Set-Content -LiteralPath (Join-Path $module 'main.tf') -Value 'terraform {}' -Encoding utf8NoBOM
         & git -C $root add --all
-        & git -C $root commit --quiet -m 'Approved checkout map'
+        & git -C $root commit --quiet -m 'Approved checkout metadata'
         $approvedSha = (& git -C $root rev-parse HEAD).Trim()
 
         $previousWorkspace = $env:GITHUB_WORKSPACE

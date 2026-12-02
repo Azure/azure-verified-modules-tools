@@ -26,6 +26,8 @@ Describe 'Terraform release reusable workflows' {
 
     It 'uses approval plus final plan revalidation before tag-only creation' {
         $script:release | Should -Match 'Initialize-AvmTerraformReleaseMatrix'
+        $script:release | Should -Match 'trusted onboarding record'
+        $script:release | Should -Match '-OnboardingModule \$onboarding'
         $script:runtime | Should -Match "environment:.*format\('tf-\{0\}-release', inputs\.moduleId\)"
         $script:runtime | Should -Match 'Verify release approval protection'
         $script:runtime | Should -Match 'required-reviewer protection rule'
@@ -37,6 +39,8 @@ Describe 'Terraform release reusable workflows' {
         $script:runtime | Should -Match '(?s)Set-AvmTerraformReleaseTags .*?-WhatIf'
         $script:runtime | Should -Match '(?s)Set-AvmTerraformReleaseTags .*?-Confirm:\$false'
         $script:runtime | Should -Match 'concurrency:\r?\n\s+group: avm-publish-\$\{\{ inputs\.moduleId \}\}'
+        $script:runtime | Should -Match 'trusted onboarding record'
+        $script:runtime | Should -Match '-OnboardingModule \$onboarding'
     }
 
     It 'does not export, publish, or invoke repository sync' {

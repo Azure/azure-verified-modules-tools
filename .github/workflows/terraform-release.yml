@@ -85,6 +85,13 @@ jobs:
           ref: ${{ steps.target.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Check out trusted onboarding record
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: Azure/azure-verified-modules-tools
+          ref: ${{ github.workflow_sha }}
+          path: .avm-tools
+          persist-credentials: false
       - name: Download prepared authoring runtime
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -114,8 +121,17 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($base)) {
               $base = (& git rev-parse "$($env:TARGET_COMMIT)^").Trim()
           }
+          $config = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE `
+              '.avm-tools' 'repository-management' 'repository-config' 'config.json') -Raw |
+              ConvertFrom-Json
+          $onboarding = @(
+              $config.repositoryGroups |
+                  Where-Object { $_.PSObject.Properties['migration'] } |
+                  ForEach-Object { $_.migration }
+          )
           $plan = @(Initialize-AvmTerraformReleaseMatrix -Root $env:GITHUB_WORKSPACE `
-              -BaseCommit $base -TargetCommit $env:TARGET_COMMIT -SkipModuleVersionCheck)
+              -BaseCommit $base -TargetCommit $env:TARGET_COMMIT `
+              -OnboardingModule $onboarding -SkipModuleVersionCheck)
           $matrix = @{ include = @($plan | ForEach-Object {
               @{
                 moduleId = $_.ModuleId

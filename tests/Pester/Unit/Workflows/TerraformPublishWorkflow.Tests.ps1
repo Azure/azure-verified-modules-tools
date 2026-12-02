@@ -22,6 +22,10 @@ Describe 'Terraform standalone publication rehearsal workflow' {
         $script:publish | Should -Match 'matching-refs/tags'
         $script:publish | Should -Match 'max-parallel: 5'
         $script:publish | Should -Match '"hasModules=\$hasModules"'
+        $script:publish | Should -Match 'Get-AvmTerraformMonorepoModuleIndex'
+        $script:publish | Should -Match '-TerraformModule \$terraformMonorepoModule'
+        $script:repoSync | Should -Match 'Get-AvmTerraformMonorepoModuleIndex'
+        $script:repoSync | Should -Match '-terraformMonorepoModule \$terraformMonorepoModule'
     }
 
     It 'groups ordered pending versions into one matrix entry per module' {

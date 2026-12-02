@@ -26,6 +26,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Checkout Terraform monorepo metadata
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Azure/avm
+          ref: main
+          path: .avm-monorepo
+          persist-credentials: false
       - name: Build ordered publication matrix
         id: matrix
         shell: pwsh
@@ -38,6 +45,11 @@ jobs:
           $config = Get-Content -LiteralPath (
               Join-Path $env:GITHUB_WORKSPACE 'repository-management' 'repository-config' 'config.json'
           ) -Raw | ConvertFrom-Json
+          Import-Module (Join-Path $env:GITHUB_WORKSPACE 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') `
+              -Force -ErrorAction Stop
+          $terraformMonorepoModule = @(Get-AvmTerraformMonorepoModuleIndex `
+              -RepositoryRoot (Join-Path $env:GITHUB_WORKSPACE '.avm-monorepo') `
+              -SkipModuleVersionCheck)
           $requested = ([string]$env:REQUESTED_MODULES).Trim()
           $filter = if ([string]::IsNullOrWhiteSpace($requested) -or $requested -ieq 'All') {
               $null
@@ -92,7 +104,8 @@ jobs:
           }
           $matrix = [System.Collections.Generic.List[object]]::new()
           foreach ($moduleId in $ids) {
-              $migration = (Resolve-RepositorySettings -repositoryConfig $config -repoId $moduleId).Migration
+              $migration = (Resolve-RepositorySettings -repositoryConfig $config -repoId $moduleId `
+                      -TerraformModule $terraformMonorepoModule).Migration
               $sourceRefs = @(Get-Refs -Repository 'Azure/avm' -Prefix $migration.ModulePath)
               $sourcePattern = '^refs/tags/' + [regex]::Escape($migration.ModulePath) +
                   '/(?<version>v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$'
