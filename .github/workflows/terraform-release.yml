@@ -126,7 +126,10 @@ jobs:
               ConvertFrom-Json
           $onboarding = @(
               $config.repositoryGroups |
-                  Where-Object { $_.PSObject.Properties['migration'] } |
+                  Where-Object {
+                      $_.PSObject.Properties['migration'] -and
+                      $_.migration.mode -ceq 'publishing-only'
+                  } |
                   ForEach-Object { $_.migration }
           )
           $plan = @(Initialize-AvmTerraformReleaseMatrix -Root $env:GITHUB_WORKSPACE `

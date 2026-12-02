@@ -199,7 +199,7 @@ Describe 'State identity wiring' {
             '(?ms)^      - name: Run Terraform, reconcile repository settings and prepare file updates\r?\n.*?(?=^      - name:)'
         ).Value
         $syncStep | Should -Not -BeNullOrEmpty
-        $workflow | Should -Match '(?s)Write-Host "Running repo sync"\s+\$moduleToLoad = .*?Import-Module -Name \$moduleToLoad -Force -ErrorAction Stop\s+\$terraformMonorepoModule = @\(Get-AvmTerraformMonorepoModuleIndex.*?\./scripts/Invoke-RepositorySync\.ps1'
+        $workflow | Should -Match '(?s)Write-Host "Running repo sync"\s+\$moduleToLoad = .*?Import-Module -Name \$moduleToLoad -Force -ErrorAction Stop\s+\$monorepoRoot = .*?Get-AvmTerraformMonorepoModuleIndex.*?\./scripts/Invoke-RepositorySync\.ps1'
         $worker = [regex]::Match($workflow, '(?ms)^  sync-repository:.*?(?=^  [a-z][a-z0-9-]+:|\z)').Value
         $worker | Should -Not -BeNullOrEmpty
         foreach ($name in 'TENANT', 'SUBSCRIPTION', 'CLIENT') {

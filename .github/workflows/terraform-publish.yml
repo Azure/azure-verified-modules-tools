@@ -153,30 +153,41 @@ jobs:
               if ($unmapped.Count -gt 0) {
                   throw "Target has version(s) newer than the mapped source for '$moduleId': $($unmapped -join ', ')."
               }
-              $pending = @()
+              $publicationCandidates = @()
               foreach ($candidate in $source) {
                   $normalized = (Get-ComparableVersion $candidate.Version).Text
-                  if ($targetVersions.ContainsKey($normalized)) { continue }
-                  $laterExists = @(
-                      $targetVersions.Values |
-                          Where-Object { $_.Number -gt $candidate.NumericVersion }
-                  )
-                  if ($laterExists.Count -gt 0) {
-                      throw "A later target version exists while '$($candidate.Version)' is unresolved for '$moduleId'."
+                  if (-not $targetVersions.ContainsKey($normalized)) {
+                      $laterExists = @(
+                          $targetVersions.Values |
+                              Where-Object { $_.Number -gt $candidate.NumericVersion }
+                      )
+                      if ($laterExists.Count -gt 0) {
+                          throw "A later target version exists while '$($candidate.Version)' is unresolved for '$moduleId'."
+                      }
                   }
-                  $pending += $candidate
+                  $candidate | Add-Member -NotePropertyName TargetTags -NotePropertyValue @(
+                      if ($targetVersions.ContainsKey($normalized)) {
+                          $targetVersions[$normalized].Names
+                      }
+                      else {
+                          @()
+                      }
+                  ) -Force
+                  $publicationCandidates += $candidate
               }
-              if ($pending.Count -eq 0) { continue }
+              foreach ($candidate in $publicationCandidates) {
+                  $candidate | Add-Member -NotePropertyName IsLatestSource -NotePropertyValue (
+                      $candidate.NumericVersion -eq $maximumSource
+                  ) -Force
+              }
               $matrix.Add(@{
                   moduleId = $migration.ModuleId
                   modulePath = $migration.ModulePath
                   repository = $migration.Repository
                   repositoryId = $migration.RepositoryId
                   registryAddress = $migration.RegistryAddress
-                  policySourceRepository = $migration.PolicySourceRepository
-                  policySourceRef = $migration.PolicySourceRef
                   policyFiles = @($migration.PolicyFiles)
-                  pendingVersions = ConvertTo-Json -InputObject @($pending) -Depth 10 -Compress
+                  pendingVersions = ConvertTo-Json -InputObject @($publicationCandidates) -Depth 10 -Compress
               })
           }
           $matrixJson = ConvertTo-Json -InputObject @{ include = @($matrix) } -Depth 20 -Compress
@@ -206,6 +217,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: latest
+          terraform_wrapper: false
       - name: Recheck tags and validate isolated exports
         shell: pwsh
         env:
@@ -214,13 +230,15 @@ jobs:
           MODULE_PATH: ${{ matrix.modulePath }}
           REPOSITORY: ${{ matrix.repository }}
           REPOSITORY_ID: ${{ matrix.repositoryId }}
-          POLICY_SOURCE_REPOSITORY: ${{ matrix.policySourceRepository }}
-          POLICY_SOURCE_REF: ${{ matrix.policySourceRef }}
+          REGISTRY_ADDRESS: ${{ matrix.registryAddress }}
           POLICY_FILES: ${{ toJSON(matrix.policyFiles) }}
           PENDING_VERSIONS: ${{ matrix.pendingVersions }}
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module (Join-Path $env:GITHUB_WORKSPACE 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
+          . (Join-Path $env:GITHUB_WORKSPACE 'repository-management' 'repository-sync' 'scripts' 'lib' 'TerraformPublication.ps1')
+          . (Join-Path $env:GITHUB_WORKSPACE 'repository-management' 'module-catalog' 'scripts' 'ModuleCatalog.ps1')
+          . (Join-Path $env:GITHUB_WORKSPACE 'repository-management' 'module-catalog' 'scripts' 'ModuleCatalog.Collection.ps1')
           function Invoke-CheckedNative {
               param(
                   [Parameter(Mandatory)] [string] $FilePath,
@@ -240,6 +258,9 @@ jobs:
               throw 'The trusted target repository ID changed; publication rehearsal is blocked.'
           }
           $pending = @(ConvertFrom-Json -InputObject $env:PENDING_VERSIONS)
+          $moduleIdentity = New-AvmCatalogIdentity -Ecosystem terraform `
+              -Repository $env:REPOSITORY -ModulePath '.'
+          $summary = [System.Collections.Generic.List[string]]::new()
           foreach ($candidate in $pending) {
               $versionText = [string]$candidate.Version
               $normalizedVersion = $versionText.TrimStart('v')
@@ -251,15 +272,10 @@ jobs:
                       "refs/tags/v$normalizedVersion"
                   )
               )
-              if (@($matching | Where-Object {
-                    -not [string]::IsNullOrWhiteSpace([string]$_)
-                  }).Count -gt 0) {
-                  Write-Output "Target $($candidate.Version) already exists; skipping this rehearsal candidate."
-                  continue
-              }
               $workspace = Join-Path $env:RUNNER_TEMP ("tf-publish-$([guid]::NewGuid().ToString('N'))")
               $source = Join-Path $workspace 'source'
               $export = Join-Path $workspace 'export'
+              $targetCheckout = Join-Path $workspace 'target'
               $null = New-Item -ItemType Directory -Path $workspace -Force
               try {
                   $null = Invoke-CheckedNative -FilePath git -ArgumentList @(
@@ -285,22 +301,100 @@ jobs:
                       throw 'The tagged module map retargeted the publisher.'
                   }
                   foreach ($file in @(ConvertFrom-Json -InputObject $env:POLICY_FILES)) {
-                      $payloadJson = Invoke-CheckedNative -FilePath gh -ArgumentList @(
-                          'api',
-                          "repos/$env:POLICY_SOURCE_REPOSITORY/contents/$($file.source)?ref=$env:POLICY_SOURCE_REF"
-                      )
-                      $payload = $payloadJson | ConvertFrom-Json
-                      if ($payload.encoding -cne 'base64') {
-                          throw 'The pinned shared policy file did not return base64 content.'
+                      $policyPath = Join-Path $env:GITHUB_WORKSPACE `
+                          'repository-management' 'repository-sync' 'publishing-files' $file.source
+                      if (-not (Test-Path -LiteralPath $policyPath -PathType Leaf)) {
+                          throw "Tools-owned publishing file '$($file.source)' is missing."
                       }
-                      [IO.File]::WriteAllBytes(
-                          (Join-Path $export $file.target),
-                          [Convert]::FromBase64String($payload.content))
+                      Copy-Item -LiteralPath $policyPath -Destination (
+                          Join-Path $export $file.target
+                      ) -Force
                   }
-                  Write-Output "Validated $($candidate.SourceTag) for $env:REPOSITORY as $($candidate.Version)."
+                  $matchingLines = @(
+                      $matching | Where-Object {
+                          -not [string]::IsNullOrWhiteSpace([string]$_)
+                      }
+                  )
+                  $destinationTag = $null
+                  $treeMatches = $true
+                  $releaseExists = $false
+                  $defaultBranchMatches = $false
+                  $registryVersionExists = $false
+                  $registryInstallVerified = $false
+                  if ($matchingLines.Count -gt 0) {
+                      $destinationTag = @(
+                          $matchingLines |
+                              ForEach-Object { ($_ -split '\s+')[1] -replace '^refs/tags/', '' } |
+                              Sort-Object
+                      )[0]
+                      $null = Invoke-CheckedNative -FilePath git -ArgumentList @(
+                          'clone', '--quiet', '--filter=blob:none', '--no-checkout',
+                          "https://github.com/$env:REPOSITORY.git", $targetCheckout
+                      )
+                      $expectedTree = @(Get-AvmTerraformPublicationTree -Root $export)
+                      $tagNames = @(
+                          $matchingLines |
+                              ForEach-Object { ($_ -split '\s+')[1] -replace '^refs/tags/', '' } |
+                              Sort-Object -Unique
+                      )
+                      foreach ($tagName in $tagNames) {
+                          $null = Invoke-CheckedNative -FilePath git -ArgumentList @(
+                              '-C', $targetCheckout, 'checkout', '--quiet', '--detach', $tagName
+                          )
+                          $actualTree = @(Get-AvmTerraformPublicationTree -Root $targetCheckout)
+                          if (-not (Test-AvmTerraformPublicationTree -Expected $expectedTree -Actual $actualTree)) {
+                              $treeMatches = $false
+                          }
+                      }
+                      $null = & gh api "repos/$env:REPOSITORY/releases/tags/$destinationTag" 2>$null
+                      $releaseExists = $LASTEXITCODE -eq 0
+                      if ($candidate.IsLatestSource) {
+                          $null = Invoke-CheckedNative -FilePath git -ArgumentList @(
+                              '-C', $targetCheckout, 'checkout', '--quiet', '--force',
+                              "origin/$($repository.default_branch)"
+                          )
+                          $defaultBranchMatches = Test-AvmTerraformPublicationTree `
+                              -Expected $expectedTree `
+                              -Actual @(Get-AvmTerraformPublicationTree -Root $targetCheckout)
+                      }
+                      $registryRelease = Get-AvmCatalogTerraformRegistryVersion `
+                          -Identity $moduleIdentity -Version $normalizedVersion
+                      $registryVersionExists = $null -ne $registryRelease
+                      if ($registryVersionExists) {
+                          $installRoot = Join-Path $workspace 'registry-install'
+                          $null = New-Item -ItemType Directory -Path $installRoot -Force
+                          @"
+          module "verify" {
+            source  = "$env:REGISTRY_ADDRESS"
+            version = "$normalizedVersion"
+          }
+          "@ | Set-Content -LiteralPath (Join-Path $installRoot 'main.tf') -Encoding utf8NoBOM
+                          $null = Invoke-CheckedNative -FilePath terraform -ArgumentList @(
+                              '-chdir=' + $installRoot, 'init', '-backend=false', '-input=false'
+                          )
+                          $registryInstallVerified = $true
+                      }
+                  }
+                  $state = Get-AvmTerraformPublicationState -Tag $destinationTag `
+                      -TreeMatches $treeMatches -ReleaseExists $releaseExists `
+                      -DefaultBranchRequired ([bool]$candidate.IsLatestSource) `
+                      -DefaultBranchMatches $defaultBranchMatches `
+                      -RegistryVersionExists $registryVersionExists `
+                      -RegistryInstallVerified $registryInstallVerified
+                  if ($state.State -ceq 'conflicting') {
+                      throw "Terraform publication $($candidate.Version) is conflicting: $($state.Reasons -join '; ')."
+                  }
+                  $detail = "$($candidate.SourceTag) -> $($candidate.Version): $($state.State)"
+                  if ($state.Reasons.Count -gt 0) {
+                      $detail += ' (' + ($state.Reasons -join '; ') + ')'
+                  }
+                  $summary.Add($detail)
+                  Write-Output $detail
               }
               finally {
                   Remove-Item -LiteralPath $workspace -Recurse -Force -ErrorAction SilentlyContinue
               }
           }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY `
+              -Value (($summary | ForEach-Object { "- $_" }) -join "`n") -Encoding utf8
 

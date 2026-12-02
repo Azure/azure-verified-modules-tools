@@ -42,11 +42,16 @@ Describe 'Terraform standalone publication rehearsal workflow' {
     It 'rechecks target tags immediately before isolated export rehearsal' {
         $script:publish | Should -Match "'ls-remote', '--tags', '--refs'"
         $script:publish | Should -Match 'Export-AvmTerraformModule'
-        $script:publish | Should -Match 'POLICY_SOURCE_REF'
+        $script:publish | Should -Match 'repository-sync.*publishing-files'
+        $script:publish | Should -Not -Match 'POLICY_SOURCE_(REPOSITORY|REF)'
         $script:publish | Should -Match 'trusted target repository ID changed'
         $script:publish | Should -Match '\.Repository -cne \$env:REPOSITORY'
         $script:publish | Should -Match 'The scanned source tag.*changed'
         $script:publish | Should -Match 'if \(\$LASTEXITCODE -ne 0\)'
+        $script:publish | Should -Match 'Get-AvmTerraformPublicationState'
+        $script:publish | Should -Match "State -ceq 'conflicting'"
+        $script:publish | Should -Match 'Get-AvmCatalogTerraformRegistryVersion'
+        $script:publish | Should -Match "(?s)terraform.*init.*backend=false"
     }
 
     It 'serializes release, publisher and policy work by stable module ID' {
