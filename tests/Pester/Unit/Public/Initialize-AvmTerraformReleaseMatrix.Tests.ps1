@@ -32,12 +32,20 @@ BeforeAll {
         & git -C $root remote add origin 'https://github.com/Azure/avm.git'
         Set-TestTerraformReleaseMetadata -ModuleRoot $module
         Set-Content -LiteralPath (Join-Path $module 'main.tf') -Value 'terraform {}' -Encoding utf8NoBOM
+        Set-Content -LiteralPath (Join-Path $module 'version.json') `
+            -Value '{"version":"0.1"}' -Encoding utf8NoBOM
         @'
 # Changelog
 
-## [v0.1.0]
+## 0.1.0
 
-Initial release.
+### Changes
+
+- Initial release.
+
+### Breaking Changes
+
+- None.
 '@ | Set-Content -LiteralPath (Join-Path $module 'CHANGELOG.md') -Encoding utf8NoBOM
         & git -C $root add --all
         & git -C $root commit --quiet -m 'Initial module'
@@ -45,6 +53,8 @@ Initial release.
         if (-not [string]::IsNullOrEmpty($NewChangelog)) {
             Set-Content -LiteralPath (Join-Path $module 'CHANGELOG.md') `
                 -Value $NewChangelog -Encoding utf8NoBOM
+            Set-Content -LiteralPath (Join-Path $module 'main.tf') `
+                -Value 'terraform { required_version = ">= 1.5.0" }' -Encoding utf8NoBOM
             & git -C $root add --all
             & git -C $root commit --quiet -m 'Request release'
         }
@@ -62,17 +72,31 @@ Describe 'Terraform monorepo release planning' {
         $fixture = New-TerraformReleaseFixture -NewChangelog @'
 # Changelog
 
-## [v0.1.1]
+## 0.1.1
 
-Fix the example migration path.
+### Changes
 
-## [v0.1.0]
+- Fix the example migration path.
 
-Initial release.
+### Breaking Changes
+
+- None.
+
+## 0.1.0
+
+### Changes
+
+- Initial release.
+
+### Breaking Changes
+
+- None.
 '@
         $plan = InModuleScope Avm.Authoring -Parameters @{ F = $fixture } {
             param($F)
-            Mock Get-AvmTerraformReleaseRemoteTag { $null }
+            Mock Get-AvmBicepWorkflowRemoteTags {
+                @{ 'tf/ptn/example-repo/0.1.0' = $F.Base }
+            }
             Initialize-AvmTerraformReleaseMatrix -Root $F.Root -BaseCommit $F.Base `
                 -TargetCommit $F.Target -SkipModuleVersionCheck
         }
@@ -80,29 +104,39 @@ Initial release.
         $plan | Should -HaveCount 1
         $plan[0].ModuleId | Should -Be 'avm-ptn-example-repo'
         $plan[0].ModulePath | Should -Be 'tf/ptn/example-repo'
-        $plan[0].Version | Should -Be 'v0.1.1'
-        $plan[0].Tag | Should -Be 'tf/ptn/example-repo/v0.1.1'
+        $plan[0].Version | Should -Be '0.1.1'
+        $plan[0].Tag | Should -Be 'tf/ptn/example-repo/0.1.1'
     }
 
-    It 'rejects edits to previously published changelog entries' {
+    It 'rejects a malformed Bicep-style changelog section' {
         $fixture = New-TerraformReleaseFixture -NewChangelog @'
 # Changelog
 
-## [v0.1.1]
+## 0.1.1
 
-Fix the example migration path.
+### Changes
 
-## [v0.1.0]
+- Fix the example migration path.
 
-Changed historical notes.
+## 0.1.0
+
+### Changes
+
+- Initial release.
+
+### Breaking Changes
+
+- None.
 '@
 
         InModuleScope Avm.Authoring -Parameters @{ F = $fixture } {
             param($F)
-            Mock Get-AvmTerraformReleaseRemoteTag { $null }
+            Mock Get-AvmBicepWorkflowRemoteTags {
+                @{ 'tf/ptn/example-repo/0.1.0' = $F.Base }
+            }
             { Initialize-AvmTerraformReleaseMatrix -Root $F.Root -BaseCommit $F.Base `
                     -TargetCommit $F.Target -SkipModuleVersionCheck } |
-                Should -Throw '*previously published*'
+                Should -Throw '*Breaking Changes*'
         }
     }
 
@@ -122,22 +156,44 @@ Changed historical notes.
         Set-Content -LiteralPath (Join-Path $fixture.Module 'CHANGELOG.md') -Value @'
 # Changelog
 
-## [v0.1.1]
+## 0.1.1
 
-Imported historical release.
+### Changes
 
-## [v0.1.0]
+- Imported historical release.
 
-Initial release.
+### Breaking Changes
+
+- None.
+
+## 0.1.0
+
+### Changes
+
+- Initial release.
+
+### Breaking Changes
+
+- None.
 '@ -Encoding utf8NoBOM
+        Set-Content -LiteralPath (Join-Path $fixture.Module 'main.tf') `
+            -Value 'terraform { required_version = ">= 1.6.0" }' -Encoding utf8NoBOM
         & git -C $fixture.Root add -A
         & git -C $fixture.Root commit --quiet -m 'Import example module'
         $fixture.Target = (& git -C $fixture.Root rev-parse HEAD).Trim()
 
         $plan = InModuleScope Avm.Authoring -Parameters @{ F = $fixture; H = $Historical } {
             param($F, $H)
-            Mock Get-AvmTerraformReleaseRemoteTag {
-                if ($H) { return $F.Target }
+            Mock Get-AvmBicepWorkflowRemoteTags {
+                if ($H) {
+                    @{
+                        'tf/ptn/example-repo/0.1.0' = $F.Base
+                        'tf/ptn/example-repo/0.1.1' = $F.Target
+                    }
+                }
+                else {
+                    @{ 'tf/ptn/example-repo/0.1.0' = $F.Base }
+                }
             }
             $onboarding = [pscustomobject]@{
                 ModuleId = 'avm-ptn-example-repo'
@@ -149,7 +205,8 @@ Initial release.
                     -TargetCommit $F.Target -OnboardingModule @($onboarding) -SkipModuleVersionCheck)
         }
 
-        $plan | Should -HaveCount $(if ($Historical) { 0 } else { 1 })
+        $plan | Should -HaveCount 1
+        $plan[0].Reused | Should -Be $Historical
     }
 
     It 'treats metadata without a trusted onboarding record as a new baseline' {
@@ -164,14 +221,28 @@ Initial release.
         Set-Content -LiteralPath (Join-Path $fixture.Module 'CHANGELOG.md') -Value @'
 # Changelog
 
-## [v0.1.1]
+## 0.1.1
 
-Imported release.
+### Changes
 
-## [v0.1.0]
+- Imported release.
 
-Initial release.
+### Breaking Changes
+
+- None.
+
+## 0.1.0
+
+### Changes
+
+- Initial release.
+
+### Breaking Changes
+
+- None.
 '@ -Encoding utf8NoBOM
+        Set-Content -LiteralPath (Join-Path $fixture.Module 'main.tf') `
+            -Value 'terraform { required_version = ">= 1.6.0" }' -Encoding utf8NoBOM
         & git -C $fixture.Root add -A
         & git -C $fixture.Root commit --quiet -m 'Import module'
         $fixture.Target = (& git -C $fixture.Root rev-parse HEAD).Trim()
@@ -190,7 +261,7 @@ Initial release.
 
         $plan = InModuleScope Avm.Authoring -Parameters @{ F = $fixture } {
             param($F)
-            Mock Get-AvmTerraformReleaseRemoteTag { $null }
+            Mock Get-AvmBicepWorkflowRemoteTags { @{} }
             @(Initialize-AvmTerraformReleaseMatrix -Root $F.Root -BaseCommit $F.Base `
                     -TargetCommit $F.Target -SkipModuleVersionCheck)
         }
@@ -202,20 +273,34 @@ Initial release.
         $fixture = New-TerraformReleaseFixture -NewChangelog @'
 # Changelog
 
-## [v0.1.1]
+## 0.1.1
 
-Fix the example migration path.
+### Changes
 
-## [v0.1.0]
+- Fix the example migration path.
 
-Initial release.
+### Breaking Changes
+
+- None.
+
+## 0.1.0
+
+### Changes
+
+- Initial release.
+
+### Breaking Changes
+
+- None.
 '@
 
         InModuleScope Avm.Authoring -Parameters @{ F = $fixture } {
             param($F)
-            Mock Get-AvmTerraformReleaseRemoteTag { $null }
+            Mock Get-AvmBicepWorkflowRemoteTags {
+                @{ 'tf/ptn/example-repo/0.1.0' = $F.Base }
+            }
             { Set-AvmTerraformReleaseTags -Root $F.Root -ModulePath 'tf/ptn/example-repo' `
-                    -ExpectedTag 'tf/ptn/example-repo/v9.9.9' -BaseCommit $F.Base `
+                    -ExpectedTag 'tf/ptn/example-repo/9.9.9' -BaseCommit $F.Base `
                     -TargetCommit $F.Target -SkipModuleVersionCheck -WhatIf } |
                 Should -Throw '*release changed*'
             @(& git -C $F.Root tag --list) | Should -HaveCount 0

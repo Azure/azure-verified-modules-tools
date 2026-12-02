@@ -10,9 +10,11 @@ Build the guarded release matrix for Terraform AVM monorepo modules.
 
 Validates the Azure/avm checkout and source commits, resolves module
 identity from root metadata at the target and base commits, and returns
-reviewed stable SemVer release requests. Trusted onboarding records are
-used only when a base commit predates module metadata. Historical or
-already-tagged versions are omitted.
+release requests using the shared Bicep model: version.json supplies
+MAJOR.MINOR, tags supply the next PATCH, and CHANGELOG.md documents the
+exact target version. Trusted onboarding records are used only when a
+base commit predates module metadata. Matching existing target tags are
+retained as resumable requests.
 
 ## Syntax
 

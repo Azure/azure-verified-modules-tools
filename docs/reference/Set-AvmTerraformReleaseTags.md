@@ -117,7 +117,7 @@ Full lowercase source commit SHA on main.
 ### EXAMPLE 1
 
 ```powershell
-Set-AvmTerraformReleaseTags -Root . -ModulePath 'tf/ptn/example-repo' -ExpectedTag 'tf/ptn/example-repo/v0.1.4' -BaseCommit $base -TargetCommit $head
+Set-AvmTerraformReleaseTags -Root . -ModulePath 'tf/ptn/example-repo' -ExpectedTag 'tf/ptn/example-repo/0.1.4' -BaseCommit $base -TargetCommit $head
 ```
 
 ## Outputs
