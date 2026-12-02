@@ -496,6 +496,35 @@ Describe 'Component: module catalog registry collection' -Tag Component {
             Should -BeNullOrEmpty
     }
 
+    It 'copies publishing-only Terraform source from the monorepo snapshot' {
+        $root = Join-Path $TestDrive 'avm'
+        $moduleRoot = Join-Path $root 'tf' 'ptn' 'example-repo'
+        New-Item -ItemType Directory -Path (Join-Path $moduleRoot 'modules' 'child') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') -Value 'terraform {}'
+        Set-Content -LiteralPath (Join-Path $moduleRoot 'metadata.json') `
+            -Value '{"moduleDisplayName":"Example","owners":[]}'
+        Set-Content -LiteralPath (Join-Path $moduleRoot 'modules' 'child' 'main.tf') `
+            -Value 'variable "name" {}'
+        $destination = Join-Path $TestDrive 'terraform'
+        $entry = [pscustomobject]@{
+            ModulePath = 'tf/ptn/example-repo'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+        }
+
+        Copy-AvmCatalogTerraformMonorepoSource -RepositoryRoot $root `
+            -Destination $destination -Module @($entry) -Confirm:$false
+
+        Test-Path -LiteralPath (
+            Join-Path $destination 'terraform-azurerm-avm-ptn-example-repo' '.avm-source-present'
+        ) | Should -BeTrue
+        Test-Path -LiteralPath (
+            Join-Path $destination 'terraform-azurerm-avm-ptn-example-repo' 'metadata.json'
+        ) | Should -BeTrue
+        Test-Path -LiteralPath (
+            Join-Path $destination 'terraform-azurerm-avm-ptn-example-repo' 'modules' 'child' '.avm-source-present'
+        ) | Should -BeTrue
+    }
+
     It 'caches every migrated user and team across modules with nullable display data' {
         $owners = @('owner-one', '@Azure/avm-core-modules', '@Azure/second-team')
         $inventory = [pscustomobject]@{

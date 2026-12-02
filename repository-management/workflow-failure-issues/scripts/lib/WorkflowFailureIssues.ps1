@@ -68,8 +68,14 @@ function Get-AvmWorkflowFailureWorkflows {
         return $selected
     }
     return @($workflows | Where-Object {
-            $_.name -match $script:AvmWorkflowFailureWorkflowFilter -and
-            $script:AvmWorkflowFailureIgnoredWorkflowNames -notcontains $_.name
+            if ($Repository -ieq 'Azure/avm') {
+                $_.name -match '(?i)^Terraform[: ].*' -and
+                $script:AvmWorkflowFailureIgnoredWorkflowNames -notcontains $_.name
+            }
+            else {
+                $_.name -match $script:AvmWorkflowFailureWorkflowFilter -and
+                $script:AvmWorkflowFailureIgnoredWorkflowNames -notcontains $_.name
+            }
         })
 }
 

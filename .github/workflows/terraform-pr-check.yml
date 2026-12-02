@@ -1,0 +1,206 @@
+name: 'Reusable: Terraform Monorepo PR check'
+
+on:
+  workflow_call:
+    inputs:
+      tools-ref:
+        description: Full tools commit SHA that owns this workflow.
+        type: string
+        required: true
+      authoringSource:
+        type: string
+        default: gallery
+      authoringRef:
+        type: string
+        default: ''
+      modulePaths:
+        description: Comma-separated module paths for a manual replay. Blank selects changed modules.
+        type: string
+        default: ''
+    outputs:
+      moduleMatrix:
+        value: ${{ jobs.initialize.outputs.moduleMatrix }}
+      hasModules:
+        value: ${{ jobs.initialize.outputs.hasModules }}
+
+permissions:
+  contents: read
+
+jobs:
+  initialize:
+    name: Initialize module checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      moduleMatrix: ${{ steps.initialize.outputs.moduleMatrix }}
+      hasModules: ${{ steps.initialize.outputs.hasModules }}
+      targetCommit: ${{ steps.initialize.outputs.targetCommit }}
+    steps:
+      - name: Validate tools revision
+        shell: pwsh
+        env:
+          TOOLS_REF: ${{ inputs.tools-ref }}
+        run: |
+          if ($env:TOOLS_REF -cnotmatch '^[0-9a-f]{40}$') {
+              throw 'tools-ref must be the full immutable SHA used by the caller.'
+          }
+      - name: Check out caller
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out workflow support
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: Azure/azure-verified-modules-tools
+          ref: ${{ inputs.tools-ref }}
+          path: .avm-tools
+          persist-credentials: false
+      - name: Read current pull request labels
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        id: labels
+        uses: Azure/azure-verified-modules-tools/.github/actions/pull-request-labels@f336012d8b69f57ae65193f8a5c79141660078c5
+        with:
+          pullRequestNumber: ${{ github.event.pull_request.number }}
+      - name: Select cutover modules
+        id: initialize
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MODULE_PATHS: ${{ inputs.modulePaths }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          TARGET_COMMIT: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -cne 'Azure/avm' -or
+              $env:EVENT_NAME -cnotin @('pull_request', 'workflow_dispatch')) {
+              throw 'Terraform monorepo PR checks are restricted to Azure/avm pull requests and manual dispatches.'
+          }
+          Import-Module (Join-Path $env:GITHUB_WORKSPACE '.avm-tools' 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') `
+              -Force -ErrorAction Stop
+          $config = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE `
+              '.avm-tools' 'repository-management' 'repository-config' 'config.json') -Raw |
+              ConvertFrom-Json
+          $cutover = @(
+              $config.repositoryGroups |
+                  Where-Object {
+                      $_.PSObject.Properties['migration'] -and
+                      $_.migration.mode -cne 'legacy'
+                  } |
+                  ForEach-Object { $_.migration }
+          )
+          $index = @(
+              Get-AvmTerraformMonorepoModuleIndex -RepositoryRoot $env:GITHUB_WORKSPACE `
+                  -SkipModuleVersionCheck
+          )
+          $allowed = @(
+              foreach ($migration in $cutover) {
+                  $matching = @(
+                      $index | Where-Object {
+                          $_.ModuleId -ceq $migration.moduleId -and
+                          $_.ModulePath -ceq $migration.modulePath -and
+                          $_.Repository -ceq $migration.repository -and
+                          $_.RegistryAddress -ceq $migration.registryAddress
+                      }
+                  )
+                  if ($matching.Count -ne 1) {
+                      throw "Cutover group '$($migration.moduleId)' does not match one Terraform monorepo metadata entry."
+                  }
+                  $matching[0]
+              }
+          )
+          $requested = @(
+              $env:MODULE_PATHS -split ',' |
+                  ForEach-Object { $_.Trim() } |
+                  Where-Object { $_ }
+          )
+          $changed = if ($env:EVENT_NAME -ceq 'pull_request') {
+              @(& git diff --no-renames --name-only -z $env:PR_BASE $env:PR_HEAD |
+                      ForEach-Object { $_ -split "`0" } |
+                      Where-Object { $_ })
+          }
+          else {
+              @()
+          }
+          $selected = @(
+              $allowed | Where-Object {
+                  $modulePath = $_.ModulePath
+                  if ($requested.Count -gt 0) {
+                      $requested -contains $modulePath
+                  }
+                  elseif ($changed.Count -gt 0) {
+                      $prefix = "$modulePath/"
+                      @($changed | Where-Object {
+                              $_.StartsWith($prefix, [StringComparison]::Ordinal) -or
+                              $_ -ceq $modulePath
+                          }).Count -gt 0
+                  }
+                  else {
+                      $false
+                  }
+              }
+          )
+          if ($requested.Count -gt 0) {
+              $unknown = @($requested | Where-Object {
+                      $_ -cnotin @($allowed.ModulePath)
+                  })
+              if ($unknown.Count -gt 0) {
+                  throw "Requested modules are not enabled by a non-legacy migration group: $($unknown -join ', ')"
+              }
+          }
+          $matrix = @(
+              $selected | Sort-Object ModulePath | ForEach-Object {
+                  @{
+                      moduleId = $_.ModuleId
+                      modulePath = $_.ModulePath
+                      moduleType = $_.ModuleType
+                  }
+              }
+          )
+          "moduleMatrix=$(ConvertTo-Json -InputObject @{ include = $matrix } -Depth 10 -Compress)" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "hasModules=$(([bool]($matrix.Count -gt 0)).ToString().ToLowerInvariant())" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "targetCommit=$(if ($env:PR_HEAD) { $env:PR_HEAD } else { $env:TARGET_COMMIT })" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+  check:
+    name: '${{ matrix.modulePath }}'
+    needs: initialize
+    if: needs.initialize.outputs.hasModules == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
+    uses: ./.github/workflows/terraform-module.yml
+    with:
+      authoringSource: ${{ inputs.authoringSource }}
+      authoringRef: ${{ inputs.authoringRef }}
+      moduleId: ${{ matrix.moduleId }}
+      modulePath: ${{ matrix.modulePath }}
+      moduleType: ${{ matrix.moduleType }}
+      approvedModuleSha: ${{ needs.initialize.outputs.targetCommit }}
+    secrets: inherit
+
+  aggregate:
+    name: Terraform monorepo PR check
+    needs: [initialize, check]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate aggregate result
+        shell: pwsh
+        env:
+          INITIALIZE_RESULT: ${{ needs.initialize.result }}
+          CHECK_RESULT: ${{ needs.check.result }}
+          HAS_MODULES: ${{ needs.initialize.outputs.hasModules }}
+        run: |
+          if ($env:INITIALIZE_RESULT -cne 'success') {
+              throw "Module initialization failed: $env:INITIALIZE_RESULT."
+          }
+          if ($env:HAS_MODULES -ieq 'true' -and $env:CHECK_RESULT -notin @('success')) {
+              throw "One or more module PR checks failed: $env:CHECK_RESULT."
+          }
+          Write-Output 'Terraform monorepo PR check passed.'

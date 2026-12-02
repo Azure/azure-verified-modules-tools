@@ -107,6 +107,11 @@ function Invoke-AvmTerraformTestE2e {
         a transient capacity, quota, or region-ineligible error. Defaults to 2
         (up to three attempts in total). 0 disables retries.
 
+    .PARAMETER CleanupStatePath
+        Optional JSON state retained while Terraform resources may exist. It is
+        removed after destroy succeeds and can be passed to
+        Invoke-AvmTerraformTestRecovery after an interrupted run.
+
     .OUTPUTS
         pscustomobject with Engine, Tool, ToolPath, ToolSource, Status,
         FilesProcessed, Issues.
@@ -121,6 +126,8 @@ function Invoke-AvmTerraformTestE2e {
 
         [AllowEmptyCollection()]
         [string[]] $Example = @(),
+
+        [string] $CleanupStatePath,
 
         [switch] $List,
 
@@ -237,6 +244,10 @@ function Invoke-AvmTerraformTestE2e {
                 $issues.Add((New-AvmE2eIssue -File $rel -Message ('terraform init failed (exit {0}): {1}' -f $init.ExitCode, $detail)))
             }
             else {
+                if ($CleanupStatePath) {
+                    Write-AvmTerraformE2eRecoveryState -Path $CleanupStatePath `
+                        -ModuleRoot $Context.Root -Example $exampleInfo.Name -Confirm:$false
+                }
                 $applyArgs = @('apply', '-auto-approve', '-input=false', '-no-color')
                 $destroyArgs = @('destroy', '-auto-approve', '-input=false', '-no-color')
 
@@ -412,6 +423,9 @@ function Invoke-AvmTerraformTestE2e {
                 if ($destroy.ExitCode -ne 0) {
                     $detail = if ($destroy.StdErr) { $destroy.StdErr.Trim() } elseif ($destroy.StdOut) { $destroy.StdOut.Trim() } else { '' }
                     $issues.Add((New-AvmE2eIssue -File $rel -Message ('terraform destroy failed (exit {0}): {1}' -f $destroy.ExitCode, $detail)))
+                }
+                elseif ($CleanupStatePath -and (Test-Path -LiteralPath $CleanupStatePath -PathType Leaf)) {
+                    Remove-Item -LiteralPath $CleanupStatePath -Force
                 }
             }
         }

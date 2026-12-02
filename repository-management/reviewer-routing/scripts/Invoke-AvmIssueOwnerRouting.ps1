@@ -8,7 +8,8 @@ param(
     [string] $Repository = 'Azure/bicep-registry-modules',
     [string] $IssueUrl = '',
     [int] $UpdatedWithinMinutes = 0,
-    [string] $DefaultRef = 'main'
+    [string] $DefaultRef = 'main',
+    [AllowEmptyCollection()] [string[]] $TerraformMonorepoModulePath = @()
 )
 
 Set-StrictMode -Version 3.0
@@ -27,7 +28,8 @@ $libDir = Join-Path $PSScriptRoot 'lib'
 
 try {
     Invoke-AvmIssueOwnerRouting -Repository $Repository -IssueUrl $IssueUrl `
-        -UpdatedWithinMinutes $UpdatedWithinMinutes -DefaultRef $DefaultRef -WhatIf:$WhatIfPreference
+        -UpdatedWithinMinutes $UpdatedWithinMinutes -DefaultRef $DefaultRef `
+        -TerraformMonorepoModulePath $TerraformMonorepoModulePath -WhatIf:$WhatIfPreference
 }
 catch {
     # Defense-in-depth: guarantee full exception detail always reaches the workflow log,

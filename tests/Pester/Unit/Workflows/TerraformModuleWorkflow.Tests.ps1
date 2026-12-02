@@ -49,8 +49,8 @@ Describe 'terraform-module reusable workflow' {
         $script:workflow | Should -Match 'exact approved caller head SHA'
         $script:workflow | Should -Match '\$env:APPROVED_MODULE_SHA -cne \$env:EVENT_HEAD_SHA'
         $script:workflow | Should -Match '\(& git rev-parse HEAD\)\.Trim\(\) -cne \$env:APPROVED_MODULE_SHA'
-        $script:definition.jobs['validate-inputs'].environment |
-            Should -Match "format\('tf-\{0\}', inputs\.moduleId\)"
+        $script:definition.jobs['validate-inputs'].PSObject.Properties['environment'] |
+            Should -BeNullOrEmpty
     }
 
     It 'pins mapped credentialed jobs to an approved module SHA and protected module environment' {
@@ -61,6 +61,7 @@ Describe 'terraform-module reusable workflow' {
             ).Value
             $block | Should -Match "format\('tf-\{0\}', inputs\.moduleId\)"
         }
+
         foreach ($job in @('pr-check', 'integration-test', 'discover-examples', 'e2e-test')) {
             $block = [regex]::Match(
                 $script:workflow,
@@ -70,6 +71,23 @@ Describe 'terraform-module reusable workflow' {
         }
         $script:definition.jobs['validate-inputs'].steps[0].with.ref |
             Should -Be '${{ inputs.approvedModuleSha || github.sha }}'
+    }
+
+    It 'keeps validation, unit, and E2E discovery outside the approval environment' {
+        foreach ($job in @('validate-inputs', 'bootstrap', 'unit-test', 'discover-examples')) {
+            $block = [regex]::Match(
+                $script:workflow,
+                '(?ms)^  ' + [regex]::Escape($job) + ":\r?\n.*?(?=^  [A-Za-z][\w-]*:\r?\n|\z)"
+            ).Value
+            $block | Should -Not -Match '(?m)^\s+environment:'
+        }
+    }
+
+    It 'persists and recovers interrupted Terraform E2E state on reruns' {
+        $script:workflow | Should -Match 'Download interrupted E2E recovery state'
+        $script:workflow | Should -Match 'Invoke-AvmTerraformTestRecovery'
+        $script:workflow | Should -Match '--cleanup-state-path'
+        $script:workflow | Should -Match 'Upload interrupted E2E recovery state'
     }
 
     It 'validates reviewed metadata only at the exact approved checkout' {
@@ -182,7 +200,8 @@ Describe 'terraform-module reusable workflow' {
 
     It 'keeps the whole e2e matrix dependent on successful discovery' {
         $script:e2eJob | Should -Match 'needs:\s*\[bootstrap, subscriptions, discover-examples, select-e2e-tests\]'
-        $script:e2eJob | Should -Not -Match 'always\(\)|cancelled\(\)|failure\(\)|continue-on-error:'
+        $script:e2eJob | Should -Not -Match 'job.*always\(\)|cancelled\(\)|failure\(\)'
+        $script:e2eJob | Should -Match 'Download interrupted E2E recovery state'
         $script:discoveryJob | Should -Not -Match 'continue-on-error:'
     }
 
@@ -230,7 +249,9 @@ Describe 'Terraform E2E label routing and merge gates' {
         $script:gatesWorkflow = ConvertFrom-Yaml (Get-Content -LiteralPath (Join-Path $root '.github' 'workflows' 'terraform-module.yml') -Raw)
         $script:listScript = [scriptblock]::Create($script:gatesWorkflow.jobs['discover-examples'].steps[-1].run)
         $script:matrixScript = [scriptblock]::Create($script:gatesWorkflow.jobs['select-e2e-tests'].steps[-1].run)
-        $script:exampleScript = [scriptblock]::Create($script:gatesWorkflow.jobs['e2e-test'].steps[-1].run)
+        $exampleStep = @($script:gatesWorkflow.jobs['e2e-test'].steps |
+                Where-Object { $_.name -ceq 'Run end-to-end tests' })[0]
+        $script:exampleScript = [scriptblock]::Create($exampleStep.run)
     }
 
     BeforeEach {

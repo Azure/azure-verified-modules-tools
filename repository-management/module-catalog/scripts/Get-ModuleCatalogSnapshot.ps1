@@ -4,6 +4,7 @@
 param(
     [Parameter(Mandatory)][string] $DocumentationRoot,
     [Parameter(Mandatory)][string] $BicepRoot,
+    [string] $TerraformMonorepoRoot,
     [Parameter(Mandatory)][string] $SnapshotPath,
     [string] $ConfigurationPath = (Join-Path $PSScriptRoot '..' 'config.json')
 )
@@ -56,13 +57,66 @@ try {
         $revision = Invoke-AvmCatalogProcess -FilePath $git -ArgumentList @('rev-parse', 'HEAD') -WorkingDirectory $inputRepository.Path
         $revisions.Add([ordered]@{ repository = $inputRepository.Name; commit = $revision.StdOut.Trim(); status = 'collected' })
     }
-    $repositories = Get-AvmCatalogTerraformRepositories -GitHubToken $token -LegacyPath $legacy -Configuration $configuration
+    $repositoryConfig = Get-Content -LiteralPath (
+        Join-Path $toolsRoot 'repository-management' 'repository-config' 'config.json'
+    ) -Raw | ConvertFrom-Json
+    $cutover = @(
+        $repositoryConfig.repositoryGroups |
+            Where-Object {
+                $_.PSObject.Properties['migration'] -and
+                $_.migration.mode -ceq 'publishing-only'
+            } |
+            ForEach-Object { $_.migration }
+    )
+    if ($cutover.Count -gt 0 -and
+        [string]::IsNullOrWhiteSpace($TerraformMonorepoRoot)) {
+        throw [System.IO.DirectoryNotFoundException]::new(
+            'Publishing-only Terraform migration requires the Azure/avm monorepo root.')
+    }
+    $cutoverIds = @($cutover | ForEach-Object { [string]$_.repository })
+    $repositories = @(
+        Get-AvmCatalogTerraformRepositories -GitHubToken $token `
+            -LegacyPath $legacy -Configuration $configuration |
+            Where-Object { $_ -cnotin $cutoverIds }
+    )
     Write-AvmCatalogProgress ("Discovered {0} Terraform module repositories." -f $repositories.Count)
     $sources = Save-AvmCatalogTerraformSourceSet -GitHubToken $token -Confirm:$false -Target @(foreach ($repository in $repositories) {
             @{ Repository = $repository; Destination = (Join-Path $terraform $repository.Substring('Azure/'.Length)) }
         })
     foreach ($result in $sources) {
         $revisions.Add($result)
+    }
+    if ($cutover.Count -gt 0) {
+        $index = @(
+            Get-AvmTerraformMonorepoModuleIndex -RepositoryRoot $TerraformMonorepoRoot `
+                -SkipModuleVersionCheck
+        )
+        $module = @(
+            foreach ($migration in $cutover) {
+                $matching = @(
+                    $index | Where-Object {
+                        $_.ModuleId -ceq $migration.moduleId -and
+                        $_.ModulePath -ceq $migration.modulePath -and
+                        $_.Repository -ceq $migration.repository -and
+                        $_.RegistryAddress -ceq $migration.registryAddress
+                    }
+                )
+                if ($matching.Count -ne 1) {
+                    throw [System.IO.InvalidDataException]::new(
+                        "Publishing-only migration '$($migration.moduleId)' does not match one Terraform monorepo module.")
+                }
+                $matching[0]
+            }
+        )
+        Copy-AvmCatalogTerraformMonorepoSource -RepositoryRoot $TerraformMonorepoRoot `
+            -Destination $terraform -Module $module -Confirm:$false
+        $monorepoCommit = Invoke-AvmCatalogProcess -FilePath $git `
+            -ArgumentList @('rev-parse', 'HEAD') -WorkingDirectory $TerraformMonorepoRoot
+        $revisions.Add([ordered]@{
+                repository = 'Azure/avm'
+                commit = $monorepoCommit.StdOut.Trim()
+                status = 'collected'
+            })
     }
     Write-AvmCatalogProgress 'Building the local catalog inventory.'
     $inventory = Get-AvmCatalogInventory -BicepRoot $bicep -TerraformRoot $terraform -LegacyPath $legacy -Configuration $configuration

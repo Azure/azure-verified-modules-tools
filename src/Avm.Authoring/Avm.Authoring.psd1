@@ -45,6 +45,7 @@
         'Invoke-AvmTestCleanup',
         'Invoke-AvmTestE2e',
         'Invoke-AvmTestIntegration',
+        'Invoke-AvmTerraformTestRecovery',
         'Invoke-AvmTestUnit',
         'Invoke-AvmTransform',
         'Get-AvmModuleMetadata',
