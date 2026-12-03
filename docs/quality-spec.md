@@ -23,6 +23,12 @@ boundary.
   and ecosystem-specific policy rather than copying orchestration, reporting,
   or safety controls. Test shared behavior at its owner and enforce delegation
   in consumer contract tests so copied implementations cannot silently return.
+- Treat shared workflow pins as cross-repository contracts: identify all
+  managed and direct consumers, and keep their references aligned with the
+  reviewed shared implementation.
+- For the current Terraform and Bicep workflow pins, update
+  `Azure/azure-verified-modules-managed-files` and
+  `Azure/bicep-registry-modules`, respectively.
 - Add abstractions, dependencies, configuration, and public options only when a
   demonstrated need justifies their ongoing cost.
 - Do not hard-code tool versions or supported-version constraints, including
