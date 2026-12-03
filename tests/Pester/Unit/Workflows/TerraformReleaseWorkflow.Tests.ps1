@@ -17,15 +17,18 @@ Describe 'Terraform release reusable workflows' {
         $script:approvalScript = [scriptblock]::Create([string]$approvalStep.run)
     }
 
-    It 'restricts release planning and tag creation to Azure/avm main' {
+    It 'restricts manual release planning and tag creation to Azure/avm main' {
         $script:release | Should -Match "github\.repository == 'Azure/avm'"
         $script:release | Should -Match "context\.repo\.repo !== 'avm'"
+        $script:release | Should -Match "context\.eventName !== 'workflow_dispatch'"
         $script:runtime | Should -Match "github\.repository == 'Azure/avm'"
         $script:runtime | Should -Match "github\.ref == 'refs/heads/main'"
     }
 
     It 'uses approval plus final plan revalidation before tag-only creation' {
         $script:release | Should -Match 'Initialize-AvmTerraformReleaseMatrix'
+        $script:release | Should -Match 'publishingModuleJson'
+        $script:release | Should -Match 'proposalId'
         $script:runtime | Should -Match "environment:.*format\('tf-\{0\}-release', inputs\.moduleId\)"
         $script:runtime | Should -Match 'Verify release approval protection'
         $script:runtime | Should -Match 'required-reviewer protection rule'
@@ -36,6 +39,8 @@ Describe 'Terraform release reusable workflows' {
         $script:runtime | Should -Match 'actions: read'
         $script:runtime | Should -Match '(?s)Set-AvmTerraformReleaseTags .*?-WhatIf'
         $script:runtime | Should -Match '(?s)Set-AvmTerraformReleaseTags .*?-Confirm:\$false'
+        $script:runtime | Should -Match 'ExpectedProposalId'
+        $script:runtime | Should -Match 'releases/tags'
         $script:runtime | Should -Match 'concurrency:\r?\n\s+group: avm-publish-\$\{\{ inputs\.moduleId \}\}'
     }
 
@@ -43,6 +48,7 @@ Describe 'Terraform release reusable workflows' {
         $combined = $script:release + $script:runtime
         $combined | Should -Not -Match 'Invoke-RepositorySync|terraform-(?:publish|publish)|gh release|Registry'
         $combined | Should -Not -Match 'Invoke-AvmTest|avm .*?test|terraform test'
+        $combined | Should -Not -Match 'version\.json|CHANGELOG\.md'
     }
 
     It 'creates a module matrix and accounts for every selected request' {
@@ -52,6 +58,7 @@ Describe 'Terraform release reusable workflows' {
         $script:release | Should -Match 'hasModules'
         $script:release | Should -Match '"hasModules=\$hasModules"'
         $script:release | Should -Match 'actions: read'
+        $script:release | Should -Match 'modulePath:'
     }
 
     It 'keeps release and approval inline PowerShell parseable' {
@@ -104,7 +111,7 @@ Describe 'Terraform release reusable workflows' {
                 } | ConvertTo-Json -Depth 20 -Compress
             }
             $env:MODULE_ID = 'avm-ptn-example-repo'
-            $env:VERSION = 'v1.0.0'
+            $env:VERSION = '1.0.0'
             $env:RUNNER_TEMP = $runnerTemp
             & $script:approvalScript
         }
