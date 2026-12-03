@@ -71,6 +71,10 @@ function Resolve-AvmRepositoryMigration {
             "Repository '$RepositoryId' matches more than one Terraform migration group.")
     }
     if ($configured.Count -eq 0) {
+        if ($PreviouslyMigrated) {
+            throw [System.ArgumentException]::new(
+                "Repository '$RepositoryId' is marked as migrated, but has no trusted Terraform migration mapping.")
+        }
         return @{ Mode = 'legacy' }
     }
 

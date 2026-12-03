@@ -137,8 +137,12 @@ jobs:
             $moduleToLoad = 'Avm.Authoring'
           }
           Import-Module -Name $moduleToLoad -Force -ErrorAction Stop
-          if (-not (Get-Command Invoke-AvmPreCommit).Parameters.ContainsKey('RepoId')) {
-            throw [System.InvalidOperationException]::new('The selected Avm.Authoring module does not support repository sync options on avm pre-commit.')
+          $preCommit = Get-Command Invoke-AvmPreCommit -ErrorAction SilentlyContinue
+          $moduleIndex = Get-Command Get-AvmTerraformMonorepoModuleIndex -ErrorAction SilentlyContinue
+          if ($null -eq $preCommit -or -not $preCommit.Parameters.ContainsKey('RepoId') -or
+              $null -eq $moduleIndex) {
+            throw [System.InvalidOperationException]::new(
+              'The selected Avm.Authoring module does not support repository sync metadata and pre-commit options.')
           }
 
       - name: Create GitHub App token
