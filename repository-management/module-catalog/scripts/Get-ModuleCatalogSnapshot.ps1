@@ -114,13 +114,12 @@ try {
         $revisions.Add($result)
     }
     if ($cutover.Count -gt 0) {
-        $module = @(
-            $cutover.Module
-        )
-        Copy-AvmCatalogTerraformMonorepoSource -RepositoryRoot $TerraformMonorepoRoot `
-            -Destination $terraform -Module $module -Confirm:$false
+        Copy-AvmCatalogTerraformMonorepoSource `
+            -RepositoryRoot $TerraformMonorepoRoot `
+            -Destination $terraform -Module @($cutover.Module) -Confirm:$false
         $monorepoCommit = Invoke-AvmCatalogProcess -FilePath $git `
-            -ArgumentList @('rev-parse', 'HEAD') -WorkingDirectory $TerraformMonorepoRoot
+            -ArgumentList @('rev-parse', 'HEAD') `
+            -WorkingDirectory $TerraformMonorepoRoot
         $revisions.Add([ordered]@{
                 repository = 'Azure/avm'
                 commit = $monorepoCommit.StdOut.Trim()

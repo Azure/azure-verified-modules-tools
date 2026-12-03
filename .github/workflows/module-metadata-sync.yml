@@ -42,6 +42,7 @@ jobs:
           sparse-checkout: |
             src
             repository-management/module-catalog
+            repository-management/repository-config
 
       - name: Read the trusted catalog manifest
         id: manifest

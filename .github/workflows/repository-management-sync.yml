@@ -233,10 +233,8 @@ jobs:
           Import-Module -Name $moduleToLoad -Force -ErrorAction Stop
           $monorepoRoot = Join-Path $env:GITHUB_WORKSPACE '.avm-monorepo'
           $terraformMonorepoModule = @(
-              if (Test-Path -LiteralPath $monorepoRoot -PathType Container) {
-                  Get-AvmTerraformMonorepoModuleIndex -RepositoryRoot $monorepoRoot `
-                      -SkipModuleVersionCheck
-              }
+              Get-AvmTerraformMonorepoModuleIndex `
+                  -RepositoryRoot $monorepoRoot -SkipModuleVersionCheck
           )
           ./scripts/Invoke-RepositorySync.ps1 `
             -planOnly $planOnly `

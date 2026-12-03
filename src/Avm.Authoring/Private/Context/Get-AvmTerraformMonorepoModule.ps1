@@ -135,9 +135,39 @@ function Get-AvmTerraformMonorepoIndex {
     $entries = [System.Collections.Generic.List[object]]::new()
     $ordered = @($discovered | Sort-Object { $_.ModulePath.Length }, ModulePath)
     foreach ($item in $ordered) {
-        $entry = ConvertTo-AvmTerraformMonorepoModule -Json $item.Json -Metadata $item.Metadata `
-            -MetadataPath $item.MetadataPath -ModulePath $item.ModulePath -RepositoryRoot $repositoryRoot
-        $entries.Add($entry)
+        $moduleId = [string]$item.Metadata.moduleId
+        if (-not $item.ModulePath -cmatch $pathPattern) {
+            throw [AvmConfigurationException]::new(
+                "$($item.MetadataPath) declares a Terraform module at unsupported path '$($item.ModulePath)'.")
+        }
+        $moduleKind = $moduleId.Split('-')[1]
+        $pathKind = ($item.ModulePath -split '/')[1]
+        $moduleType = @{ res = 'resource'; ptn = 'pattern'; utl = 'utility' }[$pathKind]
+        $validation = Test-AvmMetadataContent -Json $item.Json -Ecosystem terraform -ModuleType $moduleType
+        if ($validation.Issues.Count -gt 0) {
+            throw [AvmConfigurationException]::new(
+                "$($item.MetadataPath) is not valid Terraform module metadata. " +
+                ($validation.Issues.Message -join ' '))
+        }
+        if ($moduleKind -cne $pathKind) {
+            throw [AvmConfigurationException]::new(
+                "$($item.MetadataPath) declares '$moduleId' at '$($item.ModulePath)' with a different module kind.")
+        }
+        $provider = ([string]$item.Metadata.registryAddress).Split('/')[-1]
+        if ([string]$item.Metadata.repository -cne "Azure/terraform-$provider-$moduleId" -or
+            [string]$item.Metadata.registryAddress -cne "Azure/$moduleId/$provider") {
+            throw [AvmConfigurationException]::new(
+                "$($item.MetadataPath) declares inconsistent repository and Registry identities for '$moduleId'.")
+        }
+        $entries.Add([pscustomobject]@{
+                ModuleId        = $moduleId
+                ModulePath      = $item.ModulePath
+                Repository      = [string]$item.Metadata.repository
+                RegistryAddress = [string]$item.Metadata.registryAddress
+                RepositoryRoot  = $repositoryRoot
+                MetadataPath    = $item.MetadataPath
+                ModuleType      = $moduleKind
+            })
     }
     return $entries.ToArray()
 }

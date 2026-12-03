@@ -81,6 +81,8 @@ Describe 'Central test tenant group resolution' {
 
         $settings.Migration.Mode | Should -BeExactly 'publishing-only'
         $settings.Migration.IdentitySource | Should -BeExactly 'metadata'
+        $settings.Migration.Environment |
+            Should -BeExactly 'tf-avm-ptn-example-repo'
     }
 
     It 'uses matching monorepo metadata as the publishing-only cutover' {
