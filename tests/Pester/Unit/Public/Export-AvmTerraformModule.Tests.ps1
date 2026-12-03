@@ -199,6 +199,13 @@ module "sibling" {
     }
 
     It 'preserves a tracked executable mode' -Skip:$IsWindows {
+        $sourceFile = Join-Path $script:module 'main.tf'
+        [IO.File]::SetUnixFileMode(
+            $sourceFile,
+            ([IO.File]::GetUnixFileMode($sourceFile) -bor
+                [IO.UnixFileMode]::UserExecute -bor
+                [IO.UnixFileMode]::GroupExecute -bor
+                [IO.UnixFileMode]::OtherExecute))
         & git -C $script:source update-index --chmod=+x `
             'tf/ptn/example-repo/main.tf'
         & git -C $script:source commit --quiet -m 'Make module source executable'
