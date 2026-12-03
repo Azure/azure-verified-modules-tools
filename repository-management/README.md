@@ -279,9 +279,9 @@ described in
 Reports go to the job summary and to one bot-owned PR comment, with
 subscription IDs redacted. Upgrade test results do not affect
 `Report check status`. Adding the label reruns the latest PR Check, as the E2E
-labels do, so the other checks and any labeled E2E tests run again. Forks never
-run upgrade tests; a manual dispatch runs them only when the caller passes
-`upgradeTests: true`.
+labels do, so the other checks and any labeled E2E tests run again; removing it
+reruns nothing. Forks never run upgrade tests; a manual dispatch runs them only
+when the caller passes `upgradeTests: true`.
 
 The caller must handle `opened`, `reopened`, `synchronize`, `labeled` and
 `unlabeled` pull-request events, including removal of either E2E label. Labels

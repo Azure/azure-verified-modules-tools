@@ -1135,20 +1135,24 @@ Describe 'terraform-module upgrade tests' {
         $script:upgradeReport = $script:upgradeJobs['upgrade-report']
         $script:upgradeListScript = [scriptblock]::Create(@($script:discoverUpgrade.steps | Where-Object name -EQ 'List upgrade test examples')[0].run)
         $script:upgradeCommentScript = [scriptblock]::Create(@($script:upgradeReport.steps | Where-Object name -EQ 'Publish upgrade test comment')[0].run)
+        $script:upgradePublishScript = [scriptblock]::Create(@($script:upgradeTest.steps | Where-Object name -EQ 'Publish upgrade test report')[0].run)
     }
 
     BeforeEach {
         $script:savedEnvironment = @{}
-        foreach ($name in @('RUNNER_TEMP', 'GITHUB_OUTPUT', 'GITHUB_REPOSITORY', 'PULL_REQUEST_NUMBER', 'HEAD_SHA', 'DISCOVERY_RESULT', 'UPGRADE_MATRIX', 'TEST_RESULT', 'RUN_URL')) {
+        foreach ($name in @('RUNNER_TEMP', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY', 'GITHUB_REPOSITORY', 'PULL_REQUEST_NUMBER', 'HEAD_SHA', 'DISCOVERY_RESULT',
+                'UPGRADE_MATRIX', 'TEST_RESULT', 'RUN_URL', 'UPGRADE_EXAMPLE', 'RUN_ATTEMPT')) {
             $script:savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
         }
         $fixture = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         $null = New-Item -ItemType Directory -Path $fixture
         $env:RUNNER_TEMP = $fixture
         $env:GITHUB_OUTPUT = Join-Path $fixture 'output'
+        $env:GITHUB_STEP_SUMMARY = Join-Path $fixture 'summary.md'
         $env:GITHUB_REPOSITORY = 'Azure/terraform-azurerm-avm-res-mock'
         $env:PULL_REQUEST_NUMBER = '42'
         $env:HEAD_SHA = 'a' * 40
+        $script:liveHead = $env:HEAD_SHA
         $env:DISCOVERY_RESULT = 'success'
         $env:UPGRADE_MATRIX = '[]'
         $env:TEST_RESULT = 'success'
@@ -1273,10 +1277,11 @@ Describe 'terraform-module upgrade tests' {
         foreach ($name in 'default', 'complete', 'retired') {
             $directory = Join-Path $env:RUNNER_TEMP 'upgrade-reports' $name
             $null = New-Item -ItemType Directory -Path $directory -Force
-            [System.IO.File]::WriteAllText((Join-Path $directory 'upgrade-report.md'), "### Upgrade test ``$name``: PASS`n`nAsk @someone.`n")
+            [System.IO.File]::WriteAllText((Join-Path $directory 'upgrade-report.md'),
+                "### Upgrade test ``$name``: PASS`n`nAsk @someone. Azure said {`"@odata.type`": 1}, **@bold**, >@quoted and &#64;entity; mail a.user@example.com.`n")
         }
         $script:ghCalls = [System.Collections.Generic.List[object]]::new()
-        function gh { $script:ghCalls.Add(@($args)); $global:LASTEXITCODE = 0; if ($args -contains '--method') { '{}' } else { '[]' } }
+        function gh { $script:ghCalls.Add(@($args)); $global:LASTEXITCODE = 0; if ($args -contains '--method') { '{}' } elseif ($args[1] -match '/pulls/\d+$') { $script:liveHead } else { '[]' } }
         & $script:upgradeCommentScript
         $writes = @($script:ghCalls | Where-Object { $_ -contains '--method' })
         $writes | Should -HaveCount 1
@@ -1288,7 +1293,9 @@ Describe 'terraform-module upgrade tests' {
         $body.IndexOf('`default`') | Should -BeLessThan $body.IndexOf('`complete`')
         $body | Should -Not -Match 'retired'
         $body | Should -Not -Match 'No report was produced'
-        $body | Should -Match 'Ask @&#8203;someone\.'
+        $body.Contains("Ask @$([char]0x200B)someone.") | Should -BeTrue
+        $body | Should -Not -Match '(?<![A-Za-z0-9_])@(?=[A-Za-z0-9])|&#64;'
+        $body | Should -Match 'a\.user@example\.com'
         $body | Should -Match '\[View the run\]\(https://github\.com/Azure/terraform-azurerm-avm-res-mock/actions/runs/1\)'
     }
 
@@ -1299,7 +1306,7 @@ Describe 'terraform-module upgrade tests' {
         $null = New-Item -ItemType Directory -Path $directory -Force
         [System.IO.File]::WriteAllText((Join-Path $directory 'upgrade-report.md'), "### Upgrade test ``default``: PASS`n")
         $script:ghCalls = [System.Collections.Generic.List[object]]::new()
-        function gh { $script:ghCalls.Add(@($args)); $global:LASTEXITCODE = 0; if ($args -contains '--method') { '{}' } else { '[]' } }
+        function gh { $script:ghCalls.Add(@($args)); $global:LASTEXITCODE = 0; if ($args -contains '--method') { '{}' } elseif ($args[1] -match '/pulls/\d+$') { $script:liveHead } else { '[]' } }
         & $script:upgradeCommentScript
         $writes = @($script:ghCalls | Where-Object { $_ -contains '--method' })
         $body = [System.IO.File]::ReadAllText((@($writes[0] | Where-Object { $_ -like 'body=@*' })[0]).Substring(6))
@@ -1314,6 +1321,7 @@ Describe 'terraform-module upgrade tests' {
             $script:ghCalls.Add(@($args))
             $global:LASTEXITCODE = 0
             if ($args -contains '--method') { return '{}' }
+            if ($args[1] -match '/pulls/\d+$') { return $script:liveHead }
             '[{"id":5,"user":{"login":"someone"},"body":"<!-- avm-terraform-upgrade-test -->"},{"id":7,"user":{"login":"github-actions[bot]"},"body":"<!-- avm-terraform-upgrade-test -->\n\nold"}]'
         }
         & $script:upgradeCommentScript
@@ -1331,12 +1339,39 @@ Describe 'terraform-module upgrade tests' {
         $null = New-Item -ItemType Directory -Path $directory -Force
         [System.IO.File]::WriteAllText((Join-Path $directory 'upgrade-report.md'), ('x' * 70000))
         $script:ghCalls = [System.Collections.Generic.List[object]]::new()
-        function gh { $script:ghCalls.Add(@($args)); $global:LASTEXITCODE = 0; if ($args -contains '--method') { '{}' } else { '[]' } }
+        function gh { $script:ghCalls.Add(@($args)); $global:LASTEXITCODE = 0; if ($args -contains '--method') { '{}' } elseif ($args[1] -match '/pulls/\d+$') { $script:liveHead } else { '[]' } }
         & $script:upgradeCommentScript
         $writes = @($script:ghCalls | Where-Object { $_ -contains '--method' })
         $body = [System.IO.File]::ReadAllText((@($writes[0] | Where-Object { $_ -like 'body=@*' })[0]).Substring(6))
         $body.Length | Should -BeLessThan 1000
         $body | Should -Match 'too long for a comment'
+    }
+
+    It 'leaves the comment to the newer run when the pull request has moved on' {
+        $script:liveHead = 'b' * 40
+        $script:ghCalls = [System.Collections.Generic.List[object]]::new()
+        function gh { $script:ghCalls.Add(@($args)); $global:LASTEXITCODE = 0; if ($args -contains '--method') { '{}' } elseif ($args[1] -match '/pulls/\d+$') { $script:liveHead } else { '[]' } }
+        & $script:upgradeCommentScript
+        @($script:ghCalls | Where-Object { $_ -contains '--method' -or $_[1] -match '/comments' }) | Should -BeNullOrEmpty
+        Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw | Should -Match 'moved on to `bbbbbbb`'
+    }
+
+    It 'uploads a report from every attempt, writing one when the job ended before the test did' {
+        $env:RUN_ATTEMPT = '2'
+        $env:UPGRADE_EXAMPLE = 'default'
+        & $script:upgradePublishScript
+        $placeholder = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'avm-upgrade' 'default' 'upgrade-report.md') -Raw
+        $placeholder | Should -Match '### Upgrade test `default`: NO REPORT'
+        $placeholder | Should -Match '\(attempt 2\)'
+        $env:UPGRADE_EXAMPLE = 'complete'
+        $report = Join-Path $env:RUNNER_TEMP 'avm-upgrade' 'complete' 'upgrade-report.md'
+        $null = New-Item -ItemType Directory -Path (Split-Path -Parent $report) -Force
+        [System.IO.File]::WriteAllText($report, "### Upgrade test ``complete``: PASS`n")
+        & $script:upgradePublishScript
+        Get-Content -LiteralPath $report -Raw | Should -BeExactly "### Upgrade test ``complete``: PASS`n"
+        $summary = Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw
+        $summary | Should -Match '`default`: NO REPORT'
+        $summary | Should -Match '`complete`: PASS'
     }
 }
 

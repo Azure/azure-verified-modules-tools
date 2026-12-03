@@ -1024,12 +1024,20 @@ jobs:
       - name: Publish upgrade test report
         if: always()
         shell: pwsh
+        env:
+          UPGRADE_EXAMPLE: ${{ matrix.testCase.Name }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $reports = @(Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'avm-upgrade' '*' 'upgrade-report.md') -File -ErrorAction SilentlyContinue)
-          foreach ($report in $reports) {
-              Get-Content -LiteralPath $report.FullName -Raw | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $report = Join-Path $env:RUNNER_TEMP 'avm-upgrade' $env:UPGRADE_EXAMPLE 'upgrade-report.md'
+          if (-not (Test-Path -LiteralPath $report -PathType Leaf)) {
+              # Every attempt uploads a report, so a rerun never shows an earlier attempt's report as current.
+              $null = New-Item -ItemType Directory -Path (Split-Path -Parent $report) -Force
+              [System.IO.File]::WriteAllText($report,
+                  "### Upgrade test ``$env:UPGRADE_EXAMPLE``: NO REPORT`n`nThe job ended before the test wrote a report (attempt $env:RUN_ATTEMPT); see the job log.`n",
+                  [System.Text.UTF8Encoding]::new($false))
           }
+          Get-Content -LiteralPath $report -Raw | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       - name: Upload upgrade test report
         if: always()
@@ -1102,11 +1110,21 @@ jobs:
           }
           $footer = "[View the run]($env:RUN_URL)"
           $body = "$marker`n`n$($sections -join "`n`n")`n`n$footer"
-          $body = [regex]::Replace($body, '(?m)(?<=^|[\s(\[])@(?=[A-Za-z0-9])', '@&#8203;')
+          $body = [regex]::Replace($body, '(?i)&#(?:64|x40);', '@')
+          $body = [regex]::Replace($body, '(?<![A-Za-z0-9_])@(?=[A-Za-z0-9])', "@$([char]0x200B)")
           if ($body.Length -gt 60000) {
               $body = "$marker`n`n$($sections[0])`n`nThe reports are too long for a comment; they are in the run summary.`n`n$footer"
           }
           $repository = $env:GITHUB_REPOSITORY
+          $liveHead = ([string](gh api "repos/$repository/pulls/$env:PULL_REQUEST_NUMBER" --jq '.head.sha')).Trim()
+          if ($LASTEXITCODE -ne 0 -or $liveHead -cnotmatch '\A[0-9a-f]{40}\z') {
+              throw [System.InvalidOperationException]::new('Could not read the pull request head.')
+          }
+          if ($liveHead -cne $env:HEAD_SHA) {
+              "The pull request moved on to ``$($liveHead.Substring(0, 7))``, so these results for ``$($env:HEAD_SHA.Substring(0, 7))`` were not posted." |
+                  Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+              return
+          }
           $existing = $null
           for ($page = 1; $null -eq $existing; $page++) {
               $comments = @(gh api "repos/$repository/issues/$env:PULL_REQUEST_NUMBER/comments?per_page=100&page=$page" | ConvertFrom-Json)

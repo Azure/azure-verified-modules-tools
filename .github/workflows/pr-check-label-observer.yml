@@ -18,7 +18,7 @@ jobs:
       (
         github.event.label.name == 'PR: Run Required E2E Tests' ||
         github.event.label.name == 'PR: Run All E2E Tests' ||
-        github.event.label.name == 'PR: Run Upgrade Tests'
+        (github.event.action == 'labeled' && github.event.label.name == 'PR: Run Upgrade Tests')
       )
     runs-on: ubuntu-latest
     permissions: {}
