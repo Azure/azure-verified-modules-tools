@@ -11,11 +11,52 @@
 
 . (Join-Path $PSScriptRoot '..' '..' '..' 'shared' 'GroupSettings.ps1')
 
+function Resolve-AvmTerraformMonorepoConfiguration {
+    param([Parameter(Mandatory)] [object] $RepositoryConfig)
+
+    if (-not $RepositoryConfig.PSObject.Properties['terraformMonorepo']) {
+        return $null
+    }
+    $value = $RepositoryConfig.terraformMonorepo
+    $required = @(
+        'repository', 'repositoryId', 'ownerId', 'defaultBranch',
+        'requiredCheck', 'engineeringOwnerTeamId'
+    )
+    foreach ($name in $required) {
+        if (-not $value.PSObject.Properties[$name]) {
+            throw [System.ArgumentException]::new(
+                "terraformMonorepo is missing '$name'.")
+        }
+    }
+    foreach ($name in @('repositoryId', 'ownerId', 'engineeringOwnerTeamId')) {
+        if ($value.$name -isnot [long] -and $value.$name -isnot [int] -or
+            [long]$value.$name -le 0) {
+            throw [System.ArgumentException]::new(
+                "terraformMonorepo.$name must be a positive integer.")
+        }
+    }
+    if ($value.repository -cne 'Azure/avm' -or
+        $value.defaultBranch -cne 'main' -or
+        $value.requiredCheck -cne 'Terraform monorepo PR check') {
+        throw [System.ArgumentException]::new(
+            'terraformMonorepo must describe Azure/avm main and the Terraform monorepo aggregate check.')
+    }
+    return [pscustomobject]@{
+        Repository = [string]$value.repository
+        RepositoryId = [long]$value.repositoryId
+        OwnerId = [long]$value.ownerId
+        DefaultBranch = [string]$value.defaultBranch
+        RequiredCheck = [string]$value.requiredCheck
+        EngineeringOwnerTeamId = [long]$value.engineeringOwnerTeamId
+    }
+}
+
 function Resolve-AvmRepositoryMigration {
     param(
         [Parameter(Mandatory)] [object] $RepositoryConfig,
         [Parameter(Mandatory)] [string] $RepositoryId,
-        [AllowEmptyCollection()] [object[]] $TerraformModule = @()
+        [AllowEmptyCollection()] [object[]] $TerraformModule = @(),
+        [bool] $PreviouslyMigrated = $false
     )
 
     $configured = @(
@@ -35,18 +76,14 @@ function Resolve-AvmRepositoryMigration {
 
     $migration = $configured[0].migration
     $required = @(
-        'mode', 'moduleId', 'modulePath', 'repository', 'repositoryId',
-        'registryAddress', 'policyFiles'
+        'moduleId', 'modulePath', 'repository', 'repositoryId',
+        'registryAddress', 'environment', 'releaseEnvironment', 'policyFiles'
     )
     foreach ($name in $required) {
         if (-not $migration.PSObject.Properties[$name]) {
             throw [System.ArgumentException]::new(
                 "Repository group '$($configured[0].name)' migration setting is missing '$name'.")
         }
-    }
-    if ($migration.mode -cnotin @('legacy', 'frozen', 'publishing-only')) {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration mode must be exactly legacy, frozen, or publishing-only.")
     }
     if ([string]$migration.moduleId -cne $RepositoryId) {
         throw [System.ArgumentException]::new(
@@ -86,6 +123,18 @@ function Resolve-AvmRepositoryMigration {
         throw [System.ArgumentException]::new(
             "Repository '$RepositoryId' migration repositoryId must be positive.")
     }
+    foreach ($environmentProperty in @('environment', 'releaseEnvironment')) {
+        $environmentName = [string]$migration.$environmentProperty
+        if ($environmentName -cnotmatch '^[a-z][a-z0-9-]*$') {
+            throw [System.ArgumentException]::new(
+                "Repository '$RepositoryId' migration $environmentProperty must be a lowercase deployment environment name.")
+        }
+    }
+    if ($migration.environment -cne "tf-$RepositoryId" -or
+        $migration.releaseEnvironment -cne "tf-$RepositoryId-release") {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' migration environments must match the protected module identity.")
+    }
     $policyFiles = @($migration.policyFiles)
     if ($policyFiles.Count -eq 0) {
         throw [System.ArgumentException]::new(
@@ -108,21 +157,18 @@ function Resolve-AvmRepositoryMigration {
                 "Repository '$RepositoryId' migration policyFiles contain an unsupported, inconsistent, or duplicate mapping.")
         }
     }
-    $moduleMatches = @(if ($migration.mode -ceq 'legacy') {
-            @()
+    $moduleMatches = @(
+        $TerraformModule | Where-Object {
+            $_.ModuleId -ceq $RepositoryId -or $_.ModulePath -ceq $migration.modulePath
         }
-        else {
-            $TerraformModule | Where-Object {
-                $_.ModuleId -ceq $RepositoryId -or $_.ModulePath -ceq $migration.modulePath
-            }
-        })
+    )
     if ($moduleMatches.Count -gt 1) {
         throw [System.ArgumentException]::new(
             "Repository '$RepositoryId' matches more than one Terraform monorepo metadata entry.")
     }
-    if ($migration.mode -cne 'legacy' -and $moduleMatches.Count -ne 1) {
+    if ($moduleMatches.Count -eq 0 -and $PreviouslyMigrated) {
         throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration mode '$($migration.mode)' requires one matching Terraform monorepo metadata entry.")
+            "Repository '$RepositoryId' is marked as migrated, but no matching Terraform monorepo metadata entry exists.")
     }
     if ($moduleMatches.Count -eq 1) {
         $module = $moduleMatches[0]
@@ -136,12 +182,14 @@ function Resolve-AvmRepositoryMigration {
     }
 
     return @{
-        Mode = [string]$migration.mode
+        Mode = if ($moduleMatches.Count -eq 1) { 'publishing-only' } else { 'legacy' }
         ModuleId = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].ModuleId } else { [string]$migration.moduleId }
         ModulePath = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].ModulePath } else { [string]$migration.modulePath }
         Repository = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].Repository } else { [string]$migration.repository }
         RepositoryId = [long]$migration.repositoryId
         RegistryAddress = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].RegistryAddress } else { [string]$migration.registryAddress }
+        Environment = [string]$migration.environment
+        ReleaseEnvironment = [string]$migration.releaseEnvironment
         IdentitySource = if ($moduleMatches.Count -eq 1) { 'metadata' } else { 'onboarding' }
         PolicyFiles = @($policyFiles)
     }
@@ -161,7 +209,8 @@ function Resolve-RepositorySettings {
     param(
         [object]$repositoryConfig,
         [string]$repoId,
-        [AllowEmptyCollection()] [object[]] $TerraformModule = @()
+        [AllowEmptyCollection()] [object[]] $TerraformModule = @(),
+        [bool] $PreviouslyMigrated = $false
     )
 
     # A group whose `repositories` contains "*" matches every repository. The
@@ -271,10 +320,11 @@ function Resolve-RepositorySettings {
         CodeOwnersDefaultTeams                          = $codeOwnersDefaultTeams
         CodeOwnersFileProtectionTeams                   = $codeOwnersFileProtectionTeams
         Topics                                          = $repositoryTopics
+        TerraformMonorepo                               = Resolve-AvmTerraformMonorepoConfiguration -RepositoryConfig $repositoryConfig
         WorkloadIdentityFederationSubjectClaimOverrides = $workloadIdentityFederationSubjectClaimOverrides
         TestTenant                                      = Resolve-AvmGroupTestTenant -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
         EntraGroups                                     = Resolve-AvmRepositoryEntraGroups -Groups $repositoryConfig.repositoryGroups -RepositoryId $repoId
         ExistingIdentity                                = Resolve-AvmGroupExistingIdentity -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
-        Migration                                       = Resolve-AvmRepositoryMigration -RepositoryConfig $repositoryConfig -RepositoryId $repoId -TerraformModule $TerraformModule
+        Migration                                       = Resolve-AvmRepositoryMigration -RepositoryConfig $repositoryConfig -RepositoryId $repoId -TerraformModule $TerraformModule -PreviouslyMigrated $PreviouslyMigrated
     }
 }

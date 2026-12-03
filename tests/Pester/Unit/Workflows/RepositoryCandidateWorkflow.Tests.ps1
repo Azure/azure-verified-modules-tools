@@ -54,11 +54,15 @@ Describe 'Repository sync candidate workflow' {
         @($ids | Sort-Object -Unique).Count | Should -Be $ids.Count
     }
 
-    It 'keeps the phases ordered on one checkout without artifact downloads' {
+    It 'keeps the phases ordered with separate Tools and monorepo checkouts' {
         foreach ($phase in @($script:prepare, $script:validate, $script:publish)) {
             $phase | Should -Not -BeNullOrEmpty
         }
-        ([regex]::Matches($script:worker, 'uses: actions/checkout@')).Count | Should -Be 1
+        ([regex]::Matches($script:worker, 'uses: actions/checkout@')).Count | Should -Be 2
+        $script:worker | Should -Match '(?m)^          repository: Azure/avm\r?$'
+        $script:worker | Should -Match '(?m)^          path: \.avm-monorepo\r?$'
+        $script:worker | Should -Not -Match 'steps\.cutover'
+        $script:worker | Should -Not -Match '\.migration\.mode'
         $script:worker | Should -Not -Match 'uses: actions/download-artifact@'
         $script:prepare | Should -Match '(?m)^      - name: Run Terraform, reconcile repository settings and prepare file updates\r?$'
         $script:prepare | Should -Match '(?m)^          persist-credentials: false\r?$'
