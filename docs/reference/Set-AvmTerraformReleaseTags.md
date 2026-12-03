@@ -64,7 +64,7 @@ Exact metadata-declared module root.
 
 Reviewed migration records, including protected test and release
 environment names. Pass the same records used during release planning;
-the exact matching record must use publishing-only mode.
+valid target metadata selects the exact publishing-only record.
 
 | Property | Value |
 | --- | --- |

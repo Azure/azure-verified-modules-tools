@@ -48,7 +48,6 @@ BeforeAll {
 
     function Get-TestTerraformPublishingModule {
         [pscustomobject]@{
-            Mode = 'publishing-only'
             ModuleId = 'avm-ptn-example-repo'
             ModulePath = 'tf/ptn/example-repo'
             Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
@@ -63,7 +62,7 @@ BeforeAll {
             [string] $Bump = 'patch',
             [long] $Number = 42,
             [string] $Title = 'fix(example): correct behavior',
-            [object[]] $AdditionalNotes = @()
+            [AllowEmptyString()] [string] $AdditionalNote = ''
         )
 
         [pscustomobject]@{
@@ -72,7 +71,7 @@ BeforeAll {
             Bump = $Bump
             MergeCommit = 'd' * 40
             MergedAt = [datetimeoffset]'2026-12-03T00:00:00Z'
-            AdditionalNotes = $AdditionalNotes
+            AdditionalNote = $AdditionalNote
         }
     }
 }
@@ -90,12 +89,8 @@ Describe 'Terraform monorepo release planning' {
             Requests = @(
                 Get-TestTerraformReleasePullRequest -Number 42 -Bump patch
                 Get-TestTerraformReleasePullRequest -Number 43 -Bump minor `
-                    -Title 'feat(example): add mode' -AdditionalNotes @(
-                        [pscustomobject]@{
-                            Path = 'tf/ptn/example-repo/.release-notes/03122026120000.md'
-                            Content = 'Additional upgrade guidance.'
-                        }
-                    )
+                    -Title 'feat(example): add mode' `
+                    -AdditionalNote 'Additional upgrade guidance.'
             )
         } {
             param($F, $P, $Requests)
@@ -188,7 +183,7 @@ Describe 'Terraform monorepo release planning' {
         }
     }
 
-    It 'does not treat a legacy record as publishing permission' {
+    It 'does not treat conflicting protected metadata mapping as publishing permission' {
         $fixture = New-TerraformReleaseFixture
         InModuleScope Avm.Authoring -Parameters @{
             F = $fixture
@@ -196,13 +191,13 @@ Describe 'Terraform monorepo release planning' {
             Request = (Get-TestTerraformReleasePullRequest)
         } {
             param($F, $P, $Request)
-            $P.Mode = 'legacy'
+            $P.Repository = 'Azure/terraform-azurerm-avm-ptn-other'
             Mock Get-AvmReleaseRemoteTags { @{} }
             Mock Get-AvmTerraformReleasePullRequest { @($Request) }
             { Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
                     -TargetCommit $F.Target -OnboardingModule @($P) `
                     -SkipModuleVersionCheck } |
-                Should -Throw '*exactly one trusted publishing-only*'
+                Should -Throw '*invalid repository*'
         }
     }
 
@@ -254,11 +249,37 @@ Describe 'Terraform monorepo release planning' {
 }
 
 Describe 'Terraform release pull request validation' {
+    It 'extracts a case-insensitive final additional-note section' {
+        InModuleScope Avm.Authoring {
+            Read-AvmTerraformReleaseAdditionalNote -Body @'
+# Summary
+
+Change.
+
+# additional release notes
+
+First line.
+<!-- placeholder -->
+'@ | Should -BeExactly 'First line.'
+        }
+    }
+
+    It 'treats an HTML-only additional-note placeholder as empty' {
+        InModuleScope Avm.Authoring {
+            Read-AvmTerraformReleaseAdditionalNote -Body @'
+# Additional Release Notes
+<!--
+Describe the release if needed.
+-->
+'@ | Should -BeExactly ''
+        }
+    }
+
     It 'requires a conventional title and one release label' -TestCases @(
         @{ Title = 'not conventional'; Labels = @('patch'); Error = '*conventional-commit title*' }
         @{ Title = 'fix(example): correct'; Labels = @(); Error = '*exactly one*' }
         @{ Title = 'fix(example): correct'; Labels = @('patch', 'minor'); Error = '*exactly one*' }
-        @{ Title = 'fix(example): correct'; Labels = @('no-release'); Error = '*cannot use no-release*' }
+        @{ Title = 'fix(example): correct'; Labels = @('no-release'); Error = '*exactly one*' }
     ) {
         param($Title, $Labels, $Error)
         InModuleScope Avm.Authoring -Parameters @{
@@ -278,7 +299,7 @@ Describe 'Terraform release pull request validation' {
     }
 
     Describe 'Terraform release pull request discovery' {
-        It 'maps squash commits to PRs and reads only added module release notes' {
+        It 'maps squash commits to PRs and reads additional notes from the PR body' {
             InModuleScope Avm.Authoring {
                 $commit = 'd' * 40
                 Mock Invoke-AvmReleaseGit {
@@ -286,13 +307,6 @@ Describe 'Terraform release pull request validation' {
                         return [pscustomobject]@{
                             ExitCode = 0
                             StdOut = "$commit`n"
-                            StdErr = ''
-                        }
-                    }
-                    if ($Arguments[0] -eq 'show') {
-                        return [pscustomobject]@{
-                            ExitCode = 0
-                            StdOut = "Upgrade guidance.`n"
                             StdErr = ''
                         }
                     }
@@ -307,22 +321,19 @@ Describe 'Terraform release pull request validation' {
                                 merged_at = '2026-12-03T00:00:00Z'
                                 merge_commit_sha = $commit
                                 labels = @(@{ name = 'minor' })
-                            }
-                        )
-                    }
-                    if ($Endpoint -like '*/pulls/42/files') {
-                        return @(
-                            @{
-                                status = 'added'
-                                filename = 'tf/ptn/example-repo/.release-notes/03122026120000.md'
-                            }
-                            @{
-                                status = 'modified'
-                                filename = 'tf/ptn/example-repo/.release-notes/03122026120100.md'
-                            }
-                            @{
-                                status = 'added'
-                                filename = 'tf/ptn/other/.release-notes/03122026120200.md'
+                                body = @'
+## Summary
+
+Implementation.
+
+# Additional Release Notes
+
+Upgrade guidance.
+
+# Links
+
+Not part of the note.
+'@
                             }
                         )
                     }
@@ -335,13 +346,12 @@ Describe 'Terraform release pull request validation' {
 
                 $requests | Should -HaveCount 1
                 $requests[0].Bump | Should -BeExactly 'minor'
-                $requests[0].AdditionalNotes | Should -HaveCount 1
-                $requests[0].AdditionalNotes[0].Content |
+                $requests[0].AdditionalNote |
                     Should -BeExactly 'Upgrade guidance.'
             }
         }
 
-        It 'rejects malformed module release-note names' {
+        It 'rejects malformed additional release-note headings' {
             InModuleScope Avm.Authoring {
                 $commit = 'd' * 40
                 Mock Invoke-AvmReleaseGit {
@@ -360,21 +370,17 @@ Describe 'Terraform release pull request validation' {
                                 merged_at = '2026-12-03T00:00:00Z'
                                 merge_commit_sha = $commit
                                 labels = @(@{ name = 'patch' })
+                                body = '## Additional Release Notes'
                             }
                         )
                     }
-                    return @(
-                        @{
-                            status = 'added'
-                            filename = 'tf/ptn/example-repo/.release-notes/latest.md'
-                        }
-                    )
+                    throw "Unexpected API endpoint $Endpoint."
                 }
 
                 { Get-AvmTerraformReleasePullRequest `
                         -Root $TestDrive -ModulePath 'tf/ptn/example-repo' `
                         -TargetCommit ('e' * 40) } |
-                    Should -Throw '*invalid release note*'
+                        Should -Throw '*heading is malformed*'
             }
         }
     }

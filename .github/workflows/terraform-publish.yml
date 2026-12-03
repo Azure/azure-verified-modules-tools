@@ -57,22 +57,21 @@ jobs:
               @($requested -split ',' | ForEach-Object { $_.Trim() } |
                   Where-Object { $_ } | Select-Object -Unique)
           }
-          $ids = @(
+          $mappedIds = @(
               $config.repositoryGroups |
                   Where-Object {
-                      $_.PSObject.Properties['migration'] -and
-                      $_.migration.mode -ceq 'publishing-only'
+                      $_.PSObject.Properties['migration']
                   } |
                   ForEach-Object { [string]$_.migration.moduleId } |
                   Select-Object -Unique |
                   Sort-Object
           )
           if ($null -ne $filter) {
-              $unknown = @($filter | Where-Object { $_ -cnotin $ids })
+              $unknown = @($filter | Where-Object { $_ -cnotin $mappedIds })
               if ($unknown.Count -gt 0) {
-                  throw "The requested modules are not publishing-only: $($unknown -join ', ')"
+                  throw "The requested modules have no trusted monorepo mapping: $($unknown -join ', ')"
               }
-              $ids = @($ids | Where-Object { $_ -cin $filter })
+              $mappedIds = @($mappedIds | Where-Object { $_ -cin $filter })
           }
           function Get-Refs {
               param([string] $Repository, [string] $Prefix)
@@ -103,9 +102,10 @@ jobs:
               }
           }
           $matrix = [System.Collections.Generic.List[object]]::new()
-          foreach ($moduleId in $ids) {
+          foreach ($moduleId in $mappedIds) {
               $migration = (Resolve-RepositorySettings -repositoryConfig $config -repoId $moduleId `
                       -TerraformModule $terraformMonorepoModule).Migration
+              if ($migration.Mode -cne 'publishing-only') { continue }
               $sourceRefs = @(Get-Refs -Repository 'Azure/avm' -Prefix $migration.ModulePath)
               $sourcePattern = '^refs/tags/' + [regex]::Escape($migration.ModulePath) +
                   '/(?<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$'
@@ -138,15 +138,14 @@ jobs:
                       $targetVersions[$version.Text].Names.Add($name)
                   }
               }
-              $minimumSource = if ($source.Count -gt 0) {
-                  @($source | Sort-Object NumericVersion)[0].NumericVersion
+              if ($source.Count -eq 0) {
+                  continue
               }
-              $maximumSource = if ($source.Count -gt 0) {
-                  @($source | Sort-Object NumericVersion -Descending)[0].NumericVersion
-              }
+              $maximumSource = @(
+                  $source | Sort-Object NumericVersion -Descending
+              )[0].NumericVersion
               $unmapped = @(
                   $targetVersions.Values |
-                      Where-Object { $null -ne $maximumSource } |
                       Where-Object { $_.Number -gt $maximumSource } |
                       ForEach-Object { $_.Names -join '/' }
               )
@@ -180,21 +179,7 @@ jobs:
                       $candidate.NumericVersion -eq $maximumSource
                   ) -Force
               }
-              $legacyVersions = @(
-                  $targetVersions.Values | Where-Object {
-                      $null -eq $minimumSource -or $_.Number -lt $minimumSource
-                  } | ForEach-Object {
-                      [pscustomobject]@{
-                          Version = @(
-                              $_.Names | ForEach-Object {
-                                  (Get-ComparableVersion -Value $_).Text
-                              } | Select-Object -Unique
-                          )[0]
-                          TargetTags = @($_.Names)
-                      }
-                  } | Sort-Object { [version]$_.Version }
-              )
-              if ($publicationCandidates.Count -eq 0 -and $legacyVersions.Count -eq 0) {
+              if ($publicationCandidates.Count -eq 0) {
                   continue
               }
               $matrix.Add(@{
@@ -205,7 +190,6 @@ jobs:
                   registryAddress = $migration.RegistryAddress
                   policyFiles = @($migration.PolicyFiles)
                   pendingVersions = ConvertTo-Json -InputObject @($publicationCandidates) -Depth 10 -Compress
-                  legacyVersions = ConvertTo-Json -InputObject @($legacyVersions) -Depth 10 -Compress
               })
           }
           $matrixJson = ConvertTo-Json -InputObject @{ include = @($matrix) } -Depth 20 -Compress
@@ -251,7 +235,6 @@ jobs:
           REGISTRY_ADDRESS: ${{ matrix.registryAddress }}
           POLICY_FILES: ${{ toJSON(matrix.policyFiles) }}
           PENDING_VERSIONS: ${{ matrix.pendingVersions }}
-          LEGACY_VERSIONS: ${{ matrix.legacyVersions }}
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module (Join-Path $env:GITHUB_WORKSPACE 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
@@ -277,79 +260,9 @@ jobs:
               throw 'The trusted target repository ID changed; publication rehearsal is blocked.'
           }
           $pending = @(ConvertFrom-Json -InputObject $env:PENDING_VERSIONS)
-          $legacy = @(ConvertFrom-Json -InputObject $env:LEGACY_VERSIONS)
           $moduleIdentity = New-AvmCatalogIdentity -Ecosystem terraform `
               -Repository $env:REPOSITORY -ModulePath '.'
           $summary = [System.Collections.Generic.List[string]]::new()
-          foreach ($historical in $legacy) {
-              $versionText = [string]$historical.Version
-              $targetTags = @($historical.TargetTags)
-              $matching = @(
-                  Invoke-CheckedNative -FilePath git -ArgumentList @(
-                      'ls-remote', '--tags',
-                      "https://github.com/$env:REPOSITORY.git",
-                      "refs/tags/$versionText",
-                      "refs/tags/$versionText^{}",
-                      "refs/tags/v$versionText",
-                      "refs/tags/v$versionText^{}"
-                  )
-              )
-              $commitByTag = @{}
-              foreach ($tagName in @($targetTags | Sort-Object -Unique)) {
-                  $peeled = @($matching | Where-Object {
-                          $_ -match "\s+refs/tags/$([regex]::Escape($tagName))\^\{\}$"
-                      })
-                  $direct = @($matching | Where-Object {
-                          $_ -match "\s+refs/tags/$([regex]::Escape($tagName))$"
-                      })
-                  if ($peeled.Count -eq 1) {
-                      $commitByTag[$tagName] = ($peeled[0] -split '\s+')[0]
-                  }
-                  elseif ($direct.Count -eq 1) {
-                      $commitByTag[$tagName] = ($direct[0] -split '\s+')[0]
-                  }
-                  else {
-                      throw "Legacy tag collision for '$tagName' could not be normalized."
-                  }
-              }
-              $normalizedTarget = Resolve-AvmTerraformPublicationTag `
-                  -Version $versionText -CommitByTag $commitByTag
-              $destinationTag = $normalizedTarget.Tag
-              $releaseJson = Invoke-CheckedNative -FilePath gh `
-                  -ArgumentList @(
-                      'api', "repos/$env:REPOSITORY/releases/tags/$destinationTag"
-                  )
-              $release = $releaseJson | ConvertFrom-Json
-              if ([string]::IsNullOrWhiteSpace([string]$release.body)) {
-                  throw "Legacy version '$versionText' has no release provenance."
-              }
-              $registryRelease = Get-AvmCatalogTerraformRegistryVersion `
-                  -Identity $moduleIdentity -Version $versionText
-              if ($null -eq $registryRelease) {
-                  throw "Legacy version '$versionText' is unavailable from the Terraform Registry."
-              }
-              $workspace = Join-Path $env:RUNNER_TEMP (
-                  "tf-legacy-$([guid]::NewGuid().ToString('N'))")
-              $null = New-Item -ItemType Directory -Path $workspace -Force
-              try {
-                  @"
-          module "verify" {
-            source  = "$env:REGISTRY_ADDRESS"
-            version = "$versionText"
-          }
-          "@ | Set-Content -LiteralPath (Join-Path $workspace 'main.tf') `
-                      -Encoding utf8NoBOM
-                  $null = Invoke-CheckedNative -FilePath terraform -ArgumentList @(
-                      "-chdir=$workspace", 'init', '-backend=false', '-input=false'
-                  )
-              }
-              finally {
-                  Remove-Item -LiteralPath $workspace -Recurse -Force `
-                      -ErrorAction SilentlyContinue
-              }
-              $summary.Add("${versionText}: legacy release verified and skipped")
-              Write-Output "${versionText}: legacy release verified and skipped"
-          }
           foreach ($candidate in $pending) {
               $versionText = [string]$candidate.Version
               $normalizedVersion = $versionText.TrimStart('v')
@@ -391,7 +304,8 @@ jobs:
                   )
                   $sourceReleaseJson = Invoke-CheckedNative -FilePath gh `
                       -ArgumentList @(
-                          'api', "repos/Azure/avm/releases/tags/$(
+                          'api',
+                          "repos/Azure/avm/releases/tags/$(
                               [Uri]::EscapeDataString($candidate.SourceTag)
                           )"
                       )

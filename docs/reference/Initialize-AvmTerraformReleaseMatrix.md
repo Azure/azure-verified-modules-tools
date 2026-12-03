@@ -39,9 +39,10 @@ Optional exact module path. Omit to inspect all metadata-declared modules.
 
 ### -OnboardingModule
 
-Reviewed migration records with Mode, ModuleId, ModulePath, Repository,
-RegistryAddress, Environment, and ReleaseEnvironment. The exact
-matching record must use publishing-only.
+Reviewed protected identity records with ModuleId, ModulePath,
+Repository, RegistryAddress, Environment, and ReleaseEnvironment.
+Valid metadata at the target makes the exact matching record
+publishing-only.
 
 | Property | Value |
 | --- | --- |

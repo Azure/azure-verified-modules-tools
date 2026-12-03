@@ -49,8 +49,8 @@ Describe 'terraform-module reusable workflow' {
         $script:workflow | Should -Match 'metadata\.json'
         $script:workflow | Should -Match '\$metadata\.moduleId -cne \$env:MODULE_ID'
         $script:workflow | Should -Match 'moduleId, modulePath, and moduleType'
-        $script:workflow | Should -Match 'exact approved caller head SHA'
-        $script:workflow | Should -Match '\$env:APPROVED_MODULE_SHA -cne \$env:EVENT_HEAD_SHA'
+        $script:workflow | Should -Match 'exact approved caller merge SHA'
+        $script:workflow | Should -Match '\$env:APPROVED_MODULE_SHA -cne \$env:EVENT_TARGET_SHA'
         $script:workflow | Should -Match '\(& git rev-parse HEAD\)\.Trim\(\) -cne \$env:APPROVED_MODULE_SHA'
         $script:definition.jobs['validate-inputs'].PSObject.Properties['environment'] |
             Should -BeNullOrEmpty
@@ -65,7 +65,10 @@ Describe 'terraform-module reusable workflow' {
             $block | Should -Match 'inputs\.environmentName'
         }
 
-        foreach ($job in @('pr-check', 'integration-test', 'discover-examples', 'e2e-test')) {
+        foreach ($job in @(
+                'unit-test', 'pr-check-fork', 'pr-check', 'integration-test',
+                'discover-examples', 'e2e-test'
+            )) {
             $block = [regex]::Match(
                 $script:workflow,
                 '(?ms)^  ' + [regex]::Escape($job) + ":\r?\n.*?(?=^  [A-Za-z][\w-]*:\r?\n|\z)"
@@ -74,6 +77,21 @@ Describe 'terraform-module reusable workflow' {
         }
         $script:definition.jobs['validate-inputs'].steps[0].with.ref |
             Should -Be '${{ inputs.approvedModuleSha || github.sha }}'
+    }
+
+    It 'accepts the full caller permission contract without changing standalone defaults' {
+        $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
+        $monorepo = ConvertFrom-Yaml (Get-Content -LiteralPath (
+                Join-Path $root '.github' 'workflows' 'terraform-pr-check.yml') -Raw)
+        $permissions = $monorepo.jobs.check.permissions
+
+        $permissions.contents | Should -BeExactly 'read'
+        $permissions.actions | Should -BeExactly 'read'
+        $permissions.issues | Should -BeExactly 'read'
+        $permissions.'id-token' | Should -BeExactly 'write'
+        $permissions.'pull-requests' | Should -BeExactly 'write'
+        $monorepo.jobs.aggregate.permissions.Count | Should -Be 0
+        $script:definition.permissions.contents | Should -BeExactly 'read'
     }
 
     It 'validates reviewed metadata only at the exact approved checkout' {
@@ -118,11 +136,18 @@ Describe 'terraform-module reusable workflow' {
         & git -C $toolsRoot config user.name 'AVM Workflow Tests'
         & git -C $toolsRoot config user.email 'avm-workflow-tests@example.invalid'
         @{
+            terraformMonorepo = @{
+                repository = 'Azure/avm'
+                repositoryId = 1480483029
+                ownerId = 6844498
+                defaultBranch = 'main'
+                requiredCheck = 'Terraform monorepo PR check'
+                engineeringOwnerTeamId = 17891492
+            }
             repositoryGroups = @(
                 @{
                     name = 'example'
                     migration = @{
-                        mode = 'publishing-only'
                         moduleId = 'avm-ptn-example-repo'
                         modulePath = 'tf/ptn/example-repo'
                         repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
@@ -149,15 +174,16 @@ Describe 'terraform-module reusable workflow' {
             $env:MODULE_PATH = 'tf/ptn/example-repo'
             $env:MODULE_TYPE = 'ptn'
             $env:APPROVED_MODULE_SHA = $approvedSha
-            $env:EVENT_HEAD_SHA = $approvedSha
+            $env:EVENT_TARGET_SHA = $approvedSha
             $env:TOOLS_REF = $toolsSha
             $env:ENVIRONMENT_NAME = 'tf-avm-ptn-example-repo'
+            $env:REPOSITORY_ID = '1480483029'
             Push-Location $root
             try {
                 { & $script:validateInputScript } | Should -Not -Throw
 
                 & git checkout --quiet $mergeSha
-                { & $script:validateInputScript } | Should -Throw '*exact approved caller head SHA*'
+                { & $script:validateInputScript } | Should -Throw '*exact approved caller merge SHA*'
             }
             finally {
                 Pop-Location
@@ -178,8 +204,8 @@ Describe 'terraform-module reusable workflow' {
             }
             foreach ($name in @(
                     'MODULE_ID', 'MODULE_PATH', 'MODULE_TYPE',
-                    'APPROVED_MODULE_SHA', 'EVENT_HEAD_SHA', 'TOOLS_REF',
-                    'ENVIRONMENT_NAME'
+                    'APPROVED_MODULE_SHA', 'EVENT_TARGET_SHA', 'TOOLS_REF',
+                    'ENVIRONMENT_NAME', 'REPOSITORY_ID'
                 )) {
                 Remove-Item "Env:$name" -ErrorAction SilentlyContinue
             }

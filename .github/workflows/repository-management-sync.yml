@@ -109,32 +109,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Resolve monorepo cutover
-        id: cutover
-        shell: pwsh
-        env:
-          REPO_ID: ${{ matrix.repoId }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $config = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE `
-              'repository-management' 'repository-config' 'config.json') -Raw |
-              ConvertFrom-Json
-          $groups = @(
-              $config.repositoryGroups |
-                  Where-Object {
-                      $_.PSObject.Properties['migration'] -and
-                      ($_.repositories -contains '*' -or $_.repositories -contains $env:REPO_ID)
-                  }
-          )
-          if ($groups.Count -gt 1) {
-              throw "Repository '$env:REPO_ID' matches more than one Terraform migration group."
-          }
-          $enabled = $groups.Count -eq 1 -and $groups[0].migration.mode -cne 'legacy'
-          "enabled=$($enabled.ToString().ToLowerInvariant())" |
-              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
       - name: Checkout Terraform monorepo metadata
-        if: steps.cutover.outputs.enabled == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Azure/avm
@@ -258,10 +233,8 @@ jobs:
           Import-Module -Name $moduleToLoad -Force -ErrorAction Stop
           $monorepoRoot = Join-Path $env:GITHUB_WORKSPACE '.avm-monorepo'
           $terraformMonorepoModule = @(
-              if (Test-Path -LiteralPath $monorepoRoot -PathType Container) {
-                  Get-AvmTerraformMonorepoModuleIndex -RepositoryRoot $monorepoRoot `
-                      -SkipModuleVersionCheck
-              }
+              Get-AvmTerraformMonorepoModuleIndex `
+                  -RepositoryRoot $monorepoRoot -SkipModuleVersionCheck
           )
           ./scripts/Invoke-RepositorySync.ps1 `
             -planOnly $planOnly `
