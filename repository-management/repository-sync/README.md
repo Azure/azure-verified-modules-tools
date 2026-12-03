@@ -57,6 +57,26 @@ variable. Disabling stops manual dispatch as well as automatic runs.
 Re-enabling permits scheduled and repository-dispatch applies too; obtain
 approval for that consequence before running manual canaries.
 
+## Terraform monorepo migration modes
+
+Dedicated migration groups carry a reviewed module path, Registry and GitHub
+repository identity, numeric GitHub repository ID, and shared-file projection.
+Unlisted repositories remain `legacy`.
+
+1. `legacy` keeps managed-file upgrades, module pre-commit, bot pull requests,
+   and module PR checks.
+1. `frozen` applies repository configuration while suppressing all file and
+   module publication work.
+1. `publishing-only` skips module authoring and copies only the allowlisted
+   policy files from one pinned `Azure/avm` commit. Those files are applied as
+   one direct bot commit with the expected repository ID and base branch tip;
+   no module tag or release is created by repository sync.
+
+`publishing-only` shares the same `avm-publish-<moduleId>` concurrency group as
+the monorepo release and standalone publisher workflows. The mode cannot start
+without a full 40-character shared-file source SHA. Publication, settings, and
+policy work remain separate operations.
+
 ## Unified BAMI ownership
 
 The central `testTenant` default selects BAMI for all repositories discovered by

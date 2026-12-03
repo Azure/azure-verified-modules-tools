@@ -11,6 +11,136 @@
 
 . (Join-Path $PSScriptRoot '..' '..' '..' 'shared' 'GroupSettings.ps1')
 
+function Resolve-AvmRepositoryMigration {
+    param(
+        [Parameter(Mandatory)] [object] $RepositoryConfig,
+        [Parameter(Mandatory)] [string] $RepositoryId
+    )
+
+    $configured = @(
+        $RepositoryConfig.repositoryGroups |
+            Where-Object {
+                ($_.repositories -contains '*' -or $_.repositories -contains $RepositoryId) -and
+                $_.PSObject.Properties['migration']
+            }
+    )
+    if ($configured.Count -gt 1) {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' matches more than one Terraform migration group.")
+    }
+    if ($configured.Count -eq 0) {
+        return @{ Mode = 'legacy' }
+    }
+
+    $migration = $configured[0].migration
+    $required = @(
+        'mode', 'moduleId', 'modulePath', 'repository', 'repositoryId',
+        'registryAddress', 'policySourceRepository', 'policyFiles'
+    )
+    foreach ($name in $required) {
+        if (-not $migration.PSObject.Properties[$name]) {
+            throw [System.ArgumentException]::new(
+                "Repository group '$($configured[0].name)' migration setting is missing '$name'.")
+        }
+    }
+    if ($migration.mode -cnotin @('legacy', 'frozen', 'publishing-only')) {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' migration mode must be exactly legacy, frozen, or publishing-only.")
+    }
+    if ([string]$migration.moduleId -cne $RepositoryId) {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' migration moduleId must equal the repository ID.")
+    }
+    if ($migration.modulePath -isnot [string] -or $migration.modulePath -cnotmatch
+        '^tf/(res/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*|(ptn|utl)/[a-z0-9]+(?:-[a-z0-9]+)*)$') {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' migration modulePath is not a supported tf module path.")
+    }
+    $kind = $RepositoryId.Split('-')[1]
+    if ($kind -cnotin @('res', 'ptn', 'utl') -or
+        ($migration.modulePath -split '/')[1] -cne $kind) {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' migration modulePath has a different module kind.")
+    }
+    if ($migration.repository -isnot [string] -or
+        $migration.repository -cnotmatch ('^Azure/terraform-(azure|azapi|azurerm)-' + [regex]::Escape($RepositoryId) + '$')) {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' migration repository does not use the expected Terraform repository identity.")
+    }
+    if ($migration.registryAddress -isnot [string] -or
+        $migration.registryAddress -cnotmatch ('^Azure/' + [regex]::Escape($RepositoryId) + '/(azure|azapi|azurerm)$')) {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' migration registryAddress does not use the expected AVM Registry identity.")
+    }
+    $provider = $migration.registryAddress.Split('/')[-1]
+    if ($migration.repository -cne "Azure/terraform-$provider-$RepositoryId") {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' migration repository and registryAddress use different providers.")
+    }
+    if ($migration.repositoryId -isnot [long] -and $migration.repositoryId -isnot [int]) {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' migration repositoryId must be an integer.")
+    }
+    if ([long]$migration.repositoryId -le 0) {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' migration repositoryId must be positive.")
+    }
+    if ($migration.policySourceRepository -cne 'Azure/avm') {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' policySourceRepository must be exactly Azure/avm.")
+    }
+    $policyFiles = @($migration.policyFiles)
+    if ($policyFiles.Count -eq 0) {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' migration policyFiles must contain the reviewed shared-file allowlist.")
+    }
+    $allowed = @{
+        'LICENSE'        = 'LICENSE'
+        'SECURITY.md'    = 'SECURITY.md'
+        'CODE_OF_CONDUCT.md' = 'CODE_OF_CONDUCT.md'
+        'SUPPORT.md'     = 'SUPPORT.md'
+        'CONTRIBUTING.md' = 'tf/repository-files/CONTRIBUTING.md'
+    }
+    $sources = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $targets = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in $policyFiles) {
+        if ($entry -isnot [pscustomobject] -or -not $entry.PSObject.Properties['source'] -or
+            -not $entry.PSObject.Properties['target'] -or
+            -not $allowed.ContainsKey([string]$entry.target) -or
+            [string]$entry.source -cne $allowed[[string]$entry.target] -or
+            -not $sources.Add([string]$entry.source) -or -not $targets.Add([string]$entry.target)) {
+            throw [System.ArgumentException]::new(
+                "Repository '$RepositoryId' migration policyFiles contain an unsupported, inconsistent, or duplicate mapping.")
+        }
+    }
+    $sourceRef = if ($migration.PSObject.Properties['policySourceRef']) {
+        [string]$migration.policySourceRef
+    } else {
+        ''
+    }
+    if ($migration.mode -ceq 'publishing-only' -and $sourceRef -cnotmatch '^[0-9a-f]{40}$') {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' publishing-only mode requires a full policySourceRef commit SHA.")
+    }
+    if ($migration.mode -cne 'publishing-only' -and
+        -not [string]::IsNullOrEmpty($sourceRef) -and $sourceRef -cnotmatch '^[0-9a-f]{40}$') {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' policySourceRef must be empty or a full commit SHA.")
+    }
+
+    return @{
+        Mode = [string]$migration.mode
+        ModuleId = [string]$migration.moduleId
+        ModulePath = [string]$migration.modulePath
+        Repository = [string]$migration.repository
+        RepositoryId = [long]$migration.repositoryId
+        RegistryAddress = [string]$migration.registryAddress
+        PolicySourceRepository = [string]$migration.policySourceRepository
+        PolicySourceRef = $sourceRef
+        PolicyFiles = @($policyFiles)
+    }
+}
+
 function Resolve-AvmRepositoryEntraGroups {
     [CmdletBinding()]
     param(
@@ -141,5 +271,6 @@ function Resolve-RepositorySettings {
         TestTenant                                      = Resolve-AvmGroupTestTenant -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
         EntraGroups                                     = Resolve-AvmRepositoryEntraGroups -Groups $repositoryConfig.repositoryGroups -RepositoryId $repoId
         ExistingIdentity                                = Resolve-AvmGroupExistingIdentity -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
+        Migration                                       = Resolve-AvmRepositoryMigration -RepositoryConfig $repositoryConfig -RepositoryId $repoId
     }
 }

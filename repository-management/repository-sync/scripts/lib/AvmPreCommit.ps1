@@ -256,3 +256,44 @@ function Invoke-AvmPreCommitForRepository {
         throw
     }
 }
+
+function Invoke-AvmPolicySyncForRepository {
+    param(
+        [Parameter(Mandatory)] [string] $orgAndRepoName,
+        [Parameter(Mandatory)] [string] $defaultBranch,
+        [Parameter(Mandatory)] [hashtable] $migration,
+        [bool] $planOnly
+    )
+
+    if ($migration.Mode -cne 'publishing-only') {
+        throw [System.InvalidOperationException]::new(
+            "Repository policy sync requires publishing-only mode for '$orgAndRepoName'.")
+    }
+    if ([string]$migration.Repository -cne $orgAndRepoName) {
+        throw [System.InvalidOperationException]::new(
+            "Repository policy sync destination '$orgAndRepoName' does not match the trusted migration record.")
+    }
+    if ([string]$migration.PolicySourceRef -cnotmatch '^[0-9a-f]{40}$') {
+        throw [System.InvalidOperationException]::new(
+            "Repository policy sync for '$orgAndRepoName' requires a pinned Azure/avm commit.")
+    }
+
+    $sourcePaths = @($migration.PolicyFiles | ForEach-Object { [string]$_.source })
+    $files = Get-RepositoryFilesAtCommit -Repository $migration.PolicySourceRepository `
+        -Sha $migration.PolicySourceRef -Paths $sourcePaths
+    $generated = @{}
+    $allowedPaths = @()
+    foreach ($entry in $migration.PolicyFiles) {
+        if (-not $files.ContainsKey([string]$entry.source)) {
+            throw [System.IO.InvalidDataException]::new(
+                "Pinned policy source '$($entry.source)' was not loaded for '$orgAndRepoName'.")
+        }
+        $generated[[string]$entry.target] = [string]$files[[string]$entry.source].Content
+        $allowedPaths += [string]$entry.target
+    }
+    Invoke-RepositoryFileSync -Repository $orgAndRepoName -DefaultBranch $defaultBranch `
+        -PlanOnly:$planOnly -DirectCommit -ExpectedRepositoryId $migration.RepositoryId `
+        -GeneratedFiles $generated -AllowedPaths $allowedPaths `
+        -Title 'chore: sync shared AVM repository files [skip ci]' `
+        -CommitMessage "chore: sync shared AVM repository files at $($migration.PolicySourceRef) [skip ci]"
+}

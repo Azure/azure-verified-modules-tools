@@ -33,8 +33,9 @@ function Invoke-AvmDocs {
         lock-pinned version.
 
     .PARAMETER OutputFile
-        README path relative to a Terraform module. Bicep documentation
-        always targets README.md in each source-bearing module.
+        Output path relative to each Terraform module. A retained
+        terraform-docs config owns output.file unless this parameter is
+        explicitly supplied. Bicep always targets README.md.
 
     .PARAMETER CheckDrift
         Report-only mode used by pr-check. Any README that regeneration
@@ -117,7 +118,10 @@ function Invoke-AvmDocs {
                 throw [AvmConfigurationException]::new(
                     "Terraform documentation does not support -WhatIf; use -CheckDrift to compare without changing module files.")
             }
-            Invoke-AvmTerraformDocs -Context $context -AllowPathFallback:$AllowPathFallback -OutputFile $OutputFile -CheckDrift:$CheckDrift
+            Invoke-AvmTerraformDocs -Context $context -AllowPathFallback:$AllowPathFallback `
+                -OutputFile $OutputFile `
+                -OverrideOutputFile:$PSBoundParameters.ContainsKey('OutputFile') `
+                -CheckDrift:$CheckDrift
         }
         default {
             throw [AvmContextException]::new(

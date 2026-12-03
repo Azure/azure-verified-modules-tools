@@ -1,0 +1,161 @@
+name: 'Reusable: Terraform release'
+
+on:
+  workflow_call:
+    inputs:
+      authoringSource:
+        description: Where to obtain the Avm.Authoring PowerShell module.
+        type: string
+        default: gallery
+      authoringRef:
+        description: 'Avm.Authoring reference: authoringSource=gallery uses a package version; authoringSource=repo uses a Tools SHA, tag, or branch.'
+        type: string
+        default: ''
+      targetCommit:
+        description: Full lowercase manual target SHA on Azure/avm main.
+        type: string
+        default: ''
+      baseCommit:
+        description: Full lowercase manual comparison base.
+        type: string
+        default: ''
+      initializeOnly:
+        description: Return the selected release plan without creating tags.
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  bootstrap:
+    name: Prepare authoring runtime
+    if: github.repository == 'Azure/avm' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/authoring-bootstrap.yml
+    with:
+      authoringSource: ${{ inputs.authoringSource }}
+      authoringRef: ${{ inputs.authoringRef }}
+
+  initialize:
+    name: Select Terraform release requests
+    needs: bootstrap
+    if: needs.bootstrap.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      moduleMatrix: ${{ steps.initialize.outputs.moduleMatrix }}
+      hasModules: ${{ steps.initialize.outputs.hasModules }}
+      baseCommit: ${{ steps.initialize.outputs.baseCommit }}
+      targetCommit: ${{ steps.target.outputs.sha }}
+    steps:
+      - name: Validate release target
+        id: target
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          REQUESTED_COMMIT: ${{ inputs.targetCommit }}
+        with:
+          script: |
+            if (context.repo.owner !== 'Azure' || context.repo.repo !== 'avm' ||
+                context.ref !== 'refs/heads/main') {
+              throw new Error('Terraform releases are restricted to Azure/avm main.');
+            }
+            const requested = process.env.REQUESTED_COMMIT || '';
+            if (requested && context.eventName !== 'workflow_dispatch') {
+              throw new Error('targetCommit is only supported for manual releases.');
+            }
+            const target = requested || context.sha;
+            if (!/^[0-9a-f]{40}$/.test(target)) {
+              throw new Error('targetCommit must be a full lowercase SHA-1 commit identifier.');
+            }
+            const main = await github.rest.repos.getBranch({
+              owner: 'Azure', repo: 'avm', branch: 'main'
+            });
+            const comparison = await github.rest.repos.compareCommits({
+              owner: 'Azure', repo: 'avm', base: target, head: main.data.commit.sha, per_page: 1
+            });
+            if (comparison.data.merge_base_commit.sha !== target) {
+              throw new Error('targetCommit must be an ancestor of current upstream main.');
+            }
+            core.setOutput('sha', target);
+      - name: Check out caller
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ steps.target.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download prepared authoring runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.bootstrap.outputs.artifact }}
+          path: ${{ runner.temp }}/avm-authoring
+      - name: Select release requests
+        id: initialize
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          REQUESTED_BASE: ${{ inputs.baseCommit }}
+          TARGET_COMMIT: ${{ steps.target.outputs.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
+          if ($capabilities.TerraformMonorepoRelease -ne 1) {
+              throw 'Avm.Authoring does not provide TerraformMonorepoRelease = 1.'
+          }
+          $base = [string]$env:REQUESTED_BASE
+          if ($env:EVENT_NAME -ceq 'push') {
+              if ($base) { throw 'baseCommit is only supported for manual releases.' }
+              $base = [string]$env:EVENT_BEFORE
+          }
+          if ([string]::IsNullOrWhiteSpace($base)) {
+              $base = (& git rev-parse "$($env:TARGET_COMMIT)^").Trim()
+          }
+          $plan = @(Initialize-AvmTerraformReleaseMatrix -Root $env:GITHUB_WORKSPACE `
+              -BaseCommit $base -TargetCommit $env:TARGET_COMMIT -SkipModuleVersionCheck)
+          $matrix = @{ include = @($plan | ForEach-Object {
+              @{
+                moduleId = $_.ModuleId
+                modulePath = $_.ModulePath
+                version = $_.Version
+                expectedTag = $_.Tag
+              }
+          }) }
+          $summary = @(
+              if ($plan.Count -eq 0) { 'No new Terraform release requests were found.' }
+              else {
+                  '| Module | Planned tag |'
+                  '| --- | --- |'
+                  $plan | ForEach-Object { "| $($_.ModulePath) | $($_.Tag) |" }
+              }
+          )
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($summary -join "`n") -Encoding utf8
+          "baseCommit=$base" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "moduleMatrix=$(ConvertTo-Json -InputObject $matrix -Depth 8 -Compress)" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $hasModules = ($plan.Count -gt 0).ToString().ToLowerInvariant()
+          "hasModules=$hasModules" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+  release:
+    name: '${{ matrix.modulePath }}'
+    needs: [bootstrap, initialize]
+    if: ${{ !inputs.initializeOnly && needs.initialize.outputs.hasModules == 'true' }}
+    permissions:
+      contents: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
+    uses: ./.github/workflows/terraform-module-runtime-release.yml
+    with:
+      moduleId: ${{ matrix.moduleId }}
+      modulePath: ${{ matrix.modulePath }}
+      version: ${{ matrix.version }}
+      expectedTag: ${{ matrix.expectedTag }}
+      targetCommit: ${{ needs.initialize.outputs.targetCommit }}
+      baseCommit: ${{ needs.initialize.outputs.baseCommit }}
+      authoringArtifact: ${{ needs.bootstrap.outputs.artifact }}

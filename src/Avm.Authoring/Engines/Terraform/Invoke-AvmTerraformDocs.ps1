@@ -66,9 +66,57 @@ function Get-AvmTerraformDocsChildModule {
     Get-ChildItem -LiteralPath $Parent -Directory -Force |
         Sort-Object -Property Name |
         ForEach-Object {
-            $hasTf = @(Get-ChildItem -LiteralPath $_.FullName -Filter '*.tf' -File -Force).Count -gt 0
-            if ($hasTf) { $_.FullName }
+            $hasTf = @(
+                Get-ChildItem -LiteralPath $_.FullName -File -Force |
+                    Where-Object { $_.Name -clike '*.tf' -or $_.Name -clike '*.tf.json' }
+                ).Count -gt 0
+                if ($hasTf) { $_.FullName }
+            }
+}
+
+function Get-AvmTerraformDocsOutputFile {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [string] $Config,
+        [Parameter(Mandatory)] [string] $Default,
+        [Parameter(Mandatory)] [string] $ModuleRoot
+    )
+
+    if (-not $Config) { return $Default }
+    $text = Get-Content -LiteralPath $Config -Raw -ErrorAction Stop
+    try {
+        $version = Get-AvmPowerShellModulePin -Name 'powershell-yaml' -ModuleRoot $ModuleRoot
+        $parser = @(Get-Module -All -Name powershell-yaml |
+                Where-Object { $_.Version -eq [version]$version }) |
+                Select-Object -First 1
+        if ($null -eq $parser) {
+            $parser = Import-AvmPowerShellModule -Name 'powershell-yaml' -ModuleRoot $ModuleRoot
         }
+        $command = $parser.ExportedCommands['ConvertFrom-Yaml']
+        if ($null -eq $command) {
+            throw [AvmConfigurationException]::new(
+                'powershell-yaml does not export ConvertFrom-Yaml.')
+        }
+        $document = & $command -Yaml $text -ErrorAction Stop
+    }
+    catch {
+        throw [AvmConfigurationException]::new(
+            "Terraform docs config '$Config' could not be parsed: $($_.Exception.Message)")
+    }
+    if ($document -isnot [System.Collections.IDictionary] -or
+        -not $document.Contains('output') -or
+        $document.output -isnot [System.Collections.IDictionary] -or
+        -not $document.output.Contains('file')) {
+        return $Default
+    }
+    $value = [string]$document.output.file
+    if ([string]::IsNullOrWhiteSpace($value) -or
+        $value -cmatch '(^/|^[A-Za-z]:|\\|(^|/)\.\.?(/|$)|\r|\n)') {
+        throw [AvmConfigurationException]::new(
+            "Terraform docs config '$Config' output.file must be a safe relative path.")
+    }
+    return $value
 }
 
 function Invoke-AvmTerraformDocs {
@@ -108,6 +156,11 @@ function Invoke-AvmTerraformDocs {
         terraform-docs exit codes:
           0 - success
           others - tool error, surfaced as AvmProcessException.
+
+        For mapped Terraform monorepo modules, packaged fragment templates are
+        staged beneath each target, so terraform-docs never receives an
+        absolute cross-volume header/footer path. A retained config owns its
+        output.file unless -OutputFile is explicitly supplied by the caller.
 
         Drift mode (-CheckDrift, used by pr-check): terraform-docs has no
         dry-run for inject/replace mode, so generation still runs and any
@@ -149,6 +202,8 @@ function Invoke-AvmTerraformDocs {
 
         [string] $OutputFile = 'README.md',
 
+        [switch] $OverrideOutputFile,
+
         [switch] $CheckDrift
     )
 
@@ -169,23 +224,77 @@ function Invoke-AvmTerraformDocs {
     # '' for the legacy table fallback) and the positional path passed to
     # terraform-docs (relative to $root so the invocation matches upstream).
     $targets = [System.Collections.Generic.List[pscustomobject]]::new()
-
-    $targets.Add([pscustomobject]@{
-            Dir    = $root
-            Config = (Get-AvmTerraformDocsConfig -Directory $root)
-        })
-
-    foreach ($group in @('examples', 'modules')) {
-        $parent = Join-Path $root $group
-        $groupConfig = Get-AvmTerraformDocsConfig -Directory $parent
-        if (-not $groupConfig) { continue }
-
-        foreach ($childDir in @(Get-AvmTerraformDocsChildModule -Parent $parent)) {
+    $stagedPaths = [System.Collections.Generic.List[string]]::new()
+    try {
+        if ($Context.Kind -ceq 'terraform-monorepo-module') {
+            $rootDocs = Initialize-AvmTerraformDocsMonorepoTarget `
+                -Target $root -TargetKind root `
+                -OutputFile $(if ($OverrideOutputFile) { $OutputFile } else { '' })
+            $stagedPaths.Add($rootDocs.StageDirectory)
             $targets.Add([pscustomobject]@{
-                    Dir    = $childDir
-                    Config = $groupConfig
+                    Dir        = $root
+                    Config     = $rootDocs.Config
+                    OutputFile = $rootDocs.OutputFile
                 })
         }
+        else {
+            $rootConfig = Get-AvmTerraformDocsConfig -Directory $root
+            $rootOutput = if ($OverrideOutputFile -or -not $rootConfig) {
+                $OutputFile
+            }
+            else {
+                Get-AvmTerraformDocsOutputFile -Config $rootConfig -Default $OutputFile `
+                    -ModuleRoot $root
+            }
+            $targets.Add([pscustomobject]@{
+                    Dir        = $root
+                    Config     = $rootConfig
+                    OutputFile = $rootOutput
+                })
+        }
+
+        foreach ($group in @('examples', 'modules')) {
+            $parent = Join-Path $root $group
+            $groupConfig = Get-AvmTerraformDocsConfig -Directory $parent
+            if ($Context.Kind -cne 'terraform-monorepo-module' -and -not $groupConfig) {
+                continue
+            }
+
+            foreach ($childDir in @(Get-AvmTerraformDocsChildModule -Parent $parent)) {
+                $config = $groupConfig
+                if ($Context.Kind -ceq 'terraform-monorepo-module') {
+                    $kind = if ($group -ceq 'examples') { 'example' } else { 'module' }
+                    $childDocs = Initialize-AvmTerraformDocsMonorepoTarget `
+                        -Target $childDir -TargetKind $kind `
+                        -BaseConfig $groupConfig `
+                        -OutputFile $(if ($OverrideOutputFile) { $OutputFile } else { '' })
+                    $stagedPaths.Add($childDocs.StageDirectory)
+                    $config = $childDocs.Config
+                    $effectiveOutput = $childDocs.OutputFile
+                }
+                else {
+                    $effectiveOutput = if ($OverrideOutputFile -or -not $config) {
+                        $OutputFile
+                    }
+                    else {
+                        Get-AvmTerraformDocsOutputFile -Config $config -Default $OutputFile `
+                            -ModuleRoot $root
+                    }
+                }
+                $targets.Add([pscustomobject]@{
+                        Dir        = $childDir
+                        Config     = $config
+                        OutputFile = $effectiveOutput
+                    })
+            }
+        }
+    }
+    catch {
+        foreach ($stagePath in $stagedPaths) {
+            Remove-Item -LiteralPath $stagePath -Recurse -Force `
+                -ErrorAction SilentlyContinue -ProgressAction SilentlyContinue
+        }
+        throw
     }
     Write-AvmLog ("docs: discovered {0} documentation target(s)" -f $targets.Count) -Level Verbose | Out-Null
 
@@ -197,13 +306,24 @@ function Invoke-AvmTerraformDocs {
     # drift) while the tree is left byte-identical even if the tool throws.
     $snapshot = $null
     if ($CheckDrift) {
-        Write-AvmLog ("docs: check-drift mode; snapshotting {0} output file(s)" -f $targets.Count) -Level Verbose | Out-Null
-        $snapshot = Get-AvmFileSnapshot -Path @($targets | ForEach-Object { Join-Path $_.Dir $OutputFile })
+        try {
+            Write-AvmLog ("docs: check-drift mode; snapshotting {0} output file(s)" -f $targets.Count) -Level Verbose | Out-Null
+            $snapshot = Get-AvmFileSnapshot -Path @($targets | ForEach-Object {
+                    Join-Path $_.Dir $_.OutputFile
+                })
+        }
+        catch {
+            foreach ($stagePath in $stagedPaths) {
+                Remove-Item -LiteralPath $stagePath -Recurse -Force `
+                    -ErrorAction SilentlyContinue -ProgressAction SilentlyContinue
+            }
+            throw
+        }
     }
 
     try {
         foreach ($target in $targets) {
-            $readmePath = Join-Path $target.Dir $OutputFile
+            $readmePath = Join-Path $target.Dir $target.OutputFile
             $beforeHash = if (Test-Path -LiteralPath $readmePath) {
                 (Get-FileHash -LiteralPath $readmePath -Algorithm SHA256).Hash
             }
@@ -216,6 +336,13 @@ function Invoke-AvmTerraformDocs {
             if ($target.Config) {
                 $configArg = [System.IO.Path]::GetRelativePath($root, $target.Config)
                 $argumentList = @('--config', $configArg, $positional)
+                if ($OverrideOutputFile) {
+                    $argumentList = @(
+                        '--config', $configArg,
+                        '--output-file', $target.OutputFile,
+                        $positional
+                    )
+                }
                 Write-AvmLog ("docs: target {0} uses config {1}" -f $positional, $configArg) -Level Verbose | Out-Null
             }
             else {
@@ -259,6 +386,10 @@ function Invoke-AvmTerraformDocs {
         if ($null -ne $snapshot) {
             Write-AvmLog 'docs: restoring output snapshot after drift check' -Level Verbose | Out-Null
             Restore-AvmFileSnapshot -Snapshot $snapshot
+        }
+        foreach ($stagePath in $stagedPaths) {
+            Remove-Item -LiteralPath $stagePath -Recurse -Force `
+                -ErrorAction SilentlyContinue -ProgressAction SilentlyContinue
         }
     }
 
