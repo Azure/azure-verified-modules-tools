@@ -232,26 +232,17 @@ function Export-AvmTerraformModule {
     $null = New-Item -ItemType Directory -Path $destinationFull -Force
     $copied = 0
     foreach ($exportFile in $exportFiles) {
-        $file = $exportFile.File
         $relative = $exportFile.RelativePath
         $target = Join-Path $destinationFull ($relative.Replace('/', [IO.Path]::DirectorySeparatorChar))
-        $null = New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force
-        $checkoutArguments = @(
-            'checkout-index', '--temp', '--ignore-skip-worktree-bits',
-            '--', "$ModulePath/$relative"
-        )
-        $staged = Invoke-AvmProcess -FilePath $git -WorkingDirectory $repositoryRoot `
-            -ArgumentList $checkoutArguments
-        $stagedPath = ([string]$staged.StdOut).Split("`t", 2)[0].Trim()
-        if (-not [IO.Path]::IsPathRooted($stagedPath)) {
-            $stagedPath = Join-Path $repositoryRoot $stagedPath
-        }
-        if ([string]::IsNullOrWhiteSpace($stagedPath) -or
-            -not (Test-Path -LiteralPath $stagedPath -PathType Leaf)) {
-            throw [AvmConfigurationException]::new(
-                "Git could not materialize tracked blob '$relative' for export.")
-        }
+        $targetParent = Split-Path -Parent $target
+        $null = New-Item -ItemType Directory -Path $targetParent -Force
+        $stagedPath = Join-Path $targetParent (
+            ".avm-export-" + [guid]::NewGuid().ToString('N'))
         try {
+            $null = Invoke-AvmProcess -FilePath $git `
+                -WorkingDirectory $repositoryRoot `
+                -ArgumentList @('cat-file', 'blob', $exportFile.Object) `
+                -StandardOutputPath $stagedPath
             $bytes = [IO.File]::ReadAllBytes($stagedPath)
             $prefixLength = [Math]::Min(200, $bytes.Length)
             $prefix = [Text.Encoding]::UTF8.GetString($bytes, 0, $prefixLength)
@@ -261,7 +252,8 @@ function Export-AvmTerraformModule {
                 throw [AvmConfigurationException]::new(
                     "Terraform module '$ModulePath' contains unsupported Git LFS file '$relative'.")
             }
-            Copy-Item -LiteralPath $stagedPath -Destination $target -Force
+            [IO.File]::Move(
+                $stagedPath, $target, $true)
             if (-not $IsWindows) {
                 $mode = if ($exportFile.Mode -ceq '100755') {
                     [IO.UnixFileMode]::UserRead -bor
