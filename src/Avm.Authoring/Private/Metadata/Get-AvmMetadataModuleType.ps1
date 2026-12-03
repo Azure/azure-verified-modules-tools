@@ -50,5 +50,5 @@ function Get-AvmMetadataModuleType {
         return 'resource'
     }
     throw [System.ArgumentException]::new(
-        "Cannot determine whether '$Path' is a resource, pattern, or utility module. Use its AVM path/repository name or declare Scope in .avm/context.psd1.")
+        "Cannot determine whether '$Path' is a resource, pattern, or utility module. Use an AVM module path or repository name with a res, ptn, or utl segment.")
 }

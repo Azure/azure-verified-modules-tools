@@ -22,8 +22,7 @@ BeforeAll {
   "owners": [],
   "telemetryIdPrefix": "46d3xtrf.ptn.a1b2c3d",
   "moduleId": "avm-ptn-example-repo",
-  "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
-  "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
+  "repository": "Azure/terraform-azurerm-avm-ptn-example-repo"
 }
 '@ | Set-Content -LiteralPath (Join-Path $module 'metadata.json') `
             -Encoding utf8NoBOM
@@ -51,7 +50,6 @@ BeforeAll {
             ModuleId = 'avm-ptn-example-repo'
             ModulePath = 'tf/ptn/example-repo'
             Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
         }
     }
 
@@ -111,6 +109,8 @@ Describe 'Terraform monorepo release planning' {
         $plan[0].Notes | Should -Match 'Additional upgrade guidance\.'
         $plan[0].Annotation | Should -Match 'Pull requests: #42, #43'
         $plan[0].ProposalId | Should -Match '^[0-9a-f]{64}$'
+        $plan[0].RegistryAddress |
+            Should -BeExactly 'Azure/avm-ptn-example-repo/azurerm'
     }
 
     It 'maps major to minor for a 0.x module' {
@@ -223,7 +223,7 @@ Describe 'Terraform monorepo release planning' {
             { Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
                     -TargetCommit $F.Target -OnboardingModule @($P) `
                     -SkipModuleVersionCheck } |
-                Should -Throw '*invalid repository*'
+                Should -Throw '*does not match module ID*'
         }
     }
 

@@ -39,7 +39,7 @@ function Read-AvmTerraformReleaseOnboardingIndex {
         }
         $values = @{}
         foreach ($name in @(
-                'ModuleId', 'ModulePath', 'Repository', 'RegistryAddress'
+                'ModuleId', 'ModulePath', 'Repository'
             )) {
             $propertyValue = if ($record -is [System.Collections.IDictionary]) {
                 if ($record.Contains($name)) { $record[$name] } else { $null }
@@ -55,12 +55,12 @@ function Read-AvmTerraformReleaseOnboardingIndex {
             }
             $values[$name] = [string]$propertyValue
         }
-        $null = Assert-AvmTerraformMonorepoIdentity `
+        $identity = Assert-AvmTerraformMonorepoIdentity `
             -ModuleId $values.ModuleId `
             -ModulePath $values.ModulePath `
             -Repository $values.Repository `
-            -RegistryAddress $values.RegistryAddress `
             -MetadataPath 'trusted Terraform onboarding record'
+        $values.RegistryAddress = $identity.RegistryAddress
         if (-not $moduleIds.Add($values.ModuleId)) {
             throw [AvmConfigurationException]::new(
                 "Terraform onboarding records contain duplicate module ID '$($values.ModuleId)'.")

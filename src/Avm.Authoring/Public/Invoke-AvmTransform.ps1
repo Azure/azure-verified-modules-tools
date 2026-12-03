@@ -74,8 +74,8 @@ function Invoke-AvmTransform {
         Every other byte, including formatting and encoding, remains
         significant. Provenance-only differences do not rewrite main.json.
 
-        The ecosystem is determined by Get-AvmModuleContext, which honours
-        the .avm/context.psd1 override file and the -Ecosystem filter.
+        The ecosystem is determined by Get-AvmModuleContext from exact-root
+        metadata, module sources, and monorepo signatures, with the -Ecosystem filter.
 
         Routed by the dispatcher: 'avm transform'.
 

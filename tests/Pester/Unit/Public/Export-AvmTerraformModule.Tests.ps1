@@ -35,8 +35,7 @@ Describe 'Export-AvmTerraformModule' {
   "owners": [],
   "telemetryIdPrefix": "46d3xtrf.ptn.a1b2c3d",
   "moduleId": "avm-ptn-example-repo",
-  "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
-  "registryAddress": "Azure/avm-ptn-example-repo/azurerm"
+  "repository": "Azure/terraform-azurerm-avm-ptn-example-repo"
 }
 '@ | Set-Content -LiteralPath (Join-Path $script:module 'metadata.json') -Encoding utf8NoBOM
         Set-Content -LiteralPath (Join-Path $script:module 'README.md') -Value '# Example' -Encoding utf8NoBOM

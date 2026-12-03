@@ -11,8 +11,8 @@ function Invoke-AvmCheckConvention {
                           checks
           - terraform  -> built-in AVM convention rules
 
-        The ecosystem is determined by Get-AvmModuleContext, which honours
-        the .avm/context.psd1 override file and the -Ecosystem filter.
+        The ecosystem is determined by Get-AvmModuleContext from exact-root
+        metadata, module sources, and monorepo signatures, with the -Ecosystem filter.
         Bicep workflows are required for modules with reserved test
         subscriptions in the root .reserved-test-subscriptions.json map
         and optional for other modules, including when the map is absent.
