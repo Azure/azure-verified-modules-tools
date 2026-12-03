@@ -180,7 +180,10 @@ jobs:
                   body = $result.Annotation
               }
           }
-          elseif ([string]$existing.body -cne $result.Annotation) {
-              throw "The source release for $($result.Tag) has unexpected content."
+          else {
+              & (Get-Module Avm.Authoring) {
+                  param($Body, $Expected)
+                  Assert-AvmReleaseBodyInternal -Body $Body -Expected $Expected
+              } ([string]$existing.body) $result.Annotation
           }
           Write-Output "$($result.Tag): created=$($result.Created), reused=$($result.Reused)"

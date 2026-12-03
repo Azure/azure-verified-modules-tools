@@ -166,6 +166,34 @@ Describe 'Terraform monorepo release planning' {
         $plan | Should -HaveCount 0
     }
 
+    It 'returns no proposal when the module net tree is unchanged from its last tag' {
+        $fixture = New-TerraformReleaseFixture
+        Set-Content -LiteralPath (Join-Path $fixture.Module 'main.tf') `
+            -Value 'terraform {}' -Encoding utf8NoBOM
+        & git -C $fixture.Root add --all
+        & git -C $fixture.Root commit --quiet -m 'Revert module change'
+        $fixture.Target = (& git -C $fixture.Root rev-parse HEAD).Trim()
+
+        $plan = InModuleScope Avm.Authoring -Parameters @{
+            F = $fixture
+            P = (Get-TestTerraformPublishingModule)
+            Request = (Get-TestTerraformReleasePullRequest)
+        } {
+            param($F, $P, $Request)
+            Mock Get-AvmReleaseRemoteTags {
+                @{ 'tf/ptn/example-repo/0.1.0' = $F.Base }
+            }
+            Mock Get-AvmTerraformReleasePullRequest { @($Request) }
+            $result = @(Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
+                    -TargetCommit $F.Target -OnboardingModule @($P) `
+                    -SkipModuleVersionCheck)
+            Should -Invoke Get-AvmTerraformReleasePullRequest -Exactly 0
+            $result
+        }
+
+        $plan | Should -HaveCount 0
+    }
+
     It 'requires exactly one trusted publishing-only match for a proposal' {
         $fixture = New-TerraformReleaseFixture
         InModuleScope Avm.Authoring -Parameters @{
