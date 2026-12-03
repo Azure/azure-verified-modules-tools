@@ -60,6 +60,7 @@ Describe 'Repository sync unified driver' -Tag Component {
                 full_name = 'Azure/terraform-azurerm-avm-ptn-example-repo'; id = 1234; fork = $false
                 owner = [pscustomobject]@{ login = 'Azure'; id = 6844498 }
             }
+            AzureLocalAdapterValue = $null
         }
         $script:fixture.CandidatePlan.planned_values.outputs.test_settings = @{
             value = ConvertTo-AvmBamiConsumerSettings `
@@ -72,6 +73,16 @@ Describe 'Repository sync unified driver' -Tag Component {
             $fixture.Events.Add("api:$Endpoint")
             if ($Endpoint -ceq 'repos/Azure/azure-verified-modules-tools') { return $fixture.Tools }
             if ($Endpoint -ceq 'repos/Azure/terraform-azurerm-avm-ptn-example-repo') { return $fixture.Repository }
+            if ($Endpoint -ceq
+                'repos/Azure/terraform-azurerm-avm-ptn-example-repo/actions/variables/AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER') {
+                if ([string]::IsNullOrEmpty($fixture.AzureLocalAdapterValue)) {
+                    throw [System.InvalidOperationException]::new('GitHub operation failed: HTTP 404: Not Found')
+                }
+                return @{
+                    name = 'AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER'
+                    value = $fixture.AzureLocalAdapterValue
+                }
+            }
             throw 'Unexpected API endpoint in isolated driver test.'
         }.GetNewClosure())
         Mock Invoke-RepositorySyncProcess { throw 'External process forbidden in isolated driver test.' }
@@ -196,6 +207,12 @@ Describe 'Repository sync unified driver' -Tag Component {
         } | ConvertTo-Json -Compress
         $script:arguments.azureLocalEntraGroups =
             '["avm-test-azure-local-lock-operators","avm-test-subscription-persistent-readers"]'
+        $script:fixture.AzureLocalAdapterValue = @{
+            schemaVersion = 1
+            terraformVariables = @{
+                custom_location_id = 'customLocationResourceId'
+            }
+        } | ConvertTo-Json -Compress
 
         $null = & $script:driver @script:arguments
         $variables = Get-Content -Raw -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') |
@@ -217,6 +234,66 @@ Describe 'Repository sync unified driver' -Tag Component {
                 'avm-test-subscription-persistent-readers'
             ) -join ',')
         }
+    }
+
+    It 'retains the existing path when a consumer adapter is not published' {
+        $script:config.repositoryGroups += @{
+            name = 'azure-local'
+            repositories = @('avm-ptn-example-repo')
+            azureLocalEnvironment = 'consumer'
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $subscription = '22222222-2222-4222-8222-222222222222'
+        $digest = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($subscription))
+        ).ToLowerInvariant()
+        $script:arguments.azureLocalEnvironmentLock = @{
+            schemaVersion = 1
+            storageAccountResourceId =
+                '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-avm-ci-state/providers/Microsoft.Storage/storageAccounts/avmreceipts'
+            containerName = 'avm-azure-local-locks'
+            blobName = "avm-hci-$digest"
+            fixtureResourceGroupId = "/subscriptions/$subscription/resourceGroups/rg-avm-ci-azure-local-control"
+        } | ConvertTo-Json -Compress
+        $script:arguments.azureLocalEntraGroups = '["avm-test-azure-local-lock-operators"]'
+
+        $null = & $script:driver @script:arguments
+        $variables = Get-Content -Raw -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') |
+            ConvertFrom-Json -AsHashtable
+        $variables.ContainsKey('azure_local_environment_lock') | Should -BeFalse
+        $variables.ContainsKey('azure_local_environment_mode') | Should -BeFalse
+        $variables.entra_group_names | Should -Be @(
+            'avm-test-entra-readers',
+            'avm-test-management-group-owners'
+        )
+    }
+
+    It 'rejects a malformed published consumer adapter' {
+        $script:config.repositoryGroups += @{
+            name = 'azure-local'
+            repositories = @('avm-ptn-example-repo')
+            azureLocalEnvironment = 'consumer'
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $subscription = '22222222-2222-4222-8222-222222222222'
+        $digest = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($subscription))
+        ).ToLowerInvariant()
+        $script:arguments.azureLocalEnvironmentLock = @{
+            schemaVersion = 1
+            storageAccountResourceId =
+                '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-avm-ci-state/providers/Microsoft.Storage/storageAccounts/avmreceipts'
+            containerName = 'avm-azure-local-locks'
+            blobName = "avm-hci-$digest"
+            fixtureResourceGroupId = "/subscriptions/$subscription/resourceGroups/rg-avm-ci-azure-local-control"
+        } | ConvertTo-Json -Compress
+        $script:arguments.azureLocalEntraGroups = '["avm-test-azure-local-lock-operators"]'
+        $script:fixture.AzureLocalAdapterValue =
+            '{"schemaVersion":1,"terraformVariables":{"not-a-field":"fixtureFingerprint"}}'
+
+        { & $script:driver @script:arguments } |
+            Should -Throw '*validated version 1 JSON object*'
+        Test-Path -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') | Should -BeFalse
     }
 
     It 'preserves existing behavior for a marked consumer without Azure Local inputs' {
@@ -292,9 +369,15 @@ Describe 'Repository sync unified driver' -Tag Component {
             blobName = "avm-hci-$digest"
             fixtureResourceGroupId = "/subscriptions/$subscription/resourceGroups/rg-avm-ci-azure-local-control"
         } | ConvertTo-Json -Compress
+        $script:fixture.AzureLocalAdapterValue = @{
+            schemaVersion = 1
+            terraformVariables = @{ custom_location_id = 'customLocationResourceId' }
+        } | ConvertTo-Json -Compress
 
         { & $script:driver @script:arguments } | Should -Throw '*must be supplied together*'
-        $script:fixture.Events | Should -HaveCount 0
+        $script:fixture.Events | Should -Be @(
+            'api:repos/Azure/terraform-azurerm-avm-ptn-example-repo/actions/variables/AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER'
+        )
         Test-Path -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') | Should -BeFalse
     }
 
@@ -306,9 +389,15 @@ Describe 'Repository sync unified driver' -Tag Component {
         }
         $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
         $script:arguments.azureLocalEntraGroups = '["avm-test-azure-local-lock-operators"]'
+        $script:fixture.AzureLocalAdapterValue = @{
+            schemaVersion = 1
+            terraformVariables = @{ custom_location_id = 'customLocationResourceId' }
+        } | ConvertTo-Json -Compress
 
         { & $script:driver @script:arguments } | Should -Throw '*must be supplied together*'
-        $script:fixture.Events | Should -HaveCount 0
+        $script:fixture.Events | Should -Be @(
+            'api:repos/Azure/terraform-azurerm-avm-ptn-example-repo/actions/variables/AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER'
+        )
         Test-Path -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') | Should -BeFalse
     }
 

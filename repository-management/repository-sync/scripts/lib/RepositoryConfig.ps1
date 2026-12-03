@@ -69,6 +69,7 @@ function Resolve-RepositorySettings {
             $pullRequestBypassTeams += $teamSlug
         }
     }
+
     $pullRequestBypassTeams = @($pullRequestBypassTeams | Select-Object -Unique)
 
     # Collect the CODEOWNERS default teams from every repository group that
@@ -143,4 +144,27 @@ function Resolve-RepositorySettings {
         ExistingIdentity                                = Resolve-AvmGroupExistingIdentity -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
         AzureLocalEnvironment                           = Resolve-AvmGroupAzureLocalEnvironment -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
     }
+}
+
+function Get-AvmRepositoryAzureLocalAdapter {
+    [CmdletBinding()]
+    [OutputType([System.Collections.IDictionary])]
+    param([Parameter(Mandatory)] [string] $Repository)
+
+    try {
+        $variable = Invoke-RepositoryGitHubApi `
+            -Endpoint "repos/$Repository/actions/variables/AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER"
+    }
+    catch [System.InvalidOperationException] {
+        if ($_.Exception.Message -match 'HTTP 404|Not Found') { return $null }
+        throw
+    }
+    if ($variable -isnot [System.Collections.IDictionary] -or
+        $variable['name'] -cne 'AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER' -or
+        $variable['value'] -isnot [string]) {
+        throw [System.IO.InvalidDataException]::new(
+            "Repository '$Repository' returned an invalid Azure Local adapter variable."
+        )
+    }
+    return ConvertFrom-AvmAzureLocalEnvironmentAdapter -Json $variable['value']
 }

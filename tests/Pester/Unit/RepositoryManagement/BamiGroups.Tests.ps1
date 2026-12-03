@@ -65,6 +65,21 @@ Describe 'Configured repository Entra memberships' {
             { ConvertFrom-AvmAzureLocalEntraGroups -Json '[]' } | Should -Throw '*at least one*'
             { ConvertFrom-AvmAzureLocalEntraGroups -Json '"not-an-array"' } | Should -Throw '*JSON array*'
         }
+
+        It 'validates module-owned Azure Local adapter bindings' {
+            $adapter = ConvertFrom-AvmAzureLocalEnvironmentAdapter -Json `
+                '{"schemaVersion":1,"terraformVariables":{"custom_location_id":"customLocationResourceId","kubernetes_version":"kubernetesVersion"}}'
+            $adapter.schemaVersion | Should -Be 1
+            $adapter.terraformVariables.custom_location_id | Should -BeExactly 'customLocationResourceId'
+            {
+                ConvertFrom-AvmAzureLocalEnvironmentAdapter -Json `
+                    '{"schemaVersion":1,"terraformVariables":{"bad-name":"customLocationResourceId"}}'
+            } | Should -Throw '*validated version 1 JSON object*'
+            {
+                ConvertFrom-AvmAzureLocalEnvironmentAdapter -Json `
+                    '{"schemaVersion":1,"terraformVariables":{"custom_location_id":"unknownField"}}'
+            } | Should -Throw '*validated version 1 JSON object*'
+        }
     }
 
     It 'accumulates arbitrary names in ordered groups without replacing defaults or duplicating edges' {

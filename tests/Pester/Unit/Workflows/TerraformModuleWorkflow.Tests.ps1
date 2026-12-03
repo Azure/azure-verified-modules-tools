@@ -416,7 +416,7 @@ Describe 'Terraform Azure Local environment lock integration' {
         $leaseSteps = @(
             $script:azureLocalSteps | Where-Object {
                 $_.Contains('uses') -and $_['uses'] -ceq
-                    'Azure/azure-verified-modules-tools/.github/actions/azure-local-environment-lease@f4bb01dbcefddc37d39dfdcd24297d1e3e775e9c'
+                    'Azure/azure-verified-modules-tools/.github/actions/azure-local-environment-lease@8b3f332b45853822969019931239de26ebc584a8'
             }
         )
         $leaseSteps.Count | Should -Be 3

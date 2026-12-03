@@ -360,9 +360,11 @@ To activate a supported consumer, the Tools `avm` environment must provide both:
   lock-container Blob Data Contributor access without broadening unrelated
   identities.
 
-When both values are absent, repository sync leaves every selected repository
-unchanged. Supplying either value alone fails for a consumer. When both are
-present, repository
+Repository sync reads the target repository's own
+`AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER` before activating a consumer. A missing
+adapter leaves that repository unchanged even if the global values are
+present. Once the adapter is present, supplying either global value alone
+fails; when both are present, repository
 sync validates them before local writes or GitHub/Azure operations, adds the
 supplied groups to the dedicated test identity, and publishes
 `AVM_AZURE_LOCAL_ENVIRONMENT_LOCK` plus `AVM_AZURE_LOCAL_ENVIRONMENT_MODE` only

@@ -99,20 +99,9 @@ else {
     Resolve-RepositoryTestTenantSettings -TestTenant $selectedTestTenant -BamiValues $bamiSettings
 }
 $effectiveEntraGroups = @($settings.EntraGroups)
-$resolvedAzureLocalLock = $null
-if ($settings.AzureLocalEnvironment -ceq 'consumer' -and
+$hasAzureLocalConsumerInputs = $settings.AzureLocalEnvironment -ceq 'consumer' -and
     (-not [string]::IsNullOrWhiteSpace($azureLocalEnvironmentLock) -or
-        -not [string]::IsNullOrWhiteSpace($azureLocalEntraGroups))) {
-    if ([string]::IsNullOrWhiteSpace($azureLocalEnvironmentLock) -or
-        [string]::IsNullOrWhiteSpace($azureLocalEntraGroups)) {
-        throw [ArgumentException]::new(
-            'AVM_AZURE_LOCAL_ENVIRONMENT_LOCK and AVM_AZURE_LOCAL_ENTRA_GROUPS must be supplied together.'
-        )
-    }
-    $resolvedAzureLocalLock = ConvertFrom-AvmAzureLocalEnvironmentLock -Json $azureLocalEnvironmentLock
-    $effectiveEntraGroups += @(ConvertFrom-AvmAzureLocalEntraGroups -Json $azureLocalEntraGroups)
-    $effectiveEntraGroups = @($effectiveEntraGroups | Select-Object -Unique)
-}
+        -not [string]::IsNullOrWhiteSpace($azureLocalEntraGroups))
 $existingIdentity = Resolve-AvmSubscriptionVendingIdentity -ExistingIdentity $settings.ExistingIdentity -Values $bamiSettings
 $repoSplit = $repoUrl.Split("/")
 $orgName = $repoSplit[3]
@@ -120,6 +109,27 @@ $repoName = $repoSplit[4]
 $orgAndRepoName = "$orgName/$repoName"
 if (-not $PSCmdlet.ShouldProcess($orgAndRepoName, ($planOnly ? 'Plan repository sync' : 'Apply repository sync'))) {
     return [pscustomobject]@{ Status = 'Preview'; Repository = $orgAndRepoName }
+}
+$resolvedAzureLocalLock = $null
+if ($hasAzureLocalConsumerInputs) {
+    $adapter = Get-AvmRepositoryAzureLocalAdapter -Repository $orgAndRepoName
+    if ($null -eq $adapter) {
+        Write-Information (
+            "Repository $orgAndRepoName has no validated AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER; " +
+            'retaining its existing test path.'
+        ) -InformationAction Continue
+    }
+    else {
+        if ([string]::IsNullOrWhiteSpace($azureLocalEnvironmentLock) -or
+            [string]::IsNullOrWhiteSpace($azureLocalEntraGroups)) {
+            throw [ArgumentException]::new(
+                'AVM_AZURE_LOCAL_ENVIRONMENT_LOCK and AVM_AZURE_LOCAL_ENTRA_GROUPS must be supplied together.'
+            )
+        }
+        $resolvedAzureLocalLock = ConvertFrom-AvmAzureLocalEnvironmentLock -Json $azureLocalEnvironmentLock
+        $configuredAzureLocalGroups = @(ConvertFrom-AvmAzureLocalEntraGroups -Json $azureLocalEntraGroups)
+        $effectiveEntraGroups = @($effectiveEntraGroups + $configuredAzureLocalGroups | Select-Object -Unique)
+    }
 }
 if ($candidateOutputDirectory) {
     Set-RepositorySyncCandidatePhase -Directory $candidateOutputDirectory `

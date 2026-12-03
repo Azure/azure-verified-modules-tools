@@ -995,7 +995,7 @@ jobs:
       - name: Inspect Azure Local environment lock
         id: azure-local-lock-status
         if: steps.azure-local-lock.outputs.enabled == 'true'
-        uses: Azure/azure-verified-modules-tools/.github/actions/azure-local-environment-lease@f4bb01dbcefddc37d39dfdcd24297d1e3e775e9c
+        uses: Azure/azure-verified-modules-tools/.github/actions/azure-local-environment-lease@8b3f332b45853822969019931239de26ebc584a8
         with:
           operation: status
           storageAccountResourceId: ${{ steps.azure-local-lock.outputs.storageAccountResourceId }}
@@ -1008,7 +1008,7 @@ jobs:
       - name: Acquire Azure Local environment lock
         id: azure-local-lock-acquire
         if: steps.azure-local-lock.outputs.enabled == 'true'
-        uses: Azure/azure-verified-modules-tools/.github/actions/azure-local-environment-lease@f4bb01dbcefddc37d39dfdcd24297d1e3e775e9c
+        uses: Azure/azure-verified-modules-tools/.github/actions/azure-local-environment-lease@8b3f332b45853822969019931239de26ebc584a8
         with:
           operation: acquire
           storageAccountResourceId: ${{ steps.azure-local-lock.outputs.storageAccountResourceId }}
@@ -1163,7 +1163,7 @@ jobs:
               (steps.e2e.outcome == 'success' || steps.e2e.outcome == 'skipped')
             )
           )
-        uses: Azure/azure-verified-modules-tools/.github/actions/azure-local-environment-lease@f4bb01dbcefddc37d39dfdcd24297d1e3e775e9c
+        uses: Azure/azure-verified-modules-tools/.github/actions/azure-local-environment-lease@8b3f332b45853822969019931239de26ebc584a8
         with:
           operation: release
           storageAccountResourceId: ${{ steps.azure-local-lock.outputs.storageAccountResourceId }}

@@ -267,6 +267,64 @@ function ConvertFrom-AvmAzureLocalEnvironmentLock {
     }
 }
 
+function ConvertFrom-AvmAzureLocalEnvironmentAdapter {
+    [CmdletBinding()]
+    [OutputType([System.Collections.IDictionary])]
+    param([Parameter(Mandatory)] [AllowEmptyString()] [string] $Json)
+
+    $document = $null
+    try {
+        $document = [Text.Json.JsonDocument]::Parse($Json)
+        if ($document.RootElement.ValueKind -ne [Text.Json.JsonValueKind]::Object) {
+            throw [ArgumentException]::new('Azure Local adapter must be one JSON object.')
+        }
+        $expected = @('schemaVersion', 'terraformVariables')
+        $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($property in $document.RootElement.EnumerateObject()) {
+            if (-not $seen.Add($property.Name)) {
+                throw [ArgumentException]::new('Azure Local adapter contains duplicate properties.')
+            }
+        }
+        if (@($seen | Where-Object { $_ -cnotin $expected }).Count -gt 0 -or
+            @($expected | Where-Object { $_ -cnotin $seen }).Count -gt 0) {
+            throw [ArgumentException]::new('Azure Local adapter must contain exactly schemaVersion and terraformVariables.')
+        }
+        $adapter = ConvertFrom-Json -InputObject $Json -AsHashtable -NoEnumerate -ErrorAction Stop
+        $allowedFields = @(
+            'subscriptionId', 'tenantId', 'location', 'imageVersionResourceId',
+            'clusterResourceId', 'customLocationResourceId', 'logicalNetworkResourceId',
+            'vSwitchName', 'kubernetesVersion'
+        )
+        if (($adapter['schemaVersion'] -isnot [int] -and $adapter['schemaVersion'] -isnot [long]) -or
+            $adapter['schemaVersion'] -ne 1 -or
+            $adapter['terraformVariables'] -isnot [System.Collections.IDictionary] -or
+            $adapter['terraformVariables'].Count -eq 0) {
+            throw [ArgumentException]::new('Azure Local adapter requires schema version 1 and at least one binding.')
+        }
+        foreach ($entry in $adapter['terraformVariables'].GetEnumerator()) {
+            if ($entry.Key -isnot [string] -or $entry.Key -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*$' -or
+                $entry.Value -isnot [string] -or $entry.Value -cnotin $allowedFields) {
+                throw [ArgumentException]::new(
+                    'Azure Local adapter keys must be Terraform identifiers and values must be supported projection fields.'
+                )
+            }
+        }
+        return [ordered]@{
+            schemaVersion = 1
+            terraformVariables = [ordered]@{} + $adapter['terraformVariables']
+        }
+    }
+    catch [Text.Json.JsonException], [ArgumentException] {
+        throw [ArgumentException]::new(
+            'AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER must be a validated version 1 JSON object.',
+            $_.Exception
+        )
+    }
+    finally {
+        if ($null -ne $document) { $document.Dispose() }
+    }
+}
+
 function ConvertFrom-AvmAzureLocalEntraGroups {
     [CmdletBinding()]
     [OutputType([string[]])]
