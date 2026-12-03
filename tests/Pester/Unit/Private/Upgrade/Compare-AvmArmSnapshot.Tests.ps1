@@ -26,7 +26,7 @@ Describe 'Compare-AvmJsonValue' {
         $result = InModuleScope 'Avm.Authoring' {
             @(Compare-AvmJsonValue -Before @{ id = '/subscriptions/x/resourceGroups/RG' } -After @{ id = '/subscriptions/x/resourcegroups/rg' })
         }
-        $result.Count | Should -Be 0
+        $result | Should -BeNullOrEmpty
     }
 
     It 'treats null, absent and empty values as equal but reports a value that disappears' {
