@@ -4,6 +4,7 @@
 BeforeAll {
     $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
     Import-Module -FullyQualifiedName @{ ModuleName = 'powershell-yaml'; RequiredVersion = '0.4.12' }
+    Import-Module (Join-Path $root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
     $action = ConvertFrom-Yaml (Get-Content -LiteralPath (
             Join-Path $root '.github' 'actions' 'bicep-pr-check-initializer' 'action.yml') -Raw)
     $gate = ($action.runs.steps | Where-Object { $_['id'] -eq 'gate' }).run
@@ -14,19 +15,30 @@ BeforeAll {
     $selection = [scriptblock]::Create(
         $initialize.Substring($start, $end - $start) +
         "`n[pscustomobject]@{ modules = @(`$modules); hasRequired = `$hasRequiredModules; hasOptional = `$hasOptionalModules; errors = @(`$requiredErrors) }")
+    $parametersStart = $initialize.IndexOf('$parameters = @{')
+    $configure = [scriptblock]::Create($initialize.Substring($parametersStart, $start - $parametersStart) + "`n`$outputs")
     $emit = [scriptblock]::Create($initialize.Substring($start))
+}
+
+AfterAll {
+    Remove-Module Avm.Authoring -Force -ErrorAction SilentlyContinue
 }
 
 Describe 'Bicep PR scenario selection' {
     BeforeEach {
         $saved = @{}
-        foreach ($name in @('FORK', 'REQUIRED', 'OPTIONAL', 'ARTIFACT', 'GITHUB_OUTPUT')) {
+        foreach ($name in @('FORK', 'REQUIRED', 'OPTIONAL', 'ARTIFACT', 'GITHUB_OUTPUT', 'KEEP_RESOURCES',
+                'GITHUB_WORKSPACE', 'EVENT_NAME', 'TARGET_COMMIT')) {
             $saved[$name] = [Environment]::GetEnvironmentVariable($name)
         }
         $env:FORK = 'false'
         $env:REQUIRED = 'true'
         $env:OPTIONAL = 'true'
         $env:ARTIFACT = 'fixture-artifact'
+        $env:KEEP_RESOURCES = $action.inputs.keepResources.default
+        $env:GITHUB_WORKSPACE = $TestDrive
+        $env:EVENT_NAME = 'workflow_dispatch'
+        $env:TARGET_COMMIT = 'a' * 40
         $env:GITHUB_OUTPUT = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         $outputs = [pscustomobject]@{
             BaseCommit = 'fixture-base'
@@ -52,7 +64,31 @@ Describe 'Bicep PR scenario selection' {
     }
 
     AfterEach {
-        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        foreach ($name in $saved.Keys) {
+            $value = $saved[$name]
+            [Environment]::SetEnvironmentVariable($name, $(if ($null -eq $value) { [NullString]::Value } else { $value }))
+        }
+    }
+
+    It 'propagates keepResources=<Keep> for <Event> through the existing cleanup control' -ForEach @(
+        @{ Keep = 'false'; Event = 'pull_request'; Remove = $true }
+        @{ Keep = 'false'; Event = 'workflow_dispatch'; Remove = $true }
+        @{ Keep = 'true'; Event = 'workflow_dispatch'; Remove = $false }
+    ) {
+        $env:KEEP_RESOURCES = $Keep
+        $env:EVENT_NAME = $Event
+        Mock Initialize-AvmBicepWorkflowMatrix {
+            [pscustomobject]@{ WorkflowInput = @{ removeDeployment = $RemoveDeployment.ToString().ToLowerInvariant() } }
+        }
+        $configured = & $configure
+        Should -Invoke Initialize-AvmBicepWorkflowMatrix -Exactly 1 -ParameterFilter {
+            $RemoveDeployment -eq $Remove
+        }
+        $outputs.WorkflowInput.removeDeployment = $configured.WorkflowInput.removeDeployment
+        & $emit
+        $values = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+        ($values.workflowInput | ConvertFrom-Json).removeDeployment |
+            Should -BeExactly $Remove.ToString().ToLowerInvariant()
     }
 
     It 'selects <Description> into one shared module entry' -ForEach @(
@@ -108,24 +144,43 @@ Describe 'Bicep PR scenario selection' {
         $result.modules[0].moduleTestFilePaths | Should -BeExactly '[]'
     }
 
-    It 'warns about a missing scenario while requiring the existing one for <ModuleType>' -ForEach @(
-        @{ ModuleType = 'res' }
-        @{ ModuleType = 'ptn' }
-        @{ ModuleType = 'utl' }
-    ) {
+    It 'warns when a resource module is missing its WAF-aligned scenario' {
         $outputs.ModuleMatrix.Include = @($outputs.ModuleMatrix.Include[0])
-        $outputs.ModuleMatrix.Include[0].ModulePath = "avm/$ModuleType/example/widget"
+        $outputs.ModuleMatrix.Include[0].ModulePath = 'avm/res/example/widget'
         $outputs.ModuleMatrix.Include[0].TestFiles = @($outputs.ModuleMatrix.Include[0].TestFiles |
                 Where-Object name -NE 'waf-aligned')
         $records = @(& $selection 6>&1)
         $warning = @($records | Where-Object { $_ -is [System.Management.Automation.InformationRecord] })
         $result = $records[-1]
         $warning | Should -HaveCount 1
-        $warning[0].MessageData | Should -Match '^::warning::.*waf-aligned.*missing'
+        $warning[0].MessageData | Should -Match '^::warning::.*resource module is missing.*waf-aligned'
         $result.errors | Should -BeNullOrEmpty
         $result.hasRequired | Should -BeTrue
         @($result.modules[0].moduleTestFilePaths | ConvertFrom-Json | ForEach-Object name) |
             Should -Be @('defaults', 'max')
+    }
+
+    It 'requires defaults-prefixed examples but not WAF-aligned for <ModuleType>' -ForEach @(
+        @{ ModuleType = 'ptn' }
+        @{ ModuleType = 'utl' }
+    ) {
+        $outputs.ModuleMatrix.Include = @($outputs.ModuleMatrix.Include[0])
+        $outputs.ModuleMatrix.Include[0].ModulePath = "avm/$ModuleType/example/widget"
+        $outputs.ModuleMatrix.Include[0].TestFiles = @(
+            @{ path = 'tests/e2e/defaults.azuredevops.aci/main.test.bicep'; name = 'defaults.azuredevops.aci'; e2eIgnore = $false }
+            @{ path = 'tests/e2e/defaults-azuredevops-aci/main.test.bicep'; name = 'defaults-azuredevops-aci'; e2eIgnore = $false }
+            @{ path = 'tests/e2e/waf-aligned-westus/main.test.bicep'; name = 'waf-aligned-westus'; e2eIgnore = $false }
+            @{ path = 'tests/e2e/max/main.test.bicep'; name = 'max'; e2eIgnore = $false }
+        )
+        $records = @(& $selection 6>&1)
+        @($records | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) |
+            Should -BeNullOrEmpty
+        $result = $records[-1]
+        $result.errors | Should -BeNullOrEmpty
+        $result.hasRequired | Should -BeTrue
+        $result.hasOptional | Should -BeTrue
+        @($result.modules[0].moduleTestFilePaths | ConvertFrom-Json | ForEach-Object name) |
+            Should -Be @('defaults.azuredevops.aci', 'defaults-azuredevops-aci', 'waf-aligned-westus', 'max')
     }
 
     It 'warns and does not require E2E when both scenarios are missing for <ModuleType>' -ForEach @(
@@ -138,7 +193,8 @@ Describe 'Bicep PR scenario selection' {
         $outputs.ModuleMatrix.Include[0].TestFiles = @($outputs.ModuleMatrix.Include[0].TestFiles |
                 Where-Object name -EQ 'max')
         $records = @(& $selection 6>&1)
-        @($records | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) | Should -HaveCount 2
+        $warnings = @($records | Where-Object { $_ -is [System.Management.Automation.InformationRecord] })
+        $warnings | Should -HaveCount $(if ($ModuleType -ceq 'res') { 2 } else { 1 })
         $result = $records[-1]
         $result.errors | Should -BeNullOrEmpty
         $result.hasRequired | Should -BeFalse
@@ -147,18 +203,35 @@ Describe 'Bicep PR scenario selection' {
         @($result.modules[0].moduleTestFilePaths | ConvertFrom-Json | ForEach-Object name) | Should -Be @('max')
     }
 
-    It 'reports existing ignored required scenarios as errors for <ModuleType>' -ForEach @(
-        @{ ModuleType = 'res' }
-        @{ ModuleType = 'ptn' }
-        @{ ModuleType = 'utl' }
+    It 'allows ignored required scenarios to override the requirement for <ModuleType>' -ForEach @(
+        @{ ModuleType = 'res'; IgnoredName = 'waf-aligned'; MissingScenario = 'waf-aligned' }
+        @{ ModuleType = 'ptn'; IgnoredName = 'defaults'; MissingScenario = 'defaults' }
+        @{ ModuleType = 'utl'; IgnoredName = 'default'; MissingScenario = 'defaults' }
     ) {
         $outputs.ModuleMatrix.Include = @($outputs.ModuleMatrix.Include[0])
         $outputs.ModuleMatrix.Include[0].ModulePath = "avm/$ModuleType/example/widget"
-        $outputs.ModuleMatrix.Include[0].TestFiles[1].e2eIgnore = $true
-        $result = & $selection
-        $result.errors | Should -Not -BeNullOrEmpty
-        ($result.errors -join ' ') | Should -Match 'ignored.*waf-aligned'
-        $result.hasRequired | Should -BeTrue
+        $env:OPTIONAL = 'false'
+        if ($IgnoredName -ceq 'default') {
+            $outputs.ModuleMatrix.Include[0].TestFiles = @($outputs.ModuleMatrix.Include[0].TestFiles |
+                    Where-Object name -NE 'defaults')
+            $outputs.ModuleMatrix.Include[0].TestFiles += @{
+                path = 'tests/e2e/default/main.test.bicep'
+                name = 'default'
+                e2eIgnore = $true
+            }
+        }
+        $ignored = $outputs.ModuleMatrix.Include[0].TestFiles |
+            Where-Object name -CEQ $IgnoredName
+        $ignored.e2eIgnore = $true
+        $records = @(& $selection 6>&1)
+        $warnings = @($records | Where-Object { $_ -is [System.Management.Automation.InformationRecord] })
+        $result = $records[-1]
+        $result.errors | Should -BeNullOrEmpty
+        $warnings | Should -HaveCount 1
+        $warnings[0].MessageData | Should -Match ('missing.*' + [regex]::Escape($MissingScenario))
+        $selected = @($result.modules[0].moduleTestFilePaths | ConvertFrom-Json)
+        @($selected | ForEach-Object name) | Should -Not -Contain $IgnoredName
+        $result.hasRequired | Should -Be ($ModuleType -ceq 'res')
     }
 
     It 'warns for a missing parent scenario even when a child scenario exists' {
@@ -166,7 +239,7 @@ Describe 'Bicep PR scenario selection' {
         $outputs.ModuleMatrix.Include[0].TestFiles[1].path = 'child/tests/e2e/waf-aligned/main.test.bicep'
         $records = @(& $selection 6>&1)
         @($records | Where-Object { $_ -is [System.Management.Automation.InformationRecord] })[0].MessageData |
-            Should -Match 'waf-aligned.*missing'
+            Should -Match 'missing.*waf-aligned'
         $result = $records[-1]
         $result.errors | Should -BeNullOrEmpty
         @($result.modules[0].moduleTestFilePaths | ConvertFrom-Json | ForEach-Object name) |
@@ -178,9 +251,8 @@ Describe 'Bicep PR scenario selection' {
         $env:OPTIONAL = 'false'
         $records = @(& $selection 6>&1)
         $warnings = @($records | Where-Object { $_ -is [System.Management.Automation.InformationRecord] })
-        $warnings | Should -HaveCount 2
-        $warnings[0].MessageData | Should -Match '^::warning::.*defaults.*missing'
-        $warnings[1].MessageData | Should -Match '^::warning::.*waf-aligned.*missing'
+        $warnings | Should -HaveCount 1
+        $warnings[0].MessageData | Should -Match '^::warning::.*utility module is missing.*defaults'
         $result = $records[-1]
         $result.errors | Should -BeNullOrEmpty
         $result.hasRequired | Should -BeFalse
@@ -240,7 +312,7 @@ Describe 'Bicep PR label admission' {
     BeforeEach {
         $saved = @{}
         foreach ($name in @('EVENT_NAME', 'REPOSITORY', 'HEAD_REPOSITORY', 'EVENT_ACTION', 'EVENT_LABEL',
-                'PR_LABELS', 'DEPLOYMENT_VALIDATION', 'GITHUB_OUTPUT', 'FORK', 'REQUIRED', 'OPTIONAL')) {
+                'PR_LABELS', 'DEPLOYMENT_VALIDATION', 'KEEP_RESOURCES', 'GITHUB_OUTPUT', 'FORK', 'REQUIRED', 'OPTIONAL')) {
             $saved[$name] = [Environment]::GetEnvironmentVariable($name)
         }
         $env:EVENT_NAME = 'pull_request'
@@ -249,11 +321,48 @@ Describe 'Bicep PR label admission' {
         $env:EVENT_ACTION = 'labeled'
         $env:EVENT_LABEL = 'PR: Run All E2E Tests'
         $env:DEPLOYMENT_VALIDATION = 'false'
+        $env:KEEP_RESOURCES = $action.inputs.keepResources.default
         $env:GITHUB_OUTPUT = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     }
 
     AfterEach {
-        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        foreach ($name in $saved.Keys) {
+            $value = $saved[$name]
+            [Environment]::SetEnvironmentVariable($name, $(if ($null -eq $value) { [NullString]::Value } else { $value }))
+        }
+    }
+
+    It 'rejects malformed retention input <Value>' -ForEach @(
+        @{ Value = '' }
+        @{ Value = 'True' }
+        @{ Value = '1' }
+    ) {
+        $env:EVENT_NAME = 'workflow_dispatch'
+        $env:KEEP_RESOURCES = $Value
+        { & ([scriptblock]::Create($gate)) } | Should -Throw '*keepResources must be exactly true or false*'
+        Test-Path -LiteralPath $env:GITHUB_OUTPUT | Should -BeFalse
+    }
+
+    It 'rejects retention for non-manual event <Event>' -ForEach @(
+        @{ Event = 'pull_request' }
+        @{ Event = 'push' }
+    ) {
+        $env:EVENT_NAME = $Event
+        $env:KEEP_RESOURCES = 'true'
+        { & ([scriptblock]::Create($gate)) } | Should -Throw '*keepResources requires manual dispatch*'
+        Test-Path -LiteralPath $env:GITHUB_OUTPUT | Should -BeFalse
+    }
+
+    It 'admits manual retention without disabling deployment assertions' {
+        $env:EVENT_NAME = 'workflow_dispatch'
+        $env:DEPLOYMENT_VALIDATION = 'true'
+        $env:KEEP_RESOURCES = 'true'
+        & ([scriptblock]::Create($gate))
+        $result = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+        $result.admitted | Should -BeExactly 'true'
+        $result.deployment | Should -BeExactly 'true'
+        $result.required | Should -BeExactly 'true'
+        $result.optional | Should -BeExactly 'true'
     }
 
     It 'selects the correct tests for <Labels>' -ForEach @(

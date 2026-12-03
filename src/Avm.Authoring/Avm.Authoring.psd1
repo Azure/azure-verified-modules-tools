@@ -17,6 +17,7 @@
         'Get-AvmBicepWorkflowModuleMatrix',
         'Get-AvmBicepWorkflowTestFiles',
         'Get-AvmCatalogTelemetryPrefix',
+        'Get-AvmE2eScenarioSelection',
         'Get-AvmModuleContext',
         'Get-AvmTool',
         'Get-AvmVersion',
@@ -48,7 +49,8 @@
         'Select-AvmTestSubscription',
         'Set-AvmBicepReleaseTags',
         'Test-AvmModuleMetadata',
-        'Update-AvmAuthoring'
+        'Update-AvmAuthoring',
+        'Write-AvmError'
     )
     CmdletsToExport      = @()
     VariablesToExport    = @()

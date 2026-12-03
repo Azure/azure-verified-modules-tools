@@ -15,6 +15,13 @@ inputs:
     description: Exact true or false override for workflow_dispatch deployment validation; ignored for pull requests.
     required: false
     default: 'true'
+  keepResources:
+    description: >-
+      Exact true or false; true requires workflow_dispatch. Run deployment assertions
+      but skip post hooks and cleanup, preserving state for later avm test cleanup.
+      Shared-target tests still require cleanup.
+    required: false
+    default: 'false'
 outputs:
   admitted:
     description: Whether the calling event is an admitted Bicep check event.
@@ -38,7 +45,7 @@ outputs:
     description: Whether optional E2E tests were requested.
     value: ${{ steps.gate.outputs.optional }}
   requiredErrors:
-    description: JSON array of ignored required scenarios, regardless of module type or request.
+    description: JSON array of required E2E selection errors.
     value: ${{ steps.initialize.outputs.requiredErrors }}
   baseCommit:
     description: Validated matrix comparison base.
@@ -55,6 +62,16 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Read current pull request labels
+      if: >-
+        github.event_name == 'pull_request' &&
+        github.repository == 'Azure/bicep-registry-modules' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        contains(fromJSON('["opened","reopened","synchronize","edited","labeled","unlabeled"]'), github.event.action)
+      id: labels
+      uses: Azure/azure-verified-modules-tools/.github/actions/pull-request-labels@f336012d8b69f57ae65193f8a5c79141660078c5
+      with:
+        pullRequestNumber: ${{ github.event.pull_request.number }}
     - name: Gate Bicep check event
       id: gate
       shell: pwsh
@@ -63,12 +80,19 @@ runs:
         REPOSITORY: ${{ github.repository }}
         HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
         EVENT_ACTION: ${{ github.event.action }}
-        PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        PR_LABELS: ${{ steps.labels.outputs.names || '[]' }}
         DEPLOYMENT_VALIDATION: ${{ inputs.deploymentValidation }}
+        KEEP_RESOURCES: ${{ inputs.keepResources }}
       run: |
         $ErrorActionPreference = 'Stop'
         if ($env:DEPLOYMENT_VALIDATION -cnotin @('true', 'false')) {
           throw [ArgumentException]::new('deploymentValidation must be exactly true or false.')
+        }
+        if ($env:KEEP_RESOURCES -cnotin @('true', 'false')) {
+          throw [ArgumentException]::new('keepResources must be exactly true or false.')
+        }
+        if ($env:KEEP_RESOURCES -ceq 'true' -and $env:EVENT_NAME -cne 'workflow_dispatch') {
+          throw [ArgumentException]::new('keepResources requires manual dispatch.')
         }
         $labels = @()
         if (-not [string]::IsNullOrWhiteSpace($env:PR_LABELS) -and $env:PR_LABELS -cne 'null') {
@@ -267,6 +291,7 @@ runs:
         DEPLOYMENT: ${{ steps.gate.outputs.deployment }}
         REQUIRED: ${{ steps.gate.outputs.required }}
         OPTIONAL: ${{ steps.gate.outputs.optional }}
+        KEEP_RESOURCES: ${{ inputs.keepResources }}
         TARGET_COMMIT: ${{ github.sha }}
         EVENT_NAME: ${{ github.event_name }}
         PULL_REQUEST_HEAD_COMMIT: ${{ github.event.pull_request.head.sha }}
@@ -303,7 +328,7 @@ runs:
           ModulePaths = $env:MODULE_PATHS
           StaticValidation = $true
           DeploymentValidation = $env:DEPLOYMENT -ceq 'true'
-          RemoveDeployment = $true
+          RemoveDeployment = $env:KEEP_RESOURCES -cne 'true'
           SkipModuleVersionCheck = $true
         }
         $outputs = Initialize-AvmBicepWorkflowMatrix @parameters
@@ -311,17 +336,31 @@ runs:
         $hasRequiredModules = $false
         $hasOptionalModules = $false
         $requiredErrors = [Collections.Generic.List[string]]::new()
-        $requiredScenarioNames = @('default', 'defaults', 'waf-aligned')
-        $defaultScenarioPaths = @('tests/e2e/default/main.test.bicep', 'tests/e2e/defaults/main.test.bicep')
         foreach ($entry in $outputs.ModuleMatrix.Include) {
           $tests = @($entry.TestFiles)
-          $requiredTests = @($tests | Where-Object { $_.name -cin $requiredScenarioNames })
-          $optionalTests = @($tests | Where-Object { $_.name -cnotin $requiredScenarioNames })
+          $rootTests = @($tests | Where-Object {
+              $_.path -cmatch '^tests/e2e/[^/]+/main\.test\.bicep$'
+            })
+          $moduleTypeMatch = [regex]::Match($entry.ModulePath, '^avm/(?<type>res|ptn|utl)/')
+          if (-not $moduleTypeMatch.Success) {
+            throw [System.IO.InvalidDataException]::new("Unsupported AVM module path: $($entry.ModulePath)")
+          }
+          $runnableRootTests = @($rootTests | Where-Object { -not $_.e2eIgnore })
+          $scenarioSelection = Get-AvmE2eScenarioSelection -ModuleType $moduleTypeMatch.Groups['type'].Value `
+            -Names @($runnableRootTests | ForEach-Object name) -SkipModuleVersionCheck
+          $requiredScenarioNames = @($scenarioSelection.Required)
+          $requiredTests = @($runnableRootTests | Where-Object {
+              $requiredScenarioNames -ccontains $_.name
+            })
+          $requiredTestPaths = @($requiredTests | ForEach-Object path)
+          $optionalTests = @($tests | Where-Object {
+              $requiredTestPaths -cnotcontains $_.path
+            })
           $selectedTests = @()
           if ($env:FORK -cne 'true' -and $outputs.WorkflowInput.deploymentValidation -ceq 'true') {
             $selectedTests = @($tests | Where-Object {
-                ($env:REQUIRED -ceq 'true' -and $_.name -cin $requiredScenarioNames) -or
-                ($env:OPTIONAL -ceq 'true' -and $_.name -cnotin $requiredScenarioNames)
+                ($env:REQUIRED -ceq 'true' -and $requiredTestPaths -ccontains $_.path) -or
+                ($env:OPTIONAL -ceq 'true' -and $requiredTestPaths -cnotcontains $_.path)
               })
           }
           $modules.Add([pscustomobject]@{
@@ -330,20 +369,10 @@ runs:
               psRuleModuleTestFilePaths = ConvertTo-Json -InputObject @($entry.PolicyTestFiles) -Depth 20 -Compress
               e2eRoute = if ($selectedTests.Count -gt 0) { 'native' } else { 'none' }
             })
-          $defaultScenarios = @($requiredTests | Where-Object { $_.path -cin $defaultScenarioPaths })
-          if ($defaultScenarios.Count -eq 0) {
-            $message = "$($entry.ModulePath): default/defaults E2E scenario is missing."
+          foreach ($missingScenario in $scenarioSelection.MissingRequiredScenarios) {
+            $message = "$($entry.ModulePath): the $($scenarioSelection.ModuleTypeDisplayName) module is missing its required '$missingScenario' E2E scenario."
             $message = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
             Write-Information "::warning::$message" -InformationAction Continue
-          }
-          $wafAlignedScenarios = @($requiredTests | Where-Object { $_.path -ceq 'tests/e2e/waf-aligned/main.test.bicep' })
-          if ($wafAlignedScenarios.Count -eq 0) {
-            $message = "$($entry.ModulePath): waf-aligned E2E scenario is missing."
-            $message = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-            Write-Information "::warning::$message" -InformationAction Continue
-          }
-          foreach ($ignored in @($requiredTests | Where-Object e2eIgnore)) {
-            $requiredErrors.Add("$($entry.ModulePath): ignored required scenario $($ignored.path)")
           }
           if ($requiredTests.Count -gt 0) {
             $hasRequiredModules = $true

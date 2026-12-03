@@ -10,6 +10,10 @@ BeforeAll {
     $script:savedVerbose = $env:AVM_VERBOSE
     $script:savedNoColor = $env:NO_COLOR
     $script:savedColorForce = $env:CLICOLOR_FORCE
+    $script:savedDiagnosticEnvironment = @{}
+    foreach ($name in @('GH_TOKEN', 'GITHUB_REPOSITORY', 'AVM_GITHUB_CHECK_RUN_ID', 'GITHUB_STEP_SUMMARY', 'GITHUB_WORKSPACE')) {
+        $script:savedDiagnosticEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+    }
 }
 
 AfterAll {
@@ -18,19 +22,39 @@ AfterAll {
     $env:AVM_VERBOSE = $script:savedVerbose
     $env:NO_COLOR = $script:savedNoColor
     $env:CLICOLOR_FORCE = $script:savedColorForce
+    foreach ($name in $script:savedDiagnosticEnvironment.Keys) {
+        $value = $script:savedDiagnosticEnvironment[$name]
+        [Environment]::SetEnvironmentVariable(
+            $name,
+            $(if ($null -eq $value) { [NullString]::Value } else { $value }),
+            'Process')
+    }
     Remove-Module Avm.Authoring -Force -ErrorAction SilentlyContinue
 }
 
 Describe 'Write-AvmLog' {
     BeforeEach {
         $env:GITHUB_ACTIONS = ''
+        $env:GITHUB_WORKSPACE = ''
         $env:RUNNER_DEBUG = ''
         $env:AVM_VERBOSE = ''
         Remove-Item Env:\NO_COLOR -ErrorAction SilentlyContinue
         Remove-Item Env:\CLICOLOR_FORCE -ErrorAction SilentlyContinue
-        InModuleScope 'Avm.Authoring' {
-            $script:AvmNestedCommandDepth = 0
-        }
+        $env:GH_TOKEN = ''
+        $env:GITHUB_REPOSITORY = ''
+        $env:AVM_GITHUB_CHECK_RUN_ID = ''
+        $env:GITHUB_STEP_SUMMARY = ''
+        InModuleScope 'Avm.Authoring' { $script:AvmNestedCommandDepth = 0 }
+    }
+
+    It 'recognizes GitHub Actions only when its environment flag is true: <Value>' -ForEach @(
+        @{ Value = 'true'; Expected = $true }
+        @{ Value = 'false'; Expected = $false }
+        @{ Value = ''; Expected = $false }
+    ) {
+        $env:GITHUB_ACTIONS = $Value
+        $actual = InModuleScope 'Avm.Authoring' { Test-AvmGitHubActionsContext }
+        $actual | Should -Be $Expected
     }
 
     Context 'outside GitHub Actions' {
@@ -115,7 +139,7 @@ Describe 'Write-AvmLog' {
             @($observed.Info) | Should -Contain 'boom (main.tf, line 12, column 3)'
         }
 
-        It 'leaves file-only diagnostics unchanged' {
+        It 'includes file-only diagnostics in the message' {
             $warnings = InModuleScope 'Avm.Authoring' {
                 $env:NO_COLOR = '1'
                 $captured = @()
@@ -126,7 +150,25 @@ Describe 'Write-AvmLog' {
                 @($captured | ForEach-Object { [string]$_ })
             }
 
-            @($warnings) | Should -Contain 'override warning'
+            @($warnings) | Should -Contain 'override warning (avm.tflint.override.hcl)'
+        }
+
+        It 'ignores leftover GitHub workspace metadata for local <File> diagnostics' -ForEach @(
+            @{ File = 'main.tf' }
+            @{ File = 'main.bicep' }
+        ) {
+            $savedWorkspace = $env:GITHUB_WORKSPACE
+            try {
+                $env:GITHUB_WORKSPACE = $TestDrive
+                $observed = InModuleScope 'Avm.Authoring' -Parameters @{ File = $File } {
+                    param($File)
+                    $warnings = @()
+                    Write-AvmLog 'local diagnostic' -Level Warning -File $File -Line 4 -WarningVariable warnings
+                    @($warnings | ForEach-Object { [string]$_ })
+                }
+                $observed | Should -Contain "local diagnostic ($File, line 4)"
+            }
+            finally { $env:GITHUB_WORKSPACE = $savedWorkspace }
         }
 
         It 'writes Error to the information stream so it is never swallowed' {
@@ -167,12 +209,12 @@ Describe 'Write-AvmLog' {
         It 'emits workflow command annotations for warning and error' {
             $messages = InModuleScope 'Avm.Authoring' {
                 $captured = @()
-                Write-AvmLog 'be careful' -Level Warning -InformationVariable captured
-                Write-AvmLog 'it broke' -Level Error -InformationVariable +captured
+                Write-AvmLog 'be careful' -Level Warning -File 'avm/main.bicep' -Line 8 -InformationVariable captured
+                Write-AvmLog 'it broke' -Level Error -File 'avm/main.bicep' -Line 12 -InformationVariable +captured
                 @($captured | ForEach-Object { [string]$_.MessageData })
             }
-            @($messages) | Should -Contain '::warning::be careful'
-            @($messages) | Should -Contain '::error::it broke'
+            @($messages) | Should -Contain '::warning file=avm/main.bicep,line=8::be careful (avm/main.bicep, line 8)'
+            @($messages) | Should -Contain '::error file=avm/main.bicep,line=12::it broke (avm/main.bicep, line 12)'
         }
 
         It 'renders Fail as plain text without creating an error annotation' {
@@ -224,6 +266,113 @@ Describe 'Write-AvmLog' {
             @($messages) | Should -Contain '::error::line one%0Aline two'
         }
 
+        It 'round-trips literal percent sequences and command delimiters in annotation data and properties' {
+            InModuleScope 'Avm.Authoring' {
+                $message = "literal %0A %0D %25`r`n::error::not another command"
+                $file = "main%2C,%3B;`r`n::error::.bicep"
+                $records = @()
+                Write-AvmLog $message -Level Error -File $file -Line 2 -InformationVariable records
+                $command = [string]$records[0].MessageData
+                $command | Should -Not -Match "[`r`n]"
+                $parts = $command -split '::', 3
+                $property = ($parts[1] -replace '^error file=', '') -replace ',line=2$', ''
+                $property.Replace('%0D', "`r").Replace('%0A', "`n").Replace('%3A', ':').
+                    Replace('%2C', ',').Replace('%25', '%') | Should -BeExactly $file
+                $parts[2].Replace('%0D', "`r").Replace('%0A', "`n").Replace('%25', '%') |
+                    Should -BeExactly "$message ($file, line 2)"
+            }
+        }
+
+        It 'emits every <Level> as a command and records it in the summary' -ForEach @(
+            @{ Level = 'Warning' }
+            @{ Level = 'Error' }
+        ) {
+            $env:GITHUB_STEP_SUMMARY = Join-Path $TestDrive "$Level-diagnostics.md"
+            InModuleScope 'Avm.Authoring' -Parameters @{ Level = $Level } {
+                param($Level)
+                Mock Invoke-AvmGitHubApi { throw 'Checks API must not be called.' }
+                1..10 | ForEach-Object { Write-AvmLog "earlier $_" -Level $Level 6>$null }
+                $message = "first line %0A`r`n::error::injected command`r::warning::also injected ##[error]legacy"
+                $records = @()
+                Write-AvmLog $message -Level $Level -File 'main.bicep' -Line 3 -InformationVariable records
+                $command = [string]$records[0].MessageData
+                $command | Should -Match ("^::{0} file=main\.bicep,line=3::" -f $Level.ToLowerInvariant())
+                $command | Should -Not -Match "[`r`n]"
+                $command | Should -Match '%0A::error::injected command'
+                Should -Invoke Invoke-AvmGitHubApi -Exactly 0
+            }
+            $summary = @(Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY)
+            $summary | Should -HaveCount 11
+            $summary[0] | Should -BeExactly "- **$($Level.ToLowerInvariant()):** earlier 1"
+            $summary[10] | Should -Match 'first line %0A.*injected command.*main\\\.bicep'
+        }
+
+        It 'anchors module-relative and repository-relative paths without concealing outside-workspace diagnostics' {
+            $workspace = Join-Path $TestDrive 'workspace'
+            $moduleRoot = Join-Path $workspace 'avm' 'res' 'sample'
+            $null = New-Item -ItemType Directory -Path $moduleRoot -Force
+            $null = New-Item -ItemType File -Path (Join-Path $moduleRoot 'main.bicep')
+            $null = New-Item -ItemType File -Path (Join-Path $workspace 'README.md')
+            $saved = $env:GITHUB_WORKSPACE
+            $env:GITHUB_WORKSPACE = $workspace
+            Push-Location -LiteralPath $moduleRoot
+            try {
+                InModuleScope 'Avm.Authoring' -Parameters @{ Workspace = $workspace } {
+                    param($Workspace)
+                    $records = @()
+                    Write-AvmLog 'ordinary' -Level Warning -File 'main.bicep' -Line 8 -InformationVariable records
+                    [string]$records[0].MessageData |
+                        Should -BeExactly '::warning file=avm/res/sample/main.bicep,line=8::ordinary (avm/res/sample/main.bicep, line 8)'
+                    ConvertTo-AvmAnnotationPath 'avm/res/sample/main.bicep' |
+                        Should -BeExactly 'avm/res/sample/main.bicep'
+                    ConvertTo-AvmAnnotationPath 'README.md' | Should -BeExactly 'README.md'
+                    ConvertTo-AvmAnnotationPath (Join-Path $Workspace 'avm' 'res' 'sample' 'main.bicep') |
+                        Should -BeExactly 'avm/res/sample/main.bicep'
+                    $outside = [IO.Path]::GetFullPath((Join-Path $Workspace '..' 'outside.bicep')).Replace('\', '/')
+                    ConvertTo-AvmAnnotationPath '../../../../outside.bicep' | Should -BeExactly $outside
+                    ConvertTo-AvmAnnotationPath $outside | Should -BeExactly $outside
+                    Write-AvmLog 'located' -Level Error -File 'main.bicep' -Line 9 -InformationVariable records
+                    [string]$records[-1].MessageData |
+                        Should -BeExactly '::error file=avm/res/sample/main.bicep,line=9::located (avm/res/sample/main.bicep, line 9)'
+                }
+            }
+            finally {
+                Pop-Location
+                $env:GITHUB_WORKSPACE = $saved
+            }
+        }
+
+        It 'anchors <File> step diagnostics to the checked module rather than the caller directory' -ForEach @(
+            @{ File = 'main.tf' }
+            @{ File = 'main.bicep' }
+        ) {
+            $workspace = Join-Path $TestDrive 'step-workspace'
+            $moduleRoot = Join-Path $workspace 'avm' 'res' 'sample'
+            $null = New-Item -ItemType Directory -Path $moduleRoot -Force
+            $savedWorkspace = $env:GITHUB_WORKSPACE
+            $env:GITHUB_WORKSPACE = $workspace
+            Push-Location -LiteralPath $workspace
+            try {
+                $records = InModuleScope 'Avm.Authoring' -Parameters @{ File = $File; Root = $moduleRoot } {
+                    param($File, $Root)
+                    $result = [pscustomobject]@{
+                        Issues = @([pscustomobject]@{
+                            File = $File; Line = 4; Severity = 'warning'; Message = 'step diagnostic'
+                        })
+                    }
+                    $presented = [Collections.Generic.HashSet[string]]::new()
+                    @(Write-AvmStepDiagnostic -Result $result -Name lint -Status pass `
+                        -Presented $presented -SourceRoot $Root 6>&1 |
+                        ForEach-Object { [string]$_.MessageData })
+                }
+                $records | Should -Contain "::warning file=avm/res/sample/$File,line=4::step diagnostic (avm/res/sample/$File, line 4)"
+            }
+            finally {
+                Pop-Location
+                $env:GITHUB_WORKSPACE = $savedWorkspace
+            }
+        }
+
         It 'emits group markers' {
             $messages = InModuleScope 'Avm.Authoring' {
                 $captured = @()
@@ -250,7 +399,7 @@ Describe 'Write-AvmLog' {
                 Write-AvmLog 'assertion failed' -Level Error -File 'tests/unit/a.tftest.hcl' -Line 17 -Column 21 -InformationVariable captured
                 @($captured | ForEach-Object { [string]$_.MessageData })
             }
-            @($messages) | Should -Contain '::error file=tests/unit/a.tftest.hcl,line=17,col=21::assertion failed'
+            @($messages) | Should -Contain '::error file=tests/unit/a.tftest.hcl,line=17,col=21::assertion failed (tests/unit/a.tftest.hcl, line 17, column 21)'
         }
 
         It 'F41: normalises Windows separators so GitHub can match the diff' {
@@ -259,7 +408,7 @@ Describe 'Write-AvmLog' {
                 Write-AvmLog 'assertion failed' -Level Error -File 'tests\unit\a.tftest.hcl' -Line 4 -InformationVariable captured
                 @($captured | ForEach-Object { [string]$_.MessageData })
             }
-            @($messages) | Should -Contain '::error file=tests/unit/a.tftest.hcl,line=4::assertion failed'
+            @($messages) | Should -Contain '::error file=tests/unit/a.tftest.hcl,line=4::assertion failed (tests/unit/a.tftest.hcl, line 4)'
         }
 
         It 'F41: rebases an absolute path onto the workspace root' {
@@ -275,7 +424,7 @@ Describe 'Write-AvmLog' {
                     $env:GITHUB_WORKSPACE = $saved
                 }
             }
-            @($messages) | Should -Contain '::error file=tests/unit/a.tftest.hcl,line=2::boom'
+            @($messages) | Should -Contain '::error file=tests/unit/a.tftest.hcl,line=2::boom (tests/unit/a.tftest.hcl, line 2)'
         }
 
         It 'F41: falls back to an unanchored annotation when there is no position' {
@@ -293,8 +442,9 @@ Describe 'Write-AvmLog' {
                 Write-AvmLog 'file only' -Level Error -File 'main.tf' -Column 9 -InformationVariable captured
                 @($captured | ForEach-Object { [string]$_.MessageData })
             }
-            @($messages) | Should -Contain '::error file=main.tf::file only'
+            @($messages) | Should -Contain '::error file=main.tf::file only (main.tf)'
         }
+
     }
 
     Context 'group markers outside GitHub Actions' {

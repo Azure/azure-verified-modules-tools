@@ -19,7 +19,7 @@
 #  - One failing pull request must not abort the sweep.
 
 $script:AvmPrReviewerRoutingFallbackTeam = 'Azure/azure-verified-modules-module-owners'
-$script:AvmPrReviewerRoutingFields = 'author,number,url,isDraft,reviewRequests,reviews,headRefOid,state'
+$script:AvmPrReviewerRoutingFields = 'author,number,url,isDraft,isCrossRepository,reviewRequests,reviews,headRefOid,state'
 
 function Get-AvmPrReviewerRoutingCandidates {
     <#
@@ -34,7 +34,8 @@ function Get-AvmPrReviewerRoutingCandidates {
     param(
         [Parameter(Mandatory)] [string] $Repository,
         [string] $PullRequestUrl,
-        [ValidateRange(0, [int]::MaxValue)] [int] $UpdatedWithinMinutes = 0
+        [ValidateRange(0, [int]::MaxValue)] [int] $UpdatedWithinMinutes = 0,
+        [switch] $IncludeDraft
     )
 
     if (-not [string]::IsNullOrWhiteSpace($PullRequestUrl)) {
@@ -52,12 +53,59 @@ function Get-AvmPrReviewerRoutingCandidates {
         'pr', 'list', '--repo', $Repository, '--state', 'open', '--limit', ([int]::MaxValue.ToString([cultureinfo]::InvariantCulture)),
         '--json', "$($script:AvmPrReviewerRoutingFields),updatedAt"
     ))
-    $pullRequests = @($pullRequests | Where-Object { -not $_.isDraft })
+    if (-not $IncludeDraft) {
+        $pullRequests = @($pullRequests | Where-Object { -not $_.isDraft })
+    }
     if ($UpdatedWithinMinutes -gt 0) {
         $cutoff = (Get-Date).ToUniversalTime().AddMinutes(-$UpdatedWithinMinutes)
         $pullRequests = @($pullRequests | Where-Object { $_.updatedAt -and ([datetime]$_.updatedAt).ToUniversalTime() -ge $cutoff })
     }
     return $pullRequests
+}
+
+function Set-AvmForkE2eGuidance {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)] [object] $PullRequest,
+        [Parameter(Mandatory)] [string] $Repository,
+        [ValidateSet('bicep', 'terraform')] [string] $Ecosystem
+    )
+
+    if (-not $PullRequest.PSObject.Properties['isCrossRepository'] -or
+        $null -eq $PullRequest.isCrossRepository -or -not $PullRequest.PSObject.Properties['state']) {
+        throw [System.IO.InvalidDataException]::new("Missing fork or state information for '$($PullRequest.url)'.")
+    }
+    if (-not $PullRequest.isCrossRepository -or $PullRequest.state -ine 'open') {
+        return
+    }
+
+    $marker = '<!-- avm-fork-e2e-guidance:v1 -->'
+    $page = 1
+    do {
+        $comments = @(Invoke-RepositoryGitHub -AsJson -ReadOnly -Arguments @(
+            'api', "repos/$Repository/issues/$($PullRequest.number)/comments?per_page=100&page=$page",
+            '--hostname', 'github.com'
+        ))
+        foreach ($comment in $comments) {
+            if ($null -ne $comment.user -and $comment.user.login -eq 'azure-verified-modules[bot]' -and
+                $comment.body -and $comment.body.Contains($marker)) {
+                return
+            }
+        }
+        $page++
+    } while ($comments.Count -eq 100)
+
+    $guide = "https://azure.github.io/Azure-Verified-Modules/contributing/$Ecosystem/contribution-flow/"
+    $body = @"
+$marker
+E2E tests cannot run from a fork pull request because it cannot access upstream credentials. When this contribution is ready for E2E testing, an authorized Microsoft FTE must review the current PR head and follow the [release-branch handoff process]($guide#running-e2e-for-external-contributions). A same-repository follow-up PR can then run the credentialed tests.
+"@
+    if ($PSCmdlet.ShouldProcess($PullRequest.url, 'Post fork E2E guidance')) {
+        $null = Invoke-RepositoryGitHub -Arguments @(
+            'api', '--hostname', 'github.com', '--method', 'POST',
+            "repos/$Repository/issues/$($PullRequest.number)/comments", '-f', "body=$body"
+        ) -MaxRetries 0
+    }
 }
 
 function Get-AvmPrReviewerRoutingChangedFiles {
@@ -136,6 +184,8 @@ function Resolve-AvmPrReviewerRouting {
     $reviewerModules = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $reviewerTypes = @{}
     $fallbackModules = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
+    $eligibleOwners = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $ineligibleOwners = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $authorOwnedModules = [System.Collections.Generic.List[string]]::new()
     $warnings = [System.Collections.Generic.List[string]]::new()
     $modules = [System.Collections.Generic.List[object]]::new()
@@ -153,7 +203,6 @@ function Resolve-AvmPrReviewerRouting {
             $owners = @([ordered]@{ Handle = $script:AvmPrReviewerRoutingFallbackTeam; Type = 'team' })
         }
         elseif ($owners.Count -eq 1 -and $owners[0].Type -ceq 'user' -and $owners[0].Handle -ieq $reviewState.Author) {
-            $null = $fallbackModules.Add($topLevelModulePath)
             $authorOwnedModules.Add($topLevelModulePath)
         }
         foreach ($owner in $owners) {
@@ -178,20 +227,17 @@ function Resolve-AvmPrReviewerRouting {
         elseif ($reviewState.RequestedUsers.Contains($owner.Handle)) { $reason = 'review already requested' }
         elseif ($reviewState.ReviewedUsers.Contains($owner.Handle)) { $reason = 'already reviewed' }
 
-        if ($null -eq $reason -or $reason -ceq 'review already requested') {
-            $eligibility = Get-AvmPrReviewerRoutingEligibility -Repository $Repository -Handle $owner.Handle -Type $owner.Type -Cache $EligibilityCache
-            if (-not $eligibility.Eligible) {
-                if ($owner.Handle -ieq $script:AvmPrReviewerRoutingFallbackTeam) {
-                    throw [System.InvalidOperationException]::new("Fallback owners group [$($owner.Handle)] cannot review [$Repository]: $($eligibility.Reason).")
-                }
+        $eligibility = Get-AvmPrReviewerRoutingEligibility -Repository $Repository -Handle $owner.Handle -Type $owner.Type -Cache $EligibilityCache
+        if ($eligibility.Eligible) {
+            $null = $eligibleOwners.Add($owner.Handle)
+        }
+        else {
+            if ($owner.Handle -ieq $script:AvmPrReviewerRoutingFallbackTeam) {
+                throw [System.InvalidOperationException]::new("Fallback owners group [$($owner.Handle)] cannot review [$Repository]: $($eligibility.Reason).")
+            }
+            $ineligibleOwners[$owner.Handle] = $eligibility.Reason
+            if ($null -eq $reason -or $reason -ceq 'review already requested') {
                 $reason = "ineligible: $($eligibility.Reason)"
-                foreach ($modulePath in $reviewerModules[$owner.Handle]) {
-                    $null = $fallbackModules.Add($modulePath)
-                }
-                $warning = "Owner [$($owner.Handle)] is ineligible to review pull request [$($PullRequest.url)] in [$Repository]: " +
-                    "$($eligibility.Reason). Using owners group [$script:AvmPrReviewerRoutingFallbackTeam] instead."
-                $warnings.Add($warning)
-                Write-AvmPrReviewerRoutingWarning -Message $warning
             }
         }
 
@@ -201,6 +247,32 @@ function Resolve-AvmPrReviewerRouting {
         else {
             $skippedReviewers.Add([ordered]@{ Handle = $owner.Handle; Reason = $reason })
         }
+    }
+    foreach ($module in $modules) {
+        if ($module.Owners.Count -eq 0) {
+            continue
+        }
+        $hasEligibleOwner = $false
+        foreach ($ownerHandle in $module.Owners) {
+            if ($eligibleOwners.Contains($ownerHandle)) {
+                $hasEligibleOwner = $true
+                break
+            }
+        }
+        if (-not $hasEligibleOwner) {
+            $null = $fallbackModules.Add($module.ModulePath)
+        }
+    }
+    foreach ($owner in $owningHandles.Values) {
+        if (-not $ineligibleOwners.ContainsKey($owner.Handle) -or
+            -not @($reviewerModules[$owner.Handle] | Where-Object { $fallbackModules.Contains($_) }).Count) {
+            continue
+        }
+        $warning = "Owner [$($owner.Handle)] is ineligible to review pull request [$($PullRequest.url)] in [$Repository]: " +
+            "$($ineligibleOwners[$owner.Handle]). No module owner has repository write access. " +
+            "Using owners group [$script:AvmPrReviewerRoutingFallbackTeam] instead."
+        $warnings.Add($warning)
+        Write-AvmPrReviewerRoutingWarning -Message $warning
     }
     if ($fallbackModules.Count -gt 0) {
         $fallback = $script:AvmPrReviewerRoutingFallbackTeam
@@ -278,7 +350,7 @@ function Write-AvmPrReviewerRoutingPlan {
         Write-Host "Core team review is needed for $($Routing.CoreTeamPaths.Count) changed file(s): $(Format-AvmRunSummaryList -Values $Routing.CoreTeamPaths -Limit 10)"
     }
     if ($Routing.AuthorOwnedModules.Count -gt 0) {
-        Write-Host "The author is the sole owner of $(Format-AvmRunSummaryList -Values $Routing.AuthorOwnedModules); requesting the owners group instead."
+        Write-Host "The author is the sole owner of $(Format-AvmRunSummaryList -Values $Routing.AuthorOwnedModules) and cannot review their own pull request."
     }
     if ($Routing.NewReviewers.Count -gt 0) {
         Write-Host 'Requesting reviews from:'
@@ -430,7 +502,7 @@ function Invoke-AvmPrReviewerRouting {
 
     try {
         if (-not $PSBoundParameters.ContainsKey('PullRequests')) {
-            $PullRequests = @(Get-AvmPrReviewerRoutingCandidates -Repository $Repository -PullRequestUrl $PullRequestUrl -UpdatedWithinMinutes $UpdatedWithinMinutes)
+            $PullRequests = @(Get-AvmPrReviewerRoutingCandidates -Repository $Repository -PullRequestUrl $PullRequestUrl -UpdatedWithinMinutes $UpdatedWithinMinutes -IncludeDraft)
         }
         Write-Verbose "Processing [$($PullRequests.Count)] pull request(s) in [$Repository]." -Verbose
         if (-not $PSBoundParameters.ContainsKey('CatalogIndex')) {
@@ -466,9 +538,25 @@ function Invoke-AvmPrReviewerRouting {
                 }
                 $pr = $details[0]
             }
-            $outcome = Set-AvmPrReviewerRoutingForPullRequest -PullRequest $pr -Repository $Repository `
-                -CatalogIndex $CatalogIndex -Ecosystem $Ecosystem -EligibilityCache $eligibilityCache -WhatIf:$WhatIfPreference
-            $outcomes.Add($outcome)
+            $commentError = $null
+            try {
+                Set-AvmForkE2eGuidance -PullRequest $pr -Repository $Repository -Ecosystem $Ecosystem -WhatIf:$WhatIfPreference
+            }
+            catch {
+                $commentError = $_.Exception.Message
+            }
+            try {
+                $outcome = Set-AvmPrReviewerRoutingForPullRequest -PullRequest $pr -Repository $Repository `
+                    -CatalogIndex $CatalogIndex -Ecosystem $Ecosystem -EligibilityCache $eligibilityCache -WhatIf:$WhatIfPreference
+                if ($commentError) { throw [System.InvalidOperationException]::new("Fork guidance: $commentError") }
+                $outcomes.Add($outcome)
+            }
+            catch {
+                if ($commentError -and $_.Exception.Message -notlike 'Fork guidance:*') {
+                    throw [System.InvalidOperationException]::new("Fork guidance: $commentError; reviewer routing: $($_.Exception.Message)")
+                }
+                throw
+            }
         }
         catch {
             # A single unroutable pull request must not stop the remaining ones on a scheduled run.

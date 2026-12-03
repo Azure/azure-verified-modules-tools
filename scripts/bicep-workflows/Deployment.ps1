@@ -21,6 +21,138 @@ function Get-AvmWorkflowCompilerAdapters {
     }
 }
 
+function Resolve-AvmWorkflowOverrideGuid {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Name,
+        [AllowEmptyString()] [string] $Value
+    )
+
+    if ([string]::IsNullOrEmpty($Value)) { return '' }
+
+    $identifier = [guid]::Empty
+    if (-not [guid]::TryParseExact($Value, 'D', [ref]$identifier) -or $identifier -eq [guid]::Empty) {
+        throw [ArgumentException]::new("$Name must be a nonempty GUID.")
+    }
+    return $identifier.ToString('D')
+}
+
+function ConvertFrom-AvmWorkflowSecretContext {
+    [CmdletBinding()]
+    param([AllowEmptyString()] [string] $Json)
+
+    if ([string]::IsNullOrEmpty($Json)) { return @{} }
+    try {
+        $context = $Json | ConvertFrom-Json -AsHashtable
+    }
+    catch {
+        throw [ArgumentException]::new('AVM_SECRETS_CONTEXT must be a JSON object.', $_.Exception)
+    }
+    if ($context -isnot [Collections.IDictionary]) {
+        throw [ArgumentException]::new('AVM_SECRETS_CONTEXT must be a JSON object.')
+    }
+    foreach ($value in $context.Values) {
+        if ($null -ne $value -and $value -isnot [string]) {
+            throw [ArgumentException]::new('AVM_SECRETS_CONTEXT values must be strings or null.')
+        }
+    }
+    return $context
+}
+
+function Resolve-AvmWorkflowSecretsJson {
+    [CmdletBinding()]
+    param(
+        [AllowEmptyString()] [string] $DirectJson,
+        [AllowEmptyString()] [string] $SecretContextJson
+    )
+
+    if ([string]::IsNullOrEmpty($SecretContextJson)) { return $DirectJson }
+    $null = ConvertFrom-AvmWorkflowSecretContext -Json $SecretContextJson
+    return $SecretContextJson
+}
+
+function Resolve-AvmWorkflowValidationConfiguration {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $ModulePath,
+        [AllowEmptyString()] [string] $PoolJson,
+        [AllowEmptyString()] [string] $FallbackSubscriptionId,
+        [AllowEmptyString()] [string] $ModuleClientIds,
+        [AllowEmptyString()] [string] $TenantId,
+        [AllowEmptyString()] [string] $ManagementGroupId,
+        [AllowEmptyString()] [string] $TokenNamePrefix,
+        [AllowEmptyString()] [string] $ArmClientIdOverride,
+        [AllowEmptyString()] [string] $ArmTenantIdOverride,
+        [AllowEmptyString()] [string] $ArmSubscriptionIdOverride,
+        [AllowEmptyString()] [string] $SecretContextJson,
+        [switch] $AllowOverrides
+    )
+
+    $configuration = [ordered]@{
+        poolJson = $PoolJson
+        fallbackSubscriptionId = $FallbackSubscriptionId
+        moduleClientIds = $ModuleClientIds
+        tenantId = $TenantId
+        managementGroupId = $ManagementGroupId
+        tokenNamePrefix = $TokenNamePrefix
+    }
+    $secrets = ConvertFrom-AvmWorkflowSecretContext -Json $SecretContextJson
+    foreach ($entry in @(
+            @{ Key = 'poolJson'; Names = @('VALIDATE_SUBSCRIPTION_IDS', 'TEST_SUBSCRIPTION_IDS') }
+            @{ Key = 'fallbackSubscriptionId'; Names = @('VALIDATE_SUBSCRIPTION_ID') }
+            @{ Key = 'tenantId'; Names = @('VALIDATE_TENANT_ID') }
+            @{ Key = 'managementGroupId'; Names = @('VALIDATE_MANAGEMENT_GROUP_ID', 'ARM_MGMTGROUP_ID') }
+            @{ Key = 'tokenNamePrefix'; Names = @('TOKEN_NAMEPREFIX') }
+        )) {
+        if (-not [string]::IsNullOrEmpty([string] $configuration[$entry.Key])) { continue }
+        foreach ($name in $entry.Names) {
+            if ($secrets.Contains($name) -and -not [string]::IsNullOrEmpty([string] $secrets[$name])) {
+                $configuration[$entry.Key] = [string] $secrets[$name]
+                break
+            }
+        }
+    }
+    if (-not $AllowOverrides) { return $configuration }
+
+    foreach ($entry in @(
+            @{ Name = 'ArmClientIdOverride'; Secret = 'ARM_CLIENT_ID_OVERRIDE' }
+            @{ Name = 'ArmTenantIdOverride'; Secret = 'ARM_TENANT_ID_OVERRIDE' }
+            @{ Name = 'ArmSubscriptionIdOverride'; Secret = 'ARM_SUBSCRIPTION_ID_OVERRIDE' }
+        )) {
+        if ($secrets.Contains($entry.Secret) -and
+            -not [string]::IsNullOrEmpty([string] $secrets[$entry.Secret])) {
+            Set-Variable -Name $entry.Name -Value ([string] $secrets[$entry.Secret])
+        }
+    }
+    $clientId = Resolve-AvmWorkflowOverrideGuid `
+        -Name 'ARM_CLIENT_ID_OVERRIDE' -Value $ArmClientIdOverride
+    $tenant = Resolve-AvmWorkflowOverrideGuid `
+        -Name 'ARM_TENANT_ID_OVERRIDE' -Value $ArmTenantIdOverride
+    $subscription = Resolve-AvmWorkflowOverrideGuid `
+        -Name 'ARM_SUBSCRIPTION_ID_OVERRIDE' -Value $ArmSubscriptionIdOverride
+
+    if ($clientId) {
+        $canonicalPath = $ModulePath.Replace('\', '/')
+        $segments = @($canonicalPath -split '/')
+        if ($segments.Count -lt 4 -or $segments[0] -cne 'avm' -or
+            $segments[1] -cnotin @('res', 'ptn', 'utl') -or
+            $segments[2] -cnotmatch '^[a-z0-9-]+$' -or $segments[3] -cnotmatch '^[a-z0-9-]+$' -or
+            @($segments | Where-Object { $_ -in @('', '.', '..') }).Count -gt 0) {
+            throw [ArgumentException]::new('ModulePath must contain a canonical AVM module root.')
+        }
+        $moduleRoot = ($segments[0..3] -join '/')
+        $mapping = @{}
+        $mapping[$moduleRoot] = $clientId
+        $configuration.moduleClientIds = ConvertTo-Json -InputObject $mapping -Compress
+    }
+    if ($tenant) { $configuration.tenantId = $tenant }
+    if ($subscription) {
+        $configuration.poolJson = ''
+        $configuration.fallbackSubscriptionId = $subscription
+    }
+    return $configuration
+}
+
 function Get-AvmWorkflowModuleIdentity {
     [CmdletBinding()]
     param(

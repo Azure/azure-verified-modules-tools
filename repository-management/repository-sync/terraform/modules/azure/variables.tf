@@ -86,6 +86,37 @@ variable "github_workflow_ref" {
   }
 }
 
+variable "github_module_federation_enabled" {
+  type        = bool
+  description = "Create the configured caller's trusted-main module federation credential."
+  default     = true
+  nullable    = false
+}
+
+variable "github_pull_request_numbers" {
+  type        = set(string)
+  description = "Same-repository pull request numbers allowed to call the exact module workflow."
+  default     = []
+
+  validation {
+    condition = length(var.github_pull_request_numbers) == 0 || (
+      var.bicep_registry_federation_enabled &&
+      var.github_repository_owner == "Azure" &&
+      var.github_repository_name == "bicep-registry-modules" &&
+      var.github_repository_environment_names == toset(["avm-validation"]) &&
+      !var.github_module_federation_enabled &&
+      var.github_workflow_ref != null &&
+      alltrue([
+        for number in var.github_pull_request_numbers :
+        can(regex("^[1-9][0-9]{0,9}$", number)) &&
+        length("${local.federation_identity_name}-fic-m-avm-validation-pr-${number}") <= 120 &&
+        length("*:workflow_ref:*/${replace(try(split("/.github/workflows/", var.github_workflow_ref)[1], ""), "@refs/heads/main", "@refs/pull/${number}/merge")}") <= 128
+      ])
+    )
+    error_message = "Pull request federation is limited to the Bicep Registry avm-validation environment and exact workflow paths, with bounded PR IDs and Azure credential names."
+  }
+}
+
 variable "bicep_registry_federation_enabled" {
   type        = bool
   description = "Add the registry's owner/repository/environment subject while retaining staged workflow-bound credentials."

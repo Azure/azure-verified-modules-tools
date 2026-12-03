@@ -128,11 +128,10 @@ avm release-branch `
 ```
 
 Remove `--whatif` to create the release branch, retarget and merge the fork PR,
-and open a follow-up PR to main. The follow-up links to the fork PR, thanks its
-author, and preserves its description. The command does not approve reviews or
-bypass branch protections. For the Bicep registry, it adds
-`PR: Run Required E2E Tests` to the follow-up PR. If it stops, inspect the branch
-and PR before manual recovery.
+and open a follow-up PR to main. The follow-up retains the title, links to the
+fork PR, thanks its author, and preserves its description. The command does not
+add labels, approve reviews, or bypass branch protections. If it stops, inspect
+the branch and PR before manual recovery.
 Normal PR checks do not require this process. The follow-up PR remains subject
 to the protections configured for main.
 
@@ -144,7 +143,9 @@ runs its case-local Pester assertions, runs `post.ps1` if present, and cleans
 up through the native Azure PowerShell handlers. The reaper is a fallback.
 
 Use explicitly authorized test targets and existing matching Azure CLI and
-Azure PowerShell sign-ins. Required Az modules are checked, not installed.
+Azure PowerShell sign-ins. Required individual Az modules are resolved from
+verified pins on demand. `AVM_OFFLINE` and `AVM_NO_AUTO_INSTALL` prevent
+implicit downloads; compatible modules already in the session remain usable.
 Cleanup follows deployment operations and can remove resources updated by
 a test as well as resources created by it. Resource-group entry points
 additionally require `--resource-group-prefix`; management-group entry

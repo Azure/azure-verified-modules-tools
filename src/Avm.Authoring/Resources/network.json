@@ -6,7 +6,7 @@
     "maxRetryAfterSeconds": 120,
     "advisoryMaxAttempts": 2
   },
-  "transientHttpStatusCodes": [408, 429, 500, 502, 503, 504],
+  "transientHttpStatusCodes": [408, 429, 500, 502, 503, 504, 618],
   "transientMessagePatterns": [
     "\\b(?:timed out|timeout expired|operation has timed out)\\b",
     "\\bdial tcp\\s+\\S+:\\s+i/o timeout\\b",
@@ -20,6 +20,7 @@
     "\\bcontext deadline exceeded\\b",
     "client\\.timeout exceeded while awaiting headers",
     "failed to retrieve cryptographic signature for provider",
+    "\\bgithub\\.com:\\s+bad response code:\\s*618\\b",
     "\\b(?:provider|registry)\\b.*\\b(?:500 internal server error|502 bad gateway|503 service unavailable|504 gateway time-?out)\\b",
     "\\(http (?:408|429|5\\d\\d)\\)",
     "\\breturned error: (?:408|429|5\\d\\d)\\b",
