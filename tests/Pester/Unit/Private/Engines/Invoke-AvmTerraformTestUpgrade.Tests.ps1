@@ -268,7 +268,11 @@ Describe 'Export-AvmUpgradeReport' {
             $case = [pscustomobject]@{
                 Example = 'default'; Status = 'fail'; Baseline = 'v1.0.0'; Candidate = 'abc1234'; Setup = 'Release configuration unchanged.'
                 Steps = @(); Updates = @(); Moves = @(); Imports = @(); Forgotten = @(); Created = @()
-                Findings = @(New-AvmUpgradeFinding -Rule 'azure-resource-deleted' -Severity 'fail' -Message "Deleted $id." -ResourceId $id)
+                Findings = @(
+                    New-AvmUpgradeFinding -Rule 'azure-resource-deleted' -Severity 'fail' -Message "Deleted $id." -ResourceId $id
+                    New-AvmUpgradeFinding -Rule 'test-error' -Severity 'inconclusive' -Message (
+                        "The subscription '10000000-0000-4000-8000-000000000002' could not be found for principal 10000000-0000-4000-8000-000000000003.")
+                )
             }
             $path = Export-AvmUpgradeReport -Case $case -Directory $Directory -Redaction (Get-AvmTerraformUpgradePolicy)['reportRedactions']
             [pscustomobject]@{
@@ -277,7 +281,10 @@ Describe 'Export-AvmUpgradeReport' {
             }
         }
         $result.Markdown | Should -Match '/subscriptions/\{subscriptionId\}/resourceGroups/rg/'
-        $result.Markdown | Should -Not -Match '10000000-0000-4000-8000-000000000001'
+        $result.Markdown | Should -Match "The subscription '\{subscriptionId\}' could not be found"
+        $result.Markdown | Should -Not -Match '10000000-0000-4000-8000-00000000000[12]'
+        $result.Markdown | Should -Match 'principal 10000000-0000-4000-8000-000000000003'
         $result.Json | Should -Match '10000000-0000-4000-8000-000000000001'
+        $result.Json | Should -Match '10000000-0000-4000-8000-000000000002'
     }
 }
