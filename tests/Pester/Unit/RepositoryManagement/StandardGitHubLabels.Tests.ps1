@@ -9,10 +9,11 @@ BeforeAll {
 }
 
 Describe 'Standard GitHub label catalog' {
-    It 'preserves existing labels and adds both E2E authorization labels' {
-        $script:labels | Should -HaveCount 47
+    It 'preserves existing labels and adds the E2E and upgrade test authorization labels' {
+        $script:labels | Should -HaveCount 48
         $script:labels.Name | Should -Contain 'PR: Run Required E2E Tests'
         $script:labels.Name | Should -Contain 'PR: Run All E2E Tests'
+        $script:labels.Name | Should -Contain 'PR: Run Upgrade Tests'
         $owner = @($script:labels | Where-Object Name -eq 'Needs: Module Owner :mega:')
         $owner | Should -HaveCount 1
         $owner[0].Description | Should -Match 'In the BRM repository:'
@@ -26,7 +27,7 @@ Describe 'Standard GitHub label catalog' {
         $csv | Should -Not -Match "`r"
         $csv.EndsWith("`n") | Should -BeTrue
         $rows = @($csv | ConvertFrom-Csv)
-        $rows | Should -HaveCount 47
+        $rows | Should -HaveCount 48
         for ($index = 0; $index -lt $rows.Count; $index++) {
             $rows[$index].Name | Should -BeExactly $script:labels[$index].Name
             $rows[$index].Description | Should -BeExactly $script:labels[$index].Description

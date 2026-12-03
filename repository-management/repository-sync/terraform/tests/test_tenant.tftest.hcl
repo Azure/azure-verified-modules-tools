@@ -141,14 +141,15 @@ run "standard_labels_are_read_from_tools_json" {
 
   assert {
     condition = (
-      length(local.labels) == 47 &&
+      length(local.labels) == 48 &&
       local.labels["PR: Run Required E2E Tests"].name == "PR: Run Required E2E Tests" &&
       local.labels["PR: Run All E2E Tests"].name == "PR: Run All E2E Tests" &&
+      local.labels["PR: Run Upgrade Tests"].name == "PR: Run Upgrade Tests" &&
       local.labels["Needs: Module Owner :mega:"].name == "Needs: Module Owner :mega:" &&
       local.labels["Needs: Module Owner :mega:"].color == "FF0019" &&
       local.labels["Needs: Module Owner :mega:"].description == "This module needs an owner to develop or maintain it"
     )
-    error_message = "Terraform must use the local JSON labels, including both E2E labels, and preserve the GitHub-safe description."
+    error_message = "Terraform must use the local JSON labels, including the E2E and upgrade test labels, and preserve the GitHub-safe description."
   }
 }
 

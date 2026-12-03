@@ -270,6 +270,19 @@ requested. Missing required scenarios are reported without requiring modules
 to add them yet; an existing required scenario cannot bypass validation with
 `.e2eignore`.
 
+`PR: Run Upgrade Tests` is optional and applies to Terraform modules only. Each
+release example that `avm test upgrade --list` selects runs in its own
+`Upgrade test: <example>` job in `examples-test-execution`: the example is
+deployed from the latest release, upgraded to the PR head and checked as
+described in
+[Terraform upgrade tests](../src/Avm.Authoring/README.md#terraform-upgrade-tests).
+Reports go to the job summary and to one bot-owned PR comment, with
+subscription IDs redacted. Upgrade test results do not affect
+`Report check status`. Adding the label reruns the latest PR Check, as the E2E
+labels do, so the other checks and any labeled E2E tests run again. Forks never
+run upgrade tests; a manual dispatch runs them only when the caller passes
+`upgradeTests: true`.
+
 The caller must handle `opened`, `reopened`, `synchronize`, `labeled` and
 `unlabeled` pull-request events, including removal of either E2E label. Labels
 persist across commits, but results must be produced for the new revision.

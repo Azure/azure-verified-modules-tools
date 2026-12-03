@@ -22,7 +22,7 @@ Describe 'terraform-module reusable workflow' {
     It 'passes only shuffled indices between jobs so GitHub cannot suppress the secret pool' {
         $script:workflow | Should -Match 'subscriptionOrder:\s*\$\{\{ steps\.pick\.outputs\.subscriptionOrder \}\}'
         $script:workflow | Should -Not -Match 'needs\.subscriptions\.outputs\.subscription(?:Id|Ids|Name)\b'
-        ([regex]::Matches($script:workflow, 'run: \*select-test-subscription')).Count | Should -Be 4
+        ([regex]::Matches($script:workflow, 'run: \*select-test-subscription')).Count | Should -Be 5
     }
 
     It 'discovers e2e examples with the machine-readable list surface' {
@@ -103,7 +103,7 @@ Describe 'Terraform E2E label routing and merge gates' {
     BeforeEach {
         $script:gateEnvironment = @{}
         foreach ($name in @(
-            'EVENT_NAME', 'PR_LABELS', 'IS_FORK', 'RUNNER_TEMP', 'GITHUB_OUTPUT', 'GITHUB_REPOSITORY',
+            'EVENT_NAME', 'PR_LABELS', 'IS_FORK', 'UPGRADE_TESTS', 'RUNNER_TEMP', 'GITHUB_OUTPUT', 'GITHUB_REPOSITORY',
             'E2E_EXAMPLE', 'SUBSCRIPTIONS', 'SUBSCRIPTION_OVERRIDE', 'REQUIRED_EXAMPLES', 'OPTIONAL_EXAMPLES', 'RUN_OPTIONAL'
         )) {
             $script:gateEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -111,6 +111,7 @@ Describe 'Terraform E2E label routing and merge gates' {
         $env:EVENT_NAME = 'pull_request'
         $env:PR_LABELS = '[]'
         $env:IS_FORK = 'false'
+        $env:UPGRADE_TESTS = 'false'
         $env:RUNNER_TEMP = $TestDrive
         $fixture = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         $null = New-Item -ItemType Directory -Path $fixture
@@ -185,6 +186,28 @@ Describe 'Terraform E2E label routing and merge gates' {
         $outputs.runOptional | Should -BeExactly 'false'
         foreach ($name in @('subscriptions', 'pr-check', 'integration-test')) {
             $script:gatesWorkflow.jobs[$name]['if'] | Should -BeExactly "github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false)"
+        }
+    }
+
+    It 'authorizes upgrade tests for a labeled same-repository pull request or an opted-in dispatch: <Case>' -ForEach @(
+        @{ Case = 'upgrade label'; Event = 'pull_request'; Fork = 'false'; Labels = '["PR: Run Upgrade Tests"]'; Opted = 'false'; Expected = 'true' }
+        @{ Case = 'E2E label only'; Event = 'pull_request'; Fork = 'false'; Labels = '["PR: Run All E2E Tests"]'; Opted = 'false'; Expected = 'false' }
+        @{ Case = 'fork'; Event = 'pull_request'; Fork = 'true'; Labels = '["PR: Run Upgrade Tests"]'; Opted = 'false'; Expected = 'false' }
+        @{ Case = 'input without label'; Event = 'pull_request'; Fork = 'false'; Labels = '[]'; Opted = 'true'; Expected = 'false' }
+        @{ Case = 'manual run'; Event = 'workflow_dispatch'; Fork = 'false'; Labels = 'null'; Opted = 'false'; Expected = 'false' }
+        @{ Case = 'opted-in manual run'; Event = 'workflow_dispatch'; Fork = 'false'; Labels = 'null'; Opted = 'true'; Expected = 'true' }
+        @{ Case = 'merge group'; Event = 'merge_group'; Fork = 'false'; Labels = '["PR: Run Upgrade Tests"]'; Opted = 'true'; Expected = 'false' }
+    ) {
+        $env:EVENT_NAME = $Event
+        $env:IS_FORK = $Fork
+        $env:PR_LABELS = $Labels
+        $env:UPGRADE_TESTS = $Opted
+        & $script:listScript
+        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+        $outputs.runUpgrade | Should -BeExactly $Expected
+        if ($Case -ceq 'upgrade label') {
+            $outputs.runRequired | Should -BeExactly 'false'
+            $outputs.runOptional | Should -BeExactly 'false'
         }
     }
 
@@ -493,6 +516,7 @@ Describe 'Terraform General subscription selection' {
         @{ Job = 'pr-check'; StepId = 'pick' }
         @{ Job = 'integration-test'; StepId = 'pick' }
         @{ Job = 'e2e-test'; StepId = 'leg' }
+        @{ Job = 'upgrade-test'; StepId = 'leg' }
     ) {
         $steps = $script:selectionDefinition.jobs[$Job].steps
         $selection = @($steps | Where-Object { $_['id'] -eq $StepId })[0]
@@ -1022,7 +1046,7 @@ Describe 'terraform-module required Azure feature registration' {
         $workflowPath = Join-Path $PSScriptRoot '..' '..' '..' '..' '.github' 'workflows' 'terraform-module.yml'
         $script:workflow = Get-Content -LiteralPath $workflowPath -Raw
         $script:jobs = @{}
-        foreach ($name in @('subscriptions', 'unit-test', 'pr-check', 'integration-test', 'e2e-test')) {
+        foreach ($name in @('subscriptions', 'unit-test', 'pr-check', 'integration-test', 'e2e-test', 'upgrade-test')) {
             $pattern = '(?ms)^  ' + [regex]::Escape($name) + ':\r?\n.*?(?=^  [A-Za-z][\w-]*:\r?\n|\z)'
             $block = [regex]::Match($script:workflow, $pattern)
             if (-not $block.Success) {
@@ -1040,11 +1064,12 @@ Describe 'terraform-module required Azure feature registration' {
         $script:jobs[$Job] | Should -Not -Match 'azure/login@|register-features|Register required features'
     }
 
-    It 'adds pinned Azure login only to the two protected deployment test jobs' {
+    It 'adds pinned Azure login only to the protected deployment test jobs' {
         ([regex]::Matches($script:workflow, 'uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c')).Count |
-            Should -Be 2
+            Should -Be 3
         $script:jobs['integration-test'] | Should -Match '(?m)^    environment: integration-test\r?$'
         $script:jobs['e2e-test'] | Should -Match '(?m)^    environment: examples-test-execution\r?$'
+        $script:jobs['upgrade-test'] | Should -Match '(?m)^    environment: examples-test-execution\r?$'
         $script:workflow | Should -Not -Match '(?i)feature unregister|provider unregister'
     }
 
@@ -1095,6 +1120,223 @@ Describe 'terraform-module required Azure feature registration' {
             $positions[$index] | Should -BeGreaterThan $positions[$index - 1]
         }
         $block | Should -Match 'avm -SkipModuleVersionCheck register-features --subscription-id \$env:SELECTED_SUBSCRIPTION_ID|run: \*register-required-features'
+    }
+}
+
+Describe 'terraform-module upgrade tests' {
+    BeforeAll {
+        $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
+        $module = Import-Module (Join-Path $root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -PassThru
+        $null = & $module { Import-AvmPowerShellModule -Name powershell-yaml -Global }
+        $script:upgradeWorkflow = ConvertFrom-Yaml (Get-Content -LiteralPath (Join-Path $root '.github' 'workflows' 'terraform-module.yml') -Raw)
+        $script:upgradeJobs = $script:upgradeWorkflow.jobs
+        $script:discoverUpgrade = $script:upgradeJobs['discover-upgrade-tests']
+        $script:upgradeTest = $script:upgradeJobs['upgrade-test']
+        $script:upgradeReport = $script:upgradeJobs['upgrade-report']
+        $script:upgradeListScript = [scriptblock]::Create(@($script:discoverUpgrade.steps | Where-Object name -EQ 'List upgrade test examples')[0].run)
+        $script:upgradeCommentScript = [scriptblock]::Create(@($script:upgradeReport.steps | Where-Object name -EQ 'Publish upgrade test comment')[0].run)
+    }
+
+    BeforeEach {
+        $script:savedEnvironment = @{}
+        foreach ($name in @('RUNNER_TEMP', 'GITHUB_OUTPUT', 'GITHUB_REPOSITORY', 'PULL_REQUEST_NUMBER', 'HEAD_SHA', 'DISCOVERY_RESULT', 'UPGRADE_MATRIX', 'TEST_RESULT', 'RUN_URL')) {
+            $script:savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
+        }
+        $fixture = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $fixture
+        $env:RUNNER_TEMP = $fixture
+        $env:GITHUB_OUTPUT = Join-Path $fixture 'output'
+        $env:GITHUB_REPOSITORY = 'Azure/terraform-azurerm-avm-res-mock'
+        $env:PULL_REQUEST_NUMBER = '42'
+        $env:HEAD_SHA = 'a' * 40
+        $env:DISCOVERY_RESULT = 'success'
+        $env:UPGRADE_MATRIX = '[]'
+        $env:TEST_RESULT = 'success'
+        $env:RUN_URL = 'https://github.com/Azure/terraform-azurerm-avm-res-mock/actions/runs/1'
+        Mock Import-Module {}
+        Mock Write-Host {}
+    }
+
+    AfterEach {
+        foreach ($name in $script:savedEnvironment.Keys) {
+            $value = $script:savedEnvironment[$name]
+            [Environment]::SetEnvironmentVariable($name, ($null -eq $value ? [NullString]::Value : $value), 'Process')
+        }
+    }
+
+    It 'discovers upgrade tests from full history without an environment, OIDC or write access' {
+        $job = $script:discoverUpgrade
+        $job.if | Should -BeExactly "needs.discover-examples.outputs.runUpgrade == 'true'"
+        $job.needs | Should -Be @('bootstrap', 'discover-examples')
+        $job.Contains('environment') | Should -BeFalse
+        @($job.permissions.Keys) | Should -Be @('contents')
+        $job.permissions.contents | Should -BeExactly 'read'
+        $checkout = @($job.steps | Where-Object name -EQ 'Checkout')[0]
+        $checkout.with.'fetch-depth' | Should -Be 0
+        $checkout.with.'persist-credentials' | Should -BeFalse
+    }
+
+    It 'lets a manual dispatch opt in through a boolean input that is off by default' {
+        $definition = $script:upgradeWorkflow.on.workflow_call.inputs.upgradeTests
+        $definition.type | Should -BeExactly 'boolean'
+        $definition.default | Should -BeFalse
+        $list = @($script:upgradeJobs['discover-examples'].steps | Where-Object { $_['id'] -ceq 'list' })[0]
+        $list.env.UPGRADE_TESTS | Should -BeExactly '${{ inputs.upgradeTests }}'
+    }
+
+    It 'gives each selected example its own subscription index: <Examples>' -ForEach @(
+        @{ Examples = '["default","complete"]'; Matrix = '[{"Name":"default","SubscriptionIndex":0},{"Name":"complete","SubscriptionIndex":1}]' }
+        @{ Examples = '["default"]'; Matrix = '[{"Name":"default","SubscriptionIndex":0}]' }
+        @{ Examples = '[]'; Matrix = '[]' }
+    ) {
+        $script:listed = $Examples
+        Mock avm {
+            param([switch] $SkipModuleVersionCheck)
+            $script:skippedVersionCheck = $SkipModuleVersionCheck.IsPresent
+            $script:avmArguments = @($args)
+            $script:listed
+        }
+        & $script:upgradeListScript
+        $script:skippedVersionCheck | Should -BeTrue
+        ($script:avmArguments -join ' ') | Should -BeExactly 'test upgrade --list'
+        (Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData).upgradeMatrix | Should -BeExactly $Matrix
+    }
+
+    It 'rejects malformed upgrade test discovery: <Json>' -ForEach @(
+        @{ Json = '' }
+        @{ Json = '{"name":"default"}' }
+        @{ Json = '["default",""]' }
+        @{ Json = '[1]' }
+        @{ Json = '["default","Default"]' }
+        @{ Json = '["../default"]' }
+    ) {
+        $script:listed = $Json
+        Mock avm { $script:listed }
+        { & $script:upgradeListScript } | Should -Throw
+    }
+
+    It 'runs each example in the protected e2e environment with only OIDC and read access' {
+        $job = $script:upgradeTest
+        $job.if | Should -BeExactly "needs.discover-upgrade-tests.outputs.upgradeMatrix != '[]'"
+        $job.needs | Should -Be @('bootstrap', 'subscriptions', 'discover-upgrade-tests')
+        $job.environment | Should -BeExactly 'examples-test-execution'
+        @($job.permissions.Keys | Sort-Object) | Should -Be @('contents', 'id-token')
+        $job.permissions.'id-token' | Should -BeExactly 'write'
+        $job.permissions.contents | Should -BeExactly 'read'
+        $job.strategy.'fail-fast' | Should -BeFalse
+        $job.strategy.matrix.testCase | Should -BeExactly '${{ fromJson(needs.discover-upgrade-tests.outputs.upgradeMatrix) }}'
+    }
+
+    It 'prepares the test environment exactly as the e2e tests do' {
+        $upgrade = @($script:upgradeTest.steps | Where-Object name -EQ 'Prepare test environment')[0]
+        $e2e = @($script:upgradeJobs['e2e-test'].steps | Where-Object name -EQ 'Prepare test environment')[0]
+        $upgrade.run | Should -BeExactly $e2e.run
+        $upgrade.env.SELECTED_SUBSCRIPTION_ID | Should -BeExactly '${{ steps.leg.outputs.subscriptionId }}'
+    }
+
+    It 'signs in, runs the example, cleans up after an interruption and uploads only the Markdown report' {
+        $names = [string[]]@($script:upgradeTest.steps | ForEach-Object name)
+        [array]::IndexOf($names, 'Azure login') | Should -BeLessThan ([array]::IndexOf($names, 'Run upgrade test'))
+        @($script:upgradeTest.steps | Where-Object name -EQ 'Azure login')[0].Contains('if') | Should -BeFalse
+        $run = @($script:upgradeTest.steps | Where-Object name -EQ 'Run upgrade test')[0]
+        $run.run | Should -Match 'avm -SkipModuleVersionCheck test upgrade --example \$env:UPGRADE_EXAMPLE --workspace-path'
+        $run.env.UPGRADE_EXAMPLE | Should -BeExactly '${{ matrix.testCase.Name }}'
+        $cleanup = @($script:upgradeTest.steps | Where-Object name -EQ 'Clean up interrupted upgrade test')[0]
+        $cleanup.if | Should -BeExactly 'cancelled() || failure()'
+        $cleanup.run | Should -Match 'test upgrade --cleanup --workspace-path'
+        $upload = @($script:upgradeTest.steps | Where-Object name -EQ 'Upload upgrade test report')[0]
+        $upload.if | Should -BeExactly 'always()'
+        $upload.with.name | Should -BeExactly 'upgrade-test-report-${{ matrix.testCase.Name }}'
+        $upload.with.path | Should -BeExactly '${{ runner.temp }}/avm-upgrade/*/upgrade-report.md'
+    }
+
+    It 'comments from a separate job that holds no Azure access and runs no pull request code' {
+        $job = $script:upgradeReport
+        $job.needs | Should -Be @('discover-upgrade-tests', 'upgrade-test')
+        $job.if | Should -Match 'always\(\)'
+        $job.if | Should -Match "github\.event_name == 'pull_request'"
+        $job.if | Should -Match 'head\.repo\.fork == false'
+        $job.if | Should -Match "needs\.discover-upgrade-tests\.result != 'skipped'"
+        @($job.permissions.Keys) | Should -Be @('pull-requests')
+        $job.permissions.'pull-requests' | Should -BeExactly 'write'
+        $job.Contains('environment') | Should -BeFalse
+        foreach ($step in $job.steps) {
+            [string]$step['uses'] | Should -Not -Match 'actions/checkout|azure/login'
+        }
+        $publish = @($job.steps | Where-Object name -EQ 'Publish upgrade test comment')[0]
+        $publish.env.GH_TOKEN | Should -BeExactly '${{ github.token }}'
+        $publish.env.UPGRADE_MATRIX | Should -BeExactly '${{ needs.discover-upgrade-tests.outputs.upgradeMatrix }}'
+    }
+
+    It 'creates one sticky comment with the current examples in order and mentions neutralized' {
+        $env:UPGRADE_MATRIX = '[{"Name":"default","SubscriptionIndex":0},{"Name":"complete","SubscriptionIndex":1}]'
+        foreach ($name in 'default', 'complete', 'retired') {
+            $directory = Join-Path $env:RUNNER_TEMP 'upgrade-reports' $name
+            $null = New-Item -ItemType Directory -Path $directory -Force
+            [System.IO.File]::WriteAllText((Join-Path $directory 'upgrade-report.md'), "### Upgrade test ``$name``: PASS`n`nAsk @someone.`n")
+        }
+        $script:ghCalls = [System.Collections.Generic.List[object]]::new()
+        function gh { $script:ghCalls.Add(@($args)); $global:LASTEXITCODE = 0; if ($args -contains '--method') { '{}' } else { '[]' } }
+        & $script:upgradeCommentScript
+        $writes = @($script:ghCalls | Where-Object { $_ -contains '--method' })
+        $writes | Should -HaveCount 1
+        $writes[0] | Should -Contain 'POST'
+        $writes[0] | Should -Contain 'repos/Azure/terraform-azurerm-avm-res-mock/issues/42/comments'
+        $body = [System.IO.File]::ReadAllText((@($writes[0] | Where-Object { $_ -like 'body=@*' })[0]).Substring(6))
+        $body.StartsWith('<!-- avm-terraform-upgrade-test -->') | Should -BeTrue
+        $body | Should -Match '## Upgrade test results for `aaaaaaa`'
+        $body.IndexOf('`default`') | Should -BeLessThan $body.IndexOf('`complete`')
+        $body | Should -Not -Match 'retired'
+        $body | Should -Not -Match 'No report was produced'
+        $body | Should -Match 'Ask @&#8203;someone\.'
+        $body | Should -Match '\[View the run\]\(https://github\.com/Azure/terraform-azurerm-avm-res-mock/actions/runs/1\)'
+    }
+
+    It 'names the selected examples that produced no report' {
+        $env:UPGRADE_MATRIX = '[{"Name":"default","SubscriptionIndex":0},{"Name":"complete","SubscriptionIndex":1}]'
+        $env:TEST_RESULT = 'failure'
+        $directory = Join-Path $env:RUNNER_TEMP 'upgrade-reports' 'default'
+        $null = New-Item -ItemType Directory -Path $directory -Force
+        [System.IO.File]::WriteAllText((Join-Path $directory 'upgrade-report.md'), "### Upgrade test ``default``: PASS`n")
+        $script:ghCalls = [System.Collections.Generic.List[object]]::new()
+        function gh { $script:ghCalls.Add(@($args)); $global:LASTEXITCODE = 0; if ($args -contains '--method') { '{}' } else { '[]' } }
+        & $script:upgradeCommentScript
+        $writes = @($script:ghCalls | Where-Object { $_ -contains '--method' })
+        $body = [System.IO.File]::ReadAllText((@($writes[0] | Where-Object { $_ -like 'body=@*' })[0]).Substring(6))
+        $body | Should -Match '### Upgrade test `default`: PASS'
+        $body | Should -Match "No report was produced for ``complete``; the upgrade test jobs ended 'failure'\."
+    }
+
+    It 'updates its own earlier comment instead of adding another' {
+        $script:ghCalls = [System.Collections.Generic.List[object]]::new()
+        $env:TEST_RESULT = 'skipped'
+        function gh {
+            $script:ghCalls.Add(@($args))
+            $global:LASTEXITCODE = 0
+            if ($args -contains '--method') { return '{}' }
+            '[{"id":5,"user":{"login":"someone"},"body":"<!-- avm-terraform-upgrade-test -->"},{"id":7,"user":{"login":"github-actions[bot]"},"body":"<!-- avm-terraform-upgrade-test -->\n\nold"}]'
+        }
+        & $script:upgradeCommentScript
+        $writes = @($script:ghCalls | Where-Object { $_ -contains '--method' })
+        $writes | Should -HaveCount 1
+        $writes[0] | Should -Contain 'PATCH'
+        $writes[0] | Should -Contain 'repos/Azure/terraform-azurerm-avm-res-mock/issues/comments/7'
+        $body = [System.IO.File]::ReadAllText((@($writes[0] | Where-Object { $_ -like 'body=@*' })[0]).Substring(6))
+        $body | Should -Match 'No release examples were selected'
+    }
+
+    It 'falls back to a short comment when the reports exceed the comment size limit' {
+        $env:UPGRADE_MATRIX = '[{"Name":"default","SubscriptionIndex":0}]'
+        $directory = Join-Path $env:RUNNER_TEMP 'upgrade-reports' 'default'
+        $null = New-Item -ItemType Directory -Path $directory -Force
+        [System.IO.File]::WriteAllText((Join-Path $directory 'upgrade-report.md'), ('x' * 70000))
+        $script:ghCalls = [System.Collections.Generic.List[object]]::new()
+        function gh { $script:ghCalls.Add(@($args)); $global:LASTEXITCODE = 0; if ($args -contains '--method') { '{}' } else { '[]' } }
+        & $script:upgradeCommentScript
+        $writes = @($script:ghCalls | Where-Object { $_ -contains '--method' })
+        $body = [System.IO.File]::ReadAllText((@($writes[0] | Where-Object { $_ -like 'body=@*' })[0]).Substring(6))
+        $body.Length | Should -BeLessThan 1000
+        $body | Should -Match 'too long for a comment'
     }
 }
 

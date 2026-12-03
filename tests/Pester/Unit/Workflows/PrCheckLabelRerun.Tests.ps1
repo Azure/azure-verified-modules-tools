@@ -201,7 +201,7 @@ AfterAll {
 }
 
 Describe 'PR-check label observer reusable workflow' {
-    It 'is read-only and admits only same-repository E2E label changes' {
+    It 'is read-only and admits only same-repository E2E and upgrade test label changes' {
         @($script:observerWorkflow.on.Keys) | Should -Be @('workflow_call')
         $script:observerWorkflow.permissions.Keys | Should -BeNullOrEmpty
         $job = $script:observerWorkflow.jobs.observe
@@ -211,6 +211,7 @@ Describe 'PR-check label observer reusable workflow' {
         $job.if | Should -Match '"labeled","unlabeled"'
         $job.if | Should -Match "'PR: Run Required E2E Tests'"
         $job.if | Should -Match "'PR: Run All E2E Tests'"
+        $job.if | Should -Match "'PR: Run Upgrade Tests'"
         $job.permissions.Keys | Should -BeNullOrEmpty
         $job.steps | Should -HaveCount 1
         $job.steps[0].ContainsKey('uses') | Should -BeFalse
@@ -306,6 +307,28 @@ Describe 'PR-check label rerun action' {
         $output = $result.StdOut | ConvertFrom-Json
         $output.outputs.outcome | Should -BeExactly 'label-removed'
         @($output.calls | Where-Object kind -EQ 'runs') | Should -HaveCount 0
+        @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
+    }
+
+    It 'reruns a Terraform module check for the upgrade test label alone' {
+        $fixture = New-PrCheckRerunFixture
+        $fixture.repository = 'terraform-azurerm-avm-res-example'
+        $fixture.observer.head_repository.full_name = 'Azure/terraform-azurerm-avm-res-example'
+        $fixture.labels = @([pscustomobject]@{ name = 'PR: Run Upgrade Tests' })
+        $result = Invoke-PrCheckRerunScript -Fixture $fixture
+        $result.ExitCode | Should -Be 0
+        ($result.StdOut | ConvertFrom-Json).outputs.outcome | Should -BeExactly 'rerun-requested'
+    }
+
+    It 'does not rerun outside Terraform module repositories for the upgrade test label' {
+        $fixture = New-PrCheckRerunFixture
+        $fixture.repository = 'bicep-registry-modules'
+        $fixture.observer.head_repository.full_name = 'Azure/bicep-registry-modules'
+        $fixture.labels = @([pscustomobject]@{ name = 'PR: Run Upgrade Tests' })
+        $result = Invoke-PrCheckRerunScript -Fixture $fixture
+        $result.ExitCode | Should -Be 0
+        $output = $result.StdOut | ConvertFrom-Json
+        $output.outputs.outcome | Should -BeExactly 'label-removed'
         @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
     }
 
