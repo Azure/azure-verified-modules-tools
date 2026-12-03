@@ -19,15 +19,13 @@ function Read-AvmContextOverride {
             @{
                 Ecosystem = 'bicep'                # bicep | terraform
                 Kind      = 'bicep-monorepo'       # bicep-monorepo | bicep-module |
-                                                   # terraform-module-repo | terraform-module-path |
-                                                   # terraform-monorepo-module
+                                                   # terraform-module-repo | terraform-module-path
                 Scope     = 'res'                  # res | ptn | utl
                 Owner     = '@Azure/avm-core'      # optional
             }
 
-        $Path is used as the Root. For a path declared by Terraform module
-        metadata, that metadata controls Kind/Ecosystem/Scope; only a compatible Owner
-        override is retained.
+        $Path is used as the Root. Terraform monorepo module kind cannot be
+        authored here; it is emitted only by validated module metadata.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -41,7 +39,7 @@ function Read-AvmContextOverride {
     $validEcosystems = @('bicep', 'terraform')
     $validKinds = @(
         'bicep-monorepo', 'bicep-module', 'terraform-module-repo',
-        'terraform-module-path', 'terraform-monorepo-module'
+        'terraform-module-path'
     )
     $validScopes = @('res', 'ptn', 'utl')
 

@@ -8,30 +8,30 @@ Build the guarded release matrix for Terraform AVM monorepo modules.
 
 ## Description
 
-Validates the Azure/avm checkout and source commits, resolves module
-identity from root metadata at the target and base commits, and returns
-release requests using the shared Bicep model: version.json supplies
-MAJOR.MINOR, tags supply the next PATCH, and CHANGELOG.md documents the
-exact target version. Trusted onboarding records are used only when a
-base commit predates module metadata. Matching existing target tags are
-retained as resumable requests.
+Validates the Azure/avm checkout, resolves module identity from root
+metadata, and derives releases from merged pull requests since each
+module's latest canonical monorepo tag. Exactly one major, minor, or
+patch label selects the bump. Conventional-commit titles and
+module-scoped release-note files provide the release notes. Every
+request requires exactly one matching trusted publishing-only record.
+Matching existing target tags are retained as resumable requests.
 
 ## Syntax
 
 ```powershell
-Initialize-AvmTerraformReleaseMatrix [-Root] <string> [-TargetCommit] <string> [-BaseCommit] <string> [[-OnboardingModule] <Object[]>] [-SkipModuleVersionCheck] [<CommonParameters>]
+Initialize-AvmTerraformReleaseMatrix [-Root] <string> [-TargetCommit] <string> [[-ModulePath] <string>] [[-OnboardingModule] <Object[]>] [-SkipModuleVersionCheck] [<CommonParameters>]
 ```
 
 ## Parameters
 
-### -BaseCommit
+### -ModulePath
 
-Full lowercase ancestor SHA used to isolate release requests.
+Optional exact module path. Omit to inspect all metadata-declared modules.
 
 | Property | Value |
 | --- | --- |
 | Type | `String` |
-| Required | true |
+| Required | false |
 | Position | 3 |
 | Default value |  |
 | Accept pipeline input | false |
@@ -39,8 +39,9 @@ Full lowercase ancestor SHA used to isolate release requests.
 
 ### -OnboardingModule
 
-Reviewed migration records with ModuleId, ModulePath, Repository and
-RegistryAddress. Used only when the base commit has no module metadata.
+Reviewed migration records with Mode, ModuleId, ModulePath, Repository,
+RegistryAddress, Environment, and ReleaseEnvironment. The exact
+matching record must use publishing-only.
 
 | Property | Value |
 | --- | --- |
@@ -95,7 +96,7 @@ Full lowercase source commit SHA on main.
 ### EXAMPLE 1
 
 ```powershell
-Initialize-AvmTerraformReleaseMatrix -Root . -BaseCommit $base -TargetCommit $head
+Initialize-AvmTerraformReleaseMatrix -Root . -TargetCommit $head
 ```
 
 ## Outputs

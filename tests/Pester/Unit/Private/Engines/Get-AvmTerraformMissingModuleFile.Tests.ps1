@@ -33,7 +33,7 @@ Describe 'Get-AvmTerraformMissingModuleFile' {
             Case     = 'every missing item for a metadata-only main'
             Root     = @(@{ path = 'metadata.json'; type = 'blob'; size = 5 }, @{ path = 'README.md'; type = 'blob'; size = 5 })
             Examples = @()
-            Expected = 'terraform.tf,_header.md,CHANGELOG.md,version.json,examples/<name>/,tests/'
+            Expected = 'terraform.tf,_header.md,examples/<name>/,tests/'
         }
         @{
             Case     = 'an empty terraform.tf and an examples folder without examples'
@@ -57,7 +57,7 @@ Describe 'Get-AvmTerraformMissingModuleFile' {
                 @{ path = 'tests'; type = 'blob'; size = 5 }
             )
             Examples = @()
-            Expected = 'terraform.tf,_header.md,CHANGELOG.md,version.json,examples/<name>/,tests/'
+            Expected = 'terraform.tf,_header.md,examples/<name>/,tests/'
         }
     ) {
         param($Case, $Root, $Examples, $Expected)

@@ -1,6 +1,26 @@
 {
   "labels": [
     {
+      "name": "major",
+      "description": "Create a major module release, mapped to minor while the module is 0.x.",
+      "color": "B60205"
+    },
+    {
+      "name": "minor",
+      "description": "Create a minor module release.",
+      "color": "FBCA04"
+    },
+    {
+      "name": "patch",
+      "description": "Create a patch module release.",
+      "color": "0E8A16"
+    },
+    {
+      "name": "no-release",
+      "description": "This pull request does not create a module release.",
+      "color": "C5DEF5"
+    },
+    {
       "name": "PR: Run Required E2E Tests",
       "description": "Run required end-to-end tests for this pull request.",
       "color": "0E8A16"

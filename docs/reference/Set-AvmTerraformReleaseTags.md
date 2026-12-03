@@ -8,27 +8,28 @@ Create one guarded Terraform AVM monorepo release tag.
 
 ## Description
 
-Revalidates the selected changelog request, module metadata, source
-commits, and exact expected tag immediately before creating the tag.
-Existing matching remote tags are reused without another mutation.
+Revalidates the selected pull requests, release notes, module metadata,
+trusted publishing-only match, exact expected tag, and proposal
+identifier immediately before creating the annotated tag. Existing
+matching remote tags are reused without another mutation.
 
 ## Syntax
 
 ```powershell
-Set-AvmTerraformReleaseTags [-Root] <string> [-ModulePath] <string> [-ExpectedTag] <string> [-TargetCommit] <string> [-BaseCommit] <string> [[-OnboardingModule] <Object[]>] [-SkipModuleVersionCheck] [-WhatIf] [-Confirm] [<CommonParameters>]
+Set-AvmTerraformReleaseTags [-Root] <string> [-ModulePath] <string> [-ExpectedTag] <string> [-ExpectedProposalId] <string> [-TargetCommit] <string> [[-OnboardingModule] <Object[]>] [-SkipModuleVersionCheck] [-WhatIf] [-Confirm] [<CommonParameters>]
 ```
 
 ## Parameters
 
-### -BaseCommit
+### -ExpectedProposalId
 
-Full lowercase ancestor SHA used to select the request.
+SHA-256 identifier for the complete approved release proposal.
 
 | Property | Value |
 | --- | --- |
 | Type | `String` |
 | Required | true |
-| Position | 5 |
+| Position | 4 |
 | Default value |  |
 | Accept pipeline input | false |
 | Accept wildcard characters | false |
@@ -61,8 +62,9 @@ Exact metadata-declared module root.
 
 ### -OnboardingModule
 
-Reviewed migration records used when the base commit predates metadata.
-Pass the same records used during release planning.
+Reviewed migration records, including protected test and release
+environment names. Pass the same records used during release planning;
+the exact matching record must use publishing-only mode.
 
 | Property | Value |
 | --- | --- |
@@ -107,7 +109,7 @@ Full lowercase source commit SHA on main.
 | --- | --- |
 | Type | `String` |
 | Required | true |
-| Position | 4 |
+| Position | 5 |
 | Default value |  |
 | Accept pipeline input | false |
 | Accept wildcard characters | false |
@@ -117,7 +119,7 @@ Full lowercase source commit SHA on main.
 ### EXAMPLE 1
 
 ```powershell
-Set-AvmTerraformReleaseTags -Root . -ModulePath 'tf/ptn/example-repo' -ExpectedTag 'tf/ptn/example-repo/0.1.4' -BaseCommit $base -TargetCommit $head
+Set-AvmTerraformReleaseTags -Root . -ModulePath 'tf/ptn/example-repo' -ExpectedTag 'tf/ptn/example-repo/0.1.4' -ExpectedProposalId $proposalId -TargetCommit $head
 ```
 
 ## Outputs

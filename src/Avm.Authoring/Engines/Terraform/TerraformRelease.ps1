@@ -1,42 +1,31 @@
 function Assert-AvmTerraformReleaseContext {
     param(
         [Parameter(Mandatory)] [string] $Root,
-        [Parameter(Mandatory)] [string] $TargetCommit,
-        [Parameter(Mandatory)] [string] $BaseCommit
+        [Parameter(Mandatory)] [string] $TargetCommit
     )
 
-    if ($TargetCommit -cnotmatch '^[0-9a-f]{40}$' -or
-        $BaseCommit -cnotmatch '^[0-9a-f]{40}$') {
+    if ($TargetCommit -cnotmatch '^[0-9a-f]{40}$') {
         throw [ArgumentException]::new(
             'Terraform release commits must be full lowercase SHA-1 identifiers.')
     }
     $resolvedRoot = (Resolve-Path -LiteralPath $Root -ErrorAction Stop).ProviderPath
-    $head = Invoke-AvmBicepWorkflowGit -Root $resolvedRoot `
+    $head = Invoke-AvmReleaseGit -Root $resolvedRoot `
         -Arguments @('rev-parse', 'HEAD')
     if ($head.StdOut.Trim() -cne $TargetCommit) {
         throw [InvalidOperationException]::new(
             'The release checkout must be at the selected target commit.')
     }
-    $origin = Invoke-AvmBicepWorkflowGit -Root $resolvedRoot `
+    $origin = Invoke-AvmReleaseGit -Root $resolvedRoot `
         -Arguments @('config', '--get', 'remote.origin.url')
     if ($origin.StdOut.Trim() -cnotmatch
         '^(?:https://github\.com/|git@github\.com:)Azure/avm(?:\.git)?$') {
         throw [InvalidOperationException]::new(
             'Terraform monorepo releases are restricted to Azure/avm.')
     }
-    $ancestor = Invoke-AvmBicepWorkflowGit -Root $resolvedRoot `
-        -Arguments @('merge-base', '--is-ancestor', $BaseCommit, $TargetCommit) `
-        -AllowFailure
-    if ($ancestor.ExitCode -ne 0) {
-        throw [InvalidOperationException]::new(
-            'The release base must be an ancestor of the target commit.')
-    }
 }
 
 function Read-AvmTerraformReleaseOnboardingIndex {
-    param(
-        [AllowEmptyCollection()][object[]] $OnboardingModule = @()
-    )
+    param([AllowEmptyCollection()][object[]] $OnboardingModule = @())
 
     $moduleIds = [System.Collections.Generic.HashSet[string]]::new(
         [StringComparer]::Ordinal)
@@ -50,7 +39,8 @@ function Read-AvmTerraformReleaseOnboardingIndex {
         }
         $values = @{}
         foreach ($name in @(
-                'ModuleId', 'ModulePath', 'Repository', 'RegistryAddress'
+                'Mode', 'ModuleId', 'ModulePath', 'Repository', 'RegistryAddress',
+                'Environment', 'ReleaseEnvironment'
             )) {
             $propertyValue = if ($record -is [System.Collections.IDictionary]) {
                 if ($record.Contains($name)) { $record[$name] } else { $null }
@@ -65,6 +55,15 @@ function Read-AvmTerraformReleaseOnboardingIndex {
                     "Terraform onboarding records require a non-empty '$name'.")
             }
             $values[$name] = [string]$propertyValue
+        }
+        if ($values.Mode -cnotin @('legacy', 'frozen', 'publishing-only')) {
+            throw [AvmConfigurationException]::new(
+                "Terraform onboarding record '$($values.ModuleId)' has invalid mode '$($values.Mode)'.")
+        }
+        if ($values.Environment -cne "tf-$($values.ModuleId)" -or
+            $values.ReleaseEnvironment -cne "$($values.Environment)-release") {
+            throw [AvmConfigurationException]::new(
+                "Terraform onboarding record '$($values.ModuleId)' has invalid protected environment names.")
         }
         $null = Assert-AvmTerraformMonorepoIdentity `
             -ModuleId $values.ModuleId `
@@ -85,267 +84,363 @@ function Read-AvmTerraformReleaseOnboardingIndex {
     return $entries.ToArray()
 }
 
-function Get-AvmTerraformReleaseBaseModule {
-    param(
-        [Parameter(Mandatory)] [string] $Root,
-        [Parameter(Mandatory)] [string] $BaseCommit,
-        [Parameter(Mandatory)] [pscustomobject] $Entry
-    )
-
-    $metadataPath = "$($Entry.ModulePath)/metadata.json"
-    $result = Invoke-AvmBicepWorkflowGit -Root $Root `
-        -Arguments @('show', "${BaseCommit}:$metadataPath") -AllowFailure
-    if ($result.ExitCode -ne 0) {
-        return $null
-    }
-    try {
-        $metadata = ConvertFrom-AvmMetadataJson -Json $result.StdOut
-        return ConvertTo-AvmTerraformMonorepoModule `
-            -Json $result.StdOut `
-            -Metadata $metadata `
-            -MetadataPath "$BaseCommit`:$metadataPath" `
-            -ModulePath $Entry.ModulePath `
-            -RepositoryRoot $Root
-    }
-    catch [System.ArgumentException] {
-        throw [AvmConfigurationException]::new(
-            "$BaseCommit`:$metadataPath is not valid Terraform module metadata.",
-            $_.Exception)
-    }
-}
-
-function Test-AvmTerraformReleasePublishableChange {
-    param(
-        [Parameter(Mandatory)] [string] $ModulePath,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $ChangedPath
-    )
-
-    $prefix = "$ModulePath/"
-    return @(
-        $ChangedPath | Where-Object {
-            $_.StartsWith($prefix, [StringComparison]::Ordinal) -and
-            ($_ -cmatch '\.tf(?:\.json)?$' -or $_.EndsWith('/version.json', [StringComparison]::Ordinal))
-        }
-    ).Count -gt 0
-}
-
-function Get-AvmTerraformReleaseTagBase {
+function Get-AvmTerraformReleaseTagState {
     param(
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $ModulePath,
         [Parameter(Mandatory)] [string] $TargetCommit,
-        [Parameter(Mandatory)] [System.Collections.IDictionary] $Tags
+        [Parameter(Mandatory)] [Collections.IDictionary] $Tags
     )
 
     $pattern = "^$([regex]::Escape($ModulePath))/\d+\.\d+\.\d+$"
-    $latest = @(
-        $Tags.Keys |
-            Where-Object { $_ -cmatch $pattern } |
+    $ordered = @($Tags.Keys | Where-Object { $_ -cmatch $pattern } |
             Sort-Object {
                 [version]($_.Substring($_.LastIndexOf('/') + 1))
-            } -Descending |
-            Select-Object -First 1
-    )
-    if ($latest.Count -eq 0) {
-        return ''
+            } -Descending)
+    $reusedTag = if ($ordered.Count -gt 0 -and
+        $Tags[$ordered[0]] -ceq $TargetCommit) {
+        $ordered[0]
     }
-    $base = [string]$Tags[$latest[0]]
-    $available = Invoke-AvmBicepWorkflowGit -Root $Root `
-        -Arguments @('cat-file', '-e', "${base}^{commit}") -AllowFailure
-    if ($available.ExitCode -ne 0) {
-        $null = Invoke-AvmBicepWorkflowGit -Root $Root `
-            -Arguments @('fetch', '--no-tags', 'origin', $base) -Remote
+    else { $null }
+    $baselineTag = @($ordered | Where-Object { $_ -cne $reusedTag } |
+            Select-Object -First 1)
+    $baseCommit = if ($baselineTag.Count -eq 0) { '' } else {
+        [string]$Tags[$baselineTag[0]]
     }
-    $ancestor = Invoke-AvmBicepWorkflowGit -Root $Root `
-        -Arguments @('merge-base', '--is-ancestor', $base, $TargetCommit) `
-        -AllowFailure
-    if ($ancestor.ExitCode -ne 0) {
-        throw [InvalidOperationException]::new(
-            "The latest release tag for $ModulePath is not an ancestor of the release target.")
+    $baseVersion = if ($baselineTag.Count -eq 0) {
+        [version]'0.0.0'
     }
-    $null = Invoke-AvmBicepWorkflowGit -Root $Root `
-        -Arguments @('cat-file', '-e', "${base}:$ModulePath/version.json")
-    return $base
+    else {
+        [version]$baselineTag[0].Substring($ModulePath.Length + 1)
+    }
+    if ($baseCommit) {
+        $available = Invoke-AvmReleaseGit -Root $Root `
+            -Arguments @('cat-file', '-e', "${baseCommit}^{commit}") -AllowFailure
+        if ($available.ExitCode -ne 0) {
+            $null = Invoke-AvmReleaseGit -Root $Root `
+                -Arguments @('fetch', '--no-tags', 'origin', $baseCommit) -Remote
+        }
+        $ancestor = Invoke-AvmReleaseGit -Root $Root `
+            -Arguments @('merge-base', '--is-ancestor', $baseCommit, $TargetCommit) `
+            -AllowFailure
+        if ($ancestor.ExitCode -ne 0) {
+            throw [InvalidOperationException]::new(
+                "The latest release tag for $ModulePath is not an ancestor of the release target.")
+        }
+    }
+    return [pscustomobject]@{
+        BaseCommit  = $baseCommit
+        BaseTag     = if ($baselineTag.Count -eq 0) { '' } else { $baselineTag[0] }
+        BaseVersion = $baseVersion
+        ReusedTag   = $reusedTag
+    }
 }
 
-function Get-AvmTerraformReleaseNote {
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAlignAssignmentStatement', '',
-        Justification = 'The scope fields match the shared Bicep version-input contract.')]
-    [CmdletBinding()]
+function Assert-AvmTerraformReleasePullRequest {
+    param([Parameter(Mandatory)] [object] $PullRequest)
+
+    $number = [long]$PullRequest.number
+    $title = [string]$PullRequest.title
+    if ([string]::IsNullOrWhiteSpace($title) -or $title -cnotmatch
+        '^(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^)]+\))?!?: \S.*$') {
+        throw [AvmConfigurationException]::new(
+            "Pull request #$number must have a conventional-commit title.")
+    }
+    $labels = @($PullRequest.labels | ForEach-Object { [string]$_.name })
+    $bumpLabels = @($labels | Where-Object {
+            $_ -cin @('major', 'minor', 'patch', 'no-release')
+        })
+    if ($bumpLabels.Count -ne 1) {
+        throw [AvmConfigurationException]::new(
+            "Pull request #$number must have exactly one major, minor, patch, or no-release label.")
+    }
+    if ($bumpLabels[0] -ceq 'no-release') {
+        throw [AvmConfigurationException]::new(
+            "Pull request #$number touches a release module and cannot use no-release.")
+    }
+    return $bumpLabels[0]
+}
+
+function Get-AvmTerraformReleasePullRequest {
     param(
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $ModulePath,
-        [Parameter(Mandatory)] [string] $Version
+        [Parameter(Mandatory)] [string] $TargetCommit,
+        [AllowEmptyString()] [string] $BaseCommit = ''
     )
 
-    $moduleRoot = Resolve-AvmBicepWorkflowPath -Root $Root `
-        -RelativePath $ModulePath
-    $data = Get-AvmBicepVersionInput -Scope @{
-        Path = $moduleRoot
-        ModuleRelativePath = $ModulePath
-    }
-    $release = @(
-        $data.Versions |
-            Where-Object { $_.Version.ToString() -ceq $Version }
-    )
-    if ($release.Count -ne 1) {
-        throw [InvalidDataException]::new(
-            "Cannot read the changelog notes for $ModulePath $Version.")
-    }
-    $sections = @(
-        $release[0].Sections | ForEach-Object {
-            @("### $($_.Name)") + @($_.Content)
+    $range = if ($BaseCommit) { "$BaseCommit..$TargetCommit" } else { $TargetCommit }
+    $history = Invoke-AvmReleaseGit -Root $Root `
+        -Arguments @('log', '--format=%H', $range, '--', $ModulePath)
+    $commits = @($history.StdOut -split '\r?\n' | Where-Object { $_ -ne '' })
+    $requests = [Collections.Generic.SortedDictionary[long, object]]::new()
+    foreach ($commit in $commits) {
+        $associated = @(Invoke-AvmGitHubApiCollection `
+                -Endpoint "repos/Azure/avm/commits/$commit/pulls")
+        $matched = @($associated | Where-Object {
+                $_.merged_at -and $_.merge_commit_sha -ceq $commit
+            })
+        if ($matched.Count -ne 1) {
+            throw [AvmConfigurationException]::new(
+                "Module change commit $commit must resolve to exactly one merged pull request.")
         }
+        $pull = $matched[0]
+        $number = [long]$pull.number
+        if ($requests.ContainsKey($number)) { continue }
+        $bump = Assert-AvmTerraformReleasePullRequest -PullRequest $pull
+        $files = @(Invoke-AvmGitHubApiCollection `
+                -Endpoint "repos/Azure/avm/pulls/$number/files")
+        $releaseNotes = [Collections.Generic.List[object]]::new()
+        $prefix = "$ModulePath/.release-notes/"
+        foreach ($file in @($files | Where-Object {
+                    $_.status -ceq 'added' -and
+                    ([string]$_.filename).StartsWith(
+                        $prefix, [StringComparison]::Ordinal)
+                } | Sort-Object filename)) {
+            $name = ([string]$file.filename).Substring($prefix.Length)
+            $timestamp = [datetime]::MinValue
+            if ($name -cnotmatch '^(?<stamp>\d{14})\.md$' -or
+                -not [datetime]::TryParseExact(
+                    $Matches.stamp,
+                    'ddMMyyyyHHmmss',
+                    [Globalization.CultureInfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::None,
+                    [ref]$timestamp)) {
+                throw [AvmConfigurationException]::new(
+                    "Pull request #$number adds invalid release note '$($file.filename)'.")
+            }
+            $content = Invoke-AvmReleaseGit -Root $Root `
+                -Arguments @('show', "${commit}:$($file.filename)")
+            if ([string]::IsNullOrWhiteSpace($content.StdOut)) {
+                throw [AvmConfigurationException]::new(
+                    "Pull request #$number adds empty release note '$($file.filename)'.")
+            }
+            $releaseNotes.Add([pscustomobject]@{
+                    Path    = [string]$file.filename
+                    Content = $content.StdOut.Trim()
+                })
+        }
+        $requests.Add($number, [pscustomobject]@{
+                Number          = $number
+                Title           = [string]$pull.title
+                Bump            = $bump
+                MergeCommit     = $commit
+                MergedAt        = [datetimeoffset]$pull.merged_at
+                AdditionalNotes = @($releaseNotes)
+            })
+    }
+    return @($requests.Values)
+}
+
+function Get-AvmTerraformReleaseBump {
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $PullRequest)
+
+    $rank = @{ patch = 1; minor = 2; major = 3 }
+    $highest = @($PullRequest | Sort-Object {
+            $rank[$_.Bump]
+        } -Descending | Select-Object -First 1)
+    if ($highest.Count -eq 0) { return '' }
+    return [string]$highest[0].Bump
+}
+
+function Get-AvmTerraformNextVersion {
+    param(
+        [Parameter(Mandatory)] [version] $BaseVersion,
+        [Parameter(Mandatory)] [string] $Bump
     )
-    return (@($sections | Where-Object { $_ -ne $null }) -join "`n").Trim()
+
+    if ($Bump -ceq 'major') {
+        if ($BaseVersion.Major -eq 0) {
+            return [version]::new(0, $BaseVersion.Minor + 1, 0)
+        }
+        return [version]::new($BaseVersion.Major + 1, 0, 0)
+    }
+    if ($Bump -ceq 'minor') {
+        return [version]::new(
+            $BaseVersion.Major, $BaseVersion.Minor + 1, 0)
+    }
+    if ($Bump -ceq 'patch') {
+        return [version]::new(
+            $BaseVersion.Major, $BaseVersion.Minor, $BaseVersion.Build + 1)
+    }
+    throw [ArgumentException]::new(
+        "Unsupported Terraform release bump '$Bump'.")
+}
+
+function Get-AvmTerraformReleaseNote {
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $PullRequest
+    )
+
+    $lines = [Collections.Generic.List[string]]::new()
+    $lines.Add('## Pull requests')
+    foreach ($request in @($PullRequest | Sort-Object Number)) {
+        $lines.Add("- #$($request.Number) $($request.Title) [$($request.Bump)]")
+    }
+    $additional = @($PullRequest | ForEach-Object {
+            $_.AdditionalNotes
+        } | Where-Object { $_ -and -not [string]::IsNullOrWhiteSpace($_.Content) })
+    if ($additional.Count -gt 0) {
+        $lines.Add('')
+        $lines.Add('## Additional release notes')
+        foreach ($note in @($additional | Sort-Object Path)) {
+            $lines.Add('')
+            $lines.Add($note.Content)
+        }
+    }
+    return ($lines -join "`n").Trim()
+}
+
+function Get-AvmTerraformReleaseProposalId {
+    param([Parameter(Mandatory)] [object] $Plan)
+
+    $identity = [ordered]@{
+        moduleId     = $Plan.ModuleId
+        modulePath   = $Plan.ModulePath
+        tag          = $Plan.Tag
+        bump         = $Plan.Bump
+        pullRequests = @($Plan.PullRequests | Sort-Object)
+        notes        = $Plan.Notes
+        targetCommit = $Plan.TargetCommit
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes((
+            ConvertTo-Json -InputObject $identity -Compress))
+    return [Convert]::ToHexString(
+        [Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
 }
 
 function Get-AvmTerraformReleasePlanInternal {
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAlignAssignmentStatement', '',
-        Justification = 'Proposal fields preserve the established release workflow contract.')]
     [CmdletBinding()]
     [OutputType([object[]])]
     param(
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $TargetCommit,
-        [Parameter(Mandatory)] [string] $BaseCommit,
+        [AllowEmptyString()] [string] $ModulePath = '',
         [AllowEmptyCollection()][object[]] $OnboardingModule = @()
     )
 
-    Assert-AvmTerraformReleaseContext -Root $Root `
-        -TargetCommit $TargetCommit -BaseCommit $BaseCommit
+    Assert-AvmTerraformReleaseContext -Root $Root -TargetCommit $TargetCommit
     $resolvedRoot = (Resolve-Path -LiteralPath $Root).ProviderPath
-    $changed = Invoke-AvmBicepWorkflowGit -Root $resolvedRoot -Arguments @(
-        'diff', '--no-renames', '--name-only', '-z',
-        $BaseCommit, $TargetCommit, '--', 'tf'
-    )
-    if ([string]::IsNullOrWhiteSpace($changed.StdOut)) {
-        return @()
-    }
-    $changedPaths = @(
-        $changed.StdOut.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)
-    )
-    $entries = Get-AvmTerraformMonorepoIndex -RepositoryRoot $resolvedRoot
-    $onboarding = Read-AvmTerraformReleaseOnboardingIndex `
-        -OnboardingModule $OnboardingModule
-    $plan = [System.Collections.Generic.List[object]]::new()
-    foreach ($entry in $entries) {
-        if (-not (Test-AvmTerraformReleasePublishableChange `
-                    -ModulePath $entry.ModulePath -ChangedPath $changedPaths)) {
-            continue
+    $entries = @(Get-AvmTerraformMonorepoIndex -RepositoryRoot $resolvedRoot)
+    if ($ModulePath) {
+        $entries = @($entries | Where-Object { $_.ModulePath -ceq $ModulePath })
+        if ($entries.Count -ne 1) {
+            throw [ArgumentException]::new(
+                "Terraform release module '$ModulePath' does not match metadata.")
         }
-        $previousModule = Get-AvmTerraformReleaseBaseModule `
-            -Root $resolvedRoot -BaseCommit $BaseCommit -Entry $entry
-        $trustedOnboarding = @(
+    }
+    $onboarding = @(Read-AvmTerraformReleaseOnboardingIndex `
+            -OnboardingModule $OnboardingModule)
+    $plan = [Collections.Generic.List[object]]::new()
+    foreach ($entry in $entries) {
+        $tags = Get-AvmReleaseRemoteTags -Root $resolvedRoot `
+            -Pattern "$($entry.ModulePath)/*"
+        $state = Get-AvmTerraformReleaseTagState -Root $resolvedRoot `
+            -ModulePath $entry.ModulePath -TargetCommit $TargetCommit -Tags $tags
+        $pullRequests = @(Get-AvmTerraformReleasePullRequest `
+                -Root $resolvedRoot -ModulePath $entry.ModulePath `
+                -TargetCommit $TargetCommit -BaseCommit $state.BaseCommit)
+        if ($pullRequests.Count -eq 0) { continue }
+        $trustedPublishing = @(
             $onboarding | Where-Object {
-                $_.ModuleId -ceq $entry.ModuleId -or
-                $_.ModulePath -ceq $entry.ModulePath
+                $_.Mode -ceq 'publishing-only' -and
+                $_.ModuleId -ceq $entry.ModuleId -and
+                $_.ModulePath -ceq $entry.ModulePath -and
+                $_.Repository -ceq $entry.Repository -and
+                $_.RegistryAddress -ceq $entry.RegistryAddress
             }
         )
-        if ($null -ne $previousModule) {
-            if ($previousModule.ModuleId -cne $entry.ModuleId -or
-                $previousModule.ModulePath -cne $entry.ModulePath -or
-                $previousModule.Repository -cne $entry.Repository -or
-                $previousModule.RegistryAddress -cne $entry.RegistryAddress) {
-                throw [AvmConfigurationException]::new(
-                    "Terraform module '$($entry.ModulePath)' changed publishing identity between $BaseCommit and $TargetCommit.")
-            }
-        }
-        elseif ($trustedOnboarding.Count -gt 1) {
+        if ($trustedPublishing.Count -ne 1) {
             throw [AvmConfigurationException]::new(
-                "Terraform onboarding records for '$($entry.ModulePath)' are ambiguous.")
+                "Terraform release '$($entry.ModulePath)' requires exactly one trusted publishing-only configuration match.")
         }
-        elseif ($trustedOnboarding.Count -eq 1 -and (
-                $trustedOnboarding[0].ModuleId -cne $entry.ModuleId -or
-                $trustedOnboarding[0].ModulePath -cne $entry.ModulePath -or
-                $trustedOnboarding[0].Repository -cne $entry.Repository -or
-                $trustedOnboarding[0].RegistryAddress -cne $entry.RegistryAddress)) {
-            throw [AvmConfigurationException]::new(
-                "Trusted Terraform onboarding identity for '$($entry.ModulePath)' conflicts with current metadata.")
-        }
-        elseif ($trustedOnboarding.Count -eq 0) {
-            Write-AvmLog (
-                "release: treating {0} at {1} as an onboarding baseline, not release intent." -f
-                $entry.ModuleId, $TargetCommit
-            ) -Level Info | Out-Null
-            continue
-        }
-
-        $tags = Get-AvmBicepWorkflowRemoteTags -Root $resolvedRoot `
-            -Pattern "$($entry.ModulePath)/*"
-        $tagBase = Get-AvmTerraformReleaseTagBase -Root $resolvedRoot `
-            -ModulePath $entry.ModulePath -TargetCommit $TargetCommit -Tags $tags
-        $proposalPlan = @([pscustomobject]@{
-                ModulePath = $entry.ModulePath
-                BaseCommit = $tagBase
-            })
-        $proposals = @(Get-AvmBicepWorkflowReleaseProposalsInternal `
-                -Root $resolvedRoot -TargetCommit $TargetCommit `
-                -Plan $proposalPlan -RemoteTags $tags)
-        if ($proposals.Count -ne 1) {
+        $bump = Get-AvmTerraformReleaseBump -PullRequest $pullRequests
+        $version = Get-AvmTerraformNextVersion `
+            -BaseVersion $state.BaseVersion -Bump $bump
+        $tag = "$($entry.ModulePath)/$version"
+        if ($state.ReusedTag -and $state.ReusedTag -cne $tag) {
             throw [InvalidOperationException]::new(
-                "Terraform release planning for '$($entry.ModulePath)' did not produce exactly one proposal.")
+                "Existing release tag '$($state.ReusedTag)' does not match the derived proposal '$tag'.")
         }
-        $proposal = $proposals[0]
-        $version = $proposal.Tag.Substring($entry.ModulePath.Length + 1)
-        Assert-AvmBicepWorkflowReleaseChangelog -Root $resolvedRoot `
-            -ModulePath $entry.ModulePath -Version $version
-        $plan.Add([pscustomobject]@{
-                ModuleId = $entry.ModuleId
-                ModulePath = $entry.ModulePath
-                Repository = $entry.Repository
-                RegistryAddress = $entry.RegistryAddress
-                Version = $version
-                Tag = $proposal.Tag
-                Notes = Get-AvmTerraformReleaseNote -Root $resolvedRoot `
-                    -ModulePath $entry.ModulePath -Version $version
-                TargetCommit = $TargetCommit
-                Reused = $proposal.Reused
-            })
+        $notes = Get-AvmTerraformReleaseNote -PullRequest $pullRequests
+        $proposal = [pscustomobject]@{
+            ModuleId           = $entry.ModuleId
+            ModulePath         = $entry.ModulePath
+            Repository         = $entry.Repository
+            RegistryAddress    = $entry.RegistryAddress
+            Environment        = $trustedPublishing[0].Environment
+            ReleaseEnvironment = $trustedPublishing[0].ReleaseEnvironment
+            Version            = $version.ToString()
+            Tag                = $tag
+            Bump               = $bump
+            PullRequests       = @($pullRequests.Number)
+            Notes              = $notes
+            Annotation         = @(
+                "AVM Terraform release $tag"
+                "Bump: $bump"
+                "Pull requests: $((@($pullRequests.Number) | ForEach-Object { "#$_" }) -join ', ')"
+                ''
+                $notes
+            ) -join "`n"
+            TargetCommit       = $TargetCommit
+            Reused             = [bool]$state.ReusedTag
+        }
+        $proposal | Add-Member -NotePropertyName ProposalId `
+            -NotePropertyValue (Get-AvmTerraformReleaseProposalId -Plan $proposal)
+        $plan.Add($proposal)
     }
     return $plan.ToArray()
 }
 
 function Set-AvmTerraformReleaseTagsInternal {
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAlignAssignmentStatement', '',
-        Justification = 'Proposal fields preserve the established release workflow contract.')]
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
     param(
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $ModulePath,
         [Parameter(Mandatory)] [string] $ExpectedTag,
+        [Parameter(Mandatory)] [string] $ExpectedProposalId,
         [Parameter(Mandatory)] [string] $TargetCommit,
-        [Parameter(Mandatory)] [string] $BaseCommit,
         [AllowEmptyCollection()][object[]] $OnboardingModule = @()
     )
 
     $plan = @(
         Get-AvmTerraformReleasePlanInternal -Root $Root `
-            -TargetCommit $TargetCommit -BaseCommit $BaseCommit `
-            -OnboardingModule $OnboardingModule |
-            Where-Object { $_.ModulePath -ceq $ModulePath }
+            -ModulePath $ModulePath -TargetCommit $TargetCommit `
+            -OnboardingModule $OnboardingModule
     )
-    if ($plan.Count -ne 1 -or $plan[0].Tag -cne $ExpectedTag) {
+    if ($plan.Count -ne 1 -or $plan[0].Tag -cne $ExpectedTag -or
+        $plan[0].ProposalId -cne $ExpectedProposalId) {
         throw [InvalidOperationException]::new(
-            'The planned Terraform release changed after selection. No tags were created.')
+            'The approved Terraform release proposal changed. No tags were created.')
     }
     $proposal = [pscustomobject]@{
-        Module = $plan[0].ModulePath
-        Tag = $plan[0].Tag
-        Commit = $plan[0].TargetCommit
-        Reused = $plan[0].Reused
-        Created = $false
+        Module     = $plan[0].ModulePath
+        Tag        = $plan[0].Tag
+        Commit     = $plan[0].TargetCommit
+        Annotation = $plan[0].Annotation
+        Reused     = $plan[0].Reused
+        Created    = $false
     }
-    $result = @(
-        Set-AvmReleaseTagProposalsInternal -Root $Root -TargetCommit $TargetCommit `
-            -Proposal @($proposal) -WhatIf:$WhatIfPreference -Confirm:$false
-    )[0]
+    $parameters = @{
+        Root         = $Root
+        TargetCommit = $TargetCommit
+        Proposal     = @($proposal)
+    }
+    if ($WhatIfPreference) { $parameters.WhatIf = $true }
+    if ($PSBoundParameters.ContainsKey('Confirm')) {
+        $parameters.Confirm = [bool]$PSBoundParameters.Confirm
+    }
+    $result = @(Set-AvmReleaseTagProposalsInternal @parameters)[0]
     return [pscustomobject]@{
-        ModuleId = $plan[0].ModuleId
+        ModuleId   = $plan[0].ModuleId
         ModulePath = $plan[0].ModulePath
-        Tag = $result.Tag
-        Commit = $TargetCommit
-        Reused = $result.Reused
-        Created = $result.Created
+        Tag        = $result.Tag
+        Bump       = $plan[0].Bump
+        ProposalId = $plan[0].ProposalId
+        Notes      = $plan[0].Notes
+        Annotation = $plan[0].Annotation
+        Commit     = $TargetCommit
+        Reused     = $result.Reused
+        Created    = $result.Created
     }
 }

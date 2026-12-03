@@ -47,7 +47,6 @@ This reference is generated from the comment-based help on the public PowerShell
 | [Initialize-AvmBicepWorkflowMatrix](Initialize-AvmBicepWorkflowMatrix.md) |  | Discover a checked-out Bicep workflow matrix for a push, pull request, or manual run. |
 | [Initialize-AvmTerraformReleaseMatrix](Initialize-AvmTerraformReleaseMatrix.md) |  | Build the guarded release matrix for Terraform AVM monorepo modules. |
 | [Invoke-Avm](Invoke-Avm.md) | `avm` | Avm CLI dispatcher. The 'avm' alias is the user-facing entry point. |
-| [Invoke-AvmTerraformTestRecovery](Invoke-AvmTerraformTestRecovery.md) |  | Resume Terraform E2E destruction from a persisted state file. |
 | [New-AvmTelemetryIdPrefix](New-AvmTelemetryIdPrefix.md) |  | Generate a seven-character hexadecimal telemetry identifier. |
 | [Select-AvmTestSubscription](Select-AvmTestSubscription.md) |  | Select a Bicep test subscription using the repository's exact reservation map. |
 | [Set-AvmBicepReleaseTags](Set-AvmBicepReleaseTags.md) |  | Create guarded Bicep module release tags from a checked-out target. |

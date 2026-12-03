@@ -39,7 +39,10 @@ Describe 'terraform-module reusable workflow' {
     }
 
     It 'requires explicit module identity and metadata membership for Azure/avm calls' {
-        foreach ($input in @('moduleId', 'modulePath', 'moduleType', 'approvedModuleSha')) {
+        foreach ($input in @(
+                'moduleId', 'modulePath', 'moduleType', 'approvedModuleSha',
+                'toolsRef', 'environmentName'
+            )) {
             $script:workflow | Should -Match "(?m)^      ${input}:\r?$"
         }
         $script:workflow | Should -Match "\`$env:GITHUB_REPOSITORY -cne 'Azure/avm'"
@@ -59,7 +62,7 @@ Describe 'terraform-module reusable workflow' {
                 $script:workflow,
                 '(?ms)^  ' + [regex]::Escape($job) + ":\r?\n.*?(?=^  [A-Za-z][\w-]*:\r?\n|\z)"
             ).Value
-            $block | Should -Match "format\('tf-\{0\}', inputs\.moduleId\)"
+            $block | Should -Match 'inputs\.environmentName'
         }
 
         foreach ($job in @('pr-check', 'integration-test', 'discover-examples', 'e2e-test')) {
@@ -71,23 +74,6 @@ Describe 'terraform-module reusable workflow' {
         }
         $script:definition.jobs['validate-inputs'].steps[0].with.ref |
             Should -Be '${{ inputs.approvedModuleSha || github.sha }}'
-    }
-
-    It 'keeps validation, unit, and E2E discovery outside the approval environment' {
-        foreach ($job in @('validate-inputs', 'bootstrap', 'unit-test', 'discover-examples')) {
-            $block = [regex]::Match(
-                $script:workflow,
-                '(?ms)^  ' + [regex]::Escape($job) + ":\r?\n.*?(?=^  [A-Za-z][\w-]*:\r?\n|\z)"
-            ).Value
-            $block | Should -Not -Match '(?m)^\s+environment:'
-        }
-    }
-
-    It 'persists and recovers interrupted Terraform E2E state on reruns' {
-        $script:workflow | Should -Match 'Download interrupted E2E recovery state'
-        $script:workflow | Should -Match 'Invoke-AvmTerraformTestRecovery'
-        $script:workflow | Should -Match '--cleanup-state-path'
-        $script:workflow | Should -Match 'Upload interrupted E2E recovery state'
     }
 
     It 'validates reviewed metadata only at the exact approved checkout' {
@@ -125,6 +111,34 @@ Describe 'terraform-module reusable workflow' {
         & git -C $root add --all
         & git -C $root commit --quiet -m 'Approved checkout metadata'
         $approvedSha = (& git -C $root rev-parse HEAD).Trim()
+        $toolsRoot = Join-Path $root '.avm-tools'
+        $configRoot = Join-Path $toolsRoot 'repository-management' 'repository-config'
+        New-Item -ItemType Directory -Path $configRoot -Force | Out-Null
+        & git -C $toolsRoot init --quiet -b main
+        & git -C $toolsRoot config user.name 'AVM Workflow Tests'
+        & git -C $toolsRoot config user.email 'avm-workflow-tests@example.invalid'
+        @{
+            repositoryGroups = @(
+                @{
+                    name = 'example'
+                    migration = @{
+                        mode = 'publishing-only'
+                        moduleId = 'avm-ptn-example-repo'
+                        modulePath = 'tf/ptn/example-repo'
+                        repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                        repositoryId = 42
+                        registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+                        environment = 'tf-avm-ptn-example-repo'
+                        releaseEnvironment = 'tf-avm-ptn-example-repo-release'
+                    }
+                }
+            )
+        } | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath (Join-Path $configRoot 'config.json') `
+                -Encoding utf8NoBOM
+        & git -C $toolsRoot add --all
+        & git -C $toolsRoot commit --quiet -m 'Protected config'
+        $toolsSha = (& git -C $toolsRoot rev-parse HEAD).Trim()
 
         $previousWorkspace = $env:GITHUB_WORKSPACE
         $previousRepository = $env:GITHUB_REPOSITORY
@@ -136,6 +150,8 @@ Describe 'terraform-module reusable workflow' {
             $env:MODULE_TYPE = 'ptn'
             $env:APPROVED_MODULE_SHA = $approvedSha
             $env:EVENT_HEAD_SHA = $approvedSha
+            $env:TOOLS_REF = $toolsSha
+            $env:ENVIRONMENT_NAME = 'tf-avm-ptn-example-repo'
             Push-Location $root
             try {
                 { & $script:validateInputScript } | Should -Not -Throw
@@ -162,7 +178,8 @@ Describe 'terraform-module reusable workflow' {
             }
             foreach ($name in @(
                     'MODULE_ID', 'MODULE_PATH', 'MODULE_TYPE',
-                    'APPROVED_MODULE_SHA', 'EVENT_HEAD_SHA'
+                    'APPROVED_MODULE_SHA', 'EVENT_HEAD_SHA', 'TOOLS_REF',
+                    'ENVIRONMENT_NAME'
                 )) {
                 Remove-Item "Env:$name" -ErrorAction SilentlyContinue
             }
@@ -194,14 +211,13 @@ Describe 'terraform-module reusable workflow' {
     }
 
     It 'keeps e2e execution on a static environment separate from unprivileged discovery' {
-        $script:e2eJob | Should -Match "environment:.*format\('tf-\{0\}', inputs\.moduleId\).*examples-test-execution"
+        $script:e2eJob | Should -Match 'environment:.*inputs\.environmentName.*examples-test-execution'
         $script:workflow | Should -Not -Match 'environment:\s*.*\$\{\{\s*matrix\.'
     }
 
     It 'keeps the whole e2e matrix dependent on successful discovery' {
         $script:e2eJob | Should -Match 'needs:\s*\[bootstrap, subscriptions, discover-examples, select-e2e-tests\]'
-        $script:e2eJob | Should -Not -Match 'job.*always\(\)|cancelled\(\)|failure\(\)'
-        $script:e2eJob | Should -Match 'Download interrupted E2E recovery state'
+        $script:e2eJob | Should -Not -Match 'always\(\)|cancelled\(\)|failure\(\)|continue-on-error:'
         $script:discoveryJob | Should -Not -Match 'continue-on-error:'
     }
 
@@ -249,9 +265,8 @@ Describe 'Terraform E2E label routing and merge gates' {
         $script:gatesWorkflow = ConvertFrom-Yaml (Get-Content -LiteralPath (Join-Path $root '.github' 'workflows' 'terraform-module.yml') -Raw)
         $script:listScript = [scriptblock]::Create($script:gatesWorkflow.jobs['discover-examples'].steps[-1].run)
         $script:matrixScript = [scriptblock]::Create($script:gatesWorkflow.jobs['select-e2e-tests'].steps[-1].run)
-        $exampleStep = @($script:gatesWorkflow.jobs['e2e-test'].steps |
-                Where-Object { $_.name -ceq 'Run end-to-end tests' })[0]
-        $script:exampleScript = [scriptblock]::Create($exampleStep.run)
+        $script:exampleScript = [scriptblock]::Create(
+            $script:gatesWorkflow.jobs['e2e-test'].steps[-1].run)
     }
 
     BeforeEach {
@@ -1074,7 +1089,7 @@ Describe 'terraform-module automatic checks and fork isolation' {
             Should -Match 'github.event.pull_request.head.repo.fork == false'
         $script:definition.jobs['pr-check'].needs | Should -Be @('bootstrap', 'subscriptions')
         $script:definition.jobs.subscriptions.environment |
-            Should -Match "format\('tf-\{0\}', inputs\.moduleId\).*no-approval"
+            Should -Match 'inputs\.environmentName.*no-approval'
         $script:definition.jobs.subscriptions.needs | Should -Be 'validate-inputs'
         foreach ($job in @('pr-check', 'pr-check-fork')) {
             foreach ($step in $script:definition.jobs[$job].steps) {
@@ -1144,7 +1159,7 @@ Describe 'terraform-module automatic checks and fork isolation' {
     }
 
     It 'preserves normal-branch pr-check credentials, OIDC environment, and the full command' {
-        $script:jobs['pr-check'] | Should -Match "environment:.*format\('tf-\{0\}', inputs\.moduleId\).*pr-check"
+        $script:jobs['pr-check'] | Should -Match 'environment:.*inputs\.environmentName.*pr-check'
         $script:jobs['pr-check'] | Should -Match '(?m)^    needs: \[bootstrap, subscriptions\]\r?$'
         $script:jobs['pr-check'] | Should -Match '(?m)^      id-token: write\r?$'
         $script:jobs['pr-check'] | Should -Match '(?m)^          avm -SkipModuleVersionCheck pr-check\r?$'
@@ -1181,9 +1196,9 @@ Describe 'terraform-module required Azure feature registration' {
         ([regex]::Matches($script:workflow, 'uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c')).Count |
             Should -Be 2
         $script:jobs['integration-test'] |
-            Should -Match "environment:.*format\('tf-\{0\}', inputs\.moduleId\).*integration-test"
+            Should -Match 'environment:.*inputs\.environmentName.*integration-test'
         $script:jobs['e2e-test'] |
-            Should -Match "environment:.*format\('tf-\{0\}', inputs\.moduleId\).*examples-test-execution"
+            Should -Match 'environment:.*inputs\.environmentName.*examples-test-execution'
         $script:workflow | Should -Not -Match '(?i)feature unregister|provider unregister'
     }
 

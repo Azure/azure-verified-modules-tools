@@ -36,7 +36,7 @@ function Resolve-AvmRepositoryMigration {
     $migration = $configured[0].migration
     $required = @(
         'mode', 'moduleId', 'modulePath', 'repository', 'repositoryId',
-        'registryAddress', 'policyFiles'
+        'registryAddress', 'environment', 'releaseEnvironment', 'policyFiles'
     )
     foreach ($name in $required) {
         if (-not $migration.PSObject.Properties[$name]) {
@@ -85,6 +85,18 @@ function Resolve-AvmRepositoryMigration {
     if ([long]$migration.repositoryId -le 0) {
         throw [System.ArgumentException]::new(
             "Repository '$RepositoryId' migration repositoryId must be positive.")
+    }
+    foreach ($environmentProperty in @('environment', 'releaseEnvironment')) {
+        $environmentName = [string]$migration.$environmentProperty
+        if ($environmentName -cnotmatch '^[a-z][a-z0-9-]*$') {
+            throw [System.ArgumentException]::new(
+                "Repository '$RepositoryId' migration $environmentProperty must be a lowercase deployment environment name.")
+        }
+    }
+    if ($migration.environment -cne "tf-$RepositoryId" -or
+        $migration.releaseEnvironment -cne "tf-$RepositoryId-release") {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' migration environments must match the protected module identity.")
     }
     $policyFiles = @($migration.policyFiles)
     if ($policyFiles.Count -eq 0) {
@@ -142,6 +154,8 @@ function Resolve-AvmRepositoryMigration {
         Repository = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].Repository } else { [string]$migration.repository }
         RepositoryId = [long]$migration.repositoryId
         RegistryAddress = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].RegistryAddress } else { [string]$migration.registryAddress }
+        Environment = [string]$migration.environment
+        ReleaseEnvironment = [string]$migration.releaseEnvironment
         IdentitySource = if ($moduleMatches.Count -eq 1) { 'metadata' } else { 'onboarding' }
         PolicyFiles = @($policyFiles)
     }

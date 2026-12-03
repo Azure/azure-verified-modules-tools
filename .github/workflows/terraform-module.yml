@@ -74,6 +74,14 @@ on:
         description: 'Exact approved module head SHA for Azure/avm credentialed checks.'
         type: string
         default: ''
+      toolsRef:
+        description: 'Exact Tools SHA for protected Azure/avm configuration.'
+        type: string
+        default: ''
+      environmentName:
+        description: 'Protected deployment environment for Azure/avm credentialed checks.'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -98,6 +106,14 @@ jobs:
         with:
           ref: ${{ inputs.approvedModuleSha || github.sha }}
           persist-credentials: false
+      - name: Check out protected Tools configuration
+        if: github.repository == 'Azure/avm'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Azure/azure-verified-modules-tools
+          ref: ${{ inputs.toolsRef }}
+          path: .avm-tools
+          persist-credentials: false
       - name: Validate trusted module identity
         shell: pwsh
         env:
@@ -106,18 +122,27 @@ jobs:
           MODULE_TYPE: ${{ inputs.moduleType }}
           APPROVED_MODULE_SHA: ${{ inputs.approvedModuleSha }}
           EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          TOOLS_REF: ${{ inputs.toolsRef }}
+          ENVIRONMENT_NAME: ${{ inputs.environmentName }}
         run: |
           $ErrorActionPreference = 'Stop'
           $values = @($env:MODULE_ID, $env:MODULE_PATH, $env:MODULE_TYPE)
           if ($env:GITHUB_REPOSITORY -cne 'Azure/avm') {
-              if (@($values + $env:APPROVED_MODULE_SHA |
+              if (@($values + @(
+                          $env:APPROVED_MODULE_SHA, $env:TOOLS_REF,
+                          $env:ENVIRONMENT_NAME
+                      ) |
                     Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count -ne 0) {
-                  throw 'moduleId, modulePath, moduleType, and approvedModuleSha are supported only for Azure/avm.'
+                  throw 'Monorepo identity, SHA, Tools, and environment inputs are supported only for Azure/avm.'
               }
               exit 0
           }
           if (@($values | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -ne 0) {
               throw 'Azure/avm calls must provide moduleId, modulePath, and moduleType.'
+          }
+          if ($env:TOOLS_REF -cnotmatch '^[0-9a-f]{40}$' -or
+              (& git -C (Join-Path $env:GITHUB_WORKSPACE '.avm-tools') rev-parse HEAD).Trim() -cne $env:TOOLS_REF) {
+              throw 'Azure/avm credentialed checks require the exact protected Tools SHA.'
           }
           if ($env:APPROVED_MODULE_SHA -cnotmatch '^[0-9a-f]{40}$' -or
               $env:APPROVED_MODULE_SHA -cne $env:EVENT_HEAD_SHA -or
@@ -144,6 +169,28 @@ jobs:
           if ([string]$metadata.moduleId -cne $env:MODULE_ID) {
               throw 'The workflow module ID does not match the approved module metadata.'
           }
+          $protectedConfig = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE `
+              '.avm-tools' 'repository-management' 'repository-config' 'config.json') -Raw |
+              ConvertFrom-Json
+          $configured = @(
+              $protectedConfig.repositoryGroups |
+                  ForEach-Object {
+                      if ($_.PSObject.Properties['migration']) { $_.migration }
+                  } |
+                  Where-Object {
+                      $_.modulePath -ceq $env:MODULE_PATH -or
+                      $_.moduleId -ceq $env:MODULE_ID
+                  }
+          )
+          if ($configured.Count -ne 1 -or
+              $configured[0].mode -cnotin @('frozen', 'publishing-only') -or
+              $configured[0].moduleId -cne $env:MODULE_ID -or
+              $configured[0].modulePath -cne $env:MODULE_PATH -or
+              $configured[0].environment -cne $env:ENVIRONMENT_NAME -or
+              $configured[0].repository -cne [string]$metadata.repository -or
+              $configured[0].registryAddress -cne [string]$metadata.registryAddress) {
+              throw 'The protected Tools mode, environment, and identity do not match the approved module.'
+          }
           if (-not (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $env:MODULE_PATH) -PathType Container)) {
               throw 'The requested module path does not exist in the checked-out target.'
           }
@@ -164,7 +211,7 @@ jobs:
     needs: validate-inputs
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false)
     runs-on: ubuntu-latest
-    environment: ${{ github.repository == 'Azure/avm' && format('tf-{0}', inputs.moduleId) || 'no-approval' }}
+    environment: ${{ github.repository == 'Azure/avm' && inputs.environmentName || 'no-approval' }}
     outputs:
       subscriptionOrder: ${{ steps.pick.outputs.subscriptionOrder }}
     steps:
@@ -373,7 +420,7 @@ jobs:
     defaults:
       run:
         working-directory: ${{ inputs.modulePath || '.' }}
-    environment: ${{ github.repository == 'Azure/avm' && format('tf-{0}', inputs.moduleId) || 'pr-check' }}
+    environment: ${{ github.repository == 'Azure/avm' && inputs.environmentName || 'pr-check' }}
     permissions:
       id-token: write
       contents: read
@@ -505,7 +552,7 @@ jobs:
     defaults:
       run:
         working-directory: ${{ inputs.modulePath || '.' }}
-    environment: ${{ github.repository == 'Azure/avm' && format('tf-{0}', inputs.moduleId) || 'integration-test' }}
+    environment: ${{ github.repository == 'Azure/avm' && inputs.environmentName || 'integration-test' }}
     permissions:
       id-token: write
       contents: read
@@ -729,7 +776,7 @@ jobs:
     if: needs.discover-examples.outputs.runRequired == 'true' || needs.discover-examples.outputs.runOptional == 'true'
     needs: [subscriptions, discover-examples]
     runs-on: ubuntu-latest
-    environment: ${{ github.repository == 'Azure/avm' && format('tf-{0}', inputs.moduleId) || 'examples-test-execution' }}
+    environment: ${{ github.repository == 'Azure/avm' && inputs.environmentName || 'examples-test-execution' }}
     permissions: {}
     outputs:
       deploymentMatrix: ${{ steps.matrix.outputs.deploymentMatrix }}
@@ -801,9 +848,8 @@ jobs:
     defaults:
       run:
         working-directory: ${{ inputs.modulePath || '.' }}
-    environment: ${{ github.repository == 'Azure/avm' && format('tf-{0}', inputs.moduleId) || 'examples-test-execution' }}
+    environment: ${{ github.repository == 'Azure/avm' && inputs.environmentName || 'examples-test-execution' }}
     permissions:
-      actions: read
       id-token: write
       contents: read
     strategy:
@@ -934,34 +980,6 @@ jobs:
           name: ${{ needs.bootstrap.outputs.artifact }}
           path: ${{ runner.temp }}/avm-authoring
 
-      - name: Download interrupted E2E recovery state
-        if: github.run_attempt > 1
-        continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: terraform-e2e-recovery-${{ github.job }}-${{ strategy.job-index }}-attempt-*
-          path: ${{ runner.temp }}/previous-terraform-e2e-recovery
-          run-id: ${{ github.run_id }}
-          github-token: ${{ github.token }}
-          merge-multiple: true
-
-      - name: Recover interrupted E2E state
-        if: github.run_attempt > 1
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -Force
-          $root = Join-Path $env:RUNNER_TEMP 'previous-terraform-e2e-recovery'
-          if (-not (Test-Path -LiteralPath $root -PathType Container)) {
-              Write-Output 'No interrupted Terraform E2E state was available.'
-              exit 0
-          }
-          $records = @(Get-ChildItem -LiteralPath $root -Filter '*.json' -File -Recurse)
-          foreach ($record in $records) {
-              Invoke-AvmTerraformTestRecovery -RepositoryRoot $env:GITHUB_WORKSPACE `
-                  -StatePath $record.FullName -SkipModuleVersionCheck -Confirm:$false
-          }
-
       - name: Validate required features offline
         id: required-features
         shell: pwsh
@@ -988,24 +1006,13 @@ jobs:
         shell: pwsh
         env:
           E2E_EXAMPLE: ${{ matrix.testCase.Name }}
-          TERRAFORM_E2E_RECOVERY_STATE: ${{ runner.temp }}/terraform-e2e-recovery-${{ github.job }}-${{ strategy.job-index }}/state.json
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
-          $result = avm -SkipModuleVersionCheck test e2e --example $env:E2E_EXAMPLE `
-              --cleanup-state-path $env:TERRAFORM_E2E_RECOVERY_STATE --passthru
+          $result = avm -SkipModuleVersionCheck test e2e --example $env:E2E_EXAMPLE --passthru
           if ($result.Status -cne 'pass' -or $result.FilesProcessed -ne 1) {
               throw [System.InvalidOperationException]::new("E2E example '$env:E2E_EXAMPLE' did not execute successfully.")
           }
-
-      - name: Upload interrupted E2E recovery state
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: terraform-e2e-recovery-${{ github.job }}-${{ strategy.job-index }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/terraform-e2e-recovery-${{ github.job }}-${{ strategy.job-index }}/state.json
-          if-no-files-found: ignore
-          retention-days: 7
 
   module-gate:
     name: Report check status

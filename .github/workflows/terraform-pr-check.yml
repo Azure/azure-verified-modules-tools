@@ -23,8 +23,7 @@ on:
       hasModules:
         value: ${{ jobs.initialize.outputs.hasModules }}
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   initialize:
@@ -32,6 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       moduleMatrix: ${{ steps.initialize.outputs.moduleMatrix }}
       hasModules: ${{ steps.initialize.outputs.hasModules }}
@@ -59,7 +59,7 @@ jobs:
           path: .avm-tools
           persist-credentials: false
       - name: Read current pull request labels
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name == 'pull_request'
         id: labels
         uses: Azure/azure-verified-modules-tools/.github/actions/pull-request-labels@f336012d8b69f57ae65193f8a5c79141660078c5
         with:
@@ -72,12 +72,22 @@ jobs:
           MODULE_PATHS: ${{ inputs.modulePaths }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_LABELS: ${{ steps.labels.outputs.names || '[]' }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
           TARGET_COMMIT: ${{ github.sha }}
+          TOOLS_REF: ${{ inputs.tools-ref }}
+          AUTHORING_SOURCE: ${{ inputs.authoringSource }}
+          AUTHORING_REF: ${{ inputs.authoringRef }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_REPOSITORY -cne 'Azure/avm' -or
               $env:EVENT_NAME -cnotin @('pull_request', 'workflow_dispatch')) {
               throw 'Terraform monorepo PR checks are restricted to Azure/avm pull requests and manual dispatches.'
+          }
+          if ($env:AUTHORING_SOURCE -cne 'repo' -or
+              $env:AUTHORING_REF -cne $env:TOOLS_REF -or
+              (& git -C (Join-Path $env:GITHUB_WORKSPACE '.avm-tools') rev-parse HEAD).Trim() -cne $env:TOOLS_REF) {
+              throw 'Terraform monorepo checks require the exact Tools workflow revision as their authoring runtime.'
           }
           Import-Module (Join-Path $env:GITHUB_WORKSPACE '.avm-tools' 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') `
               -Force -ErrorAction Stop
@@ -109,6 +119,8 @@ jobs:
                   if ($matching.Count -ne 1) {
                       throw "Cutover group '$($migration.moduleId)' does not match one Terraform monorepo metadata entry."
                   }
+                  $matching[0] | Add-Member -NotePropertyName Environment `
+                      -NotePropertyValue $migration.environment -Force
                   $matching[0]
               }
           )
@@ -151,12 +163,36 @@ jobs:
                   throw "Requested modules are not enabled by a non-legacy migration group: $($unknown -join ', ')"
               }
           }
+          if ($env:EVENT_NAME -ceq 'pull_request') {
+              if ([string]$env:PR_TITLE -cnotmatch
+                  '^(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^)]+\))?!?: \S.*$') {
+                  throw 'The pull request title must use conventional-commit format.'
+              }
+              $labels = @(ConvertFrom-Json -InputObject $env:PR_LABELS)
+              $releaseLabels = @($labels | Where-Object {
+                      $_ -cin @('major', 'minor', 'patch', 'no-release')
+                  })
+              if ($releaseLabels.Count -ne 1) {
+                  throw 'The pull request must have exactly one major, minor, patch, or no-release label.'
+              }
+              if ($selected.Count -eq 0 -and $releaseLabels[0] -cne 'no-release') {
+                  throw 'A pull request that does not touch a cutover module must use no-release.'
+              }
+              if ($selected.Count -gt 0 -and $releaseLabels[0] -ceq 'no-release') {
+                  throw 'A pull request that touches a cutover module cannot use no-release.'
+              }
+              if ($selected.Count -gt 1) {
+                  Write-Output ("::warning::Multi-module release PR: {0}." -f
+                      (($selected.ModulePath | Sort-Object) -join ', '))
+              }
+          }
           $matrix = @(
               $selected | Sort-Object ModulePath | ForEach-Object {
                   @{
                       moduleId = $_.ModuleId
                       modulePath = $_.ModulePath
                       moduleType = $_.ModuleType
+                      environmentName = $_.Environment
                   }
               }
           )
@@ -171,6 +207,11 @@ jobs:
     name: '${{ matrix.modulePath }}'
     needs: initialize
     if: needs.initialize.outputs.hasModules == 'true'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      pull-requests: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
@@ -181,6 +222,8 @@ jobs:
       moduleId: ${{ matrix.moduleId }}
       modulePath: ${{ matrix.modulePath }}
       moduleType: ${{ matrix.moduleType }}
+      environmentName: ${{ matrix.environmentName }}
+      toolsRef: ${{ inputs.tools-ref }}
       approvedModuleSha: ${{ needs.initialize.outputs.targetCommit }}
     secrets: inherit
 
@@ -189,6 +232,7 @@ jobs:
     needs: [initialize, check]
     if: always()
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - name: Evaluate aggregate result
         shell: pwsh
@@ -200,7 +244,13 @@ jobs:
           if ($env:INITIALIZE_RESULT -cne 'success') {
               throw "Module initialization failed: $env:INITIALIZE_RESULT."
           }
-          if ($env:HAS_MODULES -ieq 'true' -and $env:CHECK_RESULT -notin @('success')) {
+          if ($env:HAS_MODULES -notin @('true', 'false')) {
+              throw 'Module initialization did not publish a valid hasModules result.'
+          }
+          if ($env:HAS_MODULES -ceq 'true' -and $env:CHECK_RESULT -cne 'success') {
               throw "One or more module PR checks failed: $env:CHECK_RESULT."
+          }
+          if ($env:HAS_MODULES -ceq 'false' -and $env:CHECK_RESULT -cne 'skipped') {
+              throw "An empty module matrix produced an unexpected check result: $env:CHECK_RESULT."
           }
           Write-Output 'Terraform monorepo PR check passed.'

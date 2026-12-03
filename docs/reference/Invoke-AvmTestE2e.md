@@ -123,10 +123,8 @@ Accept a PATH tool only when it reports the lock-pinned version.
 
 ### -CleanupStatePath
 
-Optional recovery state path. For Bicep it belongs to one selected
-deployment phase and Complete requires the matching subscription and
-tenant. For Terraform it is removed after destroy and retained when the
-runner is interrupted or destroy fails.
+Optional new state file for one selected case. Complete requires an
+existing file and the matching resolved subscription and tenant.
 
 | Property | Value |
 | --- | --- |
@@ -579,5 +577,6 @@ Invoke-AvmTestE2e -Path . -Ecosystem bicep -RequireResourceIsolation -Subscripti
 
 - `Engine result with Status, Issues and run counts. Bicep also returns
 Phase, AssertionResults, PostResults, CleanupPending, CleanupDeferred
-and CleanupStatePaths. Terraform retains a recovery state file for a
-failed or interrupted example. Outputs and parameters are not returned.`
+and CleanupStatePaths. Cleanup failures are warnings and retain state for
+recovery; later cases continue. Deployment and assertion failures remain
+errors. Outputs and parameters are not returned.`

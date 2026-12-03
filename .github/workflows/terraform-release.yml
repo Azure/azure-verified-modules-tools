@@ -15,8 +15,8 @@ on:
         description: Full lowercase manual target SHA on Azure/avm main.
         type: string
         default: ''
-      baseCommit:
-        description: Full lowercase manual comparison base.
+      modulePath:
+        description: Exact metadata-declared module path, or empty for all modules.
         type: string
         default: ''
       initializeOnly:
@@ -29,9 +29,10 @@ permissions: {}
 jobs:
   bootstrap:
     name: Prepare authoring runtime
-    if: github.repository == 'Azure/avm' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    if: github.repository == 'Azure/avm' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/authoring-bootstrap.yml
     with:
       authoringSource: ${{ inputs.authoringSource }}
@@ -44,10 +45,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       moduleMatrix: ${{ steps.initialize.outputs.moduleMatrix }}
       hasModules: ${{ steps.initialize.outputs.hasModules }}
-      baseCommit: ${{ steps.initialize.outputs.baseCommit }}
       targetCommit: ${{ steps.target.outputs.sha }}
     steps:
       - name: Validate release target
@@ -62,8 +63,8 @@ jobs:
               throw new Error('Terraform releases are restricted to Azure/avm main.');
             }
             const requested = process.env.REQUESTED_COMMIT || '';
-            if (requested && context.eventName !== 'workflow_dispatch') {
-              throw new Error('targetCommit is only supported for manual releases.');
+            if (context.eventName !== 'workflow_dispatch') {
+              throw new Error('Terraform releases are manual only.');
             }
             const target = requested || context.sha;
             if (!/^[0-9a-f]{40}$/.test(target)) {
@@ -72,11 +73,8 @@ jobs:
             const main = await github.rest.repos.getBranch({
               owner: 'Azure', repo: 'avm', branch: 'main'
             });
-            const comparison = await github.rest.repos.compareCommits({
-              owner: 'Azure', repo: 'avm', base: target, head: main.data.commit.sha, per_page: 1
-            });
-            if (comparison.data.merge_base_commit.sha !== target) {
-              throw new Error('targetCommit must be an ancestor of current upstream main.');
+            if (target !== main.data.commit.sha) {
+              throw new Error('targetCommit must be the current upstream main SHA.');
             }
             core.setOutput('sha', target);
       - name: Check out caller
@@ -101,10 +99,11 @@ jobs:
         id: initialize
         shell: pwsh
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_BEFORE: ${{ github.event.before }}
-          REQUESTED_BASE: ${{ inputs.baseCommit }}
           TARGET_COMMIT: ${{ steps.target.outputs.sha }}
+          MODULE_PATH: ${{ inputs.modulePath }}
+          TOOLS_REF: ${{ github.workflow_sha }}
+          AUTHORING_SOURCE: ${{ inputs.authoringSource }}
+          AUTHORING_REF: ${{ inputs.authoringRef }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -113,13 +112,13 @@ jobs:
           if ($capabilities.TerraformMonorepoRelease -ne 1) {
               throw 'Avm.Authoring does not provide TerraformMonorepoRelease = 1.'
           }
-          $base = [string]$env:REQUESTED_BASE
-          if ($env:EVENT_NAME -ceq 'push') {
-              if ($base) { throw 'baseCommit is only supported for manual releases.' }
-              $base = [string]$env:EVENT_BEFORE
+          if ($env:TOOLS_REF -cnotmatch '^[0-9a-f]{40}$' -or
+              (& git -C (Join-Path $env:GITHUB_WORKSPACE '.avm-tools') rev-parse HEAD).Trim() -cne $env:TOOLS_REF) {
+              throw 'The protected Tools checkout does not match the release workflow SHA.'
           }
-          if ([string]::IsNullOrWhiteSpace($base)) {
-              $base = (& git rev-parse "$($env:TARGET_COMMIT)^").Trim()
+          if ($env:AUTHORING_SOURCE -cne 'repo' -or
+              $env:AUTHORING_REF -cne $env:TOOLS_REF) {
+              throw 'Terraform releases require the exact Tools workflow revision as their authoring runtime.'
           }
           $config = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE `
               '.avm-tools' 'repository-management' 'repository-config' 'config.json') -Raw |
@@ -128,31 +127,38 @@ jobs:
               $config.repositoryGroups |
                   Where-Object {
                       $_.PSObject.Properties['migration'] -and
-                      $_.migration.mode -ceq 'publishing-only'
+                      $_.migration.modulePath
                   } |
                   ForEach-Object { $_.migration }
           )
           $plan = @(Initialize-AvmTerraformReleaseMatrix -Root $env:GITHUB_WORKSPACE `
-              -BaseCommit $base -TargetCommit $env:TARGET_COMMIT `
+              -ModulePath $env:MODULE_PATH -TargetCommit $env:TARGET_COMMIT `
               -OnboardingModule $onboarding -SkipModuleVersionCheck)
           $matrix = @{ include = @($plan | ForEach-Object {
               @{
                 moduleId = $_.ModuleId
+                environmentName = $_.ReleaseEnvironment
                 modulePath = $_.ModulePath
+                repository = $_.Repository
+                registryAddress = $_.RegistryAddress
                 version = $_.Version
                 expectedTag = $_.Tag
+                bump = $_.Bump
+                proposalId = $_.ProposalId
+                notes = $_.Notes
               }
           }) }
           $summary = @(
               if ($plan.Count -eq 0) { 'No new Terraform release requests were found.' }
               else {
-                  '| Module | Planned tag |'
-                  '| --- | --- |'
-                  $plan | ForEach-Object { "| $($_.ModulePath) | $($_.Tag) |" }
+                  '| Module | Bump | Planned tag | Pull requests |'
+                  '| --- | --- | --- | --- |'
+                  $plan | ForEach-Object {
+                      "| $($_.ModulePath) | $($_.Bump) | $($_.Tag) | $((@($_.PullRequests | ForEach-Object { "#$_" }) -join ', ')) |"
+                  }
               }
           )
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($summary -join "`n") -Encoding utf8
-          "baseCommit=$base" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "moduleMatrix=$(ConvertTo-Json -InputObject $matrix -Depth 8 -Compress)" |
               Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           $hasModules = ($plan.Count -gt 0).ToString().ToLowerInvariant()
@@ -166,6 +172,7 @@ jobs:
     permissions:
       contents: write
       actions: read
+      pull-requests: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
@@ -173,8 +180,13 @@ jobs:
     with:
       moduleId: ${{ matrix.moduleId }}
       modulePath: ${{ matrix.modulePath }}
+      repository: ${{ matrix.repository }}
+      registryAddress: ${{ matrix.registryAddress }}
       version: ${{ matrix.version }}
       expectedTag: ${{ matrix.expectedTag }}
+      expectedProposalId: ${{ matrix.proposalId }}
+      environmentName: ${{ matrix.environmentName }}
+      bump: ${{ matrix.bump }}
+      notes: ${{ matrix.notes }}
       targetCommit: ${{ needs.initialize.outputs.targetCommit }}
-      baseCommit: ${{ needs.initialize.outputs.baseCommit }}
       authoringArtifact: ${{ needs.bootstrap.outputs.artifact }}

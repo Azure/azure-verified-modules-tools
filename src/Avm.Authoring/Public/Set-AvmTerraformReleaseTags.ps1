@@ -4,9 +4,10 @@ function Set-AvmTerraformReleaseTags {
         Create one guarded Terraform AVM monorepo release tag.
 
     .DESCRIPTION
-        Revalidates the selected changelog request, module metadata, source
-        commits, and exact expected tag immediately before creating the tag.
-        Existing matching remote tags are reused without another mutation.
+        Revalidates the selected pull requests, release notes, module metadata,
+        trusted publishing-only match, exact expected tag, and proposal
+        identifier immediately before creating the annotated tag. Existing
+        matching remote tags are reused without another mutation.
 
     .PARAMETER Root
         Existing Azure/avm repository root checked out at TargetCommit.
@@ -17,15 +18,16 @@ function Set-AvmTerraformReleaseTags {
     .PARAMETER ExpectedTag
         Exact module-path-prefixed tag selected during release planning.
 
+    .PARAMETER ExpectedProposalId
+        SHA-256 identifier for the complete approved release proposal.
+
     .PARAMETER TargetCommit
         Full lowercase source commit SHA on main.
 
-    .PARAMETER BaseCommit
-        Full lowercase ancestor SHA used to select the request.
-
     .PARAMETER OnboardingModule
-        Reviewed migration records used when the base commit predates metadata.
-        Pass the same records used during release planning.
+        Reviewed migration records, including protected test and release
+        environment names. Pass the same records used during release planning;
+        the exact matching record must use publishing-only mode.
 
     .PARAMETER WhatIf
         Revalidate and report the selected tag without mutating Git state.
@@ -37,7 +39,7 @@ function Set-AvmTerraformReleaseTags {
         A release-tag result record.
 
     .EXAMPLE
-        PS> Set-AvmTerraformReleaseTags -Root . -ModulePath 'tf/ptn/example-repo' -ExpectedTag 'tf/ptn/example-repo/0.1.4' -BaseCommit $base -TargetCommit $head
+        PS> Set-AvmTerraformReleaseTags -Root . -ModulePath 'tf/ptn/example-repo' -ExpectedTag 'tf/ptn/example-repo/0.1.4' -ExpectedProposalId $proposalId -TargetCommit $head
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSShouldProcess', '',
@@ -49,8 +51,8 @@ function Set-AvmTerraformReleaseTags {
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $ModulePath,
         [Parameter(Mandatory)] [string] $ExpectedTag,
+        [Parameter(Mandatory)] [string] $ExpectedProposalId,
         [Parameter(Mandatory)] [string] $TargetCommit,
-        [Parameter(Mandatory)] [string] $BaseCommit,
         [AllowEmptyCollection()][object[]] $OnboardingModule = @(),
         [switch] $SkipModuleVersionCheck
     )

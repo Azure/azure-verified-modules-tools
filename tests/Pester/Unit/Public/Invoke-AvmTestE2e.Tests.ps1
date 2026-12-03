@@ -351,6 +351,7 @@ Describe 'Invoke-AvmTestE2e native workflow options' {
         @{ Option = 'SubscriptionSelectionSeed'; Value = 0 }
         @{ Option = 'SubscriptionJobIndex'; Value = 0 }
         @{ Option = 'Phase'; Value = 'All' }
+        @{ Option = 'CleanupStatePath'; Value = 'cleanup.json' }
         @{ Option = 'KeepResources'; Value = $false }
         @{ Option = 'DeploymentRetryLimit'; Value = 3 }
         @{ Option = 'ValidationRetryLimit'; Value = 3 }
@@ -362,17 +363,6 @@ Describe 'Invoke-AvmTestE2e native workflow options' {
             { Invoke-AvmTestE2e @options } | Should -Throw -ExpectedMessage '*not supported for Terraform*'
             Should -Invoke Invoke-AvmBicepTestE2e -Exactly 0
             Should -Invoke Invoke-AvmTerraformTestE2e -Exactly 0
-        }
-    }
-
-    It 'forwards persisted recovery state to Terraform E2E' {
-        InModuleScope Avm.Authoring {
-            Invoke-AvmTestE2e -Ecosystem terraform `
-                -CleanupStatePath 'recovery.json' -SkipModuleVersionCheck
-
-            Should -Invoke Invoke-AvmTerraformTestE2e -Exactly 1 -ParameterFilter {
-                $CleanupStatePath -ceq 'recovery.json'
-            }
         }
     }
 

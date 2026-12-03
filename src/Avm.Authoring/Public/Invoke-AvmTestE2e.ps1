@@ -172,10 +172,8 @@ function Invoke-AvmTestE2e {
     .PARAMETER Phase
         Bicep All (default), Deploy, or Complete for caller-owned sign-in renewal.
     .PARAMETER CleanupStatePath
-        Optional recovery state path. For Bicep it belongs to one selected
-        deployment phase and Complete requires the matching subscription and
-        tenant. For Terraform it is removed after destroy and retained when the
-        runner is interrupted or destroy fails.
+        Optional new state file for one selected case. Complete requires an
+        existing file and the matching resolved subscription and tenant.
     .PARAMETER KeepResources
         Bicep-only: run assertions but retain every attempt, skipping post and cleanup.
     .PARAMETER RequireResourceIsolation
@@ -199,8 +197,9 @@ function Invoke-AvmTestE2e {
     .OUTPUTS
         Engine result with Status, Issues and run counts. Bicep also returns
         Phase, AssertionResults, PostResults, CleanupPending, CleanupDeferred
-        and CleanupStatePaths. Terraform retains a recovery state file for a
-        failed or interrupted example. Outputs and parameters are not returned.
+        and CleanupStatePaths. Cleanup failures are warnings and retain state for
+        recovery; later cases continue. Deployment and assertion failures remain
+        errors. Outputs and parameters are not returned.
 
     .EXAMPLE
         avm test e2e --list
@@ -297,23 +296,15 @@ function Invoke-AvmTestE2e {
             }
         }
         'terraform' {
-            foreach ($name in $bicepOptions) {
-                if ($name -eq 'CleanupStatePath') { continue }
+            foreach ($name in $bicepOptions + @('WhatIf', 'Confirm')) {
                 if ($name -eq 'Recurse' -and -not $Recurse) { continue }
                 if ($PSBoundParameters.ContainsKey($name)) {
                     throw [AvmConfigurationException]::new(
                         'Bicep scope, input, phase, cleanup and ShouldProcess options are not supported for Terraform e2e tests.')
                 }
             }
-            foreach ($name in @('WhatIf', 'Confirm')) {
-                if ($PSBoundParameters.ContainsKey($name)) {
-                    throw [AvmConfigurationException]::new(
-                        'ShouldProcess options are not supported for Terraform e2e tests.')
-                }
-            }
             Invoke-AvmTerraformTestE2e -Context $context -AllowPathFallback:$AllowPathFallback `
-                -Example $Example -List:$List -MaxRetry $MaxRetry `
-                -CleanupStatePath $CleanupStatePath
+                -Example $Example -List:$List -MaxRetry $MaxRetry
         }
         default {
             throw [AvmContextException]::new("Cannot run e2e tests: unknown ecosystem '$($context.Ecosystem)'.")
