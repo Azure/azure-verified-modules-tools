@@ -40,9 +40,11 @@ runs:
           const workflowPath = parseWorkflowPath(process.env.WORKFLOW_PATH, 'PR-check workflow path');
           const workflowFile = workflowPath.split('/').at(-1);
           const observerJobName = 'Observe E2E label event';
+          const terraformRepository = owner === 'Azure' && /^terraform-[a-z0-9]+-avm-(res|ptn|utl)-/.test(repo);
           const requiredLabels = new Set([
             'PR: Run Required E2E Tests',
-            'PR: Run All E2E Tests'
+            'PR: Run All E2E Tests',
+            ...(terraformRepository ? ['PR: Run Upgrade Tests'] : [])
           ]);
           const maxUnavailableAttempts = 12;
           const maxCompletionAttempts = 1080;
@@ -223,7 +225,7 @@ runs:
 
           async function hasObservedLabels(run, observerStartedAt) {
             const bicep = `${owner}/${repo}` === 'Azure/bicep-registry-modules';
-            const terraform = owner === 'Azure' && /^terraform-[a-z0-9]+-avm-(res|ptn|utl)-/.test(repo);
+            const terraform = terraformRepository;
             if (!bicep && !terraform) return false;
             const jobs = await request(
               `Failed to list jobs for PR-check run ${run.id}`,

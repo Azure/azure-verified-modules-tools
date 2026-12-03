@@ -11,6 +11,11 @@
       "color": "0E8A16"
     },
     {
+      "name": "PR: Run Upgrade Tests",
+      "description": "Terraform: deploy the latest release, upgrade it to this PR and report unexpected changes.",
+      "color": "0E8A16"
+    },
+    {
       "name": "AZD :technologist:",
       "description": "These modules are requested/used by the AZD team.",
       "color": "E0BFFA"

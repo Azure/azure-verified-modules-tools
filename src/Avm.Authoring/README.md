@@ -219,6 +219,10 @@ avm test upgrade --cleanup --workspace-path ./.upgrade
 Terraform authenticates as in the e2e tier; Azure reads use the signed-in
 Azure CLI. See `Get-Help Invoke-AvmTestUpgrade -Full`.
 
+In a Terraform module PR, the `PR: Run Upgrade Tests` label runs each selected
+example in its own CI job and posts the reports to the PR; see
+[Terraform PR test gates](../../repository-management/README.md#terraform-pr-test-gates).
+
 ## Module metadata
 
 Root `metadata.json` files use the required versioned `$schema` reference to

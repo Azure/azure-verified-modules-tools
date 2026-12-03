@@ -58,6 +58,10 @@ on:
         description: 'Avm.Authoring reference: authoringSource=gallery uses a package version (blank = latest); authoringSource=repo uses a tools SHA, tag or branch (blank = latest stable tag).'
         type: string
         default: ''
+      upgradeTests:
+        description: "Run upgrade tests on manual dispatch. Pull requests use the 'PR: Run Upgrade Tests' label instead."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -539,6 +543,7 @@ jobs:
       optionalExamples: ${{ steps.list.outputs.optionalExamples }}
       runRequired: ${{ steps.list.outputs.runRequired }}
       runOptional: ${{ steps.list.outputs.runOptional }}
+      runUpgrade: ${{ steps.list.outputs.runUpgrade }}
     steps:
       - name: Read current pull request labels
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false
@@ -564,6 +569,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_LABELS: ${{ steps.labels.outputs.names || '[]' }}
           IS_FORK: ${{ github.event.pull_request.head.repo.fork == true }}
+          UPGRADE_TESTS: ${{ inputs.upgradeTests }}
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
@@ -612,6 +618,9 @@ jobs:
           $runOptional = $trusted -and (
               $env:EVENT_NAME -eq 'workflow_dispatch' -or $labels -ccontains 'PR: Run All E2E Tests'
           )
+          $runUpgrade = (
+              $env:EVENT_NAME -eq 'pull_request' -and $env:IS_FORK -eq 'false' -and $labels -ccontains 'PR: Run Upgrade Tests'
+          ) -or ($env:EVENT_NAME -eq 'workflow_dispatch' -and $env:UPGRADE_TESTS -ceq 'true')
           $hasExamples = if ($parsed.Count -gt 0) { 'true' } else { 'false' }
 
           "examples=$examples" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -620,6 +629,7 @@ jobs:
           "optionalExamples=$(ConvertTo-Json -InputObject $optional -Compress)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "runRequired=$($runRequired.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "runOptional=$($runOptional.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "runUpgrade=$($runUpgrade.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Required E2E examples: $($required -join ', '); optional E2E examples: $($optional -join ', ')."
           foreach ($missingScenario in $selection.MissingRequiredScenarios) {
               Write-Host "Required '$missingScenario' E2E scenario for the $($selection.ModuleTypeDisplayName) module is absent; existence is not yet enforced."
@@ -744,7 +754,7 @@ jobs:
           VARS_CONTEXT: ${{ toJson(vars) }}
           SELECTED_SUBSCRIPTION_ID: ${{ steps.leg.outputs.subscriptionId }}
           SUBSCRIPTION_IDS: ${{ steps.leg.outputs.subscriptionIds }}
-        run: |
+        run: &prepare-e2e-test-environment |
           $ErrorActionPreference = 'Stop'
 
           $protected = @(
@@ -863,6 +873,276 @@ jobs:
           if ($result.Status -cne 'pass' -or $result.FilesProcessed -ne 1) {
               throw [System.InvalidOperationException]::new("E2E example '$env:E2E_EXAMPLE' did not execute successfully.")
           }
+
+  discover-upgrade-tests:
+    name: Discover upgrade tests
+    if: needs.discover-examples.outputs.runUpgrade == 'true'
+    needs: [bootstrap, discover-examples]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      upgradeMatrix: ${{ steps.list.outputs.upgradeMatrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Configure AVM tool cache
+        shell: pwsh
+        run: *configure-avm-tool-cache
+
+      - name: Download prepared authoring runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.bootstrap.outputs.artifact }}
+          path: ${{ runner.temp }}/avm-authoring
+
+      - name: List upgrade test examples
+        id: list
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          $examples = (avm -SkipModuleVersionCheck test upgrade --list | Out-String).Trim()
+          if ([string]::IsNullOrWhiteSpace($examples)) {
+              throw [System.IO.InvalidDataException]::new('Upgrade test discovery returned no JSON array.')
+          }
+          $parsed = ConvertFrom-Json -InputObject $examples -NoEnumerate
+          $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+          if ($parsed -isnot [array] -or @($parsed | Where-Object {
+                  $_ -isnot [string] -or $_ -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]*\z' -or -not $names.Add($_)
+              }).Count -gt 0) {
+              throw [System.IO.InvalidDataException]::new("Upgrade test discovery must return an array of distinct example names made of letters, digits, '.', '_' and '-'.")
+          }
+          $matrix = @(
+              for ($index = 0; $index -lt $parsed.Count; $index++) {
+                  [pscustomobject]@{ Name = $parsed[$index]; SubscriptionIndex = $index }
+              }
+          )
+          "upgradeMatrix=$(ConvertTo-Json -InputObject $matrix -Compress)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Upgrade test examples: $($parsed -join ', ')."
+
+  upgrade-test:
+    name: "Upgrade test: ${{ matrix.testCase.Name }}"
+    if: needs.discover-upgrade-tests.outputs.upgradeMatrix != '[]'
+    needs: [bootstrap, subscriptions, discover-upgrade-tests]
+    runs-on: ubuntu-latest
+    environment: examples-test-execution
+    permissions:
+      id-token: write
+      contents: read
+    strategy:
+      # Every example must be reported and destroyed, not just the first to fail.
+      fail-fast: false
+      matrix:
+        testCase: ${{ fromJson(needs.discover-upgrade-tests.outputs.upgradeMatrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Configure AVM tool cache
+        shell: pwsh
+        run: *configure-avm-tool-cache
+
+      - name: Select subscription for this example
+        id: leg
+        shell: pwsh
+        env:
+          TEST_SUBSCRIPTION_IDS: ${{ vars.TEST_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS }}
+          FALLBACK_SUBSCRIPTION_ID_SECRET: ${{ secrets.ARM_SUBSCRIPTION_ID }}
+          FALLBACK_SUBSCRIPTION_ID_VAR: ${{ vars.ARM_SUBSCRIPTION_ID }}
+          SUBSCRIPTION_ORDER: ${{ needs.subscriptions.outputs.subscriptionOrder }}
+          JOB_INDEX: ${{ matrix.testCase.SubscriptionIndex }}
+        run: *select-test-subscription
+
+      - name: Prepare test environment
+        id: test-environment
+        shell: pwsh
+        env:
+          SECRETS_CONTEXT: ${{ toJson(secrets) }}
+          VARS_CONTEXT: ${{ toJson(vars) }}
+          SELECTED_SUBSCRIPTION_ID: ${{ steps.leg.outputs.subscriptionId }}
+          SUBSCRIPTION_IDS: ${{ steps.leg.outputs.subscriptionIds }}
+        run: *prepare-e2e-test-environment
+
+      - name: Download prepared authoring runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.bootstrap.outputs.artifact }}
+          path: ${{ runner.temp }}/avm-authoring
+
+      - name: Validate required features offline
+        id: required-features
+        shell: pwsh
+        env:
+          SELECTED_SUBSCRIPTION_ID: ${{ steps.test-environment.outputs.subscriptionId }}
+        run: *check-required-features
+
+      # The upgrade test reads Azure resources with the Azure CLI, so it always signs in.
+      - name: Azure login
+        uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c # v3.0.2
+        with:
+          client-id: ${{ env.ARM_CLIENT_ID }}
+          tenant-id: ${{ env.ARM_TENANT_ID }}
+          subscription-id: ${{ steps.test-environment.outputs.subscriptionId }}
+
+      - name: Register required features
+        if: steps.required-features.outputs.required == 'true'
+        shell: pwsh
+        env:
+          SELECTED_SUBSCRIPTION_ID: ${{ steps.test-environment.outputs.subscriptionId }}
+        run: *register-required-features
+
+      - name: Run upgrade test
+        shell: pwsh
+        env:
+          UPGRADE_EXAMPLE: ${{ matrix.testCase.Name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          avm -SkipModuleVersionCheck test upgrade --example $env:UPGRADE_EXAMPLE --workspace-path (Join-Path $env:RUNNER_TEMP 'avm-upgrade')
+
+      - name: Clean up interrupted upgrade test
+        if: cancelled() || failure()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workspace = Join-Path $env:RUNNER_TEMP 'avm-upgrade'
+          if (-not (Test-Path -LiteralPath $workspace -PathType Container)) {
+              Write-Host 'The upgrade test created no workspace; nothing to clean up.'
+              return
+          }
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          avm -SkipModuleVersionCheck test upgrade --cleanup --workspace-path $workspace
+
+      - name: Publish upgrade test report
+        if: always()
+        shell: pwsh
+        env:
+          UPGRADE_EXAMPLE: ${{ matrix.testCase.Name }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $report = Join-Path $env:RUNNER_TEMP 'avm-upgrade' $env:UPGRADE_EXAMPLE 'upgrade-report.md'
+          if (-not (Test-Path -LiteralPath $report -PathType Leaf)) {
+              # Every attempt uploads a report, so a rerun never shows an earlier attempt's report as current.
+              $null = New-Item -ItemType Directory -Path (Split-Path -Parent $report) -Force
+              [System.IO.File]::WriteAllText($report,
+                  "### Upgrade test ``$env:UPGRADE_EXAMPLE``: NO REPORT`n`nThe job ended before the test wrote a report (attempt $env:RUN_ATTEMPT); see the job log.`n",
+                  [System.Text.UTF8Encoding]::new($false))
+          }
+          Get-Content -LiteralPath $report -Raw | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload upgrade test report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: upgrade-test-report-${{ matrix.testCase.Name }}
+          path: ${{ runner.temp }}/avm-upgrade/*/upgrade-report.md
+          if-no-files-found: ignore
+
+  upgrade-report:
+    name: Report upgrade tests
+    if: >-
+      always() &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.fork == false &&
+      needs.discover-upgrade-tests.result != 'skipped'
+    needs: [discover-upgrade-tests, upgrade-test]
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Download upgrade test reports
+        if: needs.upgrade-test.result != 'skipped'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: upgrade-test-report-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/upgrade-reports
+
+      - name: Publish upgrade test comment
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DISCOVERY_RESULT: ${{ needs.discover-upgrade-tests.result }}
+          UPGRADE_MATRIX: ${{ needs.discover-upgrade-tests.outputs.upgradeMatrix }}
+          TEST_RESULT: ${{ needs.upgrade-test.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $marker = '<!-- avm-terraform-upgrade-test -->'
+          $sections = [System.Collections.Generic.List[string]]::new()
+          $sections.Add("## Upgrade test results for ``$($env:HEAD_SHA.Substring(0, 7))``")
+          if ($env:DISCOVERY_RESULT -cne 'success') {
+              $sections.Add('Upgrade test discovery did not succeed, so no upgrade test ran.')
+          }
+          else {
+              $examples = @(ConvertFrom-Json -InputObject $env:UPGRADE_MATRIX | ForEach-Object Name)
+              if ($examples.Count -eq 0) {
+                  $sections.Add('No release examples were selected: the module has no release, or its `.avm/upgrade-test.json` skips the test.')
+              }
+              $missing = [System.Collections.Generic.List[string]]::new()
+              foreach ($example in $examples) {
+                  if ($example -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]*\z') {
+                      throw [System.IO.InvalidDataException]::new('The upgrade test matrix contains an invalid example name.')
+                  }
+                  # A rerun keeps the newest report for each example, so only the current matrix is read.
+                  $report = Join-Path $env:RUNNER_TEMP 'upgrade-reports' $example 'upgrade-report.md'
+                  if (Test-Path -LiteralPath $report -PathType Leaf) {
+                      $sections.Add((Get-Content -LiteralPath $report -Raw).Trim())
+                  }
+                  else {
+                      $missing.Add("``$example``")
+                  }
+              }
+              if ($missing.Count -gt 0) {
+                  $sections.Add("No report was produced for $($missing -join ', '); the upgrade test jobs ended '$env:TEST_RESULT'.")
+              }
+          }
+          $footer = "[View the run]($env:RUN_URL)"
+          $body = "$marker`n`n$($sections -join "`n`n")`n`n$footer"
+          $body = [regex]::Replace($body, '(?i)&#(?:64|x40);', '@')
+          $body = [regex]::Replace($body, '(?<![A-Za-z0-9_])@(?=[A-Za-z0-9])', "@$([char]0x200B)")
+          if ($body.Length -gt 60000) {
+              $body = "$marker`n`n$($sections[0])`n`nThe reports are too long for a comment; they are in the run summary.`n`n$footer"
+          }
+          $repository = $env:GITHUB_REPOSITORY
+          $liveHead = ([string](gh api "repos/$repository/pulls/$env:PULL_REQUEST_NUMBER" --jq '.head.sha')).Trim()
+          if ($LASTEXITCODE -ne 0 -or $liveHead -cnotmatch '\A[0-9a-f]{40}\z') {
+              throw [System.InvalidOperationException]::new('Could not read the pull request head.')
+          }
+          if ($liveHead -cne $env:HEAD_SHA) {
+              "The pull request moved on to ``$($liveHead.Substring(0, 7))``, so these results for ``$($env:HEAD_SHA.Substring(0, 7))`` were not posted." |
+                  Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+              return
+          }
+          $existing = $null
+          for ($page = 1; $null -eq $existing; $page++) {
+              $comments = @(gh api "repos/$repository/issues/$env:PULL_REQUEST_NUMBER/comments?per_page=100&page=$page" | ConvertFrom-Json)
+              if ($LASTEXITCODE -ne 0) { throw [System.InvalidOperationException]::new('Could not list pull request comments.') }
+              $existing = $comments | Where-Object {
+                  $_.user.login -ceq 'github-actions[bot]' -and $_.body -is [string] -and $_.body.StartsWith($marker, [StringComparison]::Ordinal)
+              } | Select-Object -First 1
+              if ($comments.Count -lt 100) { break }
+          }
+          $bodyPath = Join-Path $env:RUNNER_TEMP 'upgrade-comment.md'
+          [System.IO.File]::WriteAllText($bodyPath, $body, [System.Text.UTF8Encoding]::new($false))
+          if ($existing) {
+              $null = gh api --method PATCH "repos/$repository/issues/comments/$($existing.id)" -F "body=@$bodyPath"
+          }
+          else {
+              $null = gh api --method POST "repos/$repository/issues/$env:PULL_REQUEST_NUMBER/comments" -F "body=@$bodyPath"
+          }
+          if ($LASTEXITCODE -ne 0) { throw [System.InvalidOperationException]::new('Could not publish the upgrade test comment.') }
 
   module-gate:
     name: Report check status
