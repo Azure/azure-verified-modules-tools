@@ -100,7 +100,15 @@ function ConvertFrom-AzureLocalLockJson {
                 foreach ($item in $element.EnumerateArray()) { $pending.Push($item) }
             }
         }
-        return ConvertFrom-Json -InputObject $Json -AsHashtable -NoEnumerate -Depth 10
+        $record = ConvertFrom-Json -InputObject $Json -AsHashtable -NoEnumerate -Depth 10
+        foreach ($field in @('acquiredAtUtc', 'updatedAtUtc', 'releasedAtUtc')) {
+            if ($record[$field] -is [datetime]) {
+                $record[$field] = ([datetime]$record[$field]).ToUniversalTime().ToString(
+                    'yyyy-MM-ddTHH:mm:ss.fffffffK', [Globalization.CultureInfo]::InvariantCulture
+                )
+            }
+        }
+        return $record
     }
     catch {
         throw [InvalidDataException]::new('The Azure Local lock blob does not contain valid unique-key JSON.', $_.Exception)
@@ -232,9 +240,9 @@ function Get-AzureLocalLockSnapshot {
         '--auth-mode', 'login', '--subscription', $Target.SubscriptionId,
         '--only-show-errors', '--output', 'json'
     )
-    $exists = Invoke-AzureLocalJsonRead -ProcessInvoker $ProcessInvoker -Arguments @(
-        'storage', 'blob', 'exists'
-    ) + $base -Description 'Azure Local lock existence check'
+    $exists = Invoke-AzureLocalJsonRead -ProcessInvoker $ProcessInvoker -Arguments (
+        @('storage', 'blob', 'exists') + $base
+    ) -Description 'Azure Local lock existence check'
     if ($exists['exists'] -isnot [bool]) {
         throw [InvalidDataException]::new('Azure Local lock existence check did not return a Boolean.')
     }
@@ -242,10 +250,9 @@ function Get-AzureLocalLockSnapshot {
         return [pscustomobject]@{ Exists = $false; ETag = $null; Record = $null }
     }
 
-    $show = Invoke-AzureLocalJsonRead -ProcessInvoker $ProcessInvoker -Arguments @(
-        'storage', 'blob', 'show'
-    ) + $base + @(
-        '--query', '{etag:properties.etag,contentLength:properties.contentLength}'
+    $show = Invoke-AzureLocalJsonRead -ProcessInvoker $ProcessInvoker -Arguments (
+        @('storage', 'blob', 'show') + $base +
+        @('--query', '{etag:properties.etag,contentLength:properties.contentLength}')
     ) -Description 'Azure Local lock metadata inspection'
     if ($show['etag'] -isnot [string] -or [string]::IsNullOrWhiteSpace($show['etag']) -or
         $show['contentLength'] -isnot [long] -and $show['contentLength'] -isnot [int] -or
@@ -277,9 +284,9 @@ function Get-AzureLocalLockSnapshot {
     }
     Assert-AzureLocalLockRecord -Record $record
 
-    $verified = Invoke-AzureLocalJsonRead -ProcessInvoker $ProcessInvoker -Arguments @(
-        'storage', 'blob', 'show'
-    ) + $base + @('--query', '{etag:properties.etag}') -Description 'Azure Local lock readback verification'
+    $verified = Invoke-AzureLocalJsonRead -ProcessInvoker $ProcessInvoker -Arguments (
+        @('storage', 'blob', 'show') + $base + @('--query', '{etag:properties.etag}')
+    ) -Description 'Azure Local lock readback verification'
     if ($verified['etag'] -isnot [string] -or $verified['etag'] -cne $show['etag']) {
         throw [InvalidOperationException]::new('The Azure Local lock changed during inspection; no mutation was attempted.')
     }

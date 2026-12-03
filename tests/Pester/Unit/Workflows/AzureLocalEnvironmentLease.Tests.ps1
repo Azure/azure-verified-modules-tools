@@ -380,4 +380,57 @@ Describe 'Azure Local conditional write readback' {
         $script:uploadArguments | Should -Contain '--if-none-match'
         $script:uploadArguments | Should -Contain '*'
     }
+
+    It 'binds snapshot argument arrays through existence, metadata, and verification reads' {
+        $target = Get-AzureLocalLockTarget -StorageAccountResourceId $script:storageId `
+            -FixtureResourceGroupId $script:fixtureId -ContainerName 'avm-locks' -BlobName $script:blobName
+        $reads = [Collections.Generic.List[string]]::new()
+        Mock Invoke-AzureLocalJsonRead {
+            param($ProcessInvoker, $Arguments, $Description)
+            $reads.Add($Description)
+            switch ($Description) {
+                'Azure Local lock existence check' { return @{ exists = $true } }
+                'Azure Local lock metadata inspection' {
+                    return @{ etag = '"0xCURRENT"'; contentLength = 256 }
+                }
+                'Azure Local lock readback verification' {
+                    return @{ etag = '"0xCURRENT"' }
+                }
+                default { throw "Unexpected read: $Description" }
+            }
+        }
+        $invoker = {
+            param($Arguments, [switch]$ReadOnly)
+            $fileIndex = [array]::IndexOf($Arguments, '--file')
+            $file = $Arguments[$fileIndex + 1]
+            [IO.File]::WriteAllText(
+                $file,
+                '{"schemaVersion":1,"state":"leased","ownerHash":"' + ('b' * 64) +
+                '","generation":"' + ('d' * 32) +
+                '","acquiredAtUtc":"2026-12-03T10:11:12.1234567Z","updatedAtUtc":"2026-12-03T10:11:12.1234567Z"}',
+                [Text.UTF8Encoding]::new($false)
+            )
+            [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        $snapshot = Get-AzureLocalLockSnapshot -Target $target -ProcessInvoker $invoker
+        $snapshot.Exists | Should -BeTrue
+        $reads.ToArray() | Should -Be @(
+            'Azure Local lock existence check',
+            'Azure Local lock metadata inspection',
+            'Azure Local lock readback verification'
+        )
+    }
+
+    It 'normalizes PowerShell 7.5 timestamp values from JSON readback' {
+        $record = ConvertFrom-AzureLocalLockJson -Json @'
+{"schemaVersion":1,"state":"leased","ownerHash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","generation":"dddddddddddddddddddddddddddddddd","acquiredAtUtc":"2026-12-03T10:11:12.1234567Z","updatedAtUtc":"2026-12-03T10:12:13Z"}
+'@
+
+        $record['acquiredAtUtc'] | Should -BeOfType [string]
+        $record['updatedAtUtc'] | Should -BeOfType [string]
+        $record['acquiredAtUtc'] | Should -Match 'Z$'
+        $record['updatedAtUtc'] | Should -Match 'Z$'
+        { Assert-AzureLocalLockRecord -Record $record } | Should -Not -Throw
+    }
 }
