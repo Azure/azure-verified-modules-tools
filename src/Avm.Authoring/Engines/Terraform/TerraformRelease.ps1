@@ -126,6 +126,30 @@ function Get-AvmTerraformReleaseTagState {
     }
 }
 
+function Test-AvmTerraformReleaseTreeChanged {
+    param(
+        [Parameter(Mandatory)] [string] $Root,
+        [Parameter(Mandatory)] [string] $ModulePath,
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $BaseCommit,
+        [Parameter(Mandatory)] [string] $TargetCommit
+    )
+
+    if ([string]::IsNullOrEmpty($BaseCommit)) {
+        $tree = Invoke-AvmReleaseGit -Root $Root `
+            -Arguments @('ls-tree', '--name-only', $TargetCommit, '--', $ModulePath)
+        return -not [string]::IsNullOrWhiteSpace($tree.StdOut)
+    }
+    $diff = Invoke-AvmReleaseGit -Root $Root -Arguments @(
+        'diff', '--quiet', '--no-renames', $BaseCommit, $TargetCommit,
+        '--', $ModulePath
+    ) -AllowFailure
+    if ($diff.ExitCode -notin @(0, 1)) {
+        throw [InvalidOperationException]::new(
+            "Cannot determine the net release tree change for '$ModulePath': $($diff.StdErr)")
+    }
+    return $diff.ExitCode -eq 1
+}
+
 function Assert-AvmTerraformReleasePullRequest {
     param([Parameter(Mandatory)] [object] $PullRequest)
 
@@ -298,6 +322,8 @@ function Get-AvmTerraformReleaseProposalId {
         bump         = $Plan.Bump
         pullRequests = @($Plan.PullRequests | Sort-Object)
         notes        = $Plan.Notes
+        taggerName   = $Plan.TaggerName
+        taggerEmail  = $Plan.TaggerEmail
         targetCommit = $Plan.TargetCommit
     }
     $bytes = [Text.Encoding]::UTF8.GetBytes((
@@ -334,6 +360,11 @@ function Get-AvmTerraformReleasePlanInternal {
             -Pattern "$($entry.ModulePath)/*"
         $state = Get-AvmTerraformReleaseTagState -Root $resolvedRoot `
             -ModulePath $entry.ModulePath -TargetCommit $TargetCommit -Tags $tags
+        if (-not (Test-AvmTerraformReleaseTreeChanged `
+                    -Root $resolvedRoot -ModulePath $entry.ModulePath `
+                    -BaseCommit $state.BaseCommit -TargetCommit $TargetCommit)) {
+            continue
+        }
         $pullRequests = @(Get-AvmTerraformReleasePullRequest `
                 -Root $resolvedRoot -ModulePath $entry.ModulePath `
                 -TargetCommit $TargetCommit -BaseCommit $state.BaseCommit)
@@ -376,6 +407,8 @@ function Get-AvmTerraformReleasePlanInternal {
                 ''
                 $notes
             ) -join "`n"
+            TaggerName      = 'azure-verified-modules[bot]'
+            TaggerEmail     = '187664033+azure-verified-modules[bot]@users.noreply.github.com'
             TargetCommit    = $TargetCommit
             Reused          = [bool]$state.ReusedTag
         }
@@ -408,12 +441,14 @@ function Set-AvmTerraformReleaseTagsInternal {
             'The approved Terraform release proposal changed. No tags were created.')
     }
     $proposal = [pscustomobject]@{
-        Module     = $plan[0].ModulePath
-        Tag        = $plan[0].Tag
-        Commit     = $plan[0].TargetCommit
-        Annotation = $plan[0].Annotation
-        Reused     = $plan[0].Reused
-        Created    = $false
+        Module      = $plan[0].ModulePath
+        Tag         = $plan[0].Tag
+        Commit      = $plan[0].TargetCommit
+        Annotation  = $plan[0].Annotation
+        TaggerName  = $plan[0].TaggerName
+        TaggerEmail = $plan[0].TaggerEmail
+        Reused      = $plan[0].Reused
+        Created     = $false
     }
     $parameters = @{
         Root         = $Root
