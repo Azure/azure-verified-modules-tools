@@ -14,8 +14,8 @@ Routes to the engine matching the module's ecosystem:
                   waf-aligned tests, with required and advisory baselines
   - terraform  -> Conftest with APRL and AVMSEC bundles
 
-The ecosystem is determined by Get-AvmModuleContext, which honours
-the .avm/context.psd1 override file and the -Ecosystem filter.
+The ecosystem is determined by Get-AvmModuleContext from exact-root
+metadata, module sources, and monorepo signatures, with the -Ecosystem filter.
 Bicep policy checks use packaged ps-rule.yaml and rules/ assets
 under Resources/bicep/psrule. Exact PSRule and PSRule.Rules.Azure
 versions, including pinned dependencies and repository overrides,

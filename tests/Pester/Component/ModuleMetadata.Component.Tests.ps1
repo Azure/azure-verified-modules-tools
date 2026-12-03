@@ -427,11 +427,16 @@ Describe 'Component: shared module metadata schema' -Tag Component {
         $fixture = New-MetadataFixture -Ecosystem terraform
         $fixture.Data.moduleId = 'avm-res-example'
         $fixture.Data.repository = 'Azure/terraform-azurerm-avm-res-example'
-        $fixture.Data.registryAddress = 'Azure/avm-res-example/azurerm'
 
         $parameters = $fixture.Parameters
         (Test-AvmModuleMetadata @parameters -InputObject $fixture.Data).Status |
             Should -Be 'pass'
+        $fixture.Data.registryAddress = 'Azure/avm-res-example/azurerm'
+        (Test-AvmModuleMetadata @parameters -InputObject $fixture.Data).Status |
+            Should -Be 'fail'
+        { Initialize-AvmModuleMetadata @parameters -InputObject $fixture.Data } |
+            Should -Throw
+        $fixture.Data.Remove('registryAddress')
 
         $parameters.Ecosystem = 'bicep'
         $parameters.ModuleType = 'resource'
@@ -443,7 +448,6 @@ Describe 'Component: shared module metadata schema' -Tag Component {
         $child = New-MetadataFixture -Ecosystem terraform -ChildModule
         $child.Data.moduleId = 'avm-res-example'
         $child.Data.repository = 'Azure/terraform-azurerm-avm-res-example'
-        $child.Data.registryAddress = 'Azure/avm-res-example/azurerm'
         $childParameters = $child.Parameters
         (Test-AvmModuleMetadata @childParameters -InputObject $child.Data).Status |
             Should -Be 'fail'

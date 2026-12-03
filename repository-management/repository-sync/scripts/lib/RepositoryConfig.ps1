@@ -81,7 +81,7 @@ function Resolve-AvmRepositoryMigration {
     $migration = $configured[0].migration
     $required = @(
         'moduleId', 'modulePath', 'repository', 'repositoryId',
-        'registryAddress', 'environment', 'releaseEnvironment', 'policyFiles'
+        'environment', 'releaseEnvironment', 'policyFiles'
     )
     foreach ($name in $required) {
         if (-not $migration.PSObject.Properties[$name]) {
@@ -109,16 +109,15 @@ function Resolve-AvmRepositoryMigration {
         throw [System.ArgumentException]::new(
             "Repository '$RepositoryId' migration repository does not use the expected Terraform repository identity.")
     }
-    if ($migration.registryAddress -isnot [string] -or
-        $migration.registryAddress -cnotmatch ('^Azure/' + [regex]::Escape($RepositoryId) + '/(azure|azapi|azurerm)$')) {
+    $repositoryMatch = [regex]::Match(
+        [string]$migration.repository,
+        ('^Azure/terraform-(?<provider>azure|azapi|azurerm)-' +
+            [regex]::Escape($RepositoryId) + '$'))
+    if (-not $repositoryMatch.Success) {
         throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration registryAddress does not use the expected AVM Registry identity.")
+            "Repository '$RepositoryId' migration repository does not derive a valid Registry identity.")
     }
-    $provider = $migration.registryAddress.Split('/')[-1]
-    if ($migration.repository -cne "Azure/terraform-$provider-$RepositoryId") {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration repository and registryAddress use different providers.")
-    }
+    $registryAddress = "Azure/$RepositoryId/$($repositoryMatch.Groups['provider'].Value)"
     if ($migration.repositoryId -isnot [long] -and $migration.repositoryId -isnot [int]) {
         throw [System.ArgumentException]::new(
             "Repository '$RepositoryId' migration repositoryId must be an integer.")
@@ -179,7 +178,7 @@ function Resolve-AvmRepositoryMigration {
         if ([string]$module.ModuleId -cne $migration.moduleId -or
             [string]$module.ModulePath -cne $migration.modulePath -or
             [string]$module.Repository -cne $migration.repository -or
-            [string]$module.RegistryAddress -cne $migration.registryAddress) {
+            [string]$module.RegistryAddress -cne $registryAddress) {
             throw [System.ArgumentException]::new(
                 "Repository '$RepositoryId' trusted onboarding identity conflicts with Terraform monorepo metadata.")
         }
@@ -191,7 +190,7 @@ function Resolve-AvmRepositoryMigration {
         ModulePath = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].ModulePath } else { [string]$migration.modulePath }
         Repository = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].Repository } else { [string]$migration.repository }
         RepositoryId = [long]$migration.repositoryId
-        RegistryAddress = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].RegistryAddress } else { [string]$migration.registryAddress }
+        RegistryAddress = $registryAddress
         Environment = [string]$migration.environment
         ReleaseEnvironment = [string]$migration.releaseEnvironment
         IdentitySource = if ($moduleMatches.Count -eq 1) { 'metadata' } else { 'onboarding' }

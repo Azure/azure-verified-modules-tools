@@ -16,6 +16,7 @@ $toolsRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..' '..' '.
 Import-Module -Name (Join-Path $toolsRoot 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
 . (Join-Path $PSScriptRoot 'ModuleCatalog.ps1')
 . (Join-Path $PSScriptRoot 'ModuleCatalog.Collection.ps1')
+. (Join-Path $toolsRoot 'repository-management' 'repository-sync' 'scripts' 'lib' 'RepositoryConfig.ps1')
 
 $configuration = Read-AvmCatalogConfiguration -Path $ConfigurationPath
 if (-not $env:GH_TOKEN) {
@@ -77,6 +78,10 @@ try {
     )
     $cutover = @(
         foreach ($migration in $mapped) {
+            $resolved = (Resolve-RepositorySettings -repositoryConfig $repositoryConfig `
+                    -repoId ([string]$migration.moduleId) `
+                    -TerraformModule $index).Migration
+            if ($resolved.Mode -cne 'publishing-only') { continue }
             $matching = @(
                 $index | Where-Object {
                     $_.ModuleId -ceq $migration.moduleId -or
@@ -88,12 +93,12 @@ try {
                 $matching[0].ModuleId -cne $migration.moduleId -or
                 $matching[0].ModulePath -cne $migration.modulePath -or
                 $matching[0].Repository -cne $migration.repository -or
-                $matching[0].RegistryAddress -cne $migration.registryAddress) {
+                $matching[0].RegistryAddress -cne $resolved.RegistryAddress) {
                 throw [System.IO.InvalidDataException]::new(
                     "Migration mapping '$($migration.moduleId)' conflicts with Terraform monorepo metadata.")
             }
             [pscustomobject]@{
-                Migration = $migration
+                Migration = $resolved
                 Module = $matching[0]
             }
         }

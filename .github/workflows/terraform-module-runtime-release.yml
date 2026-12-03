@@ -179,7 +179,6 @@ jobs:
           if ($configured.Count -ne 1 -or
               $configured[0].moduleId -cne $env:MODULE_ID -or
               $configured[0].repository -cne $env:REPOSITORY -or
-              $configured[0].registryAddress -cne $env:REGISTRY_ADDRESS -or
               $configured[0].releaseEnvironment -cne $env:EXPECTED_ENVIRONMENT) {
               throw 'The protected Tools configuration does not match the approved release identity.'
           }
@@ -197,6 +196,7 @@ jobs:
               -OnboardingModule $onboarding -SkipModuleVersionCheck -WhatIf)
           if ($planned.Count -ne 1 -or $planned[0].Tag -cne $env:EXPECTED_TAG -or
               $planned[0].ProposalId -cne $env:EXPECTED_PROPOSAL_ID -or
+              $planned[0].RegistryAddress -cne $env:REGISTRY_ADDRESS -or
               $planned[0].Bump -cne $env:BUMP -or
               $planned[0].Notes -cne $env:NOTES -or
               ($planned[0].ModuleId -and $planned[0].ModuleId -cne $env:MODULE_ID)) {

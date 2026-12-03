@@ -69,7 +69,6 @@
         "modulePath": "tf/ptn/example-repo",
         "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
         "repositoryId": 1015344414,
-        "registryAddress": "Azure/avm-ptn-example-repo/azurerm",
         "environment": "tf-avm-ptn-example-repo",
         "releaseEnvironment": "tf-avm-ptn-example-repo-release",
         "policyFiles": [
