@@ -39,7 +39,7 @@ function Read-AvmTerraformReleaseOnboardingIndex {
         }
         $values = @{}
         foreach ($name in @(
-                'Mode', 'ModuleId', 'ModulePath', 'Repository', 'RegistryAddress'
+                'ModuleId', 'ModulePath', 'Repository', 'RegistryAddress'
             )) {
             $propertyValue = if ($record -is [System.Collections.IDictionary]) {
                 if ($record.Contains($name)) { $record[$name] } else { $null }
@@ -54,10 +54,6 @@ function Read-AvmTerraformReleaseOnboardingIndex {
                     "Terraform onboarding records require a non-empty '$name'.")
             }
             $values[$name] = [string]$propertyValue
-        }
-        if ($values.Mode -cnotin @('legacy', 'frozen', 'publishing-only')) {
-            throw [AvmConfigurationException]::new(
-                "Terraform onboarding record '$($values.ModuleId)' has invalid mode '$($values.Mode)'.")
         }
         $null = Assert-AvmTerraformMonorepoIdentity `
             -ModuleId $values.ModuleId `
@@ -142,17 +138,53 @@ function Assert-AvmTerraformReleasePullRequest {
     }
     $labels = @($PullRequest.labels | ForEach-Object { [string]$_.name })
     $bumpLabels = @($labels | Where-Object {
-            $_ -cin @('major', 'minor', 'patch', 'no-release')
+            $_ -cin @('major', 'minor', 'patch')
         })
     if ($bumpLabels.Count -ne 1) {
         throw [AvmConfigurationException]::new(
-            "Pull request #$number must have exactly one major, minor, patch, or no-release label.")
-    }
-    if ($bumpLabels[0] -ceq 'no-release') {
-        throw [AvmConfigurationException]::new(
-            "Pull request #$number touches a release module and cannot use no-release.")
+            "Pull request #$number must have exactly one major, minor, or patch label.")
     }
     return $bumpLabels[0]
+}
+
+function Read-AvmTerraformReleaseAdditionalNote {
+    param([AllowEmptyString()] [string] $Body = '')
+
+    $lines = @($Body -split '\r?\n')
+    $headings = @(
+        for ($index = 0; $index -lt $lines.Count; $index++) {
+            if ($lines[$index] -imatch
+                '^#\s+Additional Release Notes\s*$') {
+                $index
+            }
+            elseif ($lines[$index] -imatch 'Additional Release Notes') {
+                throw [AvmConfigurationException]::new(
+                    'The pull request Additional Release Notes heading is malformed.')
+            }
+        }
+    )
+    if ($headings.Count -gt 1) {
+        throw [AvmConfigurationException]::new(
+            'The pull request has more than one Additional Release Notes heading.')
+    }
+    if ($headings.Count -eq 0) { return '' }
+    $start = [int]$headings[0] + 1
+    $next = $lines.Count
+    for ($index = $start; $index -lt $lines.Count; $index++) {
+        if ($lines[$index] -imatch '^#\s+') {
+            $next = $index
+            break
+        }
+    }
+    $content = if ($start -lt $next) {
+        @($lines[$start..($next - 1)]) -join "`n"
+    }
+    else { '' }
+    $withoutComments = [regex]::Replace(
+        $content, '<!--[\s\S]*?-->', '',
+        [Text.RegularExpressions.RegexOptions]::None,
+        [TimeSpan]::FromSeconds(1))
+    return $withoutComments.Trim()
 }
 
 function Get-AvmTerraformReleasePullRequest {
@@ -182,45 +214,15 @@ function Get-AvmTerraformReleasePullRequest {
         $number = [long]$pull.number
         if ($requests.ContainsKey($number)) { continue }
         $bump = Assert-AvmTerraformReleasePullRequest -PullRequest $pull
-        $files = @(Invoke-AvmGitHubApiCollection `
-                -Endpoint "repos/Azure/avm/pulls/$number/files")
-        $releaseNotes = [Collections.Generic.List[object]]::new()
-        $prefix = "$ModulePath/.release-notes/"
-        foreach ($file in @($files | Where-Object {
-                    $_.status -ceq 'added' -and
-                    ([string]$_.filename).StartsWith(
-                        $prefix, [StringComparison]::Ordinal)
-                } | Sort-Object filename)) {
-            $name = ([string]$file.filename).Substring($prefix.Length)
-            $timestamp = [datetime]::MinValue
-            if ($name -cnotmatch '^(?<stamp>\d{14})\.md$' -or
-                -not [datetime]::TryParseExact(
-                    $Matches.stamp,
-                    'ddMMyyyyHHmmss',
-                    [Globalization.CultureInfo]::InvariantCulture,
-                    [Globalization.DateTimeStyles]::None,
-                    [ref]$timestamp)) {
-                throw [AvmConfigurationException]::new(
-                    "Pull request #$number adds invalid release note '$($file.filename)'.")
-            }
-            $content = Invoke-AvmReleaseGit -Root $Root `
-                -Arguments @('show', "${commit}:$($file.filename)")
-            if ([string]::IsNullOrWhiteSpace($content.StdOut)) {
-                throw [AvmConfigurationException]::new(
-                    "Pull request #$number adds empty release note '$($file.filename)'.")
-            }
-            $releaseNotes.Add([pscustomobject]@{
-                    Path    = [string]$file.filename
-                    Content = $content.StdOut.Trim()
-                })
-        }
+        $additionalNote = Read-AvmTerraformReleaseAdditionalNote `
+            -Body ([string]$pull.body)
         $requests.Add($number, [pscustomobject]@{
-                Number          = $number
-                Title           = [string]$pull.title
-                Bump            = $bump
-                MergeCommit     = $commit
-                MergedAt        = [datetimeoffset]$pull.merged_at
-                AdditionalNotes = @($releaseNotes)
+                Number         = $number
+                Title          = [string]$pull.title
+                Bump           = $bump
+                MergeCommit    = $commit
+                MergedAt       = [datetimeoffset]$pull.merged_at
+                AdditionalNote = $additionalNote
             })
     }
     return @($requests.Values)
@@ -271,15 +273,16 @@ function Get-AvmTerraformReleaseNote {
     foreach ($request in @($PullRequest | Sort-Object Number)) {
         $lines.Add("- #$($request.Number) $($request.Title) [$($request.Bump)]")
     }
-    $additional = @($PullRequest | ForEach-Object {
-            $_.AdditionalNotes
-        } | Where-Object { $_ -and -not [string]::IsNullOrWhiteSpace($_.Content) })
+    $additional = @($PullRequest | Where-Object {
+            -not [string]::IsNullOrWhiteSpace([string]$_.AdditionalNote)
+        })
     if ($additional.Count -gt 0) {
         $lines.Add('')
         $lines.Add('## Additional release notes')
-        foreach ($note in @($additional | Sort-Object Path)) {
+        foreach ($note in @($additional | Sort-Object Number)) {
             $lines.Add('')
-            $lines.Add($note.Content)
+            $lines.Add("### #$($note.Number) $($note.Title)")
+            $lines.Add($note.AdditionalNote)
         }
     }
     return ($lines -join "`n").Trim()
@@ -337,7 +340,6 @@ function Get-AvmTerraformReleasePlanInternal {
         if ($pullRequests.Count -eq 0) { continue }
         $trustedPublishing = @(
             $onboarding | Where-Object {
-                $_.Mode -ceq 'publishing-only' -and
                 $_.ModuleId -ceq $entry.ModuleId -and
                 $_.ModulePath -ceq $entry.ModulePath -and
                 $_.Repository -ceq $entry.Repository -and

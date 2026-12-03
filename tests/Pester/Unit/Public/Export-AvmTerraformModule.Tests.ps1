@@ -159,6 +159,24 @@ module "sibling" {
             Should -BeFalse
     }
 
+    It 'copies tracked bytes from the Git index instead of the working tree' {
+        $readmePath = Join-Path $script:module 'README.md'
+        & git -C $script:source update-index --skip-worktree `
+            'tf/ptn/example-repo/README.md'
+        Set-Content -LiteralPath $readmePath -Value '# Tampered' `
+            -Encoding utf8NoBOM
+        $destination = Join-Path $TestDrive 'blob'
+
+        Export-AvmTerraformModule -Root $script:source `
+            -ModulePath 'tf/ptn/example-repo' -Destination $destination `
+            -SkipModuleVersionCheck | Out-Null
+
+        Get-Content -LiteralPath (Join-Path $destination 'README.md') -Raw |
+            Should -Match '# Example'
+        Get-Content -LiteralPath (Join-Path $destination 'README.md') -Raw |
+            Should -Not -Match 'Tampered'
+    }
+
     It 'rejects a dirty tracked tree before export' {
         Set-Content -LiteralPath (Join-Path $script:module 'README.md') `
             -Value '# Changed' -Encoding utf8NoBOM
