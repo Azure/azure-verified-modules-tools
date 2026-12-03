@@ -327,6 +327,27 @@ Describe 'Azure Local environment lease transitions' {
         $script:lastRecord.recoveryReason | Should -BeExactly 'cancelled operator-verified run'
         $result.Acquired | Should -BeFalse
     }
+
+    It 'recovers an interrupted generation rotation using the stale lease generation' {
+        $script:fixtureGeneration = $script:newGeneration
+        $script:snapshot = [pscustomobject]@{
+            Exists = $true
+            ETag = '"0xOLD-GENERATION"'
+            Record = [hashtable]@{
+                schemaVersion = 1; state = 'leased'; ownerHash = $script:ownerHash
+                generation = $script:generation; acquiredAtUtc = $script:now; updatedAtUtc = $script:now
+            }
+        }
+
+        $result = Invoke-AzureLocalEnvironmentLease @script:base -Operation recover `
+            -ExpectedOwnerHash $script:ownerHash -ExpectedGeneration $script:generation `
+            -OwnerInactiveConfirmed $true -RecoveryReason 'interrupted generation refresh'
+
+        $result.State | Should -BeExactly 'released'
+        $result.Generation | Should -BeExactly $script:generation
+        $result.FixtureGeneration | Should -BeExactly $script:newGeneration
+        $script:lastRecord.recoveryReason | Should -BeExactly 'interrupted generation refresh'
+    }
 }
 
 Describe 'Azure Local conditional write readback' {

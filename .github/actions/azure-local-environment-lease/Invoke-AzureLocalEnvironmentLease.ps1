@@ -478,7 +478,8 @@ function Invoke-AzureLocalEnvironmentLease {
                 'The control resource group does not contain a valid authoritative avm-generation tag.'
             )
         }
-        if (-not [string]::IsNullOrEmpty($ExpectedGeneration) -and
+        if ($Operation -cne 'recover' -and
+            -not [string]::IsNullOrEmpty($ExpectedGeneration) -and
             $fixtureGeneration -cne $ExpectedGeneration) {
             throw [InvalidOperationException]::new(
                 'The supplied avm-generation does not match the authoritative control resource-group tag.'
