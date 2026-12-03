@@ -43,6 +43,35 @@ function Test-AvmTerraformPublicationTree {
     return $expectedJson -ceq $actualJson
 }
 
+function Resolve-AvmTerraformPublicationTag {
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $Version,
+        [Parameter(Mandatory)] [Collections.IDictionary] $CommitByTag
+    )
+
+    $canonical = @("v$Version", $Version)
+    $names = @($canonical | Where-Object { $CommitByTag.Contains($_) })
+    if ($names.Count -eq 0) {
+        throw [System.IO.InvalidDataException]::new(
+            "Version '$Version' has no normalized publication tag.")
+    }
+    $commits = @($names | ForEach-Object {
+            [string]$CommitByTag[$_]
+        } | Select-Object -Unique)
+    if ($commits.Count -ne 1 -or
+        $commits[0] -cnotmatch '^[0-9a-f]{40}$') {
+        throw [System.IO.InvalidDataException]::new(
+            "Version '$Version' has publication tags with different or invalid commits.")
+    }
+    return [pscustomobject]@{
+        Tag     = $names[0]
+        Commit  = $commits[0]
+        Aliases = @($names)
+    }
+}
+
 function Get-AvmTerraformPublicationState {
     [CmdletBinding()]
     [OutputType([pscustomobject])]

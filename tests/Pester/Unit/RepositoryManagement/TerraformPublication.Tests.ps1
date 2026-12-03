@@ -78,4 +78,23 @@ Describe 'Terraform publication resume state' {
             [pscustomobject]@{ Path = 'README.md'; Sha256 = 'C' }
         ) | Should -BeFalse
     }
+
+    It 'prefers the canonical v tag when normalized aliases share a commit' {
+        $resolved = Resolve-AvmTerraformPublicationTag -Version '1.2.3' `
+            -CommitByTag @{
+                '1.2.3' = 'a' * 40
+                'v1.2.3' = 'a' * 40
+            }
+
+        $resolved.Tag | Should -BeExactly 'v1.2.3'
+        $resolved.Aliases | Should -Be @('v1.2.3', '1.2.3')
+    }
+
+    It 'rejects colliding normalized tag aliases' {
+        { Resolve-AvmTerraformPublicationTag -Version '1.2.3' `
+                -CommitByTag @{
+                    '1.2.3' = 'a' * 40
+                    'v1.2.3' = 'b' * 40
+                } } | Should -Throw '*different or invalid commits*'
+    }
 }
