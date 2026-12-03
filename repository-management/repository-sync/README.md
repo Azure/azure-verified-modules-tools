@@ -370,6 +370,14 @@ to consumer repositories. Lifecycle and migration repositories remain on the
 existing path. The lock source must be a verified BRM bootstrap output, not a
 hand-authored production value in this repository.
 
+Each consumer repository must also publish the module-owned
+`AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER` variable. It is version-1 JSON with
+`terraformVariables` mapping exact Terraform input names to supported BRM
+projection fields. The shared workflow writes those bindings as `TF_VAR_*`;
+publishing the projection alone does not imply that a module example consumed
+it. Repositories without the adapter remain fail-closed until their own
+module/fixture contract is implemented.
+
 BAMI creates no direct Owner assignment. A future approved saved plan destroys
 only the obsolete deterministic
 Owner assignment for the same repository principal, pinned management group,

@@ -371,13 +371,21 @@ Describe 'Terraform Azure Local environment lock integration' {
         )
         $script:azureLocalContextStep.Count | Should -Be 1
         $script:azureLocalContextScript = [scriptblock]::Create($script:azureLocalContextStep[0].run)
+        $projectionStep = @(
+            $script:azureLocalSteps | Where-Object {
+                $_.Contains('id') -and $_['id'] -ceq 'azure-local-projection'
+            }
+        )
+        $projectionStep.Count | Should -Be 1
+        $script:azureLocalProjectionScript = [scriptblock]::Create($projectionStep[0].run)
     }
 
     BeforeEach {
         $script:azureLocalEnvironment = @{}
         foreach ($name in @(
-            'LOCK_CONFIG', 'LOCK_MODE', 'GITHUB_OUTPUT', 'REPOSITORY',
-            'WORKFLOW_REF', 'RUN_ID', 'RUN_ATTEMPT', 'JOB_NAME', 'MATRIX_JOB_INDEX', 'E2E_EXAMPLE'
+            'LOCK_CONFIG', 'LOCK_MODE', 'ADAPTER_CONFIG', 'GITHUB_OUTPUT', 'REPOSITORY',
+            'WORKFLOW_REF', 'RUN_ID', 'RUN_ATTEMPT', 'JOB_NAME', 'MATRIX_JOB_INDEX', 'E2E_EXAMPLE',
+            'GITHUB_WORKSPACE', 'ADAPTER_JSON'
         )) {
             $script:azureLocalEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
         }
@@ -391,8 +399,10 @@ Describe 'Terraform Azure Local environment lock integration' {
         $env:JOB_NAME = 'e2e-test'
         $env:MATRIX_JOB_INDEX = '3'
         $env:E2E_EXAMPLE = 'azure-local'
+        $env:GITHUB_WORKSPACE = $TestDrive
         $env:LOCK_CONFIG = ''
         $env:LOCK_MODE = ''
+        $env:ADAPTER_CONFIG = ''
     }
 
     AfterEach {
@@ -406,7 +416,7 @@ Describe 'Terraform Azure Local environment lock integration' {
         $leaseSteps = @(
             $script:azureLocalSteps | Where-Object {
                 $_.Contains('uses') -and $_['uses'] -ceq
-                    'Azure/azure-verified-modules-tools/.github/actions/azure-local-environment-lease@ed65b1e2c6168c366be694fa13fb8a07c85b1dff'
+                    'Azure/azure-verified-modules-tools/.github/actions/azure-local-environment-lease@f4bb01dbcefddc37d39dfdcd24297d1e3e775e9c'
             }
         )
         $leaseSteps.Count | Should -Be 3
@@ -414,6 +424,8 @@ Describe 'Terraform Azure Local environment lock integration' {
             Should -BeExactly '${{ vars.AVM_AZURE_LOCAL_ENVIRONMENT_LOCK }}'
         $script:azureLocalContextStep[0]['env']['LOCK_MODE'] |
             Should -BeExactly '${{ vars.AVM_AZURE_LOCAL_ENVIRONMENT_MODE }}'
+        $script:azureLocalContextStep[0]['env']['ADAPTER_CONFIG'] |
+            Should -BeExactly '${{ vars.AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER }}'
         $script:azureLocalContextStep[0]['env'].Keys |
             Should -Not -Contain 'GITHUB_SECRETS'
         @($leaseSteps | ForEach-Object { $_.with.operation }) |
@@ -421,8 +433,9 @@ Describe 'Terraform Azure Local environment lock integration' {
         $release = @($leaseSteps | Where-Object { $_.with.operation -ceq 'release' })[0]
         $release.if | Should -Match 'always\(\)'
         $release.if | Should -Match "steps\.e2e\.outcome == 'success'"
+        $release.if | Should -Match "steps\.e2e\.outcome == 'skipped'"
         $release.if | Should -Match "steps\.azure-local-projection\.outcome == 'failure'"
-        $release.if | Should -Not -Match "steps\.e2e\.outcome == 'skipped'"
+        $release.if | Should -Match "steps\.azure-local-renew\.outcome == 'success'"
         $release.with.cleanupConfirmed | Should -BeExactly 'true'
         @($script:azureLocalSteps | Where-Object {
                 $_.Contains('id') -and $_['id'] -ceq 'azure-local-projection'
@@ -433,16 +446,20 @@ Describe 'Terraform Azure Local environment lock integration' {
         $projectionStep.run | Should -Match 'Write-HciEnvironmentProjection'
         $projectionStep.run | Should -Match 'AVM_AZURE_LOCAL_ENVIRONMENT'
         $projectionStep.run | Should -Match '\$projection\.generation -cne \$env:EXPECTED_GENERATION'
+        $projectionStep.run | Should -Match '\$adapter\[''terraformVariables''\]'
+        $projectionStep.run | Should -Match 'TF_VAR_\$\(\$entry\.Key\)'
         $projectionStep.run | Should -Match 'ARM_SUBSCRIPTION_ID=\$\(\$projection\.subscriptionId\)'
         $projectionStep.run | Should -Match 'TF_VAR_subscription_id=\$\(\$projection\.subscriptionId\)'
-        $projectionStep.run | Should -Not -Match 'Get-HciEnvironmentReadiness'
+        $projectionStep.run | Should -Not -Match 'Get-HciEnvironmentReadiness|toJSON\(secrets\)'
         $checkout = @($script:azureLocalSteps | Where-Object {
                 $_.Contains('uses') -and
                 $_['uses'] -ceq 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' -and
                 $_['with']['repository'] -ceq 'Azure/bicep-registry-modules'
             })
         $checkout.Count | Should -Be 1
-        $checkout[0].with.ref | Should -BeExactly 'd556b8c5d70ff0646168f21e8807087ce2e1c3dd'
+        $checkout[0].with.ref | Should -BeExactly '53d5f71b0389e168fd78d21510a482679a37ff87'
+        $script:azureLocalWorkflow.jobs['e2e-test'].strategy['max-parallel'] |
+            Should -Match "AVM_AZURE_LOCAL_ENVIRONMENT_LOCK != ''"
         $conditionalSteps = @($script:azureLocalContextStep[0]) + @(
             $script:azureLocalSteps | Where-Object {
                 $_.Contains('id') -and
@@ -480,6 +497,14 @@ Describe 'Terraform Azure Local environment lock integration' {
             } | ConvertTo-Json -Compress
         )
         $env:LOCK_MODE = 'consumer'
+        $env:ADAPTER_CONFIG = @{
+            schemaVersion = 1
+            terraformVariables = @{
+                custom_location_id = 'customLocationResourceId'
+                logical_network_id = 'logicalNetworkResourceId'
+                kubernetes_version = 'kubernetesVersion'
+            }
+        } | ConvertTo-Json -Compress
         & $script:azureLocalContextScript
         $output = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
         $output.enabled | Should -BeExactly 'true'
@@ -490,6 +515,38 @@ Describe 'Terraform Azure Local environment lock integration' {
         $pool.Count | Should -Be 1
         $pool[0].id | Should -BeExactly $subscriptionId
         $pool[0].tag | Should -BeExactly 'Azure Local'
+        $output.adapter | Should -Match 'terraformVariables'
+    }
+
+    It 'requires an explicit fixture adapter before acquiring a consumer lease' {
+        $env:LOCK_CONFIG = @{
+            schemaVersion = 1
+            storageAccountResourceId =
+                '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-state/providers/Microsoft.Storage/storageAccounts/avmstateaccount'
+            containerName = 'avm-azure-local-locks'
+            blobName = ('avm-hci-' + ('0' * 64))
+            fixtureResourceGroupId =
+                '/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-avm-ci-azure-local-control'
+        } | ConvertTo-Json -Compress
+        $env:LOCK_MODE = 'consumer'
+        { & $script:azureLocalContextScript } |
+            Should -Throw '*must publish AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER*'
+    }
+
+    It 'rejects adapter inputs not declared by the selected Terraform example' {
+        $exampleRoot = Join-Path $env:GITHUB_WORKSPACE 'examples' $env:E2E_EXAMPLE
+        $null = New-Item -ItemType Directory -Path $exampleRoot -Force
+        'variable "custom_location_name" {}' |
+            Set-Content -LiteralPath (Join-Path $exampleRoot 'variables.tf') -Encoding utf8NoBOM
+        $env:ADAPTER_JSON = @{
+            schemaVersion = 1
+            terraformVariables = @{
+                custom_location_id = 'customLocationResourceId'
+            }
+        } | ConvertTo-Json -Compress
+
+        { & $script:azureLocalProjectionScript } |
+            Should -Throw "*input 'custom_location_id' is not declared*"
     }
 
     It 'retains the existing path when a lifecycle or migration repository has not implemented its contract' -ForEach @(
@@ -532,6 +589,10 @@ Describe 'Terraform Azure Local environment lock integration' {
     ) {
         $env:LOCK_CONFIG = $Json
         $env:LOCK_MODE = 'consumer'
+        $env:ADAPTER_CONFIG = @{
+            schemaVersion = 1
+            terraformVariables = @{ resource_group_name = 'customLocationResourceId' }
+        } | ConvertTo-Json -Compress
         { & $script:azureLocalContextScript } | Should -Throw
     }
 }
@@ -1227,7 +1288,7 @@ Describe 'terraform-module required Azure feature registration' {
 
     It 'adds pinned Azure login only to the protected deployment test jobs' {
         ([regex]::Matches($script:workflow, 'uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c')).Count |
-            Should -Be 3
+            Should -Be 4
         $script:jobs['integration-test'] | Should -Match '(?m)^    environment: integration-test\r?$'
         $script:jobs['e2e-test'] | Should -Match '(?m)^    environment: examples-test-execution\r?$'
         $script:workflow | Should -Not -Match '(?i)feature unregister|provider unregister'
