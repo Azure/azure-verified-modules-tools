@@ -94,6 +94,35 @@ Describe 'terraform-module reusable workflow' {
         $script:definition.permissions.contents | Should -BeExactly 'read'
     }
 
+    It 'binds release configuration to the actual Tools revision and checks the release API' {
+        $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
+        $releaseText = Get-Content -LiteralPath (
+            Join-Path $root '.github' 'workflows' 'terraform-release.yml') -Raw
+        $release = ConvertFrom-Yaml $releaseText
+        $runtimeText = Get-Content -LiteralPath (
+            Join-Path $root '.github' 'workflows' 'terraform-module-runtime-release.yml') -Raw
+        $runtime = ConvertFrom-Yaml $runtimeText
+
+        $release.on.workflow_call.inputs.'tools-ref'.required | Should -BeTrue
+        $runtime.on.workflow_call.inputs.'tools-ref'.required | Should -BeTrue
+        (@($release.jobs.initialize.steps |
+                Where-Object name -EQ 'Check out trusted onboarding record')[0]).with.ref |
+            Should -BeExactly '${{ inputs.tools-ref }}'
+        $release.jobs.release.with.'tools-ref' |
+            Should -BeExactly '${{ inputs.tools-ref }}'
+        (@($runtime.jobs.release.steps |
+                Where-Object name -EQ 'Check out trusted onboarding record')[0]).with.ref |
+            Should -BeExactly '${{ inputs.tools-ref }}'
+        $releaseText + $runtimeText | Should -Not -Match 'github\.workflow_sha'
+        $releaseText | Should -Match 'authoringRef: \$\{\{ inputs\.authoringRef \}\}'
+        $releaseText + $runtimeText |
+            Should -Match 'TerraformMonorepoReleaseApi\s+-ne\s+1'
+        (Test-ModuleManifest (
+                Join-Path $root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1'
+            )).PrivateData.AvmCapabilities.TerraformMonorepoReleaseApi |
+            Should -Be 1
+    }
+
     It 'validates reviewed metadata only at the exact approved checkout' {
         $root = Join-Path $TestDrive ('approved-metadata-' + [guid]::NewGuid().ToString('N'))
         $module = Join-Path $root 'tf' 'ptn' 'example-repo'
@@ -279,6 +308,156 @@ Describe 'terraform-module reusable workflow' {
         $gate | Should -Match '(?m)^          ecosystem: terraform\r?$'
         $gate | Should -Match '(?m)^          results: \$\{\{ toJSON\(needs\) \}\}\r?$'
         $gate | Should -Not -Match '(?m)^        (run|shell):|actions/github-script|azure/login|actions/checkout|ACTIONS_ID_TOKEN|secrets:|id-token:'
+    }
+}
+
+Describe 'Terraform monorepo PR classification' {
+    BeforeAll {
+        $script:repoRoot = (Resolve-Path (
+                Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
+        $module = Import-Module (Join-Path $script:repoRoot `
+                'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force -PassThru
+        $null = & $module { Import-AvmPowerShellModule -Name powershell-yaml -Global }
+        $workflow = ConvertFrom-Yaml (Get-Content -LiteralPath (
+                Join-Path $script:repoRoot '.github' 'workflows' 'terraform-pr-check.yml') -Raw)
+        $script:initializeScript = [scriptblock]::Create(
+            (@($workflow.jobs.initialize.steps |
+                    Where-Object name -EQ 'Select cutover modules')[0]).run)
+
+        function New-TerraformPrClassificationFixture {
+            param(
+                [Parameter(Mandatory)] [string[]] $Files,
+                [string[]] $Labels = @('patch')
+            )
+
+            foreach ($path in $Files) {
+                $file = Join-Path $script:fixtureRoot $path
+                $null = New-Item -ItemType Directory -Path (Split-Path $file -Parent) -Force
+                Set-Content -LiteralPath $file -Value 'terraform {}' -Encoding utf8NoBOM
+            }
+            & git -C $script:fixtureRoot add --all
+            & git -C $script:fixtureRoot commit --quiet -m 'fix(example): module change'
+            $headCommit = (& git -C $script:fixtureRoot rev-parse HEAD).Trim()
+            & git -C $script:fixtureRoot switch --quiet main
+            & git -C $script:fixtureRoot merge --quiet --no-ff fixture-head -m 'merge fixture'
+            $targetCommit = (& git -C $script:fixtureRoot rev-parse HEAD).Trim()
+
+            $configRoot = Join-Path $script:toolsRoot `
+                'repository-management' 'repository-config'
+            $null = New-Item -ItemType Directory -Path $configRoot -Force
+            & git -C $script:toolsRoot init --quiet -b main
+            & git -C $script:toolsRoot config user.name 'AVM Workflow Tests'
+            & git -C $script:toolsRoot config user.email 'avm-workflow-tests@example.invalid'
+            @{
+                terraformMonorepo = @{
+                    repository = 'Azure/avm'
+                    repositoryId = 1480483029
+                    defaultBranch = 'main'
+                    requiredCheck = 'Terraform monorepo PR check'
+                }
+                repositoryGroups = @(
+                    @{
+                        name = 'example'
+                        migration = @{
+                            moduleId = 'avm-ptn-example-repo'
+                            modulePath = 'tf/ptn/example-repo'
+                            repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                            registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+                            environment = 'tf-avm-ptn-example-repo'
+                        }
+                    }
+                )
+            } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (
+                Join-Path $configRoot 'config.json') -Encoding utf8NoBOM
+            & git -C $script:toolsRoot add --all
+            & git -C $script:toolsRoot commit --quiet -m 'tools fixture'
+            $toolsRef = (& git -C $script:toolsRoot rev-parse HEAD).Trim()
+
+            Mock Import-Module {}
+            Mock Get-AvmTerraformMonorepoModuleIndex {
+                [pscustomobject]@{
+                    ModuleId = 'avm-ptn-example-repo'
+                    ModulePath = 'tf/ptn/example-repo'
+                    ModuleType = 'ptn'
+                    Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                    RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+                }
+            }
+
+            $env:EVENT_NAME = 'pull_request'
+            $env:GITHUB_REPOSITORY = 'Azure/avm'
+            $env:GITHUB_REPOSITORY_ID = '1480483029'
+            $env:GITHUB_WORKSPACE = $script:fixtureRoot
+            $env:GITHUB_OUTPUT = Join-Path $script:fixtureRoot 'github-output'
+            $env:GITHUB_STEP_SUMMARY = Join-Path $script:fixtureRoot 'summary'
+            $env:MODULE_PATHS = ''
+            $env:PR_HEAD = $headCommit
+            $env:PR_BASE = $script:baseCommit
+            $env:PR_LABELS = (ConvertTo-Json -InputObject @($Labels) -Compress)
+            $env:PR_TITLE = 'fix(example): module change'
+            $env:PR_BODY = ''
+            $env:TARGET_COMMIT = $targetCommit
+            $env:TOOLS_REF = $toolsRef
+            $env:REPOSITORY_ID = '1480483029'
+            Push-Location $script:fixtureRoot
+        }
+    }
+
+    BeforeEach {
+        $script:fixtureRoot = Join-Path $TestDrive (
+            'terraform-pr-' + [guid]::NewGuid().ToString('N'))
+        $script:toolsRoot = Join-Path $script:fixtureRoot '.avm-tools'
+        $null = New-Item -ItemType Directory -Path $script:fixtureRoot -Force
+        & git -C $script:fixtureRoot init --quiet -b main
+        & git -C $script:fixtureRoot config user.name 'AVM Workflow Tests'
+        & git -C $script:fixtureRoot config user.email 'avm-workflow-tests@example.invalid'
+        Set-Content -LiteralPath (Join-Path $script:fixtureRoot 'README.md') `
+            -Value 'fixture' -Encoding utf8NoBOM
+        & git -C $script:fixtureRoot add --all
+        & git -C $script:fixtureRoot commit --quiet -m 'base'
+        $script:baseCommit = (& git -C $script:fixtureRoot rev-parse HEAD).Trim()
+        & git -C $script:fixtureRoot switch --quiet -c fixture-head
+
+        $script:previousEnvironment = @{}
+        foreach ($name in @(
+                'EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID',
+                'GITHUB_WORKSPACE', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY',
+                'MODULE_PATHS', 'PR_HEAD', 'PR_BASE', 'PR_LABELS', 'PR_TITLE',
+                'PR_BODY', 'TARGET_COMMIT', 'TOOLS_REF', 'REPOSITORY_ID'
+            )) {
+            $script:previousEnvironment[$name] =
+                [Environment]::GetEnvironmentVariable($name)
+        }
+    }
+
+    AfterEach {
+        if (Get-Location | Where-Object Path -EQ $script:fixtureRoot) {
+            Pop-Location
+        }
+        foreach ($name in $script:previousEnvironment.Keys) {
+            $value = $script:previousEnvironment[$name]
+            [Environment]::SetEnvironmentVariable(
+                $name, ($null -eq $value ? [NullString]::Value : $value), 'Process')
+        }
+    }
+
+    It 'rejects a valid mapped change accompanied by an unmapped Terraform path' {
+        New-TerraformPrClassificationFixture -Files @(
+            'tf/ptn/example-repo/main.tf',
+            'tf/ptn/unmapped/main.tf'
+        )
+
+        { & $script:initializeScript } |
+            Should -Throw '*outside a metadata-declared module*'
+    }
+
+    It 'rejects patch and no-release labels on a mapped Terraform change' {
+        New-TerraformPrClassificationFixture `
+            -Files @('tf/ptn/example-repo/main.tf') `
+            -Labels @('patch', 'no-release')
+
+        { & $script:initializeScript } |
+            Should -Throw '*exactly one major, minor, or patch label*'
     }
 }
 

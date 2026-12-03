@@ -3,6 +3,10 @@ name: 'Reusable: Terraform release'
 on:
   workflow_call:
     inputs:
+      tools-ref:
+        description: Full tools commit SHA that owns this reusable workflow.
+        type: string
+        required: true
       authoringSource:
         description: Where to obtain the Avm.Authoring PowerShell module.
         type: string
@@ -87,7 +91,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: Azure/azure-verified-modules-tools
-          ref: ${{ github.workflow_sha }}
+          ref: ${{ inputs.tools-ref }}
           path: .avm-tools
           persist-credentials: false
       - name: Download prepared authoring runtime
@@ -101,14 +105,15 @@ jobs:
         env:
           TARGET_COMMIT: ${{ steps.target.outputs.sha }}
           MODULE_PATH: ${{ inputs.modulePath }}
-          TOOLS_REF: ${{ github.workflow_sha }}
+          TOOLS_REF: ${{ inputs.tools-ref }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
           $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
-          if ($capabilities.TerraformMonorepoRelease -ne 1) {
-              throw 'Avm.Authoring does not provide TerraformMonorepoRelease = 1.'
+          if ($capabilities.TerraformMonorepoRelease -ne 1 -or
+              $capabilities.TerraformMonorepoReleaseApi -ne 1) {
+              throw 'Avm.Authoring does not provide Terraform monorepo release and release API capabilities.'
           }
           if ($env:TOOLS_REF -cnotmatch '^[0-9a-f]{40}$' -or
               (& git -C (Join-Path $env:GITHUB_WORKSPACE '.avm-tools') rev-parse HEAD).Trim() -cne $env:TOOLS_REF) {
@@ -188,3 +193,4 @@ jobs:
       notes: ${{ matrix.notes }}
       targetCommit: ${{ needs.initialize.outputs.targetCommit }}
       authoringArtifact: ${{ needs.bootstrap.outputs.artifact }}
+      tools-ref: ${{ inputs.tools-ref }}

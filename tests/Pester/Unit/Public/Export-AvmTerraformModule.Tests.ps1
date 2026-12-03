@@ -177,6 +177,43 @@ module "sibling" {
             Should -Not -Match 'Tampered'
     }
 
+    It 'exports the recorded LF blob when checkout conversion requests CRLF' {
+        $attributes = Join-Path $script:module '.gitattributes'
+        $data = Join-Path $script:module 'data.txt'
+        Set-Content -LiteralPath $attributes -Value '*.txt text eol=crlf' `
+            -NoNewline -Encoding utf8NoBOM
+        [IO.File]::WriteAllBytes(
+            $data,
+            [Text.Encoding]::UTF8.GetBytes("first`nsecond`n"))
+        & git -C $script:source add --all
+        & git -C $script:source commit --quiet -m 'Add CRLF checkout fixture'
+        & git -C $script:source checkout --quiet --force HEAD
+        $destination = Join-Path $TestDrive 'raw-blob'
+
+        Export-AvmTerraformModule -Root $script:source `
+            -ModulePath 'tf/ptn/example-repo' -Destination $destination `
+            -SkipModuleVersionCheck | Out-Null
+
+        [Convert]::ToHexString(
+            [IO.File]::ReadAllBytes((Join-Path $destination 'data.txt'))) |
+            Should -BeExactly '66697273740A7365636F6E640A'
+    }
+
+    It 'preserves a tracked executable mode' -Skip:$IsWindows {
+        & git -C $script:source update-index --chmod=+x `
+            'tf/ptn/example-repo/main.tf'
+        & git -C $script:source commit --quiet -m 'Make module source executable'
+        $destination = Join-Path $TestDrive 'executable'
+
+        Export-AvmTerraformModule -Root $script:source `
+            -ModulePath 'tf/ptn/example-repo' -Destination $destination `
+            -SkipModuleVersionCheck | Out-Null
+
+        ((Get-Item -LiteralPath (Join-Path $destination 'main.tf')).UnixFileMode `
+                -band [IO.UnixFileMode]::UserExecute) |
+            Should -Be ([IO.UnixFileMode]::UserExecute)
+    }
+
     It 'rejects a dirty tracked tree before export' {
         Set-Content -LiteralPath (Join-Path $script:module 'README.md') `
             -Value '# Changed' -Encoding utf8NoBOM

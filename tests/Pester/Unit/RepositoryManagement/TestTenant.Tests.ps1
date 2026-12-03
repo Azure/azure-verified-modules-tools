@@ -138,6 +138,14 @@ Describe 'Central test tenant group resolution' {
             Should -Throw '*marked as migrated*'
     }
 
+    It 'fails closed when a previously migrated module loses its mapping' {
+        $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+
+        { Resolve-RepositorySettings -repositoryConfig $config `
+                -repoId 'avm-ptn-unmapped' -PreviouslyMigrated $true } |
+            Should -Throw '*marked as migrated*'
+    }
+
     It 'rejects overlapping Terraform migration records' {
         $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
         $duplicate = $config.repositoryGroups |
