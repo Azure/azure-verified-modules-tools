@@ -62,8 +62,8 @@ Exact metadata-declared module root.
 
 ### -OnboardingModule
 
-Reviewed migration records. Pass the same records used during release
-planning; the exact matching record must use publishing-only mode.
+Reviewed identity records. Pass the same records used during release
+planning; valid target metadata selects the exact publishing-only match.
 
 | Property | Value |
 | --- | --- |
