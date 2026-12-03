@@ -114,6 +114,8 @@ Describe 'terraform-module reusable workflow' {
                 Where-Object name -EQ 'Check out trusted onboarding record')[0]).with.ref |
             Should -BeExactly '${{ inputs.tools-ref }}'
         $releaseText + $runtimeText | Should -Not -Match 'github\.workflow_sha'
+        $releaseText + $runtimeText |
+            Should -Not -MatchExactly '(?m)^\s*(registryAddress:|registryAddress\s*=)'
         $releaseText | Should -Match 'authoringRef: \$\{\{ inputs\.authoringRef \}\}'
         $releaseText + $runtimeText |
             Should -Match 'TerraformMonorepoReleaseApi\s+-ne\s+1'

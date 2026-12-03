@@ -12,9 +12,6 @@ on:
       repository:
         type: string
         required: true
-      registryAddress:
-        type: string
-        required: true
       version:
         type: string
         required: true
@@ -141,7 +138,6 @@ jobs:
           MODULE_ID: ${{ inputs.moduleId }}
           MODULE_PATH: ${{ inputs.modulePath }}
           REPOSITORY: ${{ inputs.repository }}
-          REGISTRY_ADDRESS: ${{ inputs.registryAddress }}
           VERSION: ${{ inputs.version }}
           EXPECTED_TAG: ${{ inputs.expectedTag }}
           EXPECTED_PROPOSAL_ID: ${{ inputs.expectedProposalId }}
@@ -196,7 +192,6 @@ jobs:
               -OnboardingModule $onboarding -SkipModuleVersionCheck -WhatIf)
           if ($planned.Count -ne 1 -or $planned[0].Tag -cne $env:EXPECTED_TAG -or
               $planned[0].ProposalId -cne $env:EXPECTED_PROPOSAL_ID -or
-              $planned[0].RegistryAddress -cne $env:REGISTRY_ADDRESS -or
               $planned[0].Bump -cne $env:BUMP -or
               $planned[0].Notes -cne $env:NOTES -or
               ($planned[0].ModuleId -and $planned[0].ModuleId -cne $env:MODULE_ID)) {

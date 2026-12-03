@@ -143,7 +143,6 @@ jobs:
                 environmentName = $_.ReleaseEnvironment
                 modulePath = $_.ModulePath
                 repository = $_.Repository
-                registryAddress = $_.RegistryAddress
                 version = $_.Version
                 expectedTag = $_.Tag
                 bump = $_.Bump
@@ -184,7 +183,6 @@ jobs:
       moduleId: ${{ matrix.moduleId }}
       modulePath: ${{ matrix.modulePath }}
       repository: ${{ matrix.repository }}
-      registryAddress: ${{ matrix.registryAddress }}
       version: ${{ matrix.version }}
       expectedTag: ${{ matrix.expectedTag }}
       expectedProposalId: ${{ matrix.proposalId }}
