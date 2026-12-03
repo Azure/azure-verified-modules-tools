@@ -71,7 +71,7 @@ function Invoke-Avm {
         $isVersionCommand = $rawArguments.Count -gt 0 -and [string]$rawArguments[0] -ceq 'version'
         $isE2eListCommand = $false
         if ($rawArguments.Count -ge 3) {
-            $isE2eListCommand = [string]$rawArguments[0] -ceq 'test' -and [string]$rawArguments[1] -ceq 'e2e'
+            $isE2eListCommand = [string]$rawArguments[0] -ceq 'test' -and [string]$rawArguments[1] -cin @('e2e', 'upgrade')
             if ($isE2eListCommand) {
                 $isE2eListCommand = @($rawArguments[2..($rawArguments.Count - 1)] |
                         Where-Object { [string]$_ -match '^--?list(?:=true)?$' }).Count -gt 0
