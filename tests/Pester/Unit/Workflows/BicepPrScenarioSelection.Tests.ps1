@@ -203,20 +203,35 @@ Describe 'Bicep PR scenario selection' {
         @($result.modules[0].moduleTestFilePaths | ConvertFrom-Json | ForEach-Object name) | Should -Be @('max')
     }
 
-    It 'reports ignored required scenarios as errors for <ModuleType>' -ForEach @(
-        @{ ModuleType = 'res'; IgnoredName = 'waf-aligned' }
-        @{ ModuleType = 'ptn'; IgnoredName = 'defaults' }
-        @{ ModuleType = 'utl'; IgnoredName = 'defaults' }
+    It 'allows ignored required scenarios to override the requirement for <ModuleType>' -ForEach @(
+        @{ ModuleType = 'res'; IgnoredName = 'waf-aligned'; MissingScenario = 'waf-aligned' }
+        @{ ModuleType = 'ptn'; IgnoredName = 'defaults'; MissingScenario = 'defaults' }
+        @{ ModuleType = 'utl'; IgnoredName = 'default'; MissingScenario = 'defaults' }
     ) {
         $outputs.ModuleMatrix.Include = @($outputs.ModuleMatrix.Include[0])
         $outputs.ModuleMatrix.Include[0].ModulePath = "avm/$ModuleType/example/widget"
+        $env:OPTIONAL = 'false'
+        if ($IgnoredName -ceq 'default') {
+            $outputs.ModuleMatrix.Include[0].TestFiles = @($outputs.ModuleMatrix.Include[0].TestFiles |
+                    Where-Object name -NE 'defaults')
+            $outputs.ModuleMatrix.Include[0].TestFiles += @{
+                path = 'tests/e2e/default/main.test.bicep'
+                name = 'default'
+                e2eIgnore = $true
+            }
+        }
         $ignored = $outputs.ModuleMatrix.Include[0].TestFiles |
             Where-Object name -CEQ $IgnoredName
         $ignored.e2eIgnore = $true
-        $result = & $selection
-        $result.errors | Should -Not -BeNullOrEmpty
-        ($result.errors -join ' ') | Should -Match ('ignored.*' + [regex]::Escape($IgnoredName))
-        $result.hasRequired | Should -BeTrue
+        $records = @(& $selection 6>&1)
+        $warnings = @($records | Where-Object { $_ -is [System.Management.Automation.InformationRecord] })
+        $result = $records[-1]
+        $result.errors | Should -BeNullOrEmpty
+        $warnings | Should -HaveCount 1
+        $warnings[0].MessageData | Should -Match ('missing.*' + [regex]::Escape($MissingScenario))
+        $selected = @($result.modules[0].moduleTestFilePaths | ConvertFrom-Json)
+        @($selected | ForEach-Object name) | Should -Not -Contain $IgnoredName
+        $result.hasRequired | Should -Be ($ModuleType -ceq 'res')
     }
 
     It 'warns for a missing parent scenario even when a child scenario exists' {

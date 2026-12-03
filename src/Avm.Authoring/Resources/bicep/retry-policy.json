@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "limits": { "deploymentAttempts": 3, "regionAttempts": 3, "delaySeconds": 5 },
-  "modes": { "InPlace": { "location": "Preserve" }, "Fresh": { "location": "NextEligible" } },
+  "modes": { "InPlace": { "location": "Preserve", "delaySeconds": [60, 120] }, "Fresh": { "location": "NextEligible" } },
   "reads": { "attempts": 3, "initialDelaySeconds": 5 },
   "unsupportedLockRead": { "statusCode": 400, "errorCode": "NoRegisteredProviderFound" },
   "authorizationPropagation": {
@@ -189,6 +189,16 @@
       "code": "InsufficientCapacity",
       "allowEmptyDetails": true,
       "messagePatterns": ["(?i)\\b(capacity|allocation)\\b", "(?i)\\b(region|location|zone)\\b"]
+    },
+    {
+      "id": "apim-service-transition",
+      "mode": "InPlace",
+      "code": "ServiceLocked",
+      "targetTypes": ["Microsoft.ApiManagement/service"],
+      "allowEmptyDetails": true,
+      "messagePatterns": [
+        "\\AThe API Service [A-Za-z0-9][A-Za-z0-9-]* is transitioning at this time\\. Please try the request again later\\.\\z"
+      ]
     },
     {
       "id": "sku-capacity",

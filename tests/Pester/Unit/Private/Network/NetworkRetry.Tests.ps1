@@ -203,6 +203,8 @@ Describe 'Shared network retry' {
             @{ Name = 'a git authentication error'; Kind = 'Permanent'; Factory = "[AvmProcessException]::new('fatal: Authentication failed for https://github.com/x/')" }
             @{ Name = 'wrapped Terraform provider output'; Kind = 'Transient'; Factory = "[System.Exception]::new(`"`$([char]0x1B)[31m`$([char]0x2502) Error: Failed to install provider``n`$([char]0x2502) context deadline``n`$([char]0x2502) exceeded (Client.Timeout exceeded while awaiting``n`$([char]0x2502) headers)`")" }
             @{ Name = 'a provider download TCP dial timeout'; Kind = 'Transient'; Factory = "[AvmProcessException]::new('Error while installing azure/azapi: dial tcp 20.29.134.23:443: i/o timeout')" }
+            @{ Name = 'a GitHub provider download 618'; Kind = 'Transient'; Factory = "[AvmProcessException]::new('Error while installing azure/modtm v0.3.5: github.com: bad response code: 618')" }
+            @{ Name = 'a GitHub provider download 403'; Kind = 'Permanent'; Factory = "[AvmProcessException]::new('Error while installing azure/modtm v0.3.5: github.com: bad response code: 403')" }
             @{ Name = 'an application I/O timeout'; Kind = 'Permanent'; Factory = "[AvmProcessException]::new('I/O timeout while waiting for a deployment')" }
             @{ Name = 'a configuration error'; Kind = 'Permanent'; Factory = "[AvmConfigurationException]::new('connection reset in config text')" }
         ) {
@@ -266,6 +268,51 @@ Describe 'Shared network retry' {
             foreach ($name in $script:httpEnvironment.Keys) {
                 $value = if ($null -eq $script:httpEnvironment[$name]) { [NullString]::Value } else { $script:httpEnvironment[$name] }
                 [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+            }
+        }
+
+        It 'retries an expired release-asset token from the original URL and verifies the download' {
+            InModuleScope 'Avm.Authoring' -Parameters @{ Destination = (Join-Path $TestDrive 'release-asset.bin') } {
+                param($Destination)
+                $response = [System.Net.Http.HttpResponseMessage]::new([System.Enum]::ToObject([System.Net.HttpStatusCode], 618))
+                $failure = [Microsoft.PowerShell.Commands.HttpResponseException]::new('jwt:expired', $response)
+                $state = @{ Calls = 0 }
+                Mock Invoke-WebRequest {
+                    param($OutFile)
+                    $state.Calls++
+                    if ($state.Calls -eq 1) { throw $failure }
+                    [System.IO.File]::WriteAllText($OutFile, 'downloaded', [System.Text.UTF8Encoding]::new($false))
+                }
+                $sha = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData(
+                        [System.Text.Encoding]::UTF8.GetBytes('downloaded'))).ToLowerInvariant()
+                try {
+                    Invoke-AvmHttp -Url 'https://example.invalid/release' -Destination $Destination -ExpectedSha256 $sha |
+                        Should -Be $Destination
+                    Get-Content -LiteralPath $Destination -Raw | Should -Be 'downloaded'
+                    Should -Invoke Invoke-WebRequest -Exactly 2 -ParameterFilter { $Uri -eq 'https://example.invalid/release' }
+                    Should -Invoke Wait-AvmRetryDelay -Exactly 1
+                }
+                finally { $response.Dispose() }
+            }
+        }
+
+        It 'preserves an expired-token failure after the retry limit' {
+            InModuleScope 'Avm.Authoring' -Parameters @{ Destination = (Join-Path $TestDrive 'failed-release-asset.bin') } {
+                param($Destination)
+                $env:AVM_NETWORK_RETRY_MAX_ATTEMPTS = '2'
+                $response = [System.Net.Http.HttpResponseMessage]::new([System.Enum]::ToObject([System.Net.HttpStatusCode], 618))
+                $failure = [Microsoft.PowerShell.Commands.HttpResponseException]::new('jwt:expired', $response)
+                Mock Invoke-WebRequest { throw $failure }
+                $caught = $null
+                try {
+                    try { Invoke-AvmHttp -Url 'https://example.invalid/release' -Destination $Destination -ExpectedSha256 ('a' * 64) }
+                    catch { $caught = $_.Exception }
+                    $caught | Should -Be $failure
+                    Should -Invoke Invoke-WebRequest -Exactly 2 -ParameterFilter { $Uri -eq 'https://example.invalid/release' }
+                    Should -Invoke Wait-AvmRetryDelay -Exactly 1
+                    $Destination | Should -Not -Exist
+                }
+                finally { $response.Dispose() }
             }
         }
 
@@ -371,6 +418,7 @@ Describe 'Shared network retry' {
         It 'reruns a process whose output reports <Failure>' -TestCases @(
             @{ Failure = 'a reset connection'; Message = 'fatal: Connection reset by peer' }
             @{ Failure = 'a provider download TCP dial timeout'; Message = 'Error while installing azure/azapi: dial tcp 20.29.134.23:443: i/o timeout' }
+            @{ Failure = 'a GitHub provider download 618'; Message = 'Error while installing azure/modtm v0.3.5: github.com: bad response code: 618' }
         ) {
             param($Failure, $Message)
 

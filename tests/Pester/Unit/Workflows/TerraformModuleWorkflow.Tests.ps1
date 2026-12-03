@@ -620,6 +620,24 @@ Describe 'Terraform E2E label routing and merge gates' {
         { & $script:listScript } | Should -Throw '*exists but is not runnable*'
     }
 
+    It 'allows ignored required example <ExampleName> to be absent and warns as missing' -ForEach @(
+        @{ ExampleName = 'default'; RunnableName = 'waf-aligned'; MissingScenario = 'defaults' }
+        @{ ExampleName = 'defaults'; RunnableName = 'waf-aligned'; MissingScenario = 'defaults' }
+        @{ ExampleName = 'waf-aligned'; RunnableName = 'defaults'; MissingScenario = 'waf-aligned' }
+    ) {
+        $examplePath = Join-Path $PWD.Path 'examples' $ExampleName
+        $null = New-Item -ItemType Directory -Path $examplePath -Force
+        [IO.File]::WriteAllText((Join-Path $examplePath '.e2eignore'), '')
+        $script:examplesJson = ConvertTo-Json -InputObject @($RunnableName) -Compress
+
+        & $script:listScript
+        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+        $outputs.requiredExamples | Should -BeExactly (ConvertTo-Json -InputObject @($RunnableName) -Compress)
+        $outputs.optionalExamples | Should -BeExactly '[]'
+        @($script:writeHostMessages | Where-Object { $_ -like "*Required '$MissingScenario' E2E scenario*absent*" }) |
+            Should -HaveCount 1
+    }
+
     It 'assigns named round-robin subscriptions and classifications before fan-out without publishing IDs' {
         $env:OPTIONAL_EXAMPLES = '["private","public","private-endpoint"]'
         $env:RUN_OPTIONAL = 'true'
