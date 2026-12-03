@@ -37,7 +37,7 @@ function New-NativeBicepWorkflowFixture {
         SubmissionError = $null
         RegionalFailures = 0; RegionalValidationFailures = 0; RegionalErrorFactory = $null; RecordDeleteFails = $false
         RetrySequence = [Collections.Generic.Queue[string]]::new()
-        TransientResourceType = ''; TransientErrorCode = 'InternalServerError'; ThrowRetryFailure = $false
+        TransientResourceType = ''; TransientErrorCode = 'InternalServerError'; TransientErrorFactory = $null; ThrowRetryFailure = $false
         NativeResponseMode = ''; RecordVisibilityReads = 0; RecordVisibilityAfterDeletion = 1
         RecordConfirmationDenied = $false; RecordVisibilityState = ''
         OperationLookupDenied = $false
@@ -229,6 +229,9 @@ function New-NativeBicepWorkflowFixture {
                         & $state.RegionalErrorFactory $Parameters['resourceLocation'] $target
                     }
                     else { @{ code = 'AllocationFailed'; message = 'Insufficient capacity in the region.' } }
+                }
+                elseif ($null -ne $state.TransientErrorFactory) {
+                    & $state.TransientErrorFactory $target $ordinal $state.TransientErrorCode
                 }
                 else {
                     @{
