@@ -55,6 +55,13 @@ registry READMEs pass an independent raw-byte comparison, apart from eight
 historically missing JSON-example comment lines in the checked-in Key Vault
 README. The existing registry generator and CI stay in place.
 
+Native Bicep E2E retries use the packaged, schema-validated retry policy.
+`InPlace` retries preserve deployment inputs and placement, waiting 60 seconds
+before attempt two and 120 seconds before attempt three. This includes the
+exact APIM `ServiceLocked` transition message, but not other lock errors or
+mixed permanent failures. `Fresh` regional retries retain their five-second
+delay. No retry starts if its wait reaches the shared recovery deadline.
+
 ## Managed prerequisites
 
 `avm pre-commit` and `avm pr-check` resolve their applicable tools before the

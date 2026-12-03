@@ -153,11 +153,12 @@ modules require defaults only. Scenario names accept `default`, `defaults`,
 `defaults.<suffix>`, and `defaults-<suffix>`. WAF-aligned names accept
 `waf-aligned`, `waf-aligned.<suffix>`, and `waf-aligned-<suffix>`. Scoped names
 ending in `.defaults` or `.waf-aligned` are also accepted, for example
-`linux.defaults`. Every discovered matching example is included in the required
-set; other examples are optional. Missing required scenarios are reported, but
-their absence does not yet block merging. Optional Bicep scenarios may be
-excluded with `.e2eignore` entries that contain a nonempty UTF-8 explanation;
-required scenarios cannot be excluded.
+`linux.defaults`. Every matching example not excluded by `.e2eignore` is
+included in the required set; other examples are optional. Missing required
+scenarios are reported, but their absence does not yet block merging. A
+required scenario excluded by `.e2eignore` is treated as missing: it produces
+a warning but does not fail the check. Bicep exclusions must contain a
+nonempty UTF-8 explanation.
 
 The Reliability policy baseline remains required for every Bicep module type.
 The AVM WAF Security baseline is required for resource modules and warning-only

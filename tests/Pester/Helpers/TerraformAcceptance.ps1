@@ -106,7 +106,7 @@ function New-TerraformAcceptanceContext {
                 $tool = Resolve-AvmTool -Name terraform
                 Invoke-AvmProcess -FilePath $tool.Path -WorkingDirectory $Root -ArgumentList @(
                     'init', '-backend=false', '-input=false', '-no-color', '-test-directory=tests/unit'
-                )
+                ) -RetryNetworkFailure
             } $root
         }
         $context.Authored = Get-TerraformAcceptanceFiles -Root $root
