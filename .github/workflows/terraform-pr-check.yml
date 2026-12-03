@@ -134,18 +134,17 @@ jobs:
                   ForEach-Object { $_.Trim() } |
                   Where-Object { $_ }
           )
-          $changed = if ($env:EVENT_NAME -ceq 'pull_request') {
-              $output = @(& git diff --no-renames --name-only -z `
-                      $env:PR_BASE $env:PR_HEAD)
-              if ($LASTEXITCODE -ne 0) {
-                  throw 'The pull request base/head change set could not be read.'
+          $changed = @(
+              if ($env:EVENT_NAME -ceq 'pull_request') {
+                  $output = @(& git diff --no-renames --name-only -z `
+                          $env:PR_BASE $env:PR_HEAD)
+                  if ($LASTEXITCODE -ne 0) {
+                      throw 'The pull request base/head change set could not be read.'
+                  }
+                  $output | ForEach-Object { $_ -split "`0" } |
+                      Where-Object { $_ }
               }
-              @($output | ForEach-Object { $_ -split "`0" } |
-                  Where-Object { $_ })
-          }
-          else {
-              @()
-          }
+          )
           $selectedMappings = @(
               $cutover | Where-Object {
                   $path = [string]$_.modulePath
@@ -189,6 +188,19 @@ jobs:
                   $_ -ceq 'tf' -or $_.StartsWith(
                       'tf/', [StringComparison]::Ordinal)
               }).Count -gt 0
+          $unmappedTerraform = @(
+              $changed | Where-Object {
+                  $path = $_
+                  ($path -ceq 'tf' -or $path.StartsWith(
+                      'tf/', [StringComparison]::Ordinal)) -and
+                  @($cutover | Where-Object {
+                          $modulePath = [string]$_.modulePath
+                          $path -ceq $modulePath -or
+                          $path.StartsWith(
+                              "$modulePath/", [StringComparison]::Ordinal)
+                      }).Count -ne 1
+              }
+          )
           if ($requested.Count -gt 0) {
               $unknown = @($requested | Where-Object {
                       $_ -cnotin @($cutover.modulePath)
@@ -206,10 +218,14 @@ jobs:
               $bumpLabels = @($labels | Where-Object {
                       $_ -cin @('major', 'minor', 'patch')
                   })
+              if ($unmappedTerraform.Count -gt 0) {
+                  throw "Terraform changes outside a metadata-declared module are not a releasable PR: $($unmappedTerraform -join ', ')"
+              }
               if ($changedTerraform -and $selected.Count -eq 0) {
                   throw 'Terraform changes outside a metadata-declared module are not a releasable PR.'
               }
-              if ($changedTerraform -and $bumpLabels.Count -ne 1) {
+              if ($changedTerraform -and (
+                      $bumpLabels.Count -ne 1 -or $labels -contains 'no-release')) {
                   throw 'A pull request that changes tf/ must have exactly one major, minor, or patch label.'
               }
               if (-not $changedTerraform -and @($labels | Where-Object {

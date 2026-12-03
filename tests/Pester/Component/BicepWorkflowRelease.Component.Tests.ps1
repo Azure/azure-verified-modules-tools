@@ -59,7 +59,9 @@ Describe 'Component: Bicep workflow release-tag safeguards' -Tag Component {
             [pscustomobject]@{ ExitCode = $code; StdOut = [string]$output; StdErr = '' }
         }
         Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-            if ($ArgumentList[0] -notin @('tag', 'push')) { throw "Unexpected Git mutation: $($ArgumentList[0])" }
+            if ($ArgumentList -notcontains 'tag' -and $ArgumentList -notcontains 'push') {
+                throw "Unexpected Git mutation: $($ArgumentList -join ' ')"
+            }
             if ($ArgumentList[0] -eq 'push') {
                 if ($script:concurrentTarget) {
                     $script:remoteTags = "$script:concurrentTarget`trefs/tags/$script:modulePath/1.2.0"
@@ -114,6 +116,7 @@ Describe 'Component: Bicep workflow release-tag safeguards' -Tag Component {
     }
 
     It 'preserves release annotations on annotated tags' {
+        Mock Assert-AvmReleaseTagInternal -ModuleName Avm.Authoring
         InModuleScope Avm.Authoring -Parameters @{ F = $script:root } {
             param($F)
             Set-AvmReleaseTagProposalsInternal -Root $F `
@@ -122,13 +125,15 @@ Describe 'Component: Bicep workflow release-tag safeguards' -Tag Component {
                     Tag = 'tf/ptn/example-repo/0.1.0'
                     Commit = 'a' * 40
                     Annotation = 'Bump: patch'
+                    TaggerName = 'azure-verified-modules[bot]'
+                    TaggerEmail = '187664033+azure-verified-modules[bot]@users.noreply.github.com'
                     Reused = $false
                     Created = $false
                 }) -Confirm:$false
         }
         Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 `
             -ParameterFilter {
-                $ArgumentList[0] -eq 'tag' -and
+                $ArgumentList -contains 'tag' -and
                 $ArgumentList -contains '--annotate' -and
                 $ArgumentList -contains 'Bump: patch'
             }

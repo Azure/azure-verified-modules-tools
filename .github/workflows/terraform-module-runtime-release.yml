@@ -39,6 +39,10 @@ on:
       authoringArtifact:
         type: string
         required: true
+      tools-ref:
+        description: Full tools commit SHA that owns this reusable workflow.
+        type: string
+        required: true
 
 permissions: {}
 
@@ -66,7 +70,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: Azure/azure-verified-modules-tools
-          ref: ${{ github.workflow_sha }}
+          ref: ${{ inputs.tools-ref }}
           path: .avm-tools
           persist-credentials: false
       - name: Download prepared authoring runtime
@@ -145,14 +149,15 @@ jobs:
           NOTES: ${{ inputs.notes }}
           EXPECTED_ENVIRONMENT: ${{ inputs.environmentName }}
           TARGET_COMMIT: ${{ inputs.targetCommit }}
-          TOOLS_REF: ${{ github.workflow_sha }}
+          TOOLS_REF: ${{ inputs.tools-ref }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
           $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
-          if ($capabilities.TerraformMonorepoRelease -ne 1) {
-              throw 'Avm.Authoring does not provide TerraformMonorepoRelease = 1.'
+          if ($capabilities.TerraformMonorepoRelease -ne 1 -or
+              $capabilities.TerraformMonorepoReleaseApi -ne 1) {
+              throw 'Avm.Authoring does not provide Terraform monorepo release and release API capabilities.'
           }
           if ($env:EXPECTED_TAG -cne "$($env:MODULE_PATH)/$($env:VERSION)" -or
               $env:BUMP -cnotin @('major', 'minor', 'patch')) {
@@ -219,7 +224,10 @@ jobs:
                   body = $result.Annotation
               }
           }
-          elseif ([string]$existing.body -cne $result.Annotation) {
-              throw "The source release for $($result.Tag) has unexpected content."
+          else {
+              & (Get-Module Avm.Authoring) {
+                  param($Body, $Expected)
+                  Assert-AvmReleaseBodyInternal -Body $Body -Expected $Expected
+              } ([string]$existing.body) $result.Annotation
           }
           Write-Output "$($result.Tag): created=$($result.Created), reused=$($result.Reused)"
