@@ -48,7 +48,7 @@ Describe 'Invoke-AvmPreCommit' {
         )
     }
 
-    It 'omits legacy sync when an imported override remains in a mapped module' {
+    It 'rejects an imported override in a metadata-declared module' {
         $root = Join-Path $TestDrive ("precommit-mapped-override-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
         $moduleRoot = Join-Path $root 'tf' 'ptn' 'example-repo'
         New-Item -ItemType Directory -Path (Join-Path $moduleRoot '.avm') -Force | Out-Null
@@ -74,21 +74,18 @@ Describe 'Invoke-AvmPreCommit' {
 }
 '@ | Set-Content -LiteralPath (Join-Path $moduleRoot 'metadata.json')
 
-        $result = InModuleScope 'Avm.Authoring' -Parameters @{ D = $moduleRoot } {
+        InModuleScope 'Avm.Authoring' -Parameters @{ D = $moduleRoot } {
             param($D)
             Mock Invoke-AvmSync { throw 'Mapped module sync must not run.' }
             Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Status = 'pass' } }
             Mock Invoke-AvmTransform { [pscustomobject]@{ Status = 'pass' } }
             Mock Invoke-AvmFormat { [pscustomobject]@{ Status = 'pass' } }
             Mock Invoke-AvmDocs { [pscustomobject]@{ Status = 'pass' } }
-            $run = Invoke-AvmPreCommit -Path $D -Ecosystem terraform -SkipModuleVersionCheck
+            { Invoke-AvmPreCommit -Path $D -Ecosystem terraform `
+                    -SkipModuleVersionCheck } |
+                Should -Throw '*cannot override metadata-declared*'
             Should -Invoke Invoke-AvmSync -Exactly 0
-            $run
         }
-
-        $result.Steps.Step | Should -Be @(
-            'metadata', 'initialize', 'check convention', 'transform', 'format', 'docs'
-        )
     }
 
     It 'rejects legacy managed-file options for a mapped Terraform monorepo module' {

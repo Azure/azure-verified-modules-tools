@@ -30,6 +30,15 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
             } | ConvertTo-Json -Depth 10 |
                 Set-Content -LiteralPath (Join-Path $moduleRoot 'metadata.json') -Encoding utf8NoBOM
         }
+
+        function Complete-TestGitTree {
+            param([Parameter(Mandatory)][string] $Root)
+
+            & git -C $Root config user.name 'AVM Integration Tests'
+            & git -C $Root config user.email 'avm-integration-tests@example.invalid'
+            & git -C $Root add --all
+            & git -C $Root commit --quiet -m 'Fixture module'
+        }
     }
 
     AfterAll {
@@ -100,6 +109,7 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
 '@ | Set-Content -LiteralPath (Join-Path $module 'main.tf.json') -Encoding utf8NoBOM
             Set-Content -LiteralPath (Join-Path $local 'main.tf') `
                 -Value 'variable "name" {}' -Encoding utf8NoBOM
+            Complete-TestGitTree -Root $root
 
             { Export-AvmTerraformModule -Root $root -ModulePath 'tf/ptn/projection' `
                     -Destination (Join-Path $TestDrive 'projection-export') `
@@ -127,6 +137,7 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
 '@ | Set-Content -LiteralPath (Join-Path $module 'main.tf.json') -Encoding utf8NoBOM
             Set-Content -LiteralPath (Join-Path $local 'main.tf') `
                 -Value 'variable "name" {}' -Encoding utf8NoBOM
+            Complete-TestGitTree -Root $root
 
             $result = Export-AvmTerraformModule -Root $root -ModulePath 'tf/ptn/projected' `
                 -Destination (Join-Path $TestDrive 'projected-export') `
@@ -155,6 +166,7 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
   }
 }
 '@ | Set-Content -LiteralPath (Join-Path $example 'main.tf.json') -Encoding utf8NoBOM
+            Complete-TestGitTree -Root $root
 
             $result = Export-AvmTerraformModule -Root $root -ModulePath 'tf/ptn/root-reference' `
                 -Destination (Join-Path $TestDrive 'root-reference-export') `

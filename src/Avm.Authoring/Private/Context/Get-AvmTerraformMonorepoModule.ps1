@@ -173,13 +173,13 @@ function Get-AvmTerraformMonorepoModule {
             ($validation.Issues.Message -join ' '))
     }
     return [pscustomobject]@{
-        ModuleId = [string]$metadata.moduleId
-        ModulePath = $relativePath
-        Repository = [string]$metadata.repository
+        ModuleId        = [string]$metadata.moduleId
+        ModulePath      = $relativePath
+        Repository      = [string]$metadata.repository
         RegistryAddress = [string]$metadata.registryAddress
-        RepositoryRoot = $repositoryRoot
-        MetadataPath = $metadataPath
-        ModuleType = $moduleKind
+        RepositoryRoot  = $repositoryRoot
+        MetadataPath    = $metadataPath
+        ModuleType      = $moduleKind
     }
 }
 
