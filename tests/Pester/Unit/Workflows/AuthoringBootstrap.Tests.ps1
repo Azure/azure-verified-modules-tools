@@ -11,13 +11,12 @@ BeforeAll {
 Describe 'Authoring bootstrap selection' {
     BeforeEach {
         $script:saved = @{}
-        foreach ($name in @('SOURCE', 'REF', 'LEGACY_VERSION', 'EVENT_NAME', 'AVM_OFFLINE')) {
+        foreach ($name in @('SOURCE', 'REF', 'LEGACY_VERSION', 'AVM_OFFLINE')) {
             $script:saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
             [Environment]::SetEnvironmentVariable($name, [NullString]::Value, 'Process')
         }
 
         $env:SOURCE = 'gallery'
-        $env:EVENT_NAME = 'workflow_dispatch'
     }
 
     AfterEach {
@@ -59,14 +58,10 @@ Describe 'Authoring bootstrap selection' {
         { & $script:validate } | Should -Not -Throw
     }
 
-    It 'keeps automatic events on Gallery without new overrides' {
-        $env:EVENT_NAME = 'pull_request'
-        { & $script:validate } | Should -Not -Throw
+    It 'keeps authoring selection independent on automatic events' {
         $env:SOURCE = 'repo'
-        { & $script:validate } | Should -Throw '*require manual dispatch*'
-        $env:SOURCE = 'gallery'
         $env:REF = '0.35.0'
-        { & $script:validate } | Should -Throw '*require manual dispatch*'
+        { & $script:validate } | Should -Not -Throw
     }
 
     It 'fails offline before bootstrap' {

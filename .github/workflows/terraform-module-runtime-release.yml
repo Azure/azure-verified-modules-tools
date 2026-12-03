@@ -90,16 +90,15 @@ jobs:
               -not $versionMatch.Success) {
               throw 'The release module ID or stable SemVer is invalid.'
           }
-          $resourceRoot = Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Resources'
-          $protectionPath = Join-Path $resourceRoot 'terraform' 'release-protection.json'
-          $schemaPath = Join-Path $resourceRoot 'Schemas' 'v1' `
-              'avm-terraform-release-protection.schema.json'
-          $protectionJson = Get-Content -LiteralPath $protectionPath -Raw
-          $schema = Get-Content -LiteralPath $schemaPath -Raw
-          if (-not (Test-Json -Json $protectionJson -Schema $schema -ErrorAction SilentlyContinue)) {
-              throw 'The packaged Terraform release protection configuration is invalid.'
+          $releaseProtection = (
+              Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE `
+                  '.avm-tools' 'repository-management' 'repository-config' 'config.json') `
+                  -Raw | ConvertFrom-Json
+          ).terraformMonorepo
+          if ($releaseProtection.repository -cne 'Azure/avm' -or
+              [long]$releaseProtection.engineeringOwnerTeamId -le 0) {
+              throw 'The protected Terraform monorepo configuration is invalid.'
           }
-          $releaseProtection = ConvertFrom-Json -InputObject $protectionJson
           $environmentName = "tf-$($env:MODULE_ID)-release"
           if ($environmentName -cne $env:EXPECTED_ENVIRONMENT) {
               throw 'The approved release environment does not match the module identity.'
@@ -165,8 +164,7 @@ jobs:
           $onboarding = @(
               $config.repositoryGroups |
                   Where-Object {
-                      $_.PSObject.Properties['migration'] -and
-                      $_.migration.mode -ceq 'publishing-only'
+                      $_.PSObject.Properties['migration']
                   } |
                   ForEach-Object { $_.migration }
           )
@@ -174,7 +172,6 @@ jobs:
                   $_.modulePath -ceq $env:MODULE_PATH
               })
           if ($configured.Count -ne 1 -or
-              $configured[0].mode -cne 'publishing-only' -or
               $configured[0].moduleId -cne $env:MODULE_ID -or
               $configured[0].repository -cne $env:REPOSITORY -or
               $configured[0].registryAddress -cne $env:REGISTRY_ADDRESS -or

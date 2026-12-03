@@ -24,3 +24,10 @@ resource "github_actions_variable" "test_subscription_ids" {
   variable_name = "TEST_SUBSCRIPTION_IDS"
   value         = jsonencode(var.test_subscription_ids)
 }
+
+resource "github_actions_variable" "terraform_monorepo_migration" {
+  count         = var.terraform_monorepo_migration_state == null ? 0 : 1
+  repository    = github_repository.this.name
+  variable_name = "AVM_TERRAFORM_MONOREPO_MIGRATION"
+  value         = var.terraform_monorepo_migration_state
+}

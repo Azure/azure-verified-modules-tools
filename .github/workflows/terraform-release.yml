@@ -102,8 +102,6 @@ jobs:
           TARGET_COMMIT: ${{ steps.target.outputs.sha }}
           MODULE_PATH: ${{ inputs.modulePath }}
           TOOLS_REF: ${{ github.workflow_sha }}
-          AUTHORING_SOURCE: ${{ inputs.authoringSource }}
-          AUTHORING_REF: ${{ inputs.authoringRef }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -116,13 +114,13 @@ jobs:
               (& git -C (Join-Path $env:GITHUB_WORKSPACE '.avm-tools') rev-parse HEAD).Trim() -cne $env:TOOLS_REF) {
               throw 'The protected Tools checkout does not match the release workflow SHA.'
           }
-          if ($env:AUTHORING_SOURCE -cne 'repo' -or
-              $env:AUTHORING_REF -cne $env:TOOLS_REF) {
-              throw 'Terraform releases require the exact Tools workflow revision as their authoring runtime.'
-          }
           $config = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE `
               '.avm-tools' 'repository-management' 'repository-config' 'config.json') -Raw |
               ConvertFrom-Json
+          if ($config.terraformMonorepo.repository -cne $env:GITHUB_REPOSITORY -or
+              $config.terraformMonorepo.defaultBranch -cne 'main') {
+              throw 'Protected Tools configuration does not describe the Azure/avm release target.'
+          }
           $onboarding = @(
               $config.repositoryGroups |
                   Where-Object {

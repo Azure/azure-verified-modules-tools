@@ -60,20 +60,47 @@ try {
     $repositoryConfig = Get-Content -LiteralPath (
         Join-Path $toolsRoot 'repository-management' 'repository-config' 'config.json'
     ) -Raw | ConvertFrom-Json
-    $cutover = @(
+    $mapped = @(
         $repositoryConfig.repositoryGroups |
             Where-Object {
-                $_.PSObject.Properties['migration'] -and
-                $_.migration.mode -ceq 'publishing-only'
+                $_.PSObject.Properties['migration']
             } |
             ForEach-Object { $_.migration }
     )
-    if ($cutover.Count -gt 0 -and
-        [string]::IsNullOrWhiteSpace($TerraformMonorepoRoot)) {
+    if ([string]::IsNullOrWhiteSpace($TerraformMonorepoRoot)) {
         throw [System.IO.DirectoryNotFoundException]::new(
-            'Publishing-only Terraform migration requires the Azure/avm monorepo root.')
+            'Terraform catalog discovery requires the Azure/avm monorepo root.')
     }
-    $cutoverIds = @($cutover | ForEach-Object { [string]$_.repository })
+    $index = @(
+        Get-AvmTerraformMonorepoModuleIndex -RepositoryRoot $TerraformMonorepoRoot `
+            -SkipModuleVersionCheck
+    )
+    $cutover = @(
+        foreach ($migration in $mapped) {
+            $matching = @(
+                $index | Where-Object {
+                    $_.ModuleId -ceq $migration.moduleId -or
+                    $_.ModulePath -ceq $migration.modulePath
+                }
+            )
+            if ($matching.Count -eq 0) { continue }
+            if ($matching.Count -ne 1 -or
+                $matching[0].ModuleId -cne $migration.moduleId -or
+                $matching[0].ModulePath -cne $migration.modulePath -or
+                $matching[0].Repository -cne $migration.repository -or
+                $matching[0].RegistryAddress -cne $migration.registryAddress) {
+                throw [System.IO.InvalidDataException]::new(
+                    "Migration mapping '$($migration.moduleId)' conflicts with Terraform monorepo metadata.")
+            }
+            [pscustomobject]@{
+                Migration = $migration
+                Module = $matching[0]
+            }
+        }
+    )
+    $cutoverIds = @($cutover | ForEach-Object {
+            [string]$_.Migration.repository
+        })
     $repositories = @(
         Get-AvmCatalogTerraformRepositories -GitHubToken $token `
             -LegacyPath $legacy -Configuration $configuration |
@@ -87,26 +114,8 @@ try {
         $revisions.Add($result)
     }
     if ($cutover.Count -gt 0) {
-        $index = @(
-            Get-AvmTerraformMonorepoModuleIndex -RepositoryRoot $TerraformMonorepoRoot `
-                -SkipModuleVersionCheck
-        )
         $module = @(
-            foreach ($migration in $cutover) {
-                $matching = @(
-                    $index | Where-Object {
-                        $_.ModuleId -ceq $migration.moduleId -and
-                        $_.ModulePath -ceq $migration.modulePath -and
-                        $_.Repository -ceq $migration.repository -and
-                        $_.RegistryAddress -ceq $migration.registryAddress
-                    }
-                )
-                if ($matching.Count -ne 1) {
-                    throw [System.IO.InvalidDataException]::new(
-                        "Publishing-only migration '$($migration.moduleId)' does not match one Terraform monorepo module.")
-                }
-                $matching[0]
-            }
+            $cutover.Module
         )
         Copy-AvmCatalogTerraformMonorepoSource -RepositoryRoot $TerraformMonorepoRoot `
             -Destination $terraform -Module $module -Confirm:$false

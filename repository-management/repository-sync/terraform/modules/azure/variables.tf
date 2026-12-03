@@ -169,6 +169,39 @@ variable "github_repository_environment_names" {
   }
 }
 
+variable "github_monorepo_repository_id" {
+  type        = string
+  description = "Optional Azure/avm numeric repository ID for module federation."
+  default     = null
+  nullable    = true
+}
+
+variable "github_monorepo_environment_names" {
+  type        = set(string)
+  description = "Azure/avm environments that may use this module identity."
+  default     = []
+
+  validation {
+    condition = (
+      length(var.github_monorepo_environment_names) == 0 ?
+      var.github_monorepo_repository_id == null :
+      var.github_monorepo_repository_id != null
+    )
+    error_message = "Azure/avm federation environments and repository ID must be supplied together."
+  }
+
+  validation {
+    condition = alltrue([
+      for name in var.github_monorepo_environment_names :
+      can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{2,119}$",
+        "${local.owner_repo_name}-fic-mm-${name}"
+      )) &&
+      length("repository_owner_id:${var.github_organization_id}:repository_id:${var.github_monorepo_repository_id}:environment:${name}:*") <= 128
+    ])
+    error_message = "Monorepo environment suffixes must keep canonical federated credential names and subject comparands within platform limits."
+  }
+}
+
 variable "location" {
   type        = string
   description = "Location of the resources."

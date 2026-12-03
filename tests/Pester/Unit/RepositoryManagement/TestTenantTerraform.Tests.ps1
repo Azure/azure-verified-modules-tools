@@ -1125,7 +1125,7 @@ Describe 'Terraform effective contract and state wiring' {
         $azure | Should -Match 'condition\s*=\s*local.member_is_repository_identity'
     }
 
-    It 'publishes only the three standard noncredential settings as Actions variables and retains Dependabot mirrors' {
+    It 'publishes the three standard settings and optional migration marker as Actions variables' {
         $secrets = Get-Content -Raw (Join-Path $script:root 'repository-management' 'repository-sync' 'terraform' 'modules' 'github' 'github.actions_secrets.tf')
         $variables = Get-Content -Raw (Join-Path $script:root 'repository-management' 'repository-sync' 'terraform' 'modules' 'github' 'github.repository.variables.tf')
         $dependabot = Get-Content -Raw (Join-Path $script:root 'repository-management' 'repository-sync' 'terraform' 'modules' 'github' 'github.dependabot_secrets.tf')
@@ -1143,6 +1143,8 @@ Describe 'Terraform effective contract and state wiring' {
         $variables | Should -Match 'value\s*=\s*var.arm_tenant_id'
         $variables | Should -Match 'value\s*=\s*var.arm_client_id'
         $variables | Should -Match 'value\s*=\s*jsonencode\(var.test_subscription_ids\)'
+        $variables | Should -Match 'AVM_TERRAFORM_MONOREPO_MIGRATION'
+        $variables | Should -Match 'count\s*=\s*var\.terraform_monorepo_migration_state == null \? 0 : 1'
         $variables | Should -Not -Match 'ARM_CLIENT_SECRET|TOKEN|PASSWORD|OVERRIDE|TF_VAR_'
         $workflow = Get-Content -Raw (Join-Path $script:root '.github' 'workflows' 'terraform-module.yml')
         ([regex]::Matches($workflow, 'TEST_SUBSCRIPTION_IDS: \$\{\{ vars.TEST_SUBSCRIPTION_IDS \|\| secrets.TEST_SUBSCRIPTION_IDS \}\}')).Count | Should -Be 5
@@ -1208,6 +1210,10 @@ Describe 'Terraform effective contract and state wiring' {
         $locals | Should -Match 'job_workflow_pattern\s*=\s*"\$\{var\.github_job_workflow_path\}@\*"'
         $locals | Should -Match 'caller_subject_patterns\s*=\s*var\.github_workflow_ref == null \? \[\] : \['
         $locals | Should -Match 'caller_subject_patterns\s*=\s*local\.caller_subject_patterns'
+        $locals | Should -Match 'monorepo_module_subject_patterns'
+        $locals | Should -Match 'repository_owner_id:\$\{var\.github_organization_id\}:repository_id:\$\{var\.github_monorepo_repository_id\}:environment:'
+        $locals | Should -Match '"monorepo-\$\{environment\}"'
+        $locals | Should -Match 'repository_id\s*=\s*var.github_monorepo_repository_id'
         $locals | Should -Match "claims\['job_workflow_ref'\] matches"
         $locals | Should -Match "claims\['repository_id'\] eq '\$\{credential.repository_id\}'"
         $locals | Should -Match "claims\['repository_owner_id'\] eq '\$\{var.github_organization_id\}'"
@@ -1220,6 +1226,12 @@ Describe 'Terraform effective contract and state wiring' {
         $jobWorkflowPath = [regex]::Match($variables, '(?sm)^variable "github_job_workflow_path" \{.*?^\}').Value
         $jobWorkflowPath | Should -Match 'no Git ref'
         $jobWorkflowPath | Should -Not -Match '\bdefault\s*='
+        foreach ($name in @(
+                'github_monorepo_repository_id',
+                'github_monorepo_environment_names'
+            )) {
+            $variables | Should -Match ('variable "' + $name + '"')
+        }
         $bicep = Get-Content -Raw (Join-Path $script:root 'repository-management' 'bicep-test-tenant-sync' 'terraform' 'main.tf')
         $bicep | Should -Match 'github_job_workflow_path\s*=\s*var.github_job_workflow_path'
         $original | Should -Match 'parent_id\s*=\s*local.identity_resource_id'
@@ -1235,6 +1247,8 @@ Describe 'Terraform effective contract and state wiring' {
         $ordinary | Should -Not -Match 'resource\s+"azapi_resource"\s+"identity"'
         $ordinary | Should -Not -Match '(?m)^\s*(identity_name|github_workflow_ref)\s*='
         $ordinary | Should -Match 'github_job_workflow_path\s*=\s*var.github_job_workflow_path'
+        $ordinary | Should -Match 'github_monorepo_repository_id\s*=\s*var.github_monorepo_repository_id'
+        $ordinary | Should -Match 'github_monorepo_environment_names\s*=\s*var.github_monorepo_environment_names'
     }
 
     It 'keeps environment identities stable for repository federation' {

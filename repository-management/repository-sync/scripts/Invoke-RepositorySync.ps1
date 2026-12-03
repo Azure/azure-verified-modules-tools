@@ -86,13 +86,17 @@ elseif ($repoMetaData) {
 }
 
 $repositoryConfig = Get-Content -Path $repoConfigFilePath -Raw | ConvertFrom-Json
+$repoSplit = $repoUrl.Split("/")
+$orgName = $repoSplit[3]
+$repoName = $repoSplit[4]
+$orgAndRepoName = "$orgName/$repoName"
+$previouslyMigrated = -not $repositoryCreationModeEnabled -and
+    (Get-RepositoryTerraformMonorepoMigrationState `
+        -Repository $orgAndRepoName)
 $settings = Resolve-RepositorySettings -repositoryConfig $repositoryConfig -repoId $repoId `
-    -TerraformModule $terraformMonorepoModule
+    -TerraformModule $terraformMonorepoModule `
+    -PreviouslyMigrated $previouslyMigrated
 $migration = $settings.Migration
-if (-not $repositoryCreationModeEnabled -and -not $planOnly -and $migration.Mode -cne 'legacy') {
-    throw [System.InvalidOperationException]::new(
-        "Repository migration mode '$($migration.Mode)' is rehearsal-only and cannot be applied.")
-}
 $selectedTestTenant = if ($repositoryCreationModeEnabled) { 'none' } else { $settings.TestTenant }
 if (-not $repositoryCreationModeEnabled -and $selectedTestTenant -cne 'bami') {
     throw [System.InvalidOperationException]::new('The legacy test tenant is retired. Normal repository sync requires testTenant bami.')
@@ -104,10 +108,6 @@ else {
     Resolve-RepositoryTestTenantSettings -TestTenant $selectedTestTenant -BamiValues $bamiSettings
 }
 $existingIdentity = Resolve-AvmSubscriptionVendingIdentity -ExistingIdentity $settings.ExistingIdentity -Values $bamiSettings
-$repoSplit = $repoUrl.Split("/")
-$orgName = $repoSplit[3]
-$repoName = $repoSplit[4]
-$orgAndRepoName = "$orgName/$repoName"
 if (-not $PSCmdlet.ShouldProcess($orgAndRepoName, ($planOnly ? 'Plan repository sync' : 'Apply repository sync'))) {
     return [pscustomobject]@{ Status = 'Preview'; Repository = $orgAndRepoName }
 }
@@ -181,6 +181,17 @@ if ($null -ne $repositorySyncContext) {
 }
 if ($settings.WorkloadIdentityFederationSubjectClaimOverrides.ContainsKey("jobWorkflowPath")) {
     $terraformVariables["github_job_workflow_path"] = $settings.WorkloadIdentityFederationSubjectClaimOverrides["jobWorkflowPath"]
+}
+if ($migration.Mode -cne 'legacy') {
+    if ($null -eq $settings.TerraformMonorepo) {
+        throw [System.InvalidOperationException]::new(
+            'Publishing-only Terraform repositories require protected terraformMonorepo configuration.')
+    }
+    $terraformVariables["github_monorepo_repository_id"] =
+        [string]$settings.TerraformMonorepo.RepositoryId
+    $terraformVariables["github_monorepo_environment_names"] =
+        @([string]$migration.Environment)
+    $terraformVariables["terraform_monorepo_migration_state"] = 'publishing-only'
 }
 
 $terraformVariables | ConvertTo-Json -Depth 100 |
@@ -292,9 +303,8 @@ if (!$repositoryCreationModeEnabled) {
         })
 }
 
-# Legacy consumers keep the complete authoring pre-commit gauntlet. Frozen
-# consumers receive no file writes, and publishing-only consumers receive only
-# reviewed shared policy files.
+# Legacy consumers keep the complete authoring pre-commit gauntlet.
+# Metadata-migrated consumers receive only reviewed shared policy files.
 if (!$repositoryCreationModeEnabled) {
     if (@($issueLog | Where-Object { $_.severity -ne 'warning' }).Count -gt 0) {
         if ($candidateOutputDirectory) {
@@ -302,9 +312,6 @@ if (!$repositoryCreationModeEnabled) {
                 -Repository $orgAndRepoName -Phase skipped -PlanOnly $planOnly
         }
         Write-Warning "Skipping file updates for $orgAndRepoName because repository sync reported errors."
-    }
-    elseif ($migration.Mode -ceq 'frozen') {
-        Write-Information "Repository file writes are frozen for $orgAndRepoName." -InformationAction Continue
     }
     elseif ($migration.Mode -ceq 'publishing-only') {
         $policyResult = Invoke-RepositorySyncLogGroup -Name 'Shared policy files' -Action {

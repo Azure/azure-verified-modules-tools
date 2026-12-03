@@ -10,9 +10,8 @@ Derive validated Terraform monorepo module identity from metadata.
 
 Reads root metadata.json files under an Azure/avm tf tree and returns the
 validated ModuleId, ModulePath, Repository and RegistryAddress for each
-module. The path is derived from the metadata file location. IDs, paths,
-repositories and Registry addresses must be unique and module roots
-cannot overlap.
+module. The path is derived from the metadata file location. Each entry
+is validated independently; workflow consumers select exact roots.
 
 ## Syntax
 

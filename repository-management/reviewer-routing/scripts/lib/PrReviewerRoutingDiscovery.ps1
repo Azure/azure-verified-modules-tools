@@ -80,8 +80,7 @@ function Get-AvmTerraformMonorepoRoutingPath {
     return @(
         $config.repositoryGroups |
             Where-Object {
-                $_.PSObject.Properties['migration'] -and
-                $_.migration.mode -ceq 'publishing-only'
+                $_.PSObject.Properties['migration']
             } |
             ForEach-Object { [string]$_.migration.modulePath } |
             Sort-Object -Unique

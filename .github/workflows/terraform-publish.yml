@@ -57,22 +57,21 @@ jobs:
               @($requested -split ',' | ForEach-Object { $_.Trim() } |
                   Where-Object { $_ } | Select-Object -Unique)
           }
-          $ids = @(
+          $mappedIds = @(
               $config.repositoryGroups |
                   Where-Object {
-                      $_.PSObject.Properties['migration'] -and
-                      $_.migration.mode -ceq 'publishing-only'
+                      $_.PSObject.Properties['migration']
                   } |
                   ForEach-Object { [string]$_.migration.moduleId } |
                   Select-Object -Unique |
                   Sort-Object
           )
           if ($null -ne $filter) {
-              $unknown = @($filter | Where-Object { $_ -cnotin $ids })
+              $unknown = @($filter | Where-Object { $_ -cnotin $mappedIds })
               if ($unknown.Count -gt 0) {
-                  throw "The requested modules are not publishing-only: $($unknown -join ', ')"
+                  throw "The requested modules have no trusted monorepo mapping: $($unknown -join ', ')"
               }
-              $ids = @($ids | Where-Object { $_ -cin $filter })
+              $mappedIds = @($mappedIds | Where-Object { $_ -cin $filter })
           }
           function Get-Refs {
               param([string] $Repository, [string] $Prefix)
@@ -103,23 +102,24 @@ jobs:
               }
           }
           $matrix = [System.Collections.Generic.List[object]]::new()
-          foreach ($moduleId in $ids) {
+          foreach ($moduleId in $mappedIds) {
               $migration = (Resolve-RepositorySettings -repositoryConfig $config -repoId $moduleId `
                       -TerraformModule $terraformMonorepoModule).Migration
+              if ($migration.Mode -cne 'publishing-only') { continue }
               $sourceRefs = @(Get-Refs -Repository 'Azure/avm' -Prefix $migration.ModulePath)
               $sourcePattern = '^refs/tags/' + [regex]::Escape($migration.ModulePath) +
-                  '/(?<version>v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$'
+                  '/(?<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$'
               $source = @($sourceRefs | ForEach-Object {
                   $match = [regex]::Match([string]$_.ref, $sourcePattern)
                   if ($match.Success) {
-                      if ([string]$_.type -cne 'commit') {
-                          throw "Source release tag '$($_.ref)' must be a lightweight commit tag."
+                      if ([string]$_.type -cne 'tag') {
+                          throw "Source release tag '$($_.ref)' must be an annotated provenance tag."
                       }
                       [pscustomobject]@{
                           Version = $match.Groups['version'].Value
                           NumericVersion = (Get-ComparableVersion $match.Groups['version'].Value).Number
                           SourceTag = ([string]$_.ref).Substring('refs/tags/'.Length)
-                          SourceSha = [string]$_.sha
+                          SourceTagObjectSha = [string]$_.sha
                       }
                   }
               } | Sort-Object NumericVersion)
@@ -139,9 +139,6 @@ jobs:
                   }
               }
               if ($source.Count -eq 0) {
-                  if ($targetVersions.Count -gt 0) {
-                      throw "Target '$($migration.Repository)' has stable versions without mapped Azure/avm source tags for '$moduleId'."
-                  }
                   continue
               }
               $maximumSource = @($source | Sort-Object NumericVersion -Descending)[0].NumericVersion
@@ -289,11 +286,32 @@ jobs:
                   $sourceRef = Invoke-CheckedNative -FilePath git -ArgumentList @(
                       '-C', $source, 'rev-parse', "$($candidate.SourceTag)^{}"
                   )
-                  if (([string]$sourceRef).Trim() -cne [string]$candidate.SourceSha) {
-                      throw "The scanned source tag '$($candidate.SourceTag)' changed or did not resolve to its recorded commit."
+                  $sourceObject = Invoke-CheckedNative -FilePath git -ArgumentList @(
+                      '-C', $source, 'rev-parse', "refs/tags/$($candidate.SourceTag)"
+                  )
+                  if (([string]$sourceObject).Trim() -cne
+                      [string]$candidate.SourceTagObjectSha) {
+                      throw "The scanned source tag '$($candidate.SourceTag)' changed."
+                  }
+                  $annotation = Invoke-CheckedNative -FilePath git -ArgumentList @(
+                      '-C', $source, 'for-each-ref',
+                      '--format=%(contents)', "refs/tags/$($candidate.SourceTag)"
+                  )
+                  $sourceReleaseJson = Invoke-CheckedNative -FilePath gh `
+                      -ArgumentList @(
+                          'api',
+                          "repos/Azure/avm/releases/tags/$(
+                              [Uri]::EscapeDataString($candidate.SourceTag)
+                          )"
+                      )
+                  $sourceRelease = $sourceReleaseJson | ConvertFrom-Json
+                  if ((@($annotation) -join "`n").Trim() -cne
+                      ([string]$sourceRelease.body).Trim()) {
+                      throw "The source tag and release provenance disagree for '$($candidate.SourceTag)'."
                   }
                   $null = Invoke-CheckedNative -FilePath git -ArgumentList @(
-                      '-C', $source, 'checkout', '--quiet', '--detach', $candidate.SourceSha
+                      '-C', $source, 'checkout', '--quiet', '--detach',
+                      ([string]$sourceRef).Trim()
                   )
                   $projected = Export-AvmTerraformModule -Root $source `
                       -ModulePath $env:MODULE_PATH -Destination $export -SkipModuleVersionCheck
@@ -322,10 +340,16 @@ jobs:
                   $registryVersionExists = $false
                   $registryInstallVerified = $false
                   if ($matchingLines.Count -gt 0) {
+                      $canonicalTargetTag = "v$normalizedVersion"
                       $destinationTag = @(
                           $matchingLines |
                               ForEach-Object { ($_ -split '\s+')[1] -replace '^refs/tags/', '' } |
-                              Sort-Object
+                              Sort-Object -Property @(
+                                  @{ Expression = {
+                                      if ($_ -ceq $canonicalTargetTag) { 0 } else { 1 }
+                                  } }
+                                  @{ Expression = { $_ } }
+                              )
                       )[0]
                       $null = Invoke-CheckedNative -FilePath git -ArgumentList @(
                           'clone', '--quiet', '--filter=blob:none', '--no-checkout',

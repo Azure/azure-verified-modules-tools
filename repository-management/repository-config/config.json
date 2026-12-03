@@ -1,4 +1,12 @@
 {
+  "terraformMonorepo": {
+    "repository": "Azure/avm",
+    "repositoryId": 1480483029,
+    "ownerId": 6844498,
+    "defaultBranch": "main",
+    "requiredCheck": "Terraform monorepo PR check",
+    "engineeringOwnerTeamId": 17891492
+  },
   "repositoryGroups": [
     {
       "name": "default",
@@ -57,7 +65,6 @@
         "avm-ptn-example-repo"
       ],
       "migration": {
-        "mode": "legacy",
         "moduleId": "avm-ptn-example-repo",
         "modulePath": "tf/ptn/example-repo",
         "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",

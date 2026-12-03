@@ -121,7 +121,8 @@ jobs:
           MODULE_PATH: ${{ inputs.modulePath }}
           MODULE_TYPE: ${{ inputs.moduleType }}
           APPROVED_MODULE_SHA: ${{ inputs.approvedModuleSha }}
-          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_TARGET_SHA: ${{ github.sha }}
+          REPOSITORY_ID: ${{ github.repository_id }}
           TOOLS_REF: ${{ inputs.toolsRef }}
           ENVIRONMENT_NAME: ${{ inputs.environmentName }}
         run: |
@@ -145,9 +146,9 @@ jobs:
               throw 'Azure/avm credentialed checks require the exact protected Tools SHA.'
           }
           if ($env:APPROVED_MODULE_SHA -cnotmatch '^[0-9a-f]{40}$' -or
-              $env:APPROVED_MODULE_SHA -cne $env:EVENT_HEAD_SHA -or
+              $env:APPROVED_MODULE_SHA -cne $env:EVENT_TARGET_SHA -or
               (& git rev-parse HEAD).Trim() -cne $env:APPROVED_MODULE_SHA) {
-              throw 'Azure/avm credentialed checks require the exact approved caller head SHA.'
+              throw 'Azure/avm credentialed checks require the exact approved caller merge SHA.'
           }
           if ($env:MODULE_TYPE -cnotin @('res', 'ptn', 'utl') -or
               $env:MODULE_ID -cnotmatch "^avm-$($env:MODULE_TYPE)-[a-z0-9]+(?:-[a-z0-9]+)*$") {
@@ -172,6 +173,7 @@ jobs:
           $protectedConfig = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE `
               '.avm-tools' 'repository-management' 'repository-config' 'config.json') -Raw |
               ConvertFrom-Json
+          $monorepo = $protectedConfig.terraformMonorepo
           $configured = @(
               $protectedConfig.repositoryGroups |
                   ForEach-Object {
@@ -183,10 +185,12 @@ jobs:
                   }
           )
           if ($configured.Count -ne 1 -or
-              $configured[0].mode -cnotin @('frozen', 'publishing-only') -or
               $configured[0].moduleId -cne $env:MODULE_ID -or
               $configured[0].modulePath -cne $env:MODULE_PATH -or
               $configured[0].environment -cne $env:ENVIRONMENT_NAME -or
+              $monorepo.repository -cne $env:GITHUB_REPOSITORY -or
+              [string]$monorepo.repositoryId -cne $env:REPOSITORY_ID -or
+              $monorepo.requiredCheck -cne 'Terraform monorepo PR check' -or
               $configured[0].repository -cne [string]$metadata.repository -or
               $configured[0].registryAddress -cne [string]$metadata.registryAddress) {
               throw 'The protected Tools mode, environment, and identity do not match the approved module.'
@@ -349,6 +353,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.approvedModuleSha || github.sha }}
           persist-credentials: false
 
       - name: Configure AVM tool cache
@@ -390,6 +395,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.approvedModuleSha || github.sha }}
           persist-credentials: false
 
       - name: Configure AVM tool cache

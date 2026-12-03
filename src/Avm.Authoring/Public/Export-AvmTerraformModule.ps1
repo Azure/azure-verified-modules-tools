@@ -136,6 +136,7 @@ function Export-AvmTerraformModule {
             [pscustomobject]@{
                 File         = $file
                 RelativePath = $entryPath
+                Mode         = $_.Mode
                 Object       = $_.Object
             }
         } | Where-Object {
@@ -233,16 +234,56 @@ function Export-AvmTerraformModule {
     foreach ($exportFile in $exportFiles) {
         $file = $exportFile.File
         $relative = $exportFile.RelativePath
-        $bytes = [IO.File]::ReadAllBytes($file.FullName)
-        $prefixLength = [Math]::Min(200, $bytes.Length)
-        $prefix = [Text.Encoding]::UTF8.GetString($bytes, 0, $prefixLength)
-        if ($prefix.StartsWith('version https://git-lfs.github.com/spec/v1', [StringComparison]::Ordinal)) {
-            throw [AvmConfigurationException]::new(
-                "Terraform module '$ModulePath' contains unsupported Git LFS file '$relative'.")
-        }
         $target = Join-Path $destinationFull ($relative.Replace('/', [IO.Path]::DirectorySeparatorChar))
         $null = New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force
-        Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+        $checkoutArguments = @(
+            'checkout-index', '--temp', '--ignore-skip-worktree-bits',
+            '--', "$ModulePath/$relative"
+        )
+        $staged = Invoke-AvmProcess -FilePath $git -WorkingDirectory $repositoryRoot `
+            -ArgumentList $checkoutArguments
+        $stagedPath = ([string]$staged.StdOut).Split("`t", 2)[0].Trim()
+        if (-not [IO.Path]::IsPathRooted($stagedPath)) {
+            $stagedPath = Join-Path $repositoryRoot $stagedPath
+        }
+        if ([string]::IsNullOrWhiteSpace($stagedPath) -or
+            -not (Test-Path -LiteralPath $stagedPath -PathType Leaf)) {
+            throw [AvmConfigurationException]::new(
+                "Git could not materialize tracked blob '$relative' for export.")
+        }
+        try {
+            $bytes = [IO.File]::ReadAllBytes($stagedPath)
+            $prefixLength = [Math]::Min(200, $bytes.Length)
+            $prefix = [Text.Encoding]::UTF8.GetString($bytes, 0, $prefixLength)
+            if ($prefix.StartsWith(
+                    'version https://git-lfs.github.com/spec/v1',
+                    [StringComparison]::Ordinal)) {
+                throw [AvmConfigurationException]::new(
+                    "Terraform module '$ModulePath' contains unsupported Git LFS file '$relative'.")
+            }
+            Copy-Item -LiteralPath $stagedPath -Destination $target -Force
+            if (-not $IsWindows) {
+                $mode = if ($exportFile.Mode -ceq '100755') {
+                    [IO.UnixFileMode]::UserRead -bor
+                    [IO.UnixFileMode]::UserWrite -bor
+                    [IO.UnixFileMode]::UserExecute -bor
+                    [IO.UnixFileMode]::GroupRead -bor
+                    [IO.UnixFileMode]::GroupExecute -bor
+                    [IO.UnixFileMode]::OtherRead -bor
+                    [IO.UnixFileMode]::OtherExecute
+                }
+                else {
+                    [IO.UnixFileMode]::UserRead -bor
+                    [IO.UnixFileMode]::UserWrite -bor
+                    [IO.UnixFileMode]::GroupRead -bor
+                    [IO.UnixFileMode]::OtherRead
+                }
+                [IO.File]::SetUnixFileMode($target, $mode)
+            }
+        }
+        finally {
+            Remove-Item -LiteralPath $stagedPath -Force -ErrorAction SilentlyContinue
+        }
         $copied++
     }
 
