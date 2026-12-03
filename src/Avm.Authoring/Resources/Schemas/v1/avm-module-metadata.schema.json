@@ -72,11 +72,6 @@
       "description": "Destination GitHub repository for a Terraform monorepo module.",
       "pattern": "^Azure/terraform-(azure|azapi|azurerm)-avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$"
     },
-    "registryAddress": {
-      "type": "string",
-      "description": "Terraform Registry address for a Terraform monorepo module.",
-      "pattern": "^Azure/avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*/(azure|azapi|azurerm)$"
-    },
     "owners": {
       "type": "array",
       "description": "GitHub usernames or qualified @organization/team-slug handles, inherited by children. Empty arrays are valid; handles must be unique ignoring case.",
@@ -126,7 +121,6 @@
         "alternativeTelemetryIdPrefixes": { "$ref": "#/definitions/alternativeTelemetryIdPrefixes" },
         "moduleId": { "$ref": "#/definitions/moduleId" },
         "repository": { "$ref": "#/definitions/repository" },
-        "registryAddress": { "$ref": "#/definitions/registryAddress" },
         "alternativeNames": {
           "type": "array",
           "uniqueItems": true,

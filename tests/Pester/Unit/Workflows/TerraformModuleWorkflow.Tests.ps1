@@ -147,7 +147,6 @@ Describe 'terraform-module reusable workflow' {
 {
   "moduleId": "avm-ptn-example-repo",
   "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
-  "registryAddress": "Azure/avm-ptn-example-repo/azurerm",
   "moduleDisplayName": "Example",
   "moduleDescription": "Example.",
   "canonicalType": "example/repository",
@@ -181,7 +180,6 @@ Describe 'terraform-module reusable workflow' {
                         modulePath = 'tf/ptn/example-repo'
                         repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
                         repositoryId = 42
-                        registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
                         environment = 'tf-avm-ptn-example-repo'
                         releaseEnvironment = 'tf-avm-ptn-example-repo-release'
                     }
@@ -362,7 +360,6 @@ Describe 'Terraform monorepo PR classification' {
                             moduleId = 'avm-ptn-example-repo'
                             modulePath = 'tf/ptn/example-repo'
                             repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-                            registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
                             environment = 'tf-avm-ptn-example-repo'
                         }
                     }

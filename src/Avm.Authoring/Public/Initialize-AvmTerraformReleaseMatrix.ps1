@@ -22,10 +22,10 @@ function Initialize-AvmTerraformReleaseMatrix {
         Optional exact module path. Omit to inspect all metadata-declared modules.
 
     .PARAMETER OnboardingModule
-        Reviewed protected identity records with ModuleId, ModulePath,
-        Repository, RegistryAddress, Environment, and ReleaseEnvironment.
-        Valid metadata at the target makes the exact matching record
-        publishing-only.
+        Reviewed identity records with ModuleId, ModulePath, Repository,
+        Environment, and ReleaseEnvironment.
+        The Registry address is derived from the validated repository. Valid
+        target metadata selects the exact matching publishing-only record.
 
     .PARAMETER SkipModuleVersionCheck
         Skip the PowerShell Gallery version check for source or offline callers.

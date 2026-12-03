@@ -191,8 +191,7 @@ jobs:
               $monorepo.repository -cne $env:GITHUB_REPOSITORY -or
               [string]$monorepo.repositoryId -cne $env:REPOSITORY_ID -or
               $monorepo.requiredCheck -cne 'Terraform monorepo PR check' -or
-              $configured[0].repository -cne [string]$metadata.repository -or
-              $configured[0].registryAddress -cne [string]$metadata.registryAddress) {
+              $configured[0].repository -cne [string]$metadata.repository) {
               throw 'The protected Tools mode, environment, and identity do not match the approved module.'
           }
           if (-not (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $env:MODULE_PATH) -PathType Container)) {

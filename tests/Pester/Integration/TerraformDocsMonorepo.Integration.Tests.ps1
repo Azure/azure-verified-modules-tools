@@ -26,7 +26,6 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
                 telemetryIdPrefix = '46d3xtrf.ptn.a1b2c3d'
                 moduleId = $moduleId
                 repository = "Azure/terraform-azurerm-$moduleId"
-                registryAddress = "Azure/$moduleId/azurerm"
             } | ConvertTo-Json -Depth 10 |
                 Set-Content -LiteralPath (Join-Path $moduleRoot 'metadata.json') -Encoding utf8NoBOM
         }

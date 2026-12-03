@@ -47,7 +47,7 @@ Describe 'Module metadata: <Scope>' -ForEach @($Validations | ForEach-Object {
 
         It 'reserves monorepo identity for Terraform roots' -Tag 'AVM_METADATA_SCHEMA' {
             Test-Json -Json $Validation.Json -Schema $Validation.Schemas.TerraformIdentity -ErrorAction SilentlyContinue |
-                Should -BeTrue -Because 'moduleId, repository and registryAddress are Terraform monorepo identity fields'
+                Should -BeTrue -Because 'moduleId and repository are Terraform monorepo identity fields'
         }
 
         It 'has unique owner handles ignoring case' -Tag 'AVM_METADATA_OWNER' {
