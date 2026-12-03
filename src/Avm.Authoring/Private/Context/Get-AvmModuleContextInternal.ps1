@@ -44,13 +44,9 @@ function Get-AvmModuleContextInternal {
             throw [AvmContextException]::new(
                 "Ecosystem 'bicep' conflicts with mapped Terraform module '$($terraformMonorepoModule.ModulePath)'.")
         }
-        if ($override -and (
-                $override.Ecosystem -cne 'terraform' -or
-                $override.Kind -notin @('terraform-module-repo', 'terraform-module-path', 'terraform-monorepo-module') -or
-                ($override.PSObject.Properties['Scope'] -and $override.Scope -and
-                [string]$override.Scope -cne $terraformMonorepoModule.ModuleType))) {
+        if ($override) {
             throw [AvmContextException]::new(
-                "The same-root .avm/context.psd1 conflicts with mapped Terraform module '$($terraformMonorepoModule.ModulePath)'.")
+                "The same-root .avm/context.psd1 cannot override metadata-declared Terraform module '$($terraformMonorepoModule.ModulePath)'.")
         }
         Write-AvmLog (
             "context: mapped Terraform module id={0}; root={1}; scope={2}" -f
@@ -61,7 +57,7 @@ function Get-AvmModuleContextInternal {
             Root      = $root
             Ecosystem = 'terraform'
             Scope     = $terraformMonorepoModule.ModuleType
-            Owner     = if ($override) { $override.Owner } else { $null }
+            Owner     = $null
         }
     }
     if ($override) {

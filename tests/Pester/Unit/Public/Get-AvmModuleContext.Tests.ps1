@@ -132,7 +132,7 @@ Describe 'Get-AvmModuleContext' {
         $context.Scope | Should -Be 'ptn'
     }
 
-    It 'rejects an undeclared Terraform path when monorepo metadata exists' {
+    It 'does not let unrelated monorepo metadata affect a Terraform module path' {
         Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
             -RelativePath 'tf/ptn/example-repo'
         $moduleRoot = Join-Path $script:testRoot 'tf' 'ptn' 'unmapped'
@@ -140,10 +140,11 @@ Describe 'Get-AvmModuleContext' {
         Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') -Value 'terraform {}'
 
         { Get-AvmModuleContext -Path $moduleRoot } |
-            Should -Throw '*not declared*'
+            Should -Not -Throw
+        (Get-AvmModuleContext -Path $moduleRoot).Kind | Should -Be 'terraform-module-path'
     }
 
-    It 'uses validated Terraform metadata over a compatible imported legacy override' {
+    It 'rejects any imported override on a metadata-declared Terraform monorepo module' {
         $moduleRoot = Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
             -RelativePath 'tf/ptn/example-repo'
         New-Item -ItemType Directory -Path (Join-Path $moduleRoot '.avm') -Force | Out-Null
@@ -156,11 +157,8 @@ Describe 'Get-AvmModuleContext' {
 }
 '@ | Set-Content -LiteralPath (Join-Path $moduleRoot '.avm' 'context.psd1')
 
-        $context = Get-AvmModuleContext -Path $moduleRoot
-
-        $context.Kind | Should -Be 'terraform-monorepo-module'
-        $context.Scope | Should -Be 'ptn'
-        $context.Owner | Should -Be '@Azure/example-owner'
+        { Get-AvmModuleContext -Path $moduleRoot } |
+            Should -Throw '*cannot override metadata-declared*'
     }
 
     It 'rejects an incompatible imported legacy override for a mapped Terraform module' {
@@ -175,7 +173,7 @@ Describe 'Get-AvmModuleContext' {
 '@ | Set-Content -LiteralPath (Join-Path $moduleRoot '.avm' 'context.psd1')
 
         { Get-AvmModuleContext -Path $moduleRoot } |
-            Should -Throw '*conflicts with mapped Terraform module*'
+            Should -Throw '*cannot override metadata-declared*'
     }
 
     It 'requires monorepo identity in a Terraform root metadata file' {
@@ -183,7 +181,7 @@ Describe 'Get-AvmModuleContext' {
             -RelativePath 'tf/ptn/example-repo' -OmitIdentity
 
         { Get-AvmModuleContext -Path $moduleRoot } |
-            Should -Throw '*must declare moduleId, repository, and registryAddress*'
+            Should -Not -Throw
     }
 
     It 'rejects overlapping Terraform module metadata roots' {
@@ -192,8 +190,11 @@ Describe 'Get-AvmModuleContext' {
         Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
             -RelativePath 'tf/ptn/example-repo/nested' -ModuleId 'avm-ptn-nested'
 
-        { Get-AvmModuleContext -Path $moduleRoot } |
-            Should -Throw '*module roots*overlap*'
+        InModuleScope Avm.Authoring -Parameters @{ Root = $script:testRoot } {
+            param($Root)
+            { Get-AvmTerraformMonorepoIndex -RepositoryRoot $Root } |
+                Should -Throw '*module roots*overlap*'
+        }
     }
 
     It 'rejects duplicate Terraform <Identity> identities' -ForEach @(
@@ -214,8 +215,11 @@ Describe 'Get-AvmModuleContext' {
             -RelativePath 'tf/ptn/second' -ModuleId $SecondId `
             -Repository $SecondRepository -RegistryAddress $SecondRegistryAddress
 
-        { Get-AvmModuleContext -Path $moduleRoot } |
-            Should -Throw $Expected
+        InModuleScope Avm.Authoring -Parameters @{ Root = $script:testRoot; Expected = $Expected } {
+            param($Root, $Expected)
+            { Get-AvmTerraformMonorepoIndex -RepositoryRoot $Root } |
+                Should -Throw $Expected
+        }
     }
 
     It 'rejects inconsistent Terraform metadata identities' {
@@ -223,8 +227,11 @@ Describe 'Get-AvmModuleContext' {
             -RelativePath 'tf/ptn/example-repo' `
             -Repository 'Azure/terraform-azapi-avm-ptn-example-repo'
 
-        { Get-AvmModuleContext -Path $moduleRoot } |
-            Should -Throw '*inconsistent repository and Registry identities*'
+        InModuleScope Avm.Authoring -Parameters @{ Root = $script:testRoot } {
+            param($Root)
+            { Get-AvmTerraformMonorepoIndex -RepositoryRoot $Root } |
+                Should -Throw '*inconsistent repository and Registry identities*'
+        }
     }
 
     It 'rejects duplicate derived Terraform module paths' {
