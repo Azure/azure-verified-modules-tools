@@ -9,8 +9,8 @@ function Invoke-AvmTest {
           - bicep      -> Invoke-AvmBicepTest      ('bicep build --stdout' per file)
           - terraform  -> Invoke-AvmTerraformTest  ('terraform validate -json' per example with auto-init)
 
-        The ecosystem is determined by Get-AvmModuleContext, which honours
-        the .avm/context.psd1 override file and the -Ecosystem filter.
+        The ecosystem is determined by Get-AvmModuleContext from exact-root
+        metadata, module sources, and monorepo signatures, with the -Ecosystem filter.
 
         This verb covers the cheap build-validation pass and runs no tests:
         it reports FilesProcessed (Bicep sources or direct Terraform example
