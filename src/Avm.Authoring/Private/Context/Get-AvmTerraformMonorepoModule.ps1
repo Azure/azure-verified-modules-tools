@@ -186,37 +186,76 @@ function Get-AvmTerraformMonorepoModule {
 
     $root = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath
     $directory = Get-Item -LiteralPath $root -Force
-    $candidate = if ($directory.PSIsContainer) { $directory.FullName } else { $directory.Directory.FullName }
-    $repositoryRoot = $null
-    while ($null -ne $candidate) {
-        $tfProbe = Join-Path -Path $candidate -ChildPath 'tf'
-        $tfMetadata = @()
-        if (Test-Path -LiteralPath $tfProbe -PathType Container) {
-            $tfMetadata = @(
-                Get-ChildItem -LiteralPath $tfProbe -Filter 'metadata.json' -File -Recurse -Force
-            )
-        }
-        if ($tfMetadata.Count -gt 0) {
-            $repositoryRoot = $candidate
+    $moduleRoot = if ($directory.PSIsContainer) { $directory.FullName } else { $directory.Directory.FullName }
+    $metadataPath = Join-Path $moduleRoot 'metadata.json'
+    $files = @(
+        Get-ChildItem -LiteralPath $moduleRoot -Force |
+            Where-Object { $_.Name -ieq 'metadata.json' }
+    )
+    if ($files.Count -eq 0) {
+        return $null
+    }
+    if ($files.Count -ne 1 -or $files[0].PSIsContainer -or $files[0].Name -cne 'metadata.json') {
+        throw [AvmConfigurationException]::new(
+            "$moduleRoot must contain exactly one regular metadata.json with that casing.")
+    }
+    $json = Read-AvmMetadataJson -Path $metadataPath
+    $metadata = ConvertFrom-AvmMetadataJson -Json $json
+    $identityFields = @('moduleId', 'repository', 'registryAddress')
+    $present = @($identityFields | Where-Object { $metadata.Contains($_) })
+    if ($present.Count -eq 0) {
+        return $null
+    }
+    if ($present.Count -ne $identityFields.Count) {
+        throw [AvmConfigurationException]::new(
+            "$metadataPath must declare moduleId, repository, and registryAddress together.")
+    }
+    $repositoryRoot = Get-AvmTerraformMonorepoRootFromModulePath -ModuleRoot $moduleRoot
+    $relativePath = [IO.Path]::GetRelativePath(
+        $repositoryRoot, $moduleRoot).Replace('\', '/')
+    $moduleKind = ([string]$metadata.moduleId -split '-')[1]
+    $moduleType = @{ res = 'resource'; ptn = 'pattern'; utl = 'utility' }[$moduleKind]
+    $validation = Test-AvmMetadataContent -Json $json -Ecosystem terraform `
+        -ModuleType $moduleType
+    if ($validation.Issues.Count -gt 0) {
+        throw [AvmConfigurationException]::new(
+            "$metadataPath is not valid Terraform module metadata. " +
+            ($validation.Issues.Message -join ' '))
+    }
+    return [pscustomobject]@{
+        ModuleId = [string]$metadata.moduleId
+        ModulePath = $relativePath
+        Repository = [string]$metadata.repository
+        RegistryAddress = [string]$metadata.registryAddress
+        RepositoryRoot = $repositoryRoot
+        MetadataPath = $metadataPath
+        ModuleType = $moduleKind
+    }
+}
+
+function Get-AvmTerraformMonorepoRootFromModulePath {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string] $ModuleRoot)
+
+    $candidate = Split-Path -Parent $ModuleRoot
+    while ($candidate) {
+        if ((Split-Path -Leaf $candidate) -ceq 'tf') {
             break
         }
-        $parent = Split-Path -Parent $candidate
-        if ([string]::IsNullOrEmpty($parent)) { break }
-        $candidate = $parent
+        $candidate = Split-Path -Parent $candidate
     }
-    if ($null -eq $repositoryRoot) {
-        return $null
-    }
-
-    $relativePath = [System.IO.Path]::GetRelativePath($repositoryRoot, $root).Replace('\', '/')
-    if (-not $relativePath.StartsWith('tf/', [StringComparison]::Ordinal)) {
-        return $null
-    }
-    $matched = @(Get-AvmTerraformMonorepoIndex -RepositoryRoot $repositoryRoot |
-            Where-Object { $_.ModulePath -ceq $relativePath })
-    if ($matched.Count -ne 1) {
+    if (-not $candidate) {
         throw [AvmConfigurationException]::new(
-            "Terraform path '$relativePath' is not declared by module metadata in '$repositoryRoot/tf'.")
+            "Terraform monorepo module '$ModuleRoot' is not below an exact tf directory.")
     }
-    return $matched[0]
+    $tfRoot = $candidate
+    $repositoryRoot = Split-Path -Parent $tfRoot
+    $relativePath = [IO.Path]::GetRelativePath($repositoryRoot, $ModuleRoot).Replace('\', '/')
+    if (-not (Test-Path -LiteralPath $tfRoot -PathType Container) -or
+        $relativePath -cnotmatch '^tf/(res/[a-z0-9-]+/[a-z0-9-]+|(ptn|utl)/[a-z0-9-]+)$') {
+        throw [AvmConfigurationException]::new(
+            "Terraform monorepo module '$ModuleRoot' does not use a supported tf module path.")
+    }
+    return $repositoryRoot
 }
