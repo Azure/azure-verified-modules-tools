@@ -5,7 +5,8 @@ function Export-AvmTerraformModule {
 
     .DESCRIPTION
         Resolves the exact tf/.../metadata.json module identity, copies only that
-        module tree, rejects unsupported links, Git LFS, submodules,
+        module tree from an exact Git tree manifest, rejects unsupported links,
+        Git LFS, submodules,
         development-only workflow content, and relative Terraform sources outside
         the module root, then adds an idempotent development-location banner to
         README.md. Shared publishing-repository policy files are owned by the
@@ -65,41 +66,93 @@ function Export-AvmTerraformModule {
         @(Get-ChildItem -LiteralPath $destinationFull -Force).Count -gt 0) {
         throw [System.IO.IOException]::new('The Terraform module export destination must be empty.')
     }
-    if (-not $PSCmdlet.ShouldProcess($ModulePath, "Export isolated module to $destinationFull")) {
-        return [pscustomobject]@{
-            ModuleId = $entry.ModuleId; ModulePath = $ModulePath
-            Destination = $destinationFull; Files = 0
-        }
-    }
 
     $git = (Get-Command -Name git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $index = Invoke-AvmProcess -FilePath $git -WorkingDirectory $repositoryRoot `
-        -ArgumentList @('ls-files', '--stage', '--', $ModulePath)
-    foreach ($line in @($index.StdOut -split "`r?`n")) {
-        if ($line -cmatch '^160000 ') {
+    $tree = Invoke-AvmProcess -FilePath $git -WorkingDirectory $repositoryRoot `
+        -ArgumentList @('ls-tree', '-r', '-z', '--full-tree', 'HEAD', '--', $ModulePath)
+    $manifest = [Collections.Generic.List[object]]::new()
+    foreach ($record in @(
+            $tree.StdOut.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)
+        )) {
+        $match = [regex]::Match(
+            $record,
+            '^(?<mode>\d{6}) (?<type>[a-z]+) (?<object>[0-9a-f]{40,64})\t(?<path>.+)$')
+        if (-not $match.Success) {
+            throw [AvmConfigurationException]::new(
+                "Git returned an invalid export manifest record for '$ModulePath'.")
+        }
+        if ($match.Groups['mode'].Value -ceq '160000') {
             throw [AvmConfigurationException]::new(
                 "Terraform module '$ModulePath' contains a Git submodule, which is not supported for publishing.")
         }
+        if ($match.Groups['mode'].Value -ceq '120000') {
+            throw [AvmConfigurationException]::new(
+                "Terraform module '$ModulePath' contains a symbolic link, which is not supported for publishing.")
+        }
+        if ($match.Groups['type'].Value -cne 'blob' -or
+            $match.Groups['mode'].Value -cnotin @('100644', '100755')) {
+            throw [AvmConfigurationException]::new(
+                "Terraform module '$ModulePath' contains unsupported Git mode '$($match.Groups['mode'].Value)'.")
+        }
+        $path = $match.Groups['path'].Value
+        $prefix = "$ModulePath/"
+        if (-not $path.StartsWith($prefix, [StringComparison]::Ordinal)) {
+            throw [AvmConfigurationException]::new(
+                "Git export manifest contains a path outside '$ModulePath'.")
+        }
+        $null = $manifest.Add([pscustomobject]@{
+                Path   = $path
+                Object = $match.Groups['object'].Value
+                Mode   = $match.Groups['mode'].Value
+            })
+    }
+    if ($manifest.Count -eq 0) {
+        throw [AvmConfigurationException]::new(
+            "Git export manifest does not contain module '$ModulePath'.")
+    }
+    $dirty = Invoke-AvmProcess -FilePath $git -WorkingDirectory $repositoryRoot `
+        -ArgumentList @('status', '--porcelain=v1', '-z', '--untracked-files=no', '--', $ModulePath)
+    if (-not [string]::IsNullOrEmpty($dirty.StdOut)) {
+        throw [AvmConfigurationException]::new(
+            "Terraform module '$ModulePath' differs from the selected Git tree.")
     }
 
     $excludedRoots = @('.github', '.devcontainer', '.vscode', '.copilot', '.terraform')
     $excludedFiles = @('AGENTS.md', 'tfplan', 'tfplan.json')
     $exportFiles = @(
-        Get-ChildItem -LiteralPath $source -Recurse -File -Force |
-            Where-Object {
-                $relative = [IO.Path]::GetRelativePath($source, $_.FullName).Replace('\', '/')
-                $segments = $relative -split '/'
-                $segments -notcontains '.git' -and $segments[0] -notin $excludedRoots -and
-                $_.Name -notin $excludedFiles -and $_.Name -notlike '*.tfstate*'
-            } |
-            ForEach-Object {
-                [pscustomobject]@{
-                    File         = $_
-                    RelativePath = [IO.Path]::GetRelativePath(
-                        $source, $_.FullName).Replace('\', '/')
-                }
+        $manifest | ForEach-Object {
+            $entryPath = $_.Path.Substring($ModulePath.Length + 1)
+            $filePath = Join-Path $source (
+                $entryPath.Replace('/', [IO.Path]::DirectorySeparatorChar))
+            if (-not (Test-Path -LiteralPath $filePath -PathType Leaf)) {
+                throw [AvmConfigurationException]::new(
+                    "Git export manifest file '$entryPath' is missing from the checkout.")
             }
+            $file = Get-Item -LiteralPath $filePath -Force
+            if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw [AvmConfigurationException]::new(
+                    "Terraform module '$ModulePath' contains unsupported linked file '$entryPath'.")
+            }
+            [pscustomobject]@{
+                File         = $file
+                RelativePath = $entryPath
+                Object       = $_.Object
+            }
+        } | Where-Object {
+            $relative = $_.RelativePath
+            $segments = $relative -split '/'
+            $segments -notcontains '.git' -and $segments[0] -notin $excludedRoots -and
+            $_.File.Name -notin $excludedFiles -and
+            $_.File.Name -notlike '*.tfstate*'
+        }
     )
+    if (-not $PSCmdlet.ShouldProcess(
+            $ModulePath, "Export isolated module to $destinationFull")) {
+        return [pscustomobject]@{
+            ModuleId = $entry.ModuleId; ModulePath = $ModulePath
+            Destination = $destinationFull; Files = $exportFiles.Count
+        }
+    }
     $terraformFiles = @($exportFiles | ForEach-Object File |
             Where-Object {
                 ($_.Name -clike '*.tf' -or $_.Name -clike '*.tf.json') -and
@@ -180,10 +233,6 @@ function Export-AvmTerraformModule {
     foreach ($exportFile in $exportFiles) {
         $file = $exportFile.File
         $relative = $exportFile.RelativePath
-        if ($file.LinkType -and $file.LinkType -cne 'HardLink') {
-            throw [AvmConfigurationException]::new(
-                "Terraform module '$ModulePath' contains unsupported linked file '$relative'.")
-        }
         $bytes = [IO.File]::ReadAllBytes($file.FullName)
         $prefixLength = [Math]::Min(200, $bytes.Length)
         $prefix = [Text.Encoding]::UTF8.GetString($bytes, 0, $prefixLength)

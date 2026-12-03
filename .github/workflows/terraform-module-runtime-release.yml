@@ -15,10 +15,19 @@ on:
       expectedTag:
         type: string
         required: true
+      expectedProposalId:
+        type: string
+        required: true
+      bump:
+        type: string
+        required: true
+      notes:
+        type: string
+        required: true
       targetCommit:
         type: string
         required: true
-      baseCommit:
+      publishingModuleJson:
         type: string
         required: true
       authoringArtifact:
@@ -35,6 +44,7 @@ jobs:
     permissions:
       contents: write
       actions: read
+      pull-requests: read
     concurrency:
       group: avm-publish-${{ inputs.moduleId }}
       cancel-in-progress: false
@@ -61,7 +71,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $versionMatch = [regex]::Match(
               $env:VERSION,
-              '^v(?<major>(?:0|[1-9]\d*))\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$')
+              '^(?<major>(?:0|[1-9]\d*))\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$')
           if ($env:MODULE_ID -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$' -or
               -not $versionMatch.Success) {
               throw 'The release module ID or stable SemVer is invalid.'
@@ -112,8 +122,11 @@ jobs:
           MODULE_PATH: ${{ inputs.modulePath }}
           VERSION: ${{ inputs.version }}
           EXPECTED_TAG: ${{ inputs.expectedTag }}
+          EXPECTED_PROPOSAL_ID: ${{ inputs.expectedProposalId }}
+          BUMP: ${{ inputs.bump }}
+          NOTES: ${{ inputs.notes }}
           TARGET_COMMIT: ${{ inputs.targetCommit }}
-          BASE_COMMIT: ${{ inputs.baseCommit }}
+          PUBLISHING_MODULE_JSON: ${{ inputs.publishingModuleJson }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -122,19 +135,52 @@ jobs:
           if ($capabilities.TerraformMonorepoRelease -ne 1) {
               throw 'Avm.Authoring does not provide TerraformMonorepoRelease = 1.'
           }
-          if ($env:EXPECTED_TAG -cne "$($env:MODULE_PATH)/$($env:VERSION)") {
+          if ($env:EXPECTED_TAG -cne "$($env:MODULE_PATH)/$($env:VERSION)" -or
+              $env:BUMP -cnotin @('major', 'minor', 'patch')) {
               throw 'The selected release identity and tag disagree.'
           }
+          $publishingModule = @(
+              & (Get-Module Avm.Authoring) {
+                  param($Json)
+                  ConvertFrom-AvmStrictJson -Json $Json `
+                      -RejectCaseInsensitiveDuplicates
+              } $env:PUBLISHING_MODULE_JSON
+          )
           $planned = @(Set-AvmTerraformReleaseTags -Root $env:GITHUB_WORKSPACE `
               -ModulePath $env:MODULE_PATH -ExpectedTag $env:EXPECTED_TAG `
-              -BaseCommit $env:BASE_COMMIT -TargetCommit $env:TARGET_COMMIT `
+              -ExpectedProposalId $env:EXPECTED_PROPOSAL_ID `
+              -TargetCommit $env:TARGET_COMMIT -OnboardingModule $publishingModule `
               -SkipModuleVersionCheck -WhatIf)
           if ($planned.Count -ne 1 -or $planned[0].Tag -cne $env:EXPECTED_TAG -or
+              $planned[0].ProposalId -cne $env:EXPECTED_PROPOSAL_ID -or
+              $planned[0].Bump -cne $env:BUMP -or
+              $planned[0].Notes -cne $env:NOTES -or
               ($planned[0].ModuleId -and $planned[0].ModuleId -cne $env:MODULE_ID)) {
               throw 'The release plan changed after approval.'
           }
           $result = Set-AvmTerraformReleaseTags -Root $env:GITHUB_WORKSPACE `
               -ModulePath $env:MODULE_PATH -ExpectedTag $env:EXPECTED_TAG `
-              -BaseCommit $env:BASE_COMMIT -TargetCommit $env:TARGET_COMMIT `
+              -ExpectedProposalId $env:EXPECTED_PROPOSAL_ID `
+              -TargetCommit $env:TARGET_COMMIT -OnboardingModule $publishingModule `
               -SkipModuleVersionCheck -Confirm:$false
+          $existing = & (Get-Module Avm.Authoring) {
+              param($Tag)
+              Invoke-AvmGitHubApi `
+                  -Endpoint "repos/Azure/avm/releases/tags/$Tag" `
+                  -AllowNotFound
+          } $result.Tag
+          if ($null -eq $existing) {
+              $null = & (Get-Module Avm.Authoring) {
+                  param($Release)
+                  Invoke-AvmGitHubApi -Method POST `
+                      -Endpoint 'repos/Azure/avm/releases' -Body $Release
+              } @{
+                  tag_name = $result.Tag
+                  name = $result.Tag
+                  body = $result.Annotation
+              }
+          }
+          elseif ([string]$existing.body -cne $result.Annotation) {
+              throw "The source release for $($result.Tag) has unexpected content."
+          }
           Write-Output "$($result.Tag): created=$($result.Created), reused=$($result.Reused)"

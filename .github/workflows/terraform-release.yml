@@ -15,10 +15,14 @@ on:
         description: Full lowercase manual target SHA on Azure/avm main.
         type: string
         default: ''
-      baseCommit:
-        description: Full lowercase manual comparison base.
+      modulePath:
+        description: Exact metadata-declared module path, or empty for all modules.
         type: string
         default: ''
+      publishingModuleJson:
+        description: Trusted publishing configuration records from protected Tools configuration.
+        type: string
+        required: true
       initializeOnly:
         description: Return the selected release plan without creating tags.
         type: boolean
@@ -29,9 +33,10 @@ permissions: {}
 jobs:
   bootstrap:
     name: Prepare authoring runtime
-    if: github.repository == 'Azure/avm' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    if: github.repository == 'Azure/avm' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/authoring-bootstrap.yml
     with:
       authoringSource: ${{ inputs.authoringSource }}
@@ -44,10 +49,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       moduleMatrix: ${{ steps.initialize.outputs.moduleMatrix }}
       hasModules: ${{ steps.initialize.outputs.hasModules }}
-      baseCommit: ${{ steps.initialize.outputs.baseCommit }}
       targetCommit: ${{ steps.target.outputs.sha }}
     steps:
       - name: Validate release target
@@ -62,8 +67,8 @@ jobs:
               throw new Error('Terraform releases are restricted to Azure/avm main.');
             }
             const requested = process.env.REQUESTED_COMMIT || '';
-            if (requested && context.eventName !== 'workflow_dispatch') {
-              throw new Error('targetCommit is only supported for manual releases.');
+            if (context.eventName !== 'workflow_dispatch') {
+              throw new Error('Terraform releases are manual only.');
             }
             const target = requested || context.sha;
             if (!/^[0-9a-f]{40}$/.test(target)) {
@@ -94,10 +99,9 @@ jobs:
         id: initialize
         shell: pwsh
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_BEFORE: ${{ github.event.before }}
-          REQUESTED_BASE: ${{ inputs.baseCommit }}
           TARGET_COMMIT: ${{ steps.target.outputs.sha }}
+          MODULE_PATH: ${{ inputs.modulePath }}
+          PUBLISHING_MODULE_JSON: ${{ inputs.publishingModuleJson }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -106,34 +110,43 @@ jobs:
           if ($capabilities.TerraformMonorepoRelease -ne 1) {
               throw 'Avm.Authoring does not provide TerraformMonorepoRelease = 1.'
           }
-          $base = [string]$env:REQUESTED_BASE
-          if ($env:EVENT_NAME -ceq 'push') {
-              if ($base) { throw 'baseCommit is only supported for manual releases.' }
-              $base = [string]$env:EVENT_BEFORE
+          try {
+              $publishingModule = @(
+                  & (Get-Module Avm.Authoring) {
+                      param($Json)
+                      ConvertFrom-AvmStrictJson -Json $Json `
+                          -RejectCaseInsensitiveDuplicates
+                  } $env:PUBLISHING_MODULE_JSON
+              )
           }
-          if ([string]::IsNullOrWhiteSpace($base)) {
-              $base = (& git rev-parse "$($env:TARGET_COMMIT)^").Trim()
+          catch {
+              throw 'publishingModuleJson must be a valid trusted JSON collection.'
           }
           $plan = @(Initialize-AvmTerraformReleaseMatrix -Root $env:GITHUB_WORKSPACE `
-              -BaseCommit $base -TargetCommit $env:TARGET_COMMIT -SkipModuleVersionCheck)
+              -ModulePath $env:MODULE_PATH -TargetCommit $env:TARGET_COMMIT `
+              -OnboardingModule $publishingModule -SkipModuleVersionCheck)
           $matrix = @{ include = @($plan | ForEach-Object {
               @{
                 moduleId = $_.ModuleId
                 modulePath = $_.ModulePath
                 version = $_.Version
                 expectedTag = $_.Tag
+                bump = $_.Bump
+                proposalId = $_.ProposalId
+                notes = $_.Notes
               }
           }) }
           $summary = @(
               if ($plan.Count -eq 0) { 'No new Terraform release requests were found.' }
               else {
-                  '| Module | Planned tag |'
-                  '| --- | --- |'
-                  $plan | ForEach-Object { "| $($_.ModulePath) | $($_.Tag) |" }
+                  '| Module | Bump | Planned tag | Pull requests |'
+                  '| --- | --- | --- | --- |'
+                  $plan | ForEach-Object {
+                      "| $($_.ModulePath) | $($_.Bump) | $($_.Tag) | $((@($_.PullRequests | ForEach-Object { "#$_" }) -join ', ')) |"
+                  }
               }
           )
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($summary -join "`n") -Encoding utf8
-          "baseCommit=$base" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "moduleMatrix=$(ConvertTo-Json -InputObject $matrix -Depth 8 -Compress)" |
               Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           $hasModules = ($plan.Count -gt 0).ToString().ToLowerInvariant()
@@ -147,6 +160,7 @@ jobs:
     permissions:
       contents: write
       actions: read
+      pull-requests: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
@@ -156,6 +170,9 @@ jobs:
       modulePath: ${{ matrix.modulePath }}
       version: ${{ matrix.version }}
       expectedTag: ${{ matrix.expectedTag }}
+      expectedProposalId: ${{ matrix.proposalId }}
+      bump: ${{ matrix.bump }}
+      notes: ${{ matrix.notes }}
       targetCommit: ${{ needs.initialize.outputs.targetCommit }}
-      baseCommit: ${{ needs.initialize.outputs.baseCommit }}
+      publishingModuleJson: ${{ inputs.publishingModuleJson }}
       authoringArtifact: ${{ needs.bootstrap.outputs.artifact }}

@@ -25,7 +25,7 @@ function Set-AvmReleaseTagProposalsInternal {
                 "$($item.Tag) at $TargetCommit", 'Create and push module release tag')) {
             continue
         }
-        $local = Invoke-AvmBicepWorkflowGit -Root $Root -Arguments @(
+        $local = Invoke-AvmReleaseGit -Root $Root -Arguments @(
             'rev-parse', '-q', '--verify', "refs/tags/$($item.Tag)^{}"
         ) -AllowFailure
         if ($local.ExitCode -eq 0 -and $local.StdOut.Trim() -cne $TargetCommit) {
@@ -35,8 +35,17 @@ function Set-AvmReleaseTagProposalsInternal {
         $git = (Get-Command -Name git -CommandType Application -ErrorAction Stop |
                 Select-Object -First 1).Source
         if ($local.ExitCode -ne 0) {
+            $annotationProperty = $item.PSObject.Properties['Annotation']
+            $arguments = if ($null -ne $annotationProperty -and
+                -not [string]::IsNullOrWhiteSpace([string]$annotationProperty.Value)) {
+                @('tag', '--annotate', '--message', [string]$annotationProperty.Value,
+                    $item.Tag, $TargetCommit)
+            }
+            else {
+                @('tag', $item.Tag, $TargetCommit)
+            }
             $null = Invoke-AvmProcess -FilePath $git -WorkingDirectory $Root `
-                -ArgumentList @('tag', $item.Tag, $TargetCommit)
+                -ArgumentList $arguments
         }
         if ([string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
             throw [InvalidOperationException]::new(
@@ -65,7 +74,8 @@ function Set-AvmReleaseTagProposalsInternal {
             ) -Level Warning
         }
         if (-not $confirmed) {
-            $reconciled = Get-AvmBicepWorkflowRemoteTags -Root $Root -Pattern "$($item.Tag)*"
+            $reconciled = Get-AvmReleaseRemoteTags -Root $Root `
+                -Pattern "$($item.Tag)*"
             if (-not $reconciled.ContainsKey($item.Tag) -or
                 $reconciled[$item.Tag] -cne $TargetCommit) {
                 throw [InvalidOperationException]::new(

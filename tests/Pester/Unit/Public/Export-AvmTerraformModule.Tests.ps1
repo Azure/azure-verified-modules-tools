@@ -1,6 +1,16 @@
 BeforeAll {
     $script:repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
     Import-Module (Join-Path $script:repoRoot 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
+
+    function New-ExportGitCommit {
+        param(
+            [Parameter(Mandatory)] [string] $Root,
+            [Parameter(Mandatory)] [string] $Message
+        )
+
+        & git -C $Root add --all
+        & git -C $Root commit --quiet -m $Message
+    }
 }
 
 AfterAll {
@@ -49,10 +59,10 @@ module "child" {
                 Documents = @()
             }
         }
+        New-ExportGitCommit -Root $script:source -Message 'Initial module'
     }
 
     It 'exports one clean module and keeps local child modules' {
-        & git -C $script:source add --all
         $destination = Join-Path $TestDrive 'export'
 
         $result = Export-AvmTerraformModule -Root $script:source `
@@ -72,7 +82,7 @@ module "sibling" {
   source = "../../sibling"
 }
 '@ | Set-Content -LiteralPath (Join-Path $script:module 'main.tf') -Encoding utf8NoBOM
-        & git -C $script:source add --all
+        New-ExportGitCommit -Root $script:source -Message 'Outside source'
         $destination = Join-Path $TestDrive 'outside'
         Mock Read-AvmTerraformConfigurationDocument -ModuleName Avm.Authoring {
             [pscustomobject]@{
@@ -103,7 +113,7 @@ module "sibling" {
   }
 }
 '@ | Set-Content -LiteralPath (Join-Path $script:module 'json.tf.json') -Encoding utf8NoBOM
-        & git -C $script:source add --all
+        New-ExportGitCommit -Root $script:source -Message 'JSON source'
         $destination = Join-Path $TestDrive 'parsed'
         Mock Read-AvmTerraformConfigurationDocument -ModuleName Avm.Authoring {
             [pscustomobject]@{
@@ -128,11 +138,65 @@ module "sibling" {
     It 'rejects Git LFS content instead of publishing a pointer' {
         Set-Content -LiteralPath (Join-Path $script:module 'asset.bin') `
             -Value "version https://git-lfs.github.com/spec/v1`noid sha256:abc`nsize 1" -Encoding utf8NoBOM
-        & git -C $script:source add --all
+        New-ExportGitCommit -Root $script:source -Message 'LFS pointer'
         $destination = Join-Path $TestDrive 'lfs'
 
         { Export-AvmTerraformModule -Root $script:source `
                 -ModulePath 'tf/ptn/example-repo' -Destination $destination -SkipModuleVersionCheck } |
             Should -Throw '*Git LFS*'
+    }
+
+    It 'exports only committed manifest files' {
+        Set-Content -LiteralPath (Join-Path $script:module 'untracked.txt') `
+            -Value 'not committed' -Encoding utf8NoBOM
+        $destination = Join-Path $TestDrive 'manifest'
+
+        Export-AvmTerraformModule -Root $script:source `
+            -ModulePath 'tf/ptn/example-repo' -Destination $destination `
+            -SkipModuleVersionCheck | Out-Null
+
+        Test-Path -LiteralPath (Join-Path $destination 'untracked.txt') |
+            Should -BeFalse
+    }
+
+    It 'rejects a dirty tracked tree before export' {
+        Set-Content -LiteralPath (Join-Path $script:module 'README.md') `
+            -Value '# Changed' -Encoding utf8NoBOM
+        $destination = Join-Path $TestDrive 'dirty'
+
+        { Export-AvmTerraformModule -Root $script:source `
+                -ModulePath 'tf/ptn/example-repo' -Destination $destination `
+                -SkipModuleVersionCheck } |
+            Should -Throw '*differs from the selected Git tree*'
+    }
+
+    It 'rejects a tracked symbolic-link mode' {
+        $relative = 'tf/ptn/example-repo/link'
+        $link = Join-Path $script:source $relative
+        Set-Content -LiteralPath $link -Value '../target' -Encoding utf8NoBOM
+        $object = (& git -C $script:source hash-object -w $link).Trim()
+        & git -C $script:source update-index --add --cacheinfo `
+            "120000,$object,$relative"
+        & git -C $script:source commit --quiet -m 'Add symbolic link'
+        $destination = Join-Path $TestDrive 'symlink'
+
+        { Export-AvmTerraformModule -Root $script:source `
+                -ModulePath 'tf/ptn/example-repo' -Destination $destination `
+                -SkipModuleVersionCheck } |
+            Should -Throw '*symbolic link*'
+    }
+
+    It 'rejects a tracked submodule mode' {
+        $relative = 'tf/ptn/example-repo/submodule'
+        $object = (& git -C $script:source rev-parse HEAD).Trim()
+        & git -C $script:source update-index --add --cacheinfo `
+            "160000,$object,$relative"
+        & git -C $script:source commit --quiet -m 'Add gitlink'
+        $destination = Join-Path $TestDrive 'submodule'
+
+        { Export-AvmTerraformModule -Root $script:source `
+                -ModulePath 'tf/ptn/example-repo' -Destination $destination `
+                -SkipModuleVersionCheck } |
+            Should -Throw '*Git submodule*'
     }
 }

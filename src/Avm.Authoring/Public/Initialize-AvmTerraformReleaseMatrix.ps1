@@ -4,13 +4,13 @@ function Initialize-AvmTerraformReleaseMatrix {
         Build the guarded release matrix for Terraform AVM monorepo modules.
 
     .DESCRIPTION
-        Validates the Azure/avm checkout and source commits, resolves module
-        identity from root metadata at the target and base commits, and returns
-        release requests using the shared Bicep model: version.json supplies
-        MAJOR.MINOR, tags supply the next PATCH, and CHANGELOG.md documents the
-        exact target version. Trusted onboarding records are used only when a
-        base commit predates module metadata. Matching existing target tags are
-        retained as resumable requests.
+        Validates the Azure/avm checkout, resolves module identity from root
+        metadata, and derives releases from merged pull requests since each
+        module's latest canonical monorepo tag. Exactly one major, minor, or
+        patch label selects the bump. Conventional-commit titles and
+        module-scoped release-note files provide the release notes. Every
+        request requires exactly one matching trusted publishing-only record.
+        Matching existing target tags are retained as resumable requests.
 
     .PARAMETER Root
         Existing Azure/avm repository root checked out at TargetCommit.
@@ -18,12 +18,12 @@ function Initialize-AvmTerraformReleaseMatrix {
     .PARAMETER TargetCommit
         Full lowercase source commit SHA on main.
 
-    .PARAMETER BaseCommit
-        Full lowercase ancestor SHA used to isolate release requests.
+    .PARAMETER ModulePath
+        Optional exact module path. Omit to inspect all metadata-declared modules.
 
     .PARAMETER OnboardingModule
-        Reviewed migration records with ModuleId, ModulePath, Repository and
-        RegistryAddress. Used only when the base commit has no module metadata.
+        Reviewed migration records with Mode, ModuleId, ModulePath, Repository
+        and RegistryAddress. The exact matching record must use publishing-only.
 
     .PARAMETER SkipModuleVersionCheck
         Skip the PowerShell Gallery version check for source or offline callers.
@@ -32,14 +32,14 @@ function Initialize-AvmTerraformReleaseMatrix {
         An array of module release plan records.
 
     .EXAMPLE
-        PS> Initialize-AvmTerraformReleaseMatrix -Root . -BaseCommit $base -TargetCommit $head
+        PS> Initialize-AvmTerraformReleaseMatrix -Root . -TargetCommit $head
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject[]])]
     param(
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $TargetCommit,
-        [Parameter(Mandatory)] [string] $BaseCommit,
+        [AllowEmptyString()] [string] $ModulePath = '',
         [AllowEmptyCollection()][object[]] $OnboardingModule = @(),
         [switch] $SkipModuleVersionCheck
     )
@@ -48,5 +48,6 @@ function Initialize-AvmTerraformReleaseMatrix {
     $ErrorActionPreference = 'Stop'
     Test-AvmModuleVersion -SkipModuleVersionCheck:$SkipModuleVersionCheck
     return Get-AvmTerraformReleasePlanInternal -Root $Root `
-        -TargetCommit $TargetCommit -BaseCommit $BaseCommit -OnboardingModule $OnboardingModule
+        -TargetCommit $TargetCommit -ModulePath $ModulePath `
+        -OnboardingModule $OnboardingModule
 }
