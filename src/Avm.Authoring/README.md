@@ -83,34 +83,23 @@ An earlier name-reservation placeholder release exported a single function, `Get
 ### Context resolution
 
 `Get-AvmModuleContext` (and `avm context`) classifies a directory as one of
-`bicep-monorepo`, `bicep-module`, `terraform-module-repo`,
-`terraform-module-path` or `terraform-monorepo-module`. Resolution order,
+`bicep-monorepo`, `bicep-module`, `terraform-monorepo`,
+`terraform-module-repo`, `terraform-module-path` or
+`terraform-monorepo-module`. Resolution order,
 highest precedence first:
 
 1. **Terraform monorepo metadata**: a `tf/.../metadata.json` root that declares
-   `moduleId`, `repository` and `registryAddress` selects
+   `moduleId` and `repository` selects
    `terraform-monorepo-module`. The module path is derived from the metadata
-   location. Paths and publishing identities must be unique, internally
-   consistent and free of overlap. The validated metadata controls
-   Kind/Ecosystem/Scope; a compatible same-root override may supply Owner.
-2. **Committed `.avm/context.psd1` override** at the authoritative root. Schema:
-   ```powershell
-   @{
-       Ecosystem = 'bicep'         # bicep | terraform   (required)
-       Kind      = 'bicep-module'  # bicep-monorepo | bicep-module |
-                                   # terraform-module-repo | terraform-module-path |
-                                   # terraform-monorepo-module (required)
-       Scope     = 'res'           # res | ptn | utl     (optional, bicep only)
-       Owner     = '@Azure/avm-core'  # optional, free-form
-   }
-   ```
-   Use this when a repo's layout needs an explicit, audit-friendly
-   classification. A conflicting `-Ecosystem` value throws.
-3. **Direct source at the root**: `*.bicep` selects `bicep-module`; `*.tf`
+   location, and the Registry address is derived from the repository. Paths
+   and publishing identities must be unique, internally consistent and free
+   of overlap. The validated metadata controls Kind/Ecosystem/Scope.
+2. **Direct source at the root**: `*.bicep` selects `bicep-module`; `*.tf`
    selects Terraform. `terraform.tf` selects `terraform-module-repo`, otherwise
    the kind is `terraform-module-path`.
-4. **Bicep monorepo signature**: `bicepconfig.json` plus at least one
-   `avm/{res,ptn,utl}/` folder.
+3. **Monorepo root signature**: Terraform recognizes an exact
+   `tf/{res,ptn,utl}` folder; Bicep requires `bicepconfig.json` plus at least
+   one exact `avm/{res,ptn,utl}` folder.
 
 PWD, or explicit `-Path <dir>`, is the authoritative root. Parent directories
 are never searched for context. Convention folders do not participate in

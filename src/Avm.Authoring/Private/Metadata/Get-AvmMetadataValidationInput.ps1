@@ -59,7 +59,6 @@ function Get-AvmMetadataValidationInput {
                     anyOf = @(
                         @{ required = @('moduleId') }
                         @{ required = @('repository') }
-                        @{ required = @('registryAddress') }
                     )
                 }
             }

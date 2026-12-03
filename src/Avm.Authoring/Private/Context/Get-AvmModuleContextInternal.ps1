@@ -37,16 +37,11 @@ function Get-AvmModuleContextInternal {
             'AVM commands must run from the module root, and its full path must not contain reserved context folder names.')
     }
 
-    $override = Read-AvmContextOverride -Path $root
     $terraformMonorepoModule = Get-AvmTerraformMonorepoModule -Path $root
     if ($terraformMonorepoModule) {
         if ($Ecosystem -ceq 'bicep') {
             throw [AvmContextException]::new(
                 "Ecosystem 'bicep' conflicts with mapped Terraform module '$($terraformMonorepoModule.ModulePath)'.")
-        }
-        if ($override) {
-            throw [AvmContextException]::new(
-                "The same-root .avm/context.psd1 cannot override metadata-declared Terraform module '$($terraformMonorepoModule.ModulePath)'.")
         }
         Write-AvmLog (
             "context: mapped Terraform module id={0}; root={1}; scope={2}" -f
@@ -60,17 +55,9 @@ function Get-AvmModuleContextInternal {
             Owner     = $null
         }
     }
-    if ($override) {
-        Write-AvmLog ("context: override resolved kind={0}; ecosystem={1}; root={2}" -f $override.Kind, $override.Ecosystem, $override.Root) -Level Verbose | Out-Null
-        if ($Ecosystem -ne 'auto' -and $override.Ecosystem -ne $Ecosystem) {
-            throw [AvmContextException]::new(
-                "Ecosystem '$Ecosystem' conflicts with .avm/context.psd1 at $($override.Root) which declares '$($override.Ecosystem)'.")
-        }
-        return $override
-    }
 
     $signature = Get-AvmContextRootSignature -Path $root
-    $hasTerraform = $signature.HasTerraformSource
+    $hasTerraform = $signature.HasTerraformSource -or $signature.HasTerraformMonorepo
     $hasBicep = $signature.HasBicepSource -or $signature.HasBicepMonorepo
 
     if ($Ecosystem -eq 'auto' -and $hasTerraform -and $hasBicep) {
@@ -81,7 +68,7 @@ function Get-AvmModuleContextInternal {
 
     if ($Ecosystem -eq 'terraform' -and -not $hasTerraform) {
         throw [AvmContextException]::new(
-            "Ecosystem 'terraform' was requested, but no direct *.tf source files exist at authoritative module root '$root'. " +
+            "Ecosystem 'terraform' was requested, but no direct *.tf source files or Terraform monorepo signature exist at authoritative module root '$root'. " +
             'AVM commands must run from the module root.')
     }
 
@@ -114,23 +101,28 @@ function Get-AvmModuleContextInternal {
     }
 
     if ($selectedEcosystem -eq 'terraform') {
-        $kind = if ($signature.HasTerraformRoot) { 'terraform-module-repo' } else { 'terraform-module-path' }
-        $scope = $null
-    }
-    elseif ($signature.HasBicepSource) {
-        $kind = 'bicep-module'
-        $scope = $null
-        $segments = $root -split '[\\/]'
-        for ($index = 0; $index -lt ($segments.Count - 1); $index++) {
-            if ($segments[$index] -eq 'avm' -and $segments[$index + 1] -in @('res', 'ptn', 'utl')) {
-                $scope = $segments[$index + 1]
-                break
-            }
+        $kind = if ($signature.HasTerraformSource) {
+            if ($signature.HasTerraformRoot) { 'terraform-module-repo' } else { 'terraform-module-path' }
         }
+        else { 'terraform-monorepo' }
+        $scope = $null
     }
     else {
-        $kind = 'bicep-monorepo'
-        $scope = $null
+        if ($signature.HasBicepSource) {
+            $kind = 'bicep-module'
+            $scope = $null
+            $segments = $root -split '[\\/]'
+            for ($index = 0; $index -lt ($segments.Count - 1); $index++) {
+                if ($segments[$index] -eq 'avm' -and $segments[$index + 1] -in @('res', 'ptn', 'utl')) {
+                    $scope = $segments[$index + 1]
+                    break
+                }
+            }
+        }
+        else {
+            $kind = 'bicep-monorepo'
+            $scope = $null
+        }
     }
 
     Write-AvmLog ("context: detected kind={0}; ecosystem={1}; root={2}; scope={3}" -f $kind, $selectedEcosystem, $root, $scope) -Level Verbose | Out-Null

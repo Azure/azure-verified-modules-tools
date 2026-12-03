@@ -9,19 +9,17 @@ function Get-AvmModuleContext {
         directories are never searched for module context.
 
         Resolution order (highest precedence first):
-          1. Validated Terraform monorepo metadata for the authoritative path.
-             A compatible same-root Terraform override may supply Owner; an
-             incompatible override fails closed.
-          2. A committed .avm/context.psd1 override at the authoritative root.
-          3. Direct *.tf or *.bicep source files at that root.
-          4. A Bicep monorepo root signature: bicepconfig.json plus at least
-             one avm/{res,ptn,utl}/ directory.
+          1. Validated monorepo module metadata at the authoritative root.
+          2. Direct *.tf or *.bicep module source at that root.
+          3. An exact monorepo-root signature: tf/{res,ptn,utl} for Terraform,
+             or bicepconfig.json plus avm/{res,ptn,utl} for Bicep.
 
         Terraform tf/... roots declared by metadata in an ancestor repository are
         classified as terraform-monorepo-module. Other Terraform roots
         containing terraform.tf are classified as terraform-module-repo; direct
         Terraform source roots without terraform.tf are terraform-module-path.
-        Direct Bicep source roots are bicep-module.
+        Terraform monorepo roots are terraform-monorepo. Direct Bicep source
+        roots are bicep-module.
         Convention folders such as tests, examples and modules do not
         participate in detection.
 
@@ -41,10 +39,9 @@ function Get-AvmModuleContext {
 
     .PARAMETER Ecosystem
         Force the ecosystem instead of auto-detecting. One of 'auto',
-        'bicep' or 'terraform'. Defaults to 'auto'. Explicit selection resolves
-        mixed-source roots only when matching source exists. This cannot
-        override a committed same-root .avm/context.psd1; a conflict between
-        -Ecosystem and the file throws AvmContextException.
+        '        bicep' or 'terraform'. Defaults to 'auto'. Explicit selection resolves
+        mixed module or monorepo signatures only when a matching exact-root
+        signature exists.
 
     .PARAMETER Json
         Emit the result as a JSON document instead of a pscustomobject.
