@@ -213,7 +213,7 @@ Describe 'Repository sync unified driver' -Tag Component {
                 moduleId = 'avm-ptn-example-repo'
                 modulePath  = 'tf/ptn/example-repo'
                 repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-                repositoryId = 1234; registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+                repositoryId = 1234
                 environment = 'tf-avm-ptn-example-repo'
                 releaseEnvironment = 'tf-avm-ptn-example-repo-release'
                 policyFiles = @(@{
@@ -239,7 +239,7 @@ Describe 'Repository sync unified driver' -Tag Component {
                 moduleId = 'avm-ptn-example-repo'
                 modulePath  = 'tf/ptn/example-repo'
                 repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-                repositoryId = 1234; registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+                repositoryId = 1234
                 environment = 'tf-avm-ptn-example-repo'
                 releaseEnvironment = 'tf-avm-ptn-example-repo-release'
                 policyFiles = @(@{
@@ -263,7 +263,7 @@ Describe 'Repository sync unified driver' -Tag Component {
                 moduleId = 'avm-ptn-example-repo'
                 modulePath  = 'tf/ptn/example-repo'
                 repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-                repositoryId = 1234; registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+                repositoryId = 1234
                 environment = 'tf-avm-ptn-example-repo'
                 releaseEnvironment = 'tf-avm-ptn-example-repo-release'
                 policyFiles = @(@{
@@ -291,7 +291,7 @@ Describe 'Repository sync unified driver' -Tag Component {
                 moduleId = 'avm-ptn-example-repo'
                 modulePath  = 'tf/ptn/example-repo'
                 repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-                repositoryId = 1234; registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+                repositoryId = 1234
                 environment = 'tf-avm-ptn-example-repo'
                 releaseEnvironment = 'tf-avm-ptn-example-repo-release'
                 policyFiles = @(@{
@@ -326,7 +326,6 @@ Describe 'Repository sync unified driver' -Tag Component {
                 modulePath = 'tf/ptn/example-repo'
                 repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
                 repositoryId = 1234
-                registryAddress = 'Azure/avm-ptn-example-repo/azurerm'
                 environment = 'tf-avm-ptn-example-repo'
                 releaseEnvironment = 'tf-avm-ptn-example-repo-release'
                 policyFiles = @(@{ source = 'LICENSE'; target = 'LICENSE' })
