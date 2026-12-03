@@ -1,0 +1,472 @@
+function Get-AvmTerraformUpgradeInspection {
+    <#
+    .SYNOPSIS
+        Evaluate a MaPoTF expression against a Terraform directory.
+
+    .DESCRIPTION
+        Runs 'mapotf debug' with a generated configuration that enumerates
+        module and variable blocks, and returns the parsed JSON result. An
+        empty result is an empty dictionary.
+    #>
+    [CmdletBinding()]
+    [OutputType([System.Collections.IDictionary], [hashtable])]
+    param(
+        [Parameter(Mandatory)]
+        [string] $MapotfPath,
+
+        [Parameter(Mandatory)]
+        [string] $Directory,
+
+        [Parameter(Mandatory)]
+        [ValidateSet('data.module.all.result', 'data.variable.all.result')]
+        [string] $Expression
+    )
+
+    Set-StrictMode -Version 3.0
+    $ErrorActionPreference = 'Stop'
+
+    $configDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ('avm-upgrade-inspect-' + [guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $configDirectory -Force
+    try {
+        [System.IO.File]::WriteAllText((Join-Path $configDirectory 'inspect.mptf.hcl'),
+            "data `"module`" `"all`" {}`ndata `"variable`" `"all`" {}`n", [System.Text.UTF8Encoding]::new($false))
+        $result = Invoke-AvmProcess -FilePath $MapotfPath -WorkingDirectory $Directory `
+            -ArgumentList @('debug', '--tf-dir', $Directory, '--mptf-dir', $configDirectory, '--eval', $Expression) `
+            -Label ('mapotf inspect {0}' -f (Split-Path -Leaf $Directory)) -IgnoreExitCode
+        if ($result.ExitCode -ne 0) {
+            throw [AvmConfigurationException]::new(
+                ("Cannot inspect Terraform configuration in '{0}': mapotf exited {1}. {2}" -f $Directory, $result.ExitCode, ([string]$result.StdErr).Trim()))
+        }
+        $text = ([string]$result.StdOut).Trim()
+        if (-not $text -or $text -ceq 'null') { return @{} }
+        try {
+            $inspection = ConvertFrom-Json -InputObject $text -AsHashtable -ErrorAction Stop
+        }
+        catch {
+            throw [AvmConfigurationException]::new("Cannot inspect Terraform configuration in '$Directory': invalid MaPoTF JSON. $($_.Exception.Message)")
+        }
+        if ($inspection -isnot [System.Collections.IDictionary]) {
+            throw [AvmConfigurationException]::new("Cannot inspect Terraform configuration in '$Directory': unexpected MaPoTF result.")
+        }
+        return $inspection
+    }
+    finally {
+        Remove-Item -LiteralPath $configDirectory -Recurse -Force -ErrorAction SilentlyContinue -ProgressAction SilentlyContinue
+    }
+}
+
+function Get-AvmTerraformModuleCall {
+    <#
+    .SYNOPSIS
+        Return an example's calls to the module under test and its submodules.
+
+    .DESCRIPTION
+        Keeps module blocks whose source is the module root ('../..') or one of
+        its submodules ('../../modules/<name>'), with the inputs each sets as
+        expression text. Meta-arguments are not inputs.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [System.Collections.IDictionary] $Inspection
+    )
+
+    $metaArguments = @('mptf', 'source', 'version', 'providers', 'depends_on', 'count', 'for_each')
+    $calls = foreach ($name in @($Inspection.Keys | Sort-Object)) {
+        $block = $Inspection[$name]
+        if ($block -isnot [System.Collections.IDictionary] -or -not $block.Contains('source')) { continue }
+        $source = ([string]$block['source']).Trim('"').Replace('\', '/')
+        $kind = $null
+        $submodule = $null
+        if ($source -cin @('../..', '../../', '../../.')) {
+            $kind = 'root'
+        }
+        elseif ($source -match '^\.\./\.\./modules/(?<name>[^/]+)/?$') {
+            $kind = 'submodule'
+            $submodule = $Matches['name']
+        }
+        if (-not $kind) { continue }
+        $inputs = [ordered]@{}
+        foreach ($key in @($block.Keys | Sort-Object)) {
+            if ($metaArguments -ccontains $key) { continue }
+            $inputs[$key] = [string]$block[$key]
+        }
+        $file = $null
+        if ($block.Contains('mptf') -and $block['mptf'] -is [System.Collections.IDictionary] -and
+            $block['mptf'].Contains('range')) {
+            $file = [string]$block['mptf']['range']['file_name']
+        }
+        [pscustomobject][ordered]@{
+            Name      = [string]$name
+            Source    = $source
+            Kind      = $kind
+            Submodule = $submodule
+            Inputs    = $inputs
+            Iterated  = $block.Contains('for_each') -or $block.Contains('count')
+            File      = $file
+        }
+    }
+    return @($calls)
+}
+
+function Get-AvmTerraformUpgradeExampleKey {
+    <#
+    .SYNOPSIS
+        List the structural features an example exercises.
+
+    .DESCRIPTION
+        A feature is an interface input, a child-collection input (a
+        map/list/set of objects) of the module root, or a submodule the
+        example calls directly. These are the paths upgrades break.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $Call,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [string[]] $CollectionInput,
+
+        [Parameter(Mandatory)]
+        [System.Collections.IDictionary] $Policy
+    )
+
+    $keys = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($item in $Call) {
+        if ($item.Kind -ceq 'submodule') {
+            $null = $keys.Add('submodule:' + $item.Submodule)
+            continue
+        }
+        foreach ($inputName in $item.Inputs.Keys) {
+            if ($Policy['selection']['excludedInputs'] -ccontains $inputName) { continue }
+            if ($Policy['selection']['interfaces'] -ccontains $inputName -or $CollectionInput -ccontains $inputName) {
+                $null = $keys.Add('input:' + $inputName)
+            }
+        }
+    }
+    return [string[]]@($keys)
+}
+
+function Select-AvmTerraformUpgradeExample {
+    <#
+    .SYNOPSIS
+        Choose the fewest release examples that exercise every feature.
+
+    .DESCRIPTION
+        Greedy set cover over each candidate's feature keys. Ties prefer the
+        defaults scenario, then the name in ordinal order, so the choice is
+        stable. When no example exercises a feature, the defaults scenario
+        (or the first example) runs alone. A configured list replaces the
+        automatic choice; excluded names never run.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $Candidate,
+
+        [AllowEmptyCollection()]
+        [string[]] $Include = @(),
+
+        [AllowEmptyCollection()]
+        [string[]] $Exclude = @()
+    )
+
+    Set-StrictMode -Version 3.0
+    $ErrorActionPreference = 'Stop'
+
+    $available = @(
+        foreach ($item in @($Candidate | Sort-Object -Property Name)) {
+            if ($Exclude -cnotcontains $item.Name) { $item }
+        }
+    )
+    if ($Include.Count -gt 0) {
+        $known = @($available | ForEach-Object Name)
+        foreach ($name in $Include) {
+            if ($known -cnotcontains $name) {
+                throw [AvmConfigurationException]::new(
+                    ("Upgrade test configuration names example '{0}', which the release does not have as a runnable example. Available: {1}." -f $name, ($known -join ', ')))
+            }
+        }
+        return [pscustomobject]@{ Selected = [string[]]@($Include); Mode = 'configured'; Uncovered = [string[]]@() }
+    }
+    if ($available.Count -eq 0) {
+        return [pscustomobject]@{ Selected = [string[]]@(); Mode = 'none'; Uncovered = [string[]]@() }
+    }
+
+    $universe = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($item in $available) { foreach ($key in $item.Keys) { $null = $universe.Add($key) } }
+    if ($universe.Count -eq 0) {
+        $fallback = @($available | Where-Object { $_.Scenario -ceq 'defaults' }) + @($available) | Select-Object -First 1
+        return [pscustomobject]@{ Selected = [string[]]@($fallback.Name); Mode = 'fallback'; Uncovered = [string[]]@() }
+    }
+
+    $covered = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $selected = [System.Collections.Generic.List[string]]::new()
+    while ($covered.Count -lt $universe.Count) {
+        $best = $null
+        $bestGain = 0
+        foreach ($item in $available) {
+            if ($selected -ccontains $item.Name) { continue }
+            $gain = @($item.Keys | Where-Object { -not $covered.Contains($_) }).Count
+            $better = $gain -gt $bestGain -or
+            ($gain -eq $bestGain -and $gain -gt 0 -and $item.Scenario -ceq 'defaults' -and $best.Scenario -cne 'defaults')
+            if ($better) {
+                $best = $item
+                $bestGain = $gain
+            }
+        }
+        if ($null -eq $best) { break }
+        $selected.Add($best.Name)
+        foreach ($key in $best.Keys) { $null = $covered.Add($key) }
+    }
+    return [pscustomobject]@{
+        Selected  = $selected.ToArray()
+        Mode      = 'automatic'
+        Uncovered = [string[]]@($universe | Where-Object { -not $covered.Contains($_) } | Sort-Object)
+    }
+}
+
+function Get-AvmTerraformUpgradeSelection {
+    <#
+    .SYNOPSIS
+        Inspect a release tree and choose the examples to upgrade-test.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string] $ReleaseRoot,
+
+        [Parameter(Mandatory)]
+        [string] $MapotfPath,
+
+        [Parameter(Mandatory)]
+        [System.Collections.IDictionary] $Policy,
+
+        [Parameter(Mandatory)]
+        [pscustomobject] $Configuration
+    )
+
+    Set-StrictMode -Version 3.0
+    $ErrorActionPreference = 'Stop'
+
+    $variables = Get-AvmTerraformUpgradeInspection -MapotfPath $MapotfPath -Directory $ReleaseRoot -Expression 'data.variable.all.result'
+    $collectionInputs = [string[]]@(
+        foreach ($name in $variables.Keys) {
+            $declaration = $variables[$name]
+            if ($declaration -is [System.Collections.IDictionary] -and $declaration.Contains('type') -and
+                [string]$declaration['type'] -match $Policy['selection']['collectionTypePattern']) {
+                [string]$name
+            }
+        }
+    )
+
+    $examples = foreach ($example in @(Get-AvmTerraformE2eExample -Root $ReleaseRoot | Where-Object { -not $_.Ignored })) {
+        $inspection = Get-AvmTerraformUpgradeInspection -MapotfPath $MapotfPath -Directory $example.Path -Expression 'data.module.all.result'
+        $calls = @(Get-AvmTerraformModuleCall -Inspection $inspection)
+        [pscustomobject][ordered]@{
+            Name     = $example.Name
+            Path     = $example.Path
+            Scenario = if (Test-AvmE2eScenarioName -Name $example.Name -Scenario 'defaults') { 'defaults' } else { 'other' }
+            Calls    = $calls
+            Keys     = [string[]]@(Get-AvmTerraformUpgradeExampleKey -Call $calls -CollectionInput $collectionInputs -Policy $Policy)
+        }
+    }
+    $examples = @($examples)
+    $selection = Select-AvmTerraformUpgradeExample -Candidate $examples -Include $Configuration.Examples -Exclude $Configuration.ExcludeExamples
+    return [pscustomobject][ordered]@{
+        Examples       = $examples
+        Variables      = $variables
+        Selected       = $selection.Selected
+        Mode           = $selection.Mode
+        Uncovered      = $selection.Uncovered
+        CollectionKeys = $collectionInputs
+    }
+}
+
+function Resolve-AvmTerraformUpgradeBaseline {
+    <#
+    .SYNOPSIS
+        Resolve the release tag an upgrade test starts from.
+
+    .DESCRIPTION
+        A requested tag must exist, locally or on origin. Otherwise the
+        highest semantic-version release tag that does not point at the
+        checked-out commit is used, so a release commit never upgrades from
+        itself. Returns $null when the module has never been released.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Root,
+
+        [Parameter(Mandatory)]
+        [string] $GitPath,
+
+        [string] $Requested
+    )
+
+    Set-StrictMode -Version 3.0
+    $ErrorActionPreference = 'Stop'
+
+    if ($Requested) {
+        $verify = Invoke-AvmTerraformUpgradeGit -Root $Root -GitPath $GitPath -Argument @('rev-parse', '--verify', '--quiet', "refs/tags/$Requested^{commit}")
+        if ($verify.ExitCode -ne 0) {
+            $null = Invoke-AvmTerraformUpgradeGit -Root $Root -GitPath $GitPath -Network `
+                -Argument @('fetch', '--quiet', '--no-tags', 'origin', "refs/tags/${Requested}:refs/tags/$Requested")
+            $verify = Invoke-AvmTerraformUpgradeGit -Root $Root -GitPath $GitPath -Argument @('rev-parse', '--verify', '--quiet', "refs/tags/$Requested^{commit}")
+        }
+        if ($verify.ExitCode -ne 0) {
+            throw [AvmConfigurationException]::new("Baseline release tag '$Requested' does not exist locally or on origin.")
+        }
+        return $Requested
+    }
+
+    $tags = @(Get-AvmTerraformUpgradeReleaseTag -Root $Root -GitPath $GitPath)
+    if ($tags.Count -eq 0) {
+        $null = Invoke-AvmTerraformUpgradeGit -Root $Root -GitPath $GitPath -Network -Argument @('fetch', '--quiet', '--tags', 'origin')
+        $tags = @(Get-AvmTerraformUpgradeReleaseTag -Root $Root -GitPath $GitPath)
+    }
+    $head = ([string](Invoke-AvmTerraformUpgradeGit -Root $Root -GitPath $GitPath -Argument @('rev-parse', 'HEAD')).StdOut).Trim()
+    $latest = $tags | Where-Object { $_.Commit -cne $head } | Sort-Object -Property Version -Descending | Select-Object -First 1
+    if ($null -eq $latest) { return $null }
+    return $latest.Name
+}
+
+function Invoke-AvmTerraformUpgradeGit {
+    <#
+    .SYNOPSIS
+        Run a git command in a module repository, returning the process result.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $Root,
+        [Parameter(Mandatory)] [string] $GitPath,
+        [Parameter(Mandatory)] [string[]] $Argument,
+        [switch] $Network
+    )
+
+    return Invoke-AvmProcess -FilePath $GitPath -WorkingDirectory $Root -ArgumentList $Argument -IgnoreExitCode `
+        -Label ('git {0}' -f $Argument[0]) -RetryNetworkFailure:$Network
+}
+
+function Get-AvmTerraformUpgradeReleaseTag {
+    <#
+    .SYNOPSIS
+        List local semantic-version release tags with the commits they point at.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)] [string] $Root,
+        [Parameter(Mandatory)] [string] $GitPath
+    )
+
+    $output = Invoke-AvmTerraformUpgradeGit -Root $Root -GitPath $GitPath -Argument @('for-each-ref', '--format=%(refname:strip=2)|%(objectname)|%(*objectname)', 'refs/tags')
+    if ($output.ExitCode -ne 0) {
+        throw [AvmConfigurationException]::new("Cannot list release tags in '$Root': $(([string]$output.StdErr).Trim())")
+    }
+    foreach ($line in ([string]$output.StdOut -split "`r?`n")) {
+        $parts = $line.Split('|')
+        if ($parts.Count -ne 3 -or $parts[0] -notmatch '^v?(?<major>0|[1-9][0-9]*)\.(?<minor>0|[1-9][0-9]*)\.(?<patch>0|[1-9][0-9]*)$') { continue }
+        [pscustomobject]@{
+            Name    = $parts[0]
+            Version = [version]::new([int]$Matches['major'], [int]$Matches['minor'], [int]$Matches['patch'])
+            Commit  = if ($parts[2]) { $parts[2] } else { $parts[1] }
+        }
+    }
+}
+
+function Export-AvmTerraformUpgradeTree {
+    <#
+    .SYNOPSIS
+        Write the files of a git revision into an empty directory.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Root,
+
+        [Parameter(Mandatory)]
+        [string] $GitPath,
+
+        [Parameter(Mandatory)]
+        [string] $Revision,
+
+        [Parameter(Mandatory)]
+        [string] $Destination
+    )
+
+    Set-StrictMode -Version 3.0
+    $ErrorActionPreference = 'Stop'
+
+    $null = New-Item -ItemType Directory -Path $Destination -Force
+    $archive = Join-Path ([System.IO.Path]::GetTempPath()) ('avm-upgrade-' + [guid]::NewGuid().ToString('N') + '.tar')
+    try {
+        $null = Invoke-AvmProcess -FilePath $GitPath -WorkingDirectory $Root `
+            -ArgumentList @('archive', '--format=tar', "--output=$archive", $Revision) -Label "git archive $Revision"
+        [System.Formats.Tar.TarFile]::ExtractToDirectory($archive, $Destination, $true)
+    }
+    finally {
+        Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Copy-AvmTerraformUpgradeTree {
+    <#
+    .SYNOPSIS
+        Copy a module tree, leaving out git metadata, Terraform working data and
+        the named top-level entries.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Source,
+
+        [Parameter(Mandatory)]
+        [string] $Destination,
+
+        [AllowEmptyCollection()]
+        [string[]] $ExcludeTopLevel = @()
+    )
+
+    Set-StrictMode -Version 3.0
+    $ErrorActionPreference = 'Stop'
+
+    $null = New-Item -ItemType Directory -Path $Destination -Force
+    foreach ($item in Get-ChildItem -LiteralPath $Source -Force) {
+        if ($ExcludeTopLevel -ccontains $item.Name -or (Test-AvmTerraformUpgradeCopySkip -Item $item)) { continue }
+        $target = Join-Path $Destination $item.Name
+        if ($item.PSIsContainer) {
+            Copy-AvmTerraformUpgradeTree -Source $item.FullName -Destination $target
+        }
+        else {
+            Copy-Item -LiteralPath $item.FullName -Destination $target -Force
+        }
+    }
+}
+
+function Test-AvmTerraformUpgradeCopySkip {
+    <#
+    .SYNOPSIS
+        Test whether a file or directory is git metadata or Terraform working data.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)]
+        [System.IO.FileSystemInfo] $Item
+    )
+
+    return $Item.Name -cin @('.git', '.terraform', '.terraform.lock.hcl') -or $Item.Name -like '*.tfstate' -or
+    $Item.Name -like '*.tfstate.*' -or $Item.Name -like '*.tfplan'
+}

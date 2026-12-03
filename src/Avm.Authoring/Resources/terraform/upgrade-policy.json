@@ -1,0 +1,128 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/terraform-upgrade-policy.schema.json",
+  "moduleConfigurationPath": ".avm/upgrade-test.json",
+  "moduleOverrideDirectory": "tests/upgrade",
+  "environmentVariable": "AVM_UPGRADE_TEST_ENVIRONMENT",
+  "telemetryEnabled": false,
+  "inputs": {
+    "telemetry": "enable_telemetry",
+    "migrationFlag": "avm_managed_migration_enabled",
+    "parentId": "parent_id",
+    "resourceGroupName": "resource_group_name",
+    "lock": "lock",
+    "roleAssignments": "role_assignments"
+  },
+  "selection": {
+    "interfaces": [
+      "lock",
+      "role_assignments",
+      "diagnostic_settings",
+      "private_endpoints",
+      "managed_identities",
+      "customer_managed_key"
+    ],
+    "collectionTypePattern": "^\\s*(?:map|list|set)\\(\\s*object\\(",
+    "excludedInputs": [
+      "tags"
+    ]
+  },
+  "selectionFallback": {
+    "attempts": 2,
+    "rules": [
+      "baseline-hook-failed",
+      "baseline-init-failed",
+      "baseline-apply-failed",
+      "noise-plan-failed",
+      "callsite-rewrite-unsupported"
+    ]
+  },
+  "day2": {
+    "tagKey": "avm_upgrade_test",
+    "tagValue": "day2",
+    "newPrincipalRoleAssignmentKey": "avm_upgrade_test_day2_new_principal",
+    "newPrincipalRole": "Reader",
+    "newPrincipalRetryError": "PrincipalNotFound",
+    "identityResourceName": "avm_upgrade_test_day2_identity",
+    "identityParentPattern": "^(?:(?:data\\.)?(?:azurerm_resource_group|azapi_resource)\\.[A-Za-z0-9_-]+(?:\\[[^\\]]+\\])?\\.id|module\\.[A-Za-z0-9_-]+(?:\\[[^\\]]+\\])?\\.resource_id)$",
+    "identityType": "Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30",
+    "identityProperties": {
+      "isolationScope": "Regional"
+    },
+    "ignoredProperties": [
+      "tags"
+    ]
+  },
+  "parentIdRewritePattern": "^(?<reference>(?:data\\.)?(?:azurerm_resource_group|azapi_resource)\\.[A-Za-z0-9_-]+(?:\\[[^\\]]+\\])?)\\.name$",
+  "injection": {
+    "principalVariable": "avm_upgrade_test_principal_id",
+    "lock": {
+      "kind": "CanNotDelete"
+    },
+    "roleAssignments": [
+      {
+        "key": "avm_upgrade_test_role_name",
+        "roleDefinitionIdOrName": "reader"
+      },
+      {
+        "key": "avm_upgrade_test_role_subscription_id",
+        "roleDefinitionIdOrName": "/subscriptions/{subscriptionId}/providers/Microsoft.Authorization/roleDefinitions/43d0d8ad-25c7-4714-9337-8ba259a9fe05"
+      },
+      {
+        "key": "avm_upgrade_test_role_tenant_id",
+        "roleDefinitionIdOrName": "/providers/Microsoft.Authorization/roleDefinitions/73c42c96-874c-492b-b04d-ab87d138a893"
+      }
+    ]
+  },
+  "telemetryAddressPatterns": [
+    "(?:^|\\.)azapi_resource\\.telemetry(?:\\[[^\\]]+\\])?$",
+    "(?:^|\\.)modtm_telemetry\\.[A-Za-z0-9_-]+(?:\\[[^\\]]+\\])?$",
+    "(?:^|\\.)random_uuid\\.telemetry(?:\\[[^\\]]+\\])?$"
+  ],
+  "nonAzureResourceTypes": [
+    "modtm_telemetry",
+    "null_resource",
+    "random_id",
+    "random_integer",
+    "random_password",
+    "random_pet",
+    "random_shuffle",
+    "random_string",
+    "random_uuid",
+    "terraform_data",
+    "time_offset",
+    "time_rotating",
+    "time_sleep",
+    "time_static",
+    "tls_private_key"
+  ],
+  "updateOnlyResourceTypes": [
+    "azapi_resource_action",
+    "azapi_update_resource"
+  ],
+  "arm": {
+    "endpoint": "https://management.azure.com",
+    "providerApiVersion": "2021-04-01",
+    "lockApiVersion": "2020-05-01",
+    "apiVersionAttempts": 3,
+    "idPattern": "^/subscriptions/[0-9a-fA-F-]{36}(?:/[^|]*)?$",
+    "notFoundPattern": "(?i)\\b(?:ResourceNotFound|ResourceGroupNotFound|NotFound|LockNotFound|RoleAssignmentNotFound)\\b",
+    "volatileProperties": [
+      "etag",
+      "systemData",
+      "properties.provisioningState",
+      "properties.updatedOn",
+      "properties.updatedBy"
+    ]
+  },
+  "timeouts": {
+    "armRequestSeconds": 120,
+    "resourceGroupDeleteSeconds": 3600
+  },
+  "reportValueMaxLength": 160,
+  "reportRedactions": [
+    {
+      "pattern": "(?i)(?<=/subscriptions/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+      "replacement": "{subscriptionId}"
+    }
+  ]
+}

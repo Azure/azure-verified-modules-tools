@@ -43,6 +43,7 @@
         'Invoke-AvmTestE2e',
         'Invoke-AvmTestIntegration',
         'Invoke-AvmTestUnit',
+        'Invoke-AvmTestUpgrade',
         'Invoke-AvmTransform',
         'Get-AvmModuleMetadata',
         'Register-AvmFeature',
