@@ -1,6 +1,6 @@
 function Get-AvmTerraformMonorepoIndex {
     [CmdletBinding()]
-    [OutputType([pscustomobject[]])]
+    [OutputType([object[]])]
     param(
         [Parameter(Mandatory)]
         [string] $RepositoryRoot
@@ -11,6 +11,9 @@ function Get-AvmTerraformMonorepoIndex {
 
     $repositoryRoot = (Resolve-Path -LiteralPath $RepositoryRoot -ErrorAction Stop).ProviderPath
     $tfRoot = Join-Path -Path $repositoryRoot -ChildPath 'tf'
+    if (-not (Test-Path -LiteralPath $tfRoot -PathType Container)) {
+        return @()
+    }
     $pathPattern = '^tf/(res/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*|(ptn|utl)/[a-z0-9]+(?:-[a-z0-9]+)*)$'
     $identityFields = @('moduleId', 'repository', 'registryAddress')
     $moduleMetadata = @(
@@ -49,22 +52,8 @@ function Get-AvmTerraformMonorepoIndex {
             })
     }
 
-    $moduleIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    $paths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    $repositories = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    $registryAddresses = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $entries = [System.Collections.Generic.List[object]]::new()
     $ordered = @($discovered | Sort-Object { $_.ModulePath.Length }, ModulePath)
-    for ($index = 0; $index -lt $ordered.Count; $index++) {
-        $current = $ordered[$index]
-        if ($index -eq 0) { continue }
-        foreach ($ancestor in $ordered[0..($index - 1)]) {
-            if ($current.ModulePath.StartsWith($ancestor.ModulePath + '/', [StringComparison]::Ordinal)) {
-                throw [AvmConfigurationException]::new(
-                    "Terraform module roots '$($ancestor.ModulePath)' and '$($current.ModulePath)' overlap.")
-            }
-        }
-    }
     foreach ($item in $ordered) {
         $moduleId = [string]$item.Metadata.moduleId
         if (-not $item.ModulePath -cmatch $pathPattern) {
@@ -79,22 +68,6 @@ function Get-AvmTerraformMonorepoIndex {
             throw [AvmConfigurationException]::new(
                 "$($item.MetadataPath) is not valid Terraform module metadata. " +
                 ($validation.Issues.Message -join ' '))
-        }
-        if (-not $paths.Add($item.ModulePath)) {
-            throw [AvmConfigurationException]::new(
-                "Terraform monorepo metadata contains duplicate module path '$($item.ModulePath)'.")
-        }
-        if (-not $moduleIds.Add($moduleId)) {
-            throw [AvmConfigurationException]::new(
-                "Terraform monorepo metadata contains duplicate module ID '$moduleId'.")
-        }
-        if (-not $repositories.Add([string]$item.Metadata.repository)) {
-            throw [AvmConfigurationException]::new(
-                "Terraform monorepo metadata contains duplicate repository '$($item.Metadata.repository)'.")
-        }
-        if (-not $registryAddresses.Add([string]$item.Metadata.registryAddress)) {
-            throw [AvmConfigurationException]::new(
-                "Terraform monorepo metadata contains duplicate Registry address '$($item.Metadata.registryAddress)'.")
         }
         if ($moduleKind -cne $pathKind) {
             throw [AvmConfigurationException]::new(
