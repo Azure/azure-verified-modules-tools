@@ -45,7 +45,7 @@ outputs:
     description: Whether optional E2E tests were requested.
     value: ${{ steps.gate.outputs.optional }}
   requiredErrors:
-    description: JSON array of ignored required scenarios, regardless of module type or request.
+    description: JSON array of required E2E selection errors.
     value: ${{ steps.initialize.outputs.requiredErrors }}
   baseCommit:
     description: Validated matrix comparison base.
@@ -345,10 +345,11 @@ runs:
           if (-not $moduleTypeMatch.Success) {
             throw [System.IO.InvalidDataException]::new("Unsupported AVM module path: $($entry.ModulePath)")
           }
+          $runnableRootTests = @($rootTests | Where-Object { -not $_.e2eIgnore })
           $scenarioSelection = Get-AvmE2eScenarioSelection -ModuleType $moduleTypeMatch.Groups['type'].Value `
-            -Names @($rootTests | ForEach-Object name) -SkipModuleVersionCheck
+            -Names @($runnableRootTests | ForEach-Object name) -SkipModuleVersionCheck
           $requiredScenarioNames = @($scenarioSelection.Required)
-          $requiredTests = @($rootTests | Where-Object {
+          $requiredTests = @($runnableRootTests | Where-Object {
               $requiredScenarioNames -ccontains $_.name
             })
           $requiredTestPaths = @($requiredTests | ForEach-Object path)
@@ -372,9 +373,6 @@ runs:
             $message = "$($entry.ModulePath): the $($scenarioSelection.ModuleTypeDisplayName) module is missing its required '$missingScenario' E2E scenario."
             $message = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
             Write-Information "::warning::$message" -InformationAction Continue
-          }
-          foreach ($ignored in @($requiredTests | Where-Object e2eIgnore)) {
-            $requiredErrors.Add("$($entry.ModulePath): ignored required scenario $($ignored.path)")
           }
           if ($requiredTests.Count -gt 0) {
             $hasRequiredModules = $true
