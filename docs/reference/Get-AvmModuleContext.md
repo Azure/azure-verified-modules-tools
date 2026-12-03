@@ -52,7 +52,7 @@ Get-AvmModuleContext [[-Path] <string>] [-Ecosystem <string>] [-Json] [-SkipModu
 ### -Ecosystem
 
 Force the ecosystem instead of auto-detecting. One of 'auto',
-'        bicep' or 'terraform'. Defaults to 'auto'. Explicit selection resolves
+'bicep' or 'terraform'. Defaults to 'auto'. Explicit selection resolves
 mixed module or monorepo signatures only when a matching exact-root
 signature exists.
 
