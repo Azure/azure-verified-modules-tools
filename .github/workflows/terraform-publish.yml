@@ -274,6 +274,26 @@ jobs:
                       "refs/tags/v$normalizedVersion"
                   )
               )
+              $matchingLines = @(
+                  $matching | Where-Object {
+                      -not [string]::IsNullOrWhiteSpace([string]$_)
+                  }
+              )
+              $observedTargetTags = @(
+                  $matchingLines |
+                      ForEach-Object {
+                          ($_ -split '\s+')[1] -replace '^refs/tags/', ''
+                      } |
+                      Sort-Object -Unique
+              )
+              if (Test-AvmTerraformHistoricalPublication `
+                      -ScannedTags @($candidate.TargetTags) `
+                      -ObservedTags $observedTargetTags) {
+                  $detail = "$($candidate.SourceTag) -> $($candidate.Version): historical destination"
+                  $summary.Add($detail)
+                  Write-Output $detail
+                  continue
+              }
               $workspace = Join-Path $env:RUNNER_TEMP ("tf-publish-$([guid]::NewGuid().ToString('N'))")
               $source = Join-Path $workspace 'source'
               $export = Join-Path $workspace 'export'
@@ -333,11 +353,6 @@ jobs:
                           Join-Path $export $file.target
                       ) -Force
                   }
-                  $matchingLines = @(
-                      $matching | Where-Object {
-                          -not [string]::IsNullOrWhiteSpace([string]$_)
-                      }
-                  )
                   $destinationTag = $null
                   $treeMatches = $true
                   $releaseExists = $false

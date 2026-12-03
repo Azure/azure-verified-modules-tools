@@ -79,4 +79,30 @@ Describe 'Terraform publication resume state' {
         ) | Should -BeFalse
     }
 
+    It 'identifies historical tags only from a reobserved destination mapping' {
+        Test-AvmTerraformHistoricalPublication -ScannedTags @() `
+            -ObservedTags @('v1.2.3') | Should -BeFalse
+        Test-AvmTerraformHistoricalPublication -ScannedTags @('v1.2.3') `
+            -ObservedTags @('v1.2.3', '1.2.3') | Should -BeTrue
+        {
+            Test-AvmTerraformHistoricalPublication -ScannedTags @('v1.2.3') `
+                -ObservedTags @()
+        } | Should -Throw '*disappeared*'
+    }
+
+    It 'skips historical source validation and export before checking new publication work' {
+        $workflow = Get-Content -LiteralPath (
+            Join-Path $script:root '.github' 'workflows' 'terraform-publish.yml') -Raw
+        $historical = $workflow.IndexOf(
+            'Test-AvmTerraformHistoricalPublication', [StringComparison]::Ordinal)
+        $sourceRelease = $workflow.IndexOf(
+            '$sourceReleaseJson =', [StringComparison]::Ordinal)
+        $export = $workflow.IndexOf(
+            'Export-AvmTerraformModule', [StringComparison]::Ordinal)
+
+        $historical | Should -BeGreaterThan -1
+        $historical | Should -BeLessThan $sourceRelease
+        $historical | Should -BeLessThan $export
+    }
+
 }

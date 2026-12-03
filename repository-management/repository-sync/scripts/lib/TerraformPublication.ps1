@@ -43,6 +43,28 @@ function Test-AvmTerraformPublicationTree {
     return $expectedJson -ceq $actualJson
 }
 
+function Test-AvmTerraformHistoricalPublication {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [AllowEmptyCollection()]
+        [string[]] $ScannedTags = @(),
+
+        [AllowEmptyCollection()]
+        [string[]] $ObservedTags = @()
+    )
+
+    $scanned = @($ScannedTags | Where-Object { $_ } | Sort-Object -Unique)
+    if ($scanned.Count -eq 0) { return $false }
+    $observed = @($ObservedTags | Where-Object { $_ } | Sort-Object -Unique)
+    $missing = @($scanned | Where-Object { $_ -cnotin $observed })
+    if ($missing.Count -gt 0) {
+        throw [InvalidOperationException]::new(
+            "Historical destination tag(s) disappeared after scanning: $($missing -join ', ').")
+    }
+    return $true
+}
+
 function Get-AvmTerraformPublicationState {
     [CmdletBinding()]
     [OutputType([pscustomobject])]
