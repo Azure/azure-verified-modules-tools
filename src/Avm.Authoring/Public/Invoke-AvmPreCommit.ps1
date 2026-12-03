@@ -3,7 +3,7 @@ function Invoke-AvmPreCommit {
     .SYNOPSIS
         Run the standard pre-commit gauntlet against the resolved module:
         bicep:     metadata -> format -> transform -> docs.
-        terraform: metadata -> initialize -> sync -> check convention -> transform -> format -> docs.
+        terraform: metadata -> initialize -> [sync] -> check convention -> transform -> format -> docs.
 
     .DESCRIPTION
         Composition cmdlet. Resolves the module context once with
@@ -28,6 +28,8 @@ function Invoke-AvmPreCommit {
         managed-file source (the Azure/azure-verified-modules-tools repo by
         default, overridable or pinned to a local path - see Invoke-AvmSync)
         and writes any adds/updates/removals straight into the working tree.
+        Mapped tf/... modules in a Terraform AVM monorepo omit this sync step;
+        their shared files are maintained directly by the monorepo.
         Metadata validation runs after tool resolution but before the other steps.
         Missing or invalid root or child metadata aborts the chain without
         changing module files or reading indexes, regardless of StopOnFail.
@@ -199,7 +201,7 @@ function Invoke-AvmPreCommit {
     $null = Resolve-AvmCommandTool -Command 'pre-commit' -Ecosystem $context.Ecosystem -ModuleRoot $context.Root -AllowPathFallback:$AllowPathFallback
 
     $stepDefs = if ($context.Ecosystem -eq 'terraform') {
-        @(
+        $terraformSteps = @(
             [pscustomobject]@{
                 Name        = 'initialize'
                 Cmdlet      = 'Initialize-AvmTerraformCommand'
@@ -223,6 +225,20 @@ function Invoke-AvmPreCommit {
             [pscustomobject]@{ Name = 'format'; Cmdlet = 'Invoke-AvmFormat' }
             [pscustomobject]@{ Name = 'docs'; Cmdlet = 'Invoke-AvmDocs' }
         )
+        if ($context.Kind -ceq 'terraform-monorepo-module') {
+            $managedFilesParameters = @(
+                'ManagedFilesRepo', 'ManagedFilesRef', 'ManagedFilesPath', 'ManagedFilesLocalPath',
+                'ConfigRepo', 'ConfigRef', 'ConfigPath', 'ConfigLocalPath',
+                'RepoId', 'Upgrade', 'SkipManagedFilesVersionCheck'
+            )
+            $supplied = @($managedFilesParameters | Where-Object { $PSBoundParameters.ContainsKey($_) })
+            if ($supplied.Count -gt 0) {
+                throw [AvmConfigurationException]::new(
+                    "Terraform monorepo modules do not accept legacy managed-files options: $($supplied -join ', ').")
+            }
+            $terraformSteps = @($terraformSteps | Where-Object { $_.Name -cne 'sync' })
+        }
+        $terraformSteps
     }
     else {
         @(

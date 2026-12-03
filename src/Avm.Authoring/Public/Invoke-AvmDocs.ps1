@@ -9,8 +9,8 @@ function Invoke-AvmDocs {
           - bicep      -> Invoke-AvmBicepDocs      (Bicep docs + Scriban template)
           - terraform  -> Invoke-AvmTerraformDocs  ('terraform-docs markdown table' inject mode)
 
-        The ecosystem is determined by Get-AvmModuleContext, which honours
-        the .avm/context.psd1 override file and the -Ecosystem filter.
+        The ecosystem is determined by Get-AvmModuleContext from exact-root
+        metadata, module sources, and monorepo signatures, with the -Ecosystem filter.
 
         Bicep uses the packaged canonical README template by default. Bicep
         0.48 selects templates through bicepconfig.json, so default rendering
