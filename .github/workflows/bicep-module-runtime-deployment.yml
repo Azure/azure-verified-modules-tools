@@ -218,12 +218,22 @@ jobs:
               -SecretContextJson $env:AVM_SECRETS_CONTEXT `
               -AllowOverrides:(ConvertTo-AvmWorkflowBoolean $env:ALLOW_VALIDATION_OVERRIDES)
           Write-Host "Revalidating the test case and selected identity for '$env:MODULE_PATH' with Get-AvmBicepE2eTestContext."
-          $context = Get-AvmBicepE2eTestContext -Root $env:GITHUB_WORKSPACE -ModulePath $env:MODULE_PATH `
-              -TestCase $testCase -PoolJson $validation.poolJson -FallbackSubscriptionId $validation.fallbackSubscriptionId `
-              -ModuleClientIds $validation.moduleClientIds -TenantId $validation.tenantId `
-              -ExpectedSubscriptionTag $(if ($env:E2E_ROUTE -ceq 'azure-local') { 'Azure Local' } else { 'General' }) `
-              -ModuleSubscriptionCleanupManagementGroupIds $env:VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS `
-              -NamePrefix $validation.tokenNamePrefix -SkipModuleVersionCheck
+          $contextParameters = @{
+            Root = $env:GITHUB_WORKSPACE
+            ModulePath = $env:MODULE_PATH
+            TestCase = $testCase
+            PoolJson = $validation.poolJson
+            FallbackSubscriptionId = $validation.fallbackSubscriptionId
+            ModuleClientIds = $validation.moduleClientIds
+            TenantId = $validation.tenantId
+            ModuleSubscriptionCleanupManagementGroupIds = $env:VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS
+            NamePrefix = $validation.tokenNamePrefix
+            SkipModuleVersionCheck = $true
+          }
+          if ($env:E2E_ROUTE -ceq 'azure-local') {
+            $contextParameters.ExpectedSubscriptionTag = 'Azure Local'
+          }
+          $context = Get-AvmBicepE2eTestContext @contextParameters
           foreach ($property in $context.PSObject.Properties) {
             "$($property.Name)=$($property.Value)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
@@ -420,7 +430,19 @@ jobs:
             $parameterFile = Join-Path $env:RUNNER_TEMP 'avm-hci-deployment-parameters.json'
             $parameters = [ordered]@{}
             foreach ($entry in $data.parameterOverrides.GetEnumerator()) {
-              $parameters[$entry.Key] = [ordered]@{ value = $entry.Value }
+              $value = $entry.Value
+              if ($entry.Key -ceq 'preparedHciEnvironment') {
+                if ($value -isnot [string]) {
+                  throw [InvalidOperationException]::new(
+                    'The preparedHciEnvironment adapter override must be a serialized JSON object.')
+                }
+                $value = ConvertFrom-Json -InputObject $value -AsHashtable -NoEnumerate -ErrorAction Stop
+                if ($value -isnot [Collections.IDictionary]) {
+                  throw [InvalidOperationException]::new(
+                    'The preparedHciEnvironment adapter override must decode to an object.')
+                }
+              }
+              $parameters[$entry.Key] = [ordered]@{ value = $value }
             }
             [ordered]@{
               '$schema' = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
@@ -428,6 +450,12 @@ jobs:
               parameters = $parameters
             } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $parameterFile -Encoding utf8NoBOM
             $arguments += '--parameter-file', $parameterFile
+            if ($data.protectedResourceIds -isnot [System.Collections.IList] -or
+                $data.protectedResourceIds.Count -eq 0) {
+              throw [InvalidOperationException]::new('The Azure Local consumer did not provide protected resource IDs.')
+            }
+            $protectedResourceIds = ConvertTo-Json -InputObject @($data.protectedResourceIds) -Compress
+            $arguments += '--protected-resource-ids', $protectedResourceIds
           }
           Write-Host "Running avm test e2e --ecosystem bicep --example '$env:EXAMPLE' --phase Deploy for '$env:MODULE_PATH'; metadata location '$env:METADATA_LOCATION', isolation '$env:REQUIRE_ISOLATION'."
           avm -SkipModuleVersionCheck @arguments

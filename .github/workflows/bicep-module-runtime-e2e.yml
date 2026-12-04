@@ -155,7 +155,6 @@ jobs:
           if ($env:E2E_ROUTE -cnotin @('native', 'azure-local')) {
             throw [ArgumentException]::new("Unsupported Bicep E2E route '$env:E2E_ROUTE'.")
           }
-          $expectedSubscriptionTag = if ($env:E2E_ROUTE -ceq 'azure-local') { 'Azure Local' } else { 'General' }
           $validation = Resolve-AvmWorkflowValidationConfiguration -ModulePath $env:MODULE_PATH `
               -PoolJson $env:TEST_SUBSCRIPTION_IDS -FallbackSubscriptionId $env:VALIDATE_SUBSCRIPTION_ID `
               -ModuleClientIds $env:VALIDATE_MODULE_CLIENT_IDS -TenantId $env:VALIDATE_TENANT_ID `
@@ -163,12 +162,22 @@ jobs:
               -ArmSubscriptionIdOverride $env:ARM_SUBSCRIPTION_ID_OVERRIDE `
               -AllowOverrides:(ConvertTo-AvmWorkflowBoolean $env:ALLOW_VALIDATION_OVERRIDES)
           Write-Host "Selecting E2E test cases and subscriptions for '$env:MODULE_PATH' with Get-AvmBicepE2eDeploymentMatrix."
-          $matrix = @(Get-AvmBicepE2eDeploymentMatrix -Root $env:GITHUB_WORKSPACE -ModulePath $env:MODULE_PATH `
-              -TestFiles $testFiles -PoolJson $validation.poolJson -FallbackSubscriptionId $validation.fallbackSubscriptionId `
-              -ModuleClientIds $validation.moduleClientIds -TenantId $validation.tenantId `
-              -ExpectedSubscriptionTag $expectedSubscriptionTag `
-              -RandomSeed ([int](([long]$env:GITHUB_RUN_ID + [long]$env:GITHUB_RUN_ATTEMPT) % [int]::MaxValue)) `
-              -DisplaySubscriptionNames:($validation.poolJson -ne '') -SkipModuleVersionCheck)
+          $selectionParameters = @{
+            Root = $env:GITHUB_WORKSPACE
+            ModulePath = $env:MODULE_PATH
+            TestFiles = $testFiles
+            PoolJson = $validation.poolJson
+            FallbackSubscriptionId = $validation.fallbackSubscriptionId
+            ModuleClientIds = $validation.moduleClientIds
+            TenantId = $validation.tenantId
+            RandomSeed = [int](([long]$env:GITHUB_RUN_ID + [long]$env:GITHUB_RUN_ATTEMPT) % [int]::MaxValue)
+            DisplaySubscriptionNames = $validation.poolJson -ne ''
+            SkipModuleVersionCheck = $true
+          }
+          if ($env:E2E_ROUTE -ceq 'azure-local') {
+            $selectionParameters.ExpectedSubscriptionTag = 'Azure Local'
+          }
+          $matrix = @(Get-AvmBicepE2eDeploymentMatrix @selectionParameters)
           $moduleTypeMatch = [regex]::Match($env:MODULE_PATH, '^avm/(?<type>res|ptn|utl)/')
           if (-not $moduleTypeMatch.Success) {
             throw [System.IO.InvalidDataException]::new("Unsupported AVM module path: $env:MODULE_PATH")

@@ -13,6 +13,9 @@ function New-AvmBicepCleanupState {
 
         [string] $Path,
 
+        [AllowEmptyCollection()]
+        [string[]] $ProtectedResourceIds = @(),
+
         [string] $RunId = [guid]::NewGuid().ToString('N')
     )
 
@@ -29,6 +32,10 @@ function New-AvmBicepCleanupState {
         deployments         = [System.Collections.Generic.List[object]]::new()
         ownedResourceGroups = [System.Collections.Generic.List[object]]::new()
         resources           = [System.Collections.Generic.List[object]]::new()
+    }
+    if ($ProtectedResourceIds.Count -gt 0) {
+        $state['schemaVersion'] = 3
+        $state['protectedResourceIds'] = @($ProtectedResourceIds)
     }
     if ([string]::IsNullOrWhiteSpace($Path)) {
         $Path = Join-Path ([System.IO.Path]::GetTempPath()) ('avm-bicep-cleanup-{0}.json' -f $state.runId)

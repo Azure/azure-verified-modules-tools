@@ -61,7 +61,10 @@ AfterAll {
 Describe 'Bicep runtime resource retention' {
     BeforeEach {
         $saved = @{}
-        foreach ($name in @('TOOLS_REF', 'EVENT_NAME', 'REMOVE_DEPLOYMENT', 'ISOLATION_MODE', 'E2E_ROUTE')) {
+        foreach ($name in @(
+                'TOOLS_REF', 'EVENT_NAME', 'REMOVE_DEPLOYMENT', 'ISOLATION_MODE', 'E2E_ROUTE',
+                'HCI_DATA_PATH', 'RUNNER_TEMP'
+            )) {
             $saved[$name] = [Environment]::GetEnvironmentVariable($name)
         }
         $env:TOOLS_REF = 'a' * 40
@@ -119,6 +122,40 @@ Describe 'Bicep runtime resource retention' {
             $script:cliArguments | Should -Contain "--keep-resources=$Keep"
             $script:cliArguments | Should -Contain '--cleanup-state-path'
         }
+    }
+
+    It 'converts the Azure Local environment projection to a typed Bicep parameter' {
+        $env:E2E_ROUTE = 'azure-local'
+        $env:RUNNER_TEMP = $TestDrive
+        $env:HCI_DATA_PATH = Join-Path $TestDrive 'avm-module-deployment-data.json'
+        @{
+            parameterOverrides = @{
+                resourceGroupName = 'dep-avm-hci-fixture'
+                hciHostImageReferenceId = '/subscriptions/fixture/resourceGroups/image/providers/Microsoft.Compute/galleries/test/images/host/versions/1.0.0'
+                preparedHciEnvironment = '{"customLocationResourceId":"/subscriptions/fixture/resourceGroups/control/providers/Microsoft.ExtendedLocation/customLocations/test","vSwitchName":"vmswitch","kubernetesVersion":"1.30"}'
+            }
+            protectedResourceIds = @(
+                '/subscriptions/fixture/resourceGroups/control'
+            )
+        } | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath $env:HCI_DATA_PATH -Encoding utf8NoBOM
+        function Invoke-TestAvm {
+            param([switch] $SkipModuleVersionCheck)
+            $script:cliArguments = @($args)
+        }
+        Set-Alias -Name avm -Value Invoke-TestAvm -Scope Local
+        $deploy = $steps | Where-Object { $_['id'] -eq 'deploy' }
+        $command = $deploy.run.Substring($deploy.run.IndexOf('$arguments = @('))
+        & ([scriptblock]::Create($command))
+
+        $parameterFile = Join-Path $env:RUNNER_TEMP 'avm-hci-deployment-parameters.json'
+        $document = Get-Content -LiteralPath $parameterFile -Raw | ConvertFrom-Json -AsHashtable
+        $document.parameters.resourceGroupName.value | Should -BeExactly 'dep-avm-hci-fixture'
+        $document.parameters.hciHostImageReferenceId.value | Should -Match '/versions/1\.0\.0$'
+        $document.parameters.preparedHciEnvironment.value | Should -BeOfType ([System.Collections.IDictionary])
+        $document.parameters.preparedHciEnvironment.value.vSwitchName | Should -BeExactly 'vmswitch'
+        $script:cliArguments | Should -Contain '--protected-resource-ids'
+        $script:cliArguments | Should -Contain '["/subscriptions/fixture/resourceGroups/control"]'
     }
 }
 
@@ -642,6 +679,8 @@ Describe 'Bicep reusable workflow ownership and syntax' {
                 } | Where-Object { $null -ne $_ })[0]
             $selection.env.E2E_ROUTE | Should -BeExactly '${{ inputs.e2eRoute }}'
             $selection.run | Should -Match 'ExpectedSubscriptionTag'
+            $selection.run | Should -Match 'Get-AvmBicepE2eDeploymentMatrix @selectionParameters'
+            $selection.run | Should -Not -Match 'Get-AvmBicepE2eDeploymentMatrix[^\r\n]*-ExpectedSubscriptionTag'
         }
 
         $steps = $deployment.jobs.deploy.steps
@@ -664,12 +703,16 @@ Describe 'Bicep reusable workflow ownership and syntax' {
         $preflight = $steps | Where-Object name -EQ 'Preflight Azure Local fixture'
         $preflight.run | Should -Match '(?s)Initialize-HciTestConsumer.*-PreflightOnly'
         $preflight.if | Should -Match "e2eRoute == 'azure-local'"
+        $context = $steps | Where-Object name -EQ 'Check selected test and install Azure tools'
+        $context.run | Should -Match 'Get-AvmBicepE2eTestContext @contextParameters'
+        $context.run | Should -Not -Match 'Get-AvmBicepE2eTestContext[^\r\n]*-ExpectedSubscriptionTag'
         $initialize = $steps | Where-Object name -EQ 'Initialize Azure Local consumer'
         $initialize.run | Should -Match 'Initialize-HciTestConsumer'
         $initialize.if | Should -Match "hci-lease-acquire\.outputs\.acquired == 'true'"
         $deployStep = $steps | Where-Object name -EQ 'Validate (What-If) and deploy test to Azure'
         $deployStep.run | Should -Match 'avm-hci-deployment-parameters\.json'
         $deployStep.run | Should -Match ([regex]::Escape("'--parameter-file', `$parameterFile"))
+        $deployStep.run | Should -Match ([regex]::Escape("'--protected-resource-ids', `$protectedResourceIds"))
         $complete = $steps | Where-Object name -EQ 'Run post-deployment tests, then clean up if enabled'
         $complete.run | Should -Match 'CleanupDeferred'
         $release = $steps | Where-Object name -EQ 'Release Azure Local environment lock'

@@ -80,6 +80,7 @@ Describe 'Invoke-AvmTestE2e' {
                 -SubscriptionId '00000000-0000-0000-0000-000000000001' `
                 -Location 'westus' -ResourceGroupPrefix 'avm-test' `
                 -Tokens @{ namePrefix = 'demo' } -Parameters @{ sku = 'Standard_LRS' } `
+                -ProtectedResourceIds @('["/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/control"]') `
                 -SkipModuleVersionCheck
 
             $result.Engine | Should -Be 'bicep'
@@ -87,7 +88,9 @@ Describe 'Invoke-AvmTestE2e' {
                 $Example[0] -eq 'defaults' -and $Recurse.IsPresent -and
                 $SubscriptionId -eq '00000000-0000-0000-0000-000000000001' -and
                 $Location -eq 'westus' -and $ResourceGroupPrefix -eq 'avm-test' -and
-                $Tokens.namePrefix -eq 'demo' -and $Parameters.sku -eq 'Standard_LRS'
+                $Tokens.namePrefix -eq 'demo' -and $Parameters.sku -eq 'Standard_LRS' -and
+                $ProtectedResourceIds.Count -eq 1 -and
+                $ProtectedResourceIds[0] -ceq '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/control'
             }
             Should -Invoke Invoke-AvmTerraformTestE2e -Exactly 0
         }
@@ -100,6 +103,9 @@ Describe 'Invoke-AvmTestE2e' {
             Mock Test-AvmModuleVersion {}
             Mock Test-AvmDisableSentinel { $null }
             Mock Invoke-AvmTestE2e {
+                if ($Phase -eq 'Deploy') {
+                    $script:capturedProtectedResourceIds = @($ProtectedResourceIds)
+                }
                 [pscustomobject]@{ Status = 'pass'; Engine = 'bicep'; RunsPassed = 1; Issues = @() }
             }
             Mock Invoke-AvmTestCleanup {
@@ -110,7 +116,9 @@ Describe 'Invoke-AvmTestE2e' {
                 --subscription-id 00000000-0000-0000-0000-000000000001 `
                 --tenant-id 00000000-0000-0000-0000-000000000002 --phase Deploy `
                 --cleanup-state-path $StatePath --location WestEurope --resource-group-prefix avm `
-                --resource-location eastus --use-ci-inputs --require-resource-isolation=true --confirm=false | Out-Null
+                --resource-location eastus --use-ci-inputs --require-resource-isolation=true `
+                --protected-resource-ids '["/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/control"]' `
+                --confirm=false | Out-Null
             Invoke-Avm -SkipModuleVersionCheck test e2e --ecosystem bicep `
                 --subscription-id 00000000-0000-0000-0000-000000000001 `
                 --tenant-id 00000000-0000-0000-0000-000000000002 --phase Complete `
@@ -127,6 +135,9 @@ Describe 'Invoke-AvmTestE2e' {
                 $ResourceGroupPrefix -eq 'avm' -and $ResourceLocation -eq 'eastus' -and
                 $UseCiInputs.IsPresent -and $RequireResourceIsolation.IsPresent -and -not $Confirm
             }
+            $script:capturedProtectedResourceIds | Should -Be @(
+                '["/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/control"]'
+            )
             Should -Invoke Invoke-AvmTestE2e -Exactly 1 -ParameterFilter {
                 $Phase -eq 'Complete' -and $CleanupStatePath -eq $StatePath -and
                 -not $PSBoundParameters.ContainsKey('Location') -and

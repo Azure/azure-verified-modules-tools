@@ -146,6 +146,9 @@ function Invoke-AvmTestE2e {
     .PARAMETER Parameters
         Bicep parameter values. SecureString values remain in memory.
         Explicit values or files take precedence over CI inputs.
+    .PARAMETER ProtectedResourceIds
+        Bicep ARM resource IDs that cleanup must retain. Direct callers may pass
+        an array; the CLI accepts one JSON array string.
     .PARAMETER UseCiInputs
         Opt into AVM_CI_VARIABLES and AVM_CI_SECRETS JSON, localToken_*,
         TOKEN_NAMEPREFIX and deprecated CI_KEY_VAULT_NAME inputs. CI secrets
@@ -242,6 +245,7 @@ function Invoke-AvmTestE2e {
         [System.Collections.IDictionary] $Tokens = @{},
         [string] $ParameterFile,
         [System.Collections.IDictionary] $Parameters = @{},
+        [AllowEmptyCollection()] [string[]] $ProtectedResourceIds = @(),
         [switch] $UseCiInputs,
         [string] $TestSubscriptionIds,
         [ValidateRange(0, [int]::MaxValue)]
@@ -269,7 +273,7 @@ function Invoke-AvmTestE2e {
     $context = Get-AvmModuleContextInternal -Path $Path -Ecosystem $Ecosystem
     $bicepOptions = @(
         'Recurse', 'SubscriptionId', 'TenantId', 'ManagementGroupId', 'SubscriptionCleanupManagementGroupId', 'Location',
-        'ResourceLocation', 'ResourceGroupPrefix', 'TokenFile', 'Tokens', 'ParameterFile', 'Parameters',
+        'ResourceLocation', 'ResourceGroupPrefix', 'TokenFile', 'Tokens', 'ParameterFile', 'Parameters', 'ProtectedResourceIds',
         'UseCiInputs', 'TestSubscriptionIds', 'SubscriptionSelectionSeed', 'SubscriptionJobIndex',
         'Phase', 'CleanupStatePath', 'KeepResources', 'DeploymentRetryLimit', 'ValidationRetryLimit', 'RequireResourceIsolation'
     )
@@ -282,8 +286,17 @@ function Invoke-AvmTestE2e {
             if ($Phase -ne 'Complete') {
                 $inputOptions.ResourceGroupPrefix = $ResourceGroupPrefix
             }
+            $protectedResourceIds = ConvertFrom-AvmBicepProtectedResourceId `
+                -ProtectedResourceIds $ProtectedResourceIds
             foreach ($name in $bicepOptions) {
-                if ($PSBoundParameters.ContainsKey($name)) { $inputOptions[$name] = $PSBoundParameters[$name] }
+                if ($PSBoundParameters.ContainsKey($name)) {
+                    $inputOptions[$name] = if ($name -ceq 'ProtectedResourceIds') {
+                        $protectedResourceIds
+                    }
+                    else {
+                        $PSBoundParameters[$name]
+                    }
+                }
             }
             if ($List) {
                 Invoke-AvmBicepTestE2e @inputOptions

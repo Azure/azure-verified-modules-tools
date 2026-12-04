@@ -15,6 +15,7 @@ function Invoke-AvmBicepNativeTestCase {
         [string] $ResourceGroupPrefix,
         [string] $ResourceLocation,
         [string] $StatePath,
+        [AllowEmptyCollection()] [string[]] $ProtectedResourceIds = @(),
         [ValidateSet('All', 'Deploy')] [string] $Phase = 'All',
         [ValidateRange(1, 3)] [int] $DeploymentRetryLimit = 3,
         [ValidateRange(1, 3)] [int] $ValidationRetryLimit = 3,
@@ -40,6 +41,7 @@ function Invoke-AvmBicepNativeTestCase {
         ResourceGroupPrefix                      = $ResourceGroupPrefix
         SubscriptionCleanupManagementGroupId = $SubscriptionCleanupManagementGroupId
         ResourceLocation                         = $ResourceLocation; StatePath = $StatePath; Phase = $Phase
+        ProtectedResourceIds                     = @($ProtectedResourceIds)
         DeploymentRetryLimit                     = $DeploymentRetryLimit; ValidationRetryLimit = $ValidationRetryLimit
         KeepResources                            = [bool]$KeepResources
         RecoveryDeadlineUtc                      = (Get-Date -AsUTC).AddSeconds($Item.RetryPolicy['observation']['coordinatorTimeoutSeconds'])
@@ -78,10 +80,13 @@ function Invoke-AvmBicepNativeTestCase {
         $environment = Get-AvmPropertyValue -InputObject (Get-AzContext -ErrorAction Stop) -Name 'Environment'
         $environmentName = [string](Get-AvmPropertyValue -InputObject $environment -Name 'Name')
         $handle = New-AvmBicepCleanupState -SubscriptionId $Item.SubscriptionId -TenantId $TenantId `
-            -Environment $environmentName -RunId $Item.RunId -Path $executionOptions.StatePath -Confirm:$false
+            -Environment $environmentName -RunId $Item.RunId -Path $executionOptions.StatePath `
+            -ProtectedResourceIds $executionOptions.ProtectedResourceIds -Confirm:$false
         $state = $handle.State
         if (Get-AvmPropertyValue -InputObject $Item -Name 'IsolationBoundary') {
-            $state['schemaVersion'] = 2
+            if ($state['schemaVersion'] -eq 1) {
+                $state['schemaVersion'] = 2
+            }
             $state['isolationBoundary'] = $Item.IsolationBoundary
         }
         $state['attempts'] = @()
