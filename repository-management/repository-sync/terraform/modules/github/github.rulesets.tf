@@ -10,12 +10,12 @@ resource "github_repository_ruleset" "main" {
     content {
       actor_id    = var.github_avm_app_id
       actor_type  = "Integration"
-      bypass_mode = "pull_request"
+      bypass_mode = var.terraform_monorepo_migration_state == "publishing-only" ? "always" : "pull_request"
     }
   }
 
   dynamic "bypass_actors" {
-    for_each = toset(var.pull_request_bypass_teams)
+    for_each = var.terraform_monorepo_migration_state == "publishing-only" ? [] : toset(var.pull_request_bypass_teams)
     content {
       actor_id    = data.github_team.this[bypass_actors.value].id
       actor_type  = "Team"
@@ -38,7 +38,7 @@ resource "github_repository_ruleset" "main" {
 
     required_status_checks {
       strict_required_status_checks_policy = true
-      do_not_enforce_on_create              = false
+      do_not_enforce_on_create             = false
       required_check {
         context        = "run managed workflow / Report check status"
         integration_id = 15368

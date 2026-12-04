@@ -178,8 +178,7 @@ variable "terraform_monorepo_migration_state" {
   nullable    = true
 
   validation {
-    condition = var.terraform_monorepo_migration_state == null ||
-      var.terraform_monorepo_migration_state == "publishing-only"
+    condition     = var.terraform_monorepo_migration_state == null || var.terraform_monorepo_migration_state == "publishing-only"
     error_message = "The Terraform monorepo migration state must be null or publishing-only."
   }
 }

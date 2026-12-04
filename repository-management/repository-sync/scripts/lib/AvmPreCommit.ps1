@@ -264,6 +264,7 @@ function Invoke-AvmPolicySyncForRepository {
         [Parameter(Mandatory)] [string] $defaultBranch,
         [Parameter(Mandatory)] [hashtable] $migration,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $codeOwnersFileProtectionTeams,
+        [AllowEmptyCollection()] [System.Collections.IDictionary] $existingBlobs = @{},
         [bool] $planOnly
     )
 
@@ -284,8 +285,17 @@ function Invoke-AvmPolicySyncForRepository {
             throw [System.IO.InvalidDataException]::new(
                 "Publishing file '$($entry.source)' was not found for '$orgAndRepoName'.")
         }
-        $generated[[string]$entry.target] = [System.IO.File]::ReadAllText(
+        $content = [System.IO.File]::ReadAllText(
             $sourcePath, [System.Text.UTF8Encoding]::new($false, $true))
+        $target = [string]$entry.target
+        if ($existingBlobs.Contains($target)) {
+            $bytes = [System.Text.UTF8Encoding]::new($false, $true).GetBytes($content)
+            if ((Get-RepositoryGitBlobSha -Bytes $bytes) -cne [string]$existingBlobs[$target]) {
+                throw [System.IO.InvalidDataException]::new(
+                    "Publishing file '$target' already exists for '$orgAndRepoName' with different content.")
+            }
+        }
+        $generated[$target] = $content
         $allowedPaths += [string]$entry.target
     }
     $template = Get-Content -LiteralPath (

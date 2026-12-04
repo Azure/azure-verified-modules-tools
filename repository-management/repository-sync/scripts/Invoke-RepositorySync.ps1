@@ -314,10 +314,16 @@ if (!$repositoryCreationModeEnabled) {
         Write-Warning "Skipping file updates for $orgAndRepoName because repository sync reported errors."
     }
     elseif ($migration.Mode -ceq 'publishing-only') {
+        $existingBlobs = if ($repoTree -is [System.Collections.IDictionary] -and
+            $repoTree.Contains('Blobs')) {
+            $repoTree.Blobs
+        }
+        else { @{} }
         $policyResult = Invoke-RepositorySyncLogGroup -Name 'Shared policy files' -Action {
             Invoke-AvmPolicySyncForRepository -orgAndRepoName $orgAndRepoName `
                 -defaultBranch $repoTree.DefaultBranch -migration $migration `
                 -codeOwnersFileProtectionTeams $settings.CodeOwnersFileProtectionTeams `
+                -existingBlobs $existingBlobs `
                 -planOnly $planOnly
         }
         Write-Information "Shared policy synchronization status for ${orgAndRepoName}: $($policyResult.Status)." -InformationAction Continue

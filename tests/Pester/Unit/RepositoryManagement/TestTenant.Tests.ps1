@@ -85,6 +85,27 @@ Describe 'Central test tenant group resolution' {
             Should -BeExactly 'tf-avm-ptn-example-repo'
     }
 
+    It 'blocks metadata-first cutover when operational configuration is missing' {
+        $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+        $config.repositoryGroups = @(
+            $config.repositoryGroups | Where-Object {
+                -not $_.PSObject.Properties['migration'] -or
+                [string]$_.migration.moduleId -cne 'avm-ptn-example-repo'
+            }
+        )
+        $module = [pscustomobject]@{
+            ModuleId = 'avm-ptn-example-repo'
+            ModulePath = 'tf/ptn/example-repo'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+        }
+
+        {
+            Resolve-RepositorySettings -repositoryConfig $config `
+                -repoId 'avm-ptn-example-repo' -TerraformModule @($module)
+        } | Should -Throw '*no trusted Terraform migration mapping*'
+    }
+
     It 'uses matching monorepo metadata as the publishing-only cutover' {
         $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
         $module = [pscustomobject]@{
