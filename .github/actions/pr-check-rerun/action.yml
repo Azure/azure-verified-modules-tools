@@ -40,10 +40,6 @@ runs:
           const workflowPath = parseWorkflowPath(process.env.WORKFLOW_PATH, 'PR-check workflow path');
           const workflowFile = workflowPath.split('/').at(-1);
           const observerJobName = 'Observe E2E label event';
-          const requiredLabels = new Set([
-            'PR: Run Required E2E Tests',
-            'PR: Run All E2E Tests'
-          ]);
           const maxUnavailableAttempts = 12;
           const maxCompletionAttempts = 1080;
           const pollIntervalMilliseconds = 10000;
@@ -311,12 +307,7 @@ runs:
             }
             pullRequest.number = pullRequestNumber;
 
-            const labels = await getLiveLabels(pullRequestNumber);
-            if (!labels.some(label => requiredLabels.has(label))) {
-              core.info('No E2E label remains; no rerun is needed.');
-              finish('label-removed');
-              return;
-            }
+            await getLiveLabels(pullRequestNumber);
 
             const matchingRuns = await getMatchingRuns(pullRequest);
             if (matchingRuns.length === 0) {
@@ -362,17 +353,12 @@ runs:
               return;
             }
             verifiedPullRequest.number = pullRequestNumber;
-            const verifiedLabels = await getLiveLabels(pullRequestNumber);
-            if (!verifiedLabels.some(label => requiredLabels.has(label))) {
-              core.info('The last E2E label was removed before rerun; no rerun is needed.');
-              finish('label-removed');
-              return;
-            }
+            await getLiveLabels(pullRequestNumber);
             const verifiedRuns = await getMatchingRuns(verifiedPullRequest);
             const verifiedLatestRun = verifiedRuns[0];
             if (!verifiedLatestRun ||
                 String(verifiedLatestRun.id) !== String(latestRun.id) ||
-                verifiedLatestRun.status !== 'completed') {
+                verifiedRuns.some(run => run.status !== 'completed')) {
               core.info('The PR-check run set changed during verification; selecting it again.');
               continue;
             }
