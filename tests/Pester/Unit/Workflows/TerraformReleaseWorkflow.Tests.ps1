@@ -45,7 +45,7 @@ Describe 'Terraform release reusable workflows' {
         $script:runtime | Should -Match '(?s)Set-AvmTerraformReleaseTags .*?-WhatIf'
         $script:runtime | Should -Match '(?s)Set-AvmTerraformReleaseTags .*?-Confirm:\$false'
         $script:runtime | Should -Match 'ExpectedProposalId'
-        $script:runtime | Should -Match 'releases/tags'
+        $script:runtime | Should -Match 'Set-AvmTerraformSourceReleaseInternal'
         $script:runtime | Should -Match 'concurrency:\r?\n\s+group: avm-publish-\$\{\{ inputs\.moduleId \}\}'
     }
 
