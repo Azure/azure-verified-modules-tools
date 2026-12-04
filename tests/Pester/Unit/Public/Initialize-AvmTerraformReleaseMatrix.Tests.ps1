@@ -271,6 +271,37 @@ Describe 'Terraform monorepo release planning' {
         $plan[0].Reused | Should -BeTrue
     }
 
+    It 'can replan an existing tag after unrelated main work advances' {
+        $fixture = New-TerraformReleaseFixture
+        Set-Content -LiteralPath (Join-Path $fixture.Root 'NOTICE.md') `
+            -Value 'unrelated' -Encoding utf8NoBOM
+        & git -C $fixture.Root add --all
+        & git -C $fixture.Root commit --quiet -m 'Advance unrelated main'
+        & git -C $fixture.Root checkout --quiet --detach $fixture.Target
+
+        $plan = InModuleScope Avm.Authoring -Parameters @{
+            F = $fixture
+            P = (Get-TestTerraformPublishingModule)
+            Request = (Get-TestTerraformReleasePullRequest)
+        } {
+            param($F, $P, $Request)
+            Mock Get-AvmReleaseRemoteTags {
+                @{
+                    'tf/ptn/example-repo/0.1.0' = $F.Base
+                    'tf/ptn/example-repo/0.1.1' = $F.Target
+                }
+            }
+            Mock Get-AvmTerraformReleasePullRequest { @($Request) }
+            @(Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
+                    -TargetCommit $F.Target -OnboardingModule @($P) `
+                    -SkipModuleVersionCheck)
+        }
+
+        $plan | Should -HaveCount 1
+        $plan[0].Tag | Should -BeExactly 'tf/ptn/example-repo/0.1.1'
+        $plan[0].Reused | Should -BeTrue
+    }
+
     It 'rejects a changed approved proposal before tag creation' {
         $fixture = New-TerraformReleaseFixture
         InModuleScope Avm.Authoring -Parameters @{
