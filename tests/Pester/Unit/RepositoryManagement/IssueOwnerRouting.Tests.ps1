@@ -18,6 +18,13 @@ Describe 'Get-AvmIssueOwnerRoutingModuleReference' {
         $result.ModuleType | Should -Be 'res'
     }
 
+    It 'extracts a Terraform monorepo module reference' {
+        $result = Get-AvmIssueOwnerRoutingModuleReference `
+            -Body "### Module`n`ntf/ptn/example-repo`n`n### Description"
+        $result.ModuleName | Should -Be 'tf/ptn/example-repo'
+        $result.ModuleType | Should -Be 'ptn'
+    }
+
     It 'returns $null when the body has no module reference' {
         Get-AvmIssueOwnerRoutingModuleReference -Body "### Description`n`nSomething went wrong." | Should -BeNullOrEmpty
     }
@@ -102,6 +109,32 @@ Describe 'Resolve-AvmIssueOwnerRouting' {
         $routing.NewLabels | Should -Contain 'Class: Resource Module :package:'
         $routing.NewComment | Should -Match 'storage-owner'
         $routing.IsOrphaned | Should -BeFalse
+    }
+
+    It 'routes Azure/avm issues only for cutover module paths' {
+        $script:issue.body = "### Module`n`ntf/ptn/example-repo`n`n### Description`nDetails."
+        $script:issue.url = 'https://github.com/Azure/avm/issues/42'
+        Mock Get-AvmRepositoryFileAtRef {
+            [pscustomobject]@{ Content = '{"owners":["monorepo-owner"]}' }
+        }
+
+        $routing = Resolve-AvmIssueOwnerRouting -Issue $script:issue `
+            -Repository 'Azure/avm' -CatalogIndex @{} -DefaultRef main `
+            -TerraformMonorepoModulePath @('tf/ptn/example-repo') -TimelineEvents @()
+
+        $routing.Skip | Should -BeFalse
+        $routing.AssigneesToAdd | Should -Contain 'monorepo-owner'
+        $routing.NewLabels | Should -Contain 'Class: Pattern Module :package:'
+        $routing.ModuleName | Should -Be 'tf/ptn/example-repo'
+    }
+
+    It 'leaves non-cutover Azure/avm module issues to the existing path' {
+        $script:issue.body = "### Module`n`ntf/ptn/example-repo"
+        $routing = Resolve-AvmIssueOwnerRouting -Issue $script:issue `
+            -Repository 'Azure/avm' -CatalogIndex @{} -DefaultRef main `
+            -TerraformMonorepoModulePath @() -TimelineEvents @()
+
+        $routing.Skip | Should -BeTrue
     }
 
     It 'flags an orphaned module and mentions the tooling-contributors team instead of assigning' {
@@ -386,6 +419,13 @@ Describe 'Issue owner routing workflow safety' {
         $script:workflowText | Should -Match '(?m)^\s{10}WHAT_IF:\s*\$\{\{\s*inputs\.what_if\s*\}\}\s*$'
         $script:workflowText | Should -Match "\`$whatIf\s*=\s*\`$env:WHAT_IF\s*-eq\s*'true'"
         ([int]'') | Should -Be 0
+    }
+
+    It 'routes publishing-only Azure/avm module issues with the same owner rules' {
+        $script:workflowText | Should -Match 'repositories: bicep-registry-modules,avm'
+        $script:workflowText | Should -Match 'Get-AvmTerraformMonorepoRoutingPath'
+        $script:workflowText | Should -Match "-Repository 'Azure/avm'"
+        $script:workflowText | Should -Match '-TerraformMonorepoModulePath \$modules'
     }
 
     It 'maps each scheduled cron to an explicit non-empty lookback, using the dispatch input only for workflow_dispatch' {

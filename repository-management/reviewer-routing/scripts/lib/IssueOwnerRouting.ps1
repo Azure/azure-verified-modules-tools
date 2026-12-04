@@ -98,11 +98,16 @@ function Get-AvmIssueOwnerRoutingModuleReference {
     if ([string]::IsNullOrWhiteSpace($Body)) {
         return $null
     }
-    $match = [regex]::Match($Body, '(?:\r?\n)(avm/(res|ptn|utl)/\S+)')
+    $match = [regex]::Match(
+        $Body,
+        '(?:\r?\n)(?<module>(?:avm/(res|ptn|utl)/\S+|tf/(?<tfkind>res|ptn|utl)/\S+))'
+    )
     if (-not $match.Success) {
         return $null
     }
-    return @{ ModuleName = $match.Groups[1].Value.Trim(); ModuleType = $match.Groups[2].Value }
+    $moduleName = $match.Groups['module'].Value.Trim()
+    $kind = ($moduleName -split '/')[1]
+    return @{ ModuleName = $moduleName; ModuleType = $kind }
 }
 
 function Resolve-AvmIssueOwnerRouting {
@@ -119,6 +124,7 @@ function Resolve-AvmIssueOwnerRouting {
         [Parameter(Mandatory)] [string] $Repository,
         [Parameter(Mandatory)] [hashtable] $CatalogIndex,
         [Parameter(Mandatory)] [string] $DefaultRef,
+        [AllowEmptyCollection()] [string[]] $TerraformMonorepoModulePath = @(),
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $TimelineEvents
     )
 
@@ -131,13 +137,29 @@ function Resolve-AvmIssueOwnerRouting {
         return @{ Skip = $true }
     }
 
-    $topLevelModulePath = Get-AvmBicepTopLevelModulePath -Path $reference.ModuleName
+    $topLevelModulePath = if ($Repository -ieq 'Azure/avm') {
+        Get-AvmTerraformMonorepoTopLevelModulePath -Path $reference.ModuleName
+    }
+    else {
+        Get-AvmBicepTopLevelModulePath -Path $reference.ModuleName
+    }
     if ($null -eq $topLevelModulePath) {
+        return @{ Skip = $true }
+    }
+    if ($Repository -ieq 'Azure/avm' -and
+        $topLevelModulePath -cnotin $TerraformMonorepoModulePath) {
         return @{ Skip = $true }
     }
 
     $authorLogin = if ($Issue.PSObject.Properties['author'] -and $Issue.author -and $Issue.author.PSObject.Properties['login']) { $Issue.author.login } else { $null }
-    $moduleExists = Test-AvmBicepModuleExists -TopLevelModulePath $topLevelModulePath -CatalogIndex $CatalogIndex -Repository $Repository -Ref $DefaultRef
+    $moduleExists = if ($Repository -ieq 'Azure/avm') {
+        $null -ne (Get-AvmRepositoryFileAtRef -Repository $Repository `
+                -Path "$topLevelModulePath/metadata.json" -Ref $DefaultRef -AllowMissing)
+    }
+    else {
+        Test-AvmBicepModuleExists -TopLevelModulePath $topLevelModulePath `
+            -CatalogIndex $CatalogIndex -Repository $Repository -Ref $DefaultRef
+    }
     $owners = @()
     if ($moduleExists) {
         $owners = @(Get-AvmModuleOwners -TopLevelModulePath $topLevelModulePath -CatalogIndex $CatalogIndex -Repository $Repository -Ref $DefaultRef)
@@ -247,7 +269,8 @@ function Set-AvmIssueOwnerRoutingForIssue {
         [Parameter(Mandatory)] [object] $Issue,
         [Parameter(Mandatory)] [string] $Repository,
         [Parameter(Mandatory)] [hashtable] $CatalogIndex,
-        [Parameter(Mandatory)] [string] $DefaultRef
+        [Parameter(Mandatory)] [string] $DefaultRef,
+        [AllowEmptyCollection()] [string[]] $TerraformMonorepoModulePath = @()
     )
 
     $outcome = [ordered]@{
@@ -263,7 +286,8 @@ function Set-AvmIssueOwnerRoutingForIssue {
 
     $timelineEvents = @(Get-AvmIssueOwnerRoutingTimeline -Repository $Repository -Number $Issue.number)
     $routing = Resolve-AvmIssueOwnerRouting -Issue $Issue -Repository $Repository -CatalogIndex $CatalogIndex `
-        -DefaultRef $DefaultRef -TimelineEvents $timelineEvents
+        -DefaultRef $DefaultRef -TerraformMonorepoModulePath $TerraformMonorepoModulePath `
+        -TimelineEvents $timelineEvents
 
     if ($routing.Skip) {
         Write-Host "Issue [$($Issue.url)] is not a module issue with a recognized module reference. Skipping."
@@ -382,13 +406,15 @@ function Invoke-AvmIssueOwnerRouting {
         [Parameter(Mandatory)] [string] $Repository,
         [string] $IssueUrl,
         [int] $UpdatedWithinMinutes = 0,
-        [string] $DefaultRef = 'main'
+        [string] $DefaultRef = 'main',
+        [AllowEmptyCollection()] [string[]] $TerraformMonorepoModulePath = @()
     )
 
     try {
         $issues = @(Get-AvmIssueOwnerRoutingCandidates -Repository $Repository -IssueUrl $IssueUrl -UpdatedWithinMinutes $UpdatedWithinMinutes)
         Write-Verbose "Processing [$($issues.Count)] module issue(s) in [$Repository]." -Verbose
-        $catalogIndex = Get-AvmReviewerRoutingCatalogIndex -Repository $Repository
+        $catalogIndex = Get-AvmReviewerRoutingCatalogIndex -Repository $Repository `
+            -Ecosystem $(if ($Repository -ieq 'Azure/avm') { 'terraform' } else { 'bicep' })
     }
     catch {
         # A pre-loop setup failure is fatal (there is nothing left to sweep), but a bare
@@ -411,7 +437,9 @@ function Invoke-AvmIssueOwnerRouting {
         # item in the log, independent of gh's own argument echo.
         Write-Verbose "[$index/$total] Routing issue [$($issue.url)]." -Verbose
         try {
-            $outcome = Set-AvmIssueOwnerRoutingForIssue -Issue $issue -Repository $Repository -CatalogIndex $catalogIndex -DefaultRef $DefaultRef -WhatIf:$WhatIfPreference
+            $outcome = Set-AvmIssueOwnerRoutingForIssue -Issue $issue -Repository $Repository `
+                -CatalogIndex $catalogIndex -DefaultRef $DefaultRef `
+                -TerraformMonorepoModulePath $TerraformMonorepoModulePath -WhatIf:$WhatIfPreference
             $outcomes.Add($outcome)
         }
         catch {

@@ -4,6 +4,7 @@
 param(
     [Parameter(Mandatory)][string] $DocumentationRoot,
     [Parameter(Mandatory)][string] $BicepRoot,
+    [string] $TerraformMonorepoRoot,
     [Parameter(Mandatory)][string] $SnapshotPath,
     [string] $ConfigurationPath = (Join-Path $PSScriptRoot '..' 'config.json')
 )
