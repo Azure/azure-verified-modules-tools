@@ -125,6 +125,11 @@ function Get-AvmVerbRegistry {
             Summary = 'Resume unfinished Bicep test cleanup from a saved state file.'
         }
         [pscustomobject]@{
+            Path    = [string[]]@('test', 'upgrade')
+            Cmdlet  = 'Invoke-AvmTestUpgrade'
+            Summary = 'Deploy the latest Terraform release, upgrade it to the working tree and report unexpected changes.'
+        }
+        [pscustomobject]@{
             Path    = [string[]]@('register-features')
             Cmdlet  = 'Register-AvmFeature'
             Summary = 'Ensure required Azure features are registered in a selected test subscription.'
