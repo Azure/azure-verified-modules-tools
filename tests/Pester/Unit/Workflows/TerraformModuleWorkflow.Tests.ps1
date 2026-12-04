@@ -197,6 +197,58 @@ Describe 'terraform-module reusable workflow' {
         }
     }
 
+    It 'resolves an explicit release repair to the verified tag commit' {
+        $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
+        $release = ConvertFrom-Yaml (Get-Content -LiteralPath (
+                Join-Path $root '.github' 'workflows' 'terraform-release.yml') -Raw)
+        $targetStep = @($release.jobs.initialize.steps |
+                Where-Object name -EQ 'Validate release target')[0]
+        $prefix = @'
+const context = {
+  repo: { owner: 'Azure', repo: 'avm' },
+  ref: 'refs/heads/main',
+  eventName: 'workflow_dispatch'
+};
+const outputs = {};
+const core = { setOutput: (name, value) => { outputs[name] = value; } };
+const github = {
+  rest: {
+    repos: {
+      getBranch: async () => ({ data: { commit: { sha: 'c'.repeat(40) } } }),
+      compareCommits: async () => ({ data: { merge_base_commit: { sha: 'b'.repeat(40) } } })
+    },
+    git: {
+      getRef: async () => ({ data: { object: { type: 'tag', sha: 'd'.repeat(40) } } }),
+      getTag: async () => ({ data: { object: { type: 'commit', sha: 'b'.repeat(40) } } })
+    }
+  }
+};
+(async () => {
+'@
+        $suffix = @'
+console.log(JSON.stringify(outputs));
+})().catch(error => { console.error(error); process.exit(1); });
+'@
+        $scriptPath = Join-Path $TestDrive 'resolve-release-target.js'
+        Set-Content -LiteralPath $scriptPath `
+            -Value ($prefix + "`n" + [string]$targetStep.with.script + "`n" + $suffix) `
+            -Encoding utf8NoBOM
+        $node = (Get-Command node -CommandType Application -ErrorAction Stop).Source
+        $module = Get-Module Avm.Authoring -ErrorAction Stop
+        $result = & $module {
+            param($FilePath, $ScriptPath)
+            Invoke-AvmProcess -FilePath $FilePath -ArgumentList @($ScriptPath) `
+                -EnvVars @{
+                    REQUESTED_COMMIT = ''
+                    REPAIR_TAG       = 'tf/ptn/example-repo/1.2.3'
+                    MODULE_PATH      = 'tf/ptn/example-repo'
+                }
+        } $node $scriptPath
+        $result.ExitCode | Should -Be 0
+        ($result.StdOut | ConvertFrom-Json).sha |
+            Should -BeExactly ('b' * 40)
+    }
+
     It 'validates reviewed metadata only at the exact approved checkout' {
         $root = Join-Path $TestDrive ('approved-metadata-' + [guid]::NewGuid().ToString('N'))
         $module = Join-Path $root 'tf' 'ptn' 'example-repo'
