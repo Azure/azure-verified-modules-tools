@@ -20,7 +20,7 @@ function Resolve-AvmTerraformMonorepoConfiguration {
     $value = $RepositoryConfig.terraformMonorepo
     $required = @(
         'repository', 'repositoryId', 'ownerId', 'defaultBranch',
-        'requiredCheck', 'engineeringOwnerTeamId'
+        'requiredCheck'
     )
     foreach ($name in $required) {
         if (-not $value.PSObject.Properties[$name]) {
@@ -28,7 +28,7 @@ function Resolve-AvmTerraformMonorepoConfiguration {
                 "terraformMonorepo is missing '$name'.")
         }
     }
-    foreach ($name in @('repositoryId', 'ownerId', 'engineeringOwnerTeamId')) {
+    foreach ($name in @('repositoryId', 'ownerId')) {
         if ($value.$name -isnot [long] -and $value.$name -isnot [int] -or
             [long]$value.$name -le 0) {
             throw [System.ArgumentException]::new(
@@ -47,7 +47,6 @@ function Resolve-AvmTerraformMonorepoConfiguration {
         OwnerId = [long]$value.ownerId
         DefaultBranch = [string]$value.defaultBranch
         RequiredCheck = [string]$value.requiredCheck
-        EngineeringOwnerTeamId = [long]$value.engineeringOwnerTeamId
     }
 }
 

@@ -83,6 +83,11 @@ with `Get-AvmTerraformMonorepoModuleIndex` to PowerShell Gallery using the
 Scheduled and repository-dispatch sync use the released package and stop if
 it lacks the index command. Manual previews can use the workflow checkout.
 
+Before the first `v1+` module check, verify the Azure/avm workflow token can
+read the engineering owners team membership as well as PR reviews, including
+from a fork PR. An API failure blocks the check; it is not treated as approval.
+The publishing workflow is deferred.
+
 ### One-off import procedure
 
 Run the following as a bounded, approved agent batch for selected repositories.

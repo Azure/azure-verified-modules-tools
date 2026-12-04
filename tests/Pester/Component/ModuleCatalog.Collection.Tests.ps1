@@ -460,6 +460,71 @@ Describe 'Component: module catalog registry collection' -Tag Component {
         (Get-AvmCatalogTerraformRegistry -Identity $identity).Root.status | Should -BeExactly 'not-published'
     }
 
+    It 'verifies one exact Terraform Registry version through the catalog client' {
+        $identity = New-AvmCatalogIdentity -Ecosystem terraform `
+            -Repository 'Azure/terraform-azurerm-avm-res-test-module' -ModulePath '.'
+        Mock Invoke-AvmCatalogRequestSet {
+            $Requests | ForEach-Object {
+                [pscustomobject]@{
+                    StatusCode = 200
+                    Content = (@{
+                            version = '1.2.3'
+                            submodules = @()
+                            published_at = '2024-03-01T00:00:00Z'
+                        } | ConvertTo-Json -Compress)
+                }
+            }
+        }
+
+        $release = Get-AvmCatalogTerraformRegistryVersion -Identity $identity -Version '1.2.3'
+
+        $release.version | Should -BeExactly '1.2.3'
+        Should -Invoke Invoke-AvmCatalogRequestSet -Exactly 1 -ParameterFilter {
+            $Activity -eq 'Terraform registry version 1.2.3' -and
+            [string]$Requests[0].Uri -like '*/avm-res-test-module/azurerm/1.2.3'
+        }
+    }
+
+    It 'returns null when an exact Terraform Registry version is not published' {
+        $identity = New-AvmCatalogIdentity -Ecosystem terraform `
+            -Repository 'Azure/terraform-azurerm-avm-res-test-module' -ModulePath '.'
+        Mock Invoke-AvmCatalogRequestSet {
+            [pscustomobject]@{ StatusCode = 404; Content = '{}' }
+        }
+
+        Get-AvmCatalogTerraformRegistryVersion -Identity $identity -Version '1.2.3' |
+            Should -BeNullOrEmpty
+    }
+
+    It 'copies publishing-only Terraform source from the monorepo snapshot' {
+        $root = Join-Path $TestDrive 'avm'
+        $moduleRoot = Join-Path $root 'tf' 'ptn' 'example-repo'
+        New-Item -ItemType Directory -Path (Join-Path $moduleRoot 'modules' 'child') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') -Value 'terraform {}'
+        Set-Content -LiteralPath (Join-Path $moduleRoot 'metadata.json') `
+            -Value '{"moduleDisplayName":"Example","owners":[]}'
+        Set-Content -LiteralPath (Join-Path $moduleRoot 'modules' 'child' 'main.tf') `
+            -Value 'variable "name" {}'
+        $destination = Join-Path $TestDrive 'terraform'
+        $entry = [pscustomobject]@{
+            ModulePath = 'tf/ptn/example-repo'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+        }
+
+        Copy-AvmCatalogTerraformMonorepoSource -RepositoryRoot $root `
+            -Destination $destination -Module @($entry) -Confirm:$false
+
+        Test-Path -LiteralPath (
+            Join-Path $destination 'terraform-azurerm-avm-ptn-example-repo' '.avm-source-present'
+        ) | Should -BeTrue
+        Test-Path -LiteralPath (
+            Join-Path $destination 'terraform-azurerm-avm-ptn-example-repo' 'metadata.json'
+        ) | Should -BeTrue
+        Test-Path -LiteralPath (
+            Join-Path $destination 'terraform-azurerm-avm-ptn-example-repo' 'modules' 'child' '.avm-source-present'
+        ) | Should -BeTrue
+    }
+
     It 'caches every migrated user and team across modules with nullable display data' {
         $owners = @('owner-one', '@Azure/avm-core-modules', '@Azure/second-team')
         $inventory = [pscustomobject]@{

@@ -770,6 +770,35 @@ function Get-AvmCatalogTerraformRegistry {
     return (Get-AvmCatalogTerraformRegistrySet -Identities @($Identity))[$Identity.Repository]
 }
 
+function Get-AvmCatalogTerraformRegistryVersion {
+    [CmdletBinding()]
+    [OutputType([System.Collections.IDictionary])]
+    param(
+        [Parameter(Mandatory)][object] $Identity,
+        [Parameter(Mandatory)][string] $Version
+    )
+
+    if ($Version -cnotmatch '^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$') {
+        throw [System.ArgumentException]::new(
+            'Terraform Registry verification requires an exact stable MAJOR.MINOR.PATCH version.')
+    }
+    $uri = "https://registry.terraform.io/v1/modules/Azure/$($Identity.RepositoryId)/$($Identity.Provider)/$Version"
+    $response = (Invoke-AvmCatalogRequestSet `
+            -Activity "Terraform registry version $Version" `
+            -Requests @((New-AvmCatalogRequest -Uri $uri -AllowNotFound)))[0]
+    if ($response.StatusCode -eq 404) {
+        return $null
+    }
+    $release = Get-AvmCatalogResponseJson -Response $response
+    if ($release -isnot [System.Collections.IDictionary] -or
+        $release.version -cne $Version -or
+        $release.submodules -isnot [array]) {
+        throw [System.IO.InvalidDataException]::new(
+            "Terraform Registry returned an unexpected exact-version contract for $uri.")
+    }
+    return $release
+}
+
 function Get-AvmCatalogEnrichment {
     [CmdletBinding()]
     param([object] $Inventory, [securestring] $GitHubToken)
@@ -1080,6 +1109,66 @@ function Save-AvmCatalogTerraformSourceSet {
         }
     }
     return , @($repositories | ForEach-Object { $revisions[$_] })
+}
+
+function Copy-AvmCatalogTerraformMonorepoSource {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string] $RepositoryRoot,
+        [Parameter(Mandatory)][string] $Destination,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]] $Module
+    )
+
+    foreach ($entry in $Module) {
+        $source = Join-Path $RepositoryRoot (
+            $entry.ModulePath.Replace('/', [IO.Path]::DirectorySeparatorChar)
+        )
+        if (-not (Test-Path -LiteralPath $source -PathType Container)) {
+            throw [System.IO.FileNotFoundException]::new(
+                "Terraform monorepo module source is missing: $($entry.ModulePath)")
+        }
+        $target = Join-Path $Destination (
+            $entry.Repository.Substring('Azure/'.Length)
+        )
+        $directories = @(Get-Item -LiteralPath $source) + @(
+            Get-ChildItem -LiteralPath (Join-Path $source 'modules') `
+                -Directory -ErrorAction SilentlyContinue
+        )
+        foreach ($directory in $directories) {
+            $scope = [IO.Path]::GetRelativePath(
+                $source, $directory.FullName).Replace('\', '/')
+            if ($scope -ceq '.') { $scope = '.' }
+            $scopeTarget = if ($scope -ceq '.') {
+                $target
+            }
+            else {
+                Join-Path $target $scope
+            }
+            $hasSource = @(
+                Get-ChildItem -LiteralPath $directory.FullName -File `
+                    -Filter '*.tf' -ErrorAction SilentlyContinue
+            ).Count -gt 0 -or @(
+                Get-ChildItem -LiteralPath $directory.FullName -File `
+                    -Filter '*.tf.json' -ErrorAction SilentlyContinue
+            ).Count -gt 0
+            $metadata = Join-Path $directory.FullName 'metadata.json'
+            if (-not $hasSource -and -not (Test-Path -LiteralPath $metadata -PathType Leaf)) {
+                continue
+            }
+            if ($PSCmdlet.ShouldProcess(
+                    $scopeTarget,
+                    'Save Terraform monorepo source evidence into the catalog snapshot')) {
+                $null = New-Item -ItemType Directory -Path $scopeTarget -Force
+                if ($hasSource) {
+                    [IO.File]::WriteAllBytes(
+                        (Join-Path $scopeTarget '.avm-source-present'), [byte[]]@())
+                }
+                if (Test-Path -LiteralPath $metadata -PathType Leaf) {
+                    [IO.File]::Copy($metadata, (Join-Path $scopeTarget 'metadata.json'))
+                }
+            }
+        }
+    }
 }
 
 function Save-AvmCatalogTerraformSource {
