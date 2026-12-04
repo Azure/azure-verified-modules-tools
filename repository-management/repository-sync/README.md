@@ -93,6 +93,13 @@ Do not turn it into an always-running migration framework.
    `<module-path>/X.Y.Z` tag; reject missing objects, collisions, divergent
    aliases, and annotations that cannot be preserved byte-for-byte. Record
    anomalies instead of normalizing them silently.
+1. After history import, inspect each module-root `_header.md` and editorially
+   move only useful module-specific guidance into the optional root
+   `README.notes.md`. Omit headings, descriptions, and boilerplate already
+   supplied by metadata or the standard template; remove the migrated
+   module-root `_header.md`. This is judgment-based editing, not an exact
+   conversion, and needs no converter tool. Do not apply this step to examples
+   or nested modules.
 1. Rebuild docs and verify metadata, local source projection, tag ancestry,
    annotation bytes, release bodies, policy files, and the module-specific
    environment/OIDC plan. A failed check stops the batch before merge.
