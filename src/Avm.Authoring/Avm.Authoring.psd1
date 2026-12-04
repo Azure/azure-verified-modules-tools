@@ -68,7 +68,6 @@
             BicepWorkflowOrchestration      = 1
             BicepReleaseSelection           = 1
             TerraformMonorepoRelease        = 1
-            BicepWorkflowE2eRuntime         = 1
             BicepAzureDependencyInventory   = 1
         }
         PSData          = @{

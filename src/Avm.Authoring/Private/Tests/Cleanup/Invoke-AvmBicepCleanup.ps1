@@ -153,8 +153,15 @@ function Invoke-AvmBicepCleanup {
         foreach ($resource in Get-AvmBicepCleanupResourceRecord -Existing $state['resources'] -ResourceIds @($ids)) {
             $records.Add($resource['id'], $resource)
         }
+        $protectedResourceIds = if ($state.Contains('protectedResourceIds')) {
+            @($state['protectedResourceIds'])
+        }
+        else {
+            @()
+        }
         $excluded = @($records.Keys | Where-Object {
-                Test-AvmBicepCleanupExclusion -ResourceId $_ -SubscriptionId $state['subscriptionId']
+                Test-AvmBicepCleanupExclusion -ResourceId $_ -SubscriptionId $state['subscriptionId'] `
+                    -ProtectedResourceIds $protectedResourceIds
             })
         foreach ($id in $excluded) {
             if ($RequireCompleteRemoval) {

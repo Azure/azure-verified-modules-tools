@@ -270,11 +270,15 @@ requested. Missing required scenarios are reported without requiring modules
 to add them yet; an existing required scenario cannot bypass validation with
 `.e2eignore`.
 
-The caller must handle `opened`, `reopened`, `synchronize`, `labeled` and
-`unlabeled` pull-request events, including removal of either E2E label. Labels
-persist across commits, but results must be produced for the new revision.
-Removing both E2E labels makes a new run fail its merge gate when
-required examples exist; it does not stop cloud work already authorized.
+The PR-check caller handles `opened`, `reopened` and `synchronize`. A read-only
+label observer handles `labeled` and `unlabeled` for either E2E label; its trusted
+rerun handler reruns only the matching PR-check workflow for the unchanged live
+head. The full rerun refreshes validation and report checks, reading live labels
+instead of the original event snapshot. Removing the last E2E label reruns
+non-E2E checks with deployment tests deferred; it does not stop cloud work
+already authorized. The refreshed merge gate still fails unless existing required
+E2E tests are authorized and pass. Labels persist across commits, but
+results must be produced for the new revision.
 Manual dispatch retains both E2E tiers. Merge queues are not supported: callers
 must omit `merge_group`, and legacy merge-group invocations cannot access cloud
 credentials and fail the gate explicitly. Do not require a merge queue for
@@ -282,10 +286,11 @@ these repositories.
 Forks receive unprivileged checks only and need a same-repository release-branch
 handoff before authenticated validation can satisfy the merge checks.
 
-When required tests lack authorization, the gate adds an actionable run summary
-and Actions error naming both labels, and creates or updates one bot-owned PR
-comment. The comment is updated when the label requirement is satisfied; it does
-not claim the tests passed. Forks receive the summary and handoff guidance without
+When required tests lack authorization, the merge gate fails with an actionable
+run summary and Actions error naming both labels, and creates or updates one
+bot-owned PR comment. Required tests must run and pass before merging; removing
+labels cannot bypass them. Selected optional tests must also pass.
+Forks receive the summary and handoff guidance without
 attempting a write with their read-only token. Callers must grant
 `pull-requests: write`; only the reporting job uses that permission.
 When no required examples exist, the summary and sticky comment warn that their

@@ -250,10 +250,11 @@ function Invoke-AvmWorkflowReport {
     else { '<!-- avm-bicep-required-e2e-label-feedback -->' }
     try {
         $current = Invoke-AvmGitHubApi -Endpoint "repos/$Repository/pulls/$number"
-        $snapshotLabels = @($pr['labels'] | ForEach-Object { $_['name'] })
         $liveLabels = @($current['labels'] | ForEach-Object { $_['name'] })
+        $liveOptional = $liveLabels -ccontains $allLabel
+        $liveAuthorized = $liveOptional -or $liveLabels -ccontains $requiredLabel
         if ($current['head']['sha'] -cne $pr['head']['sha'] -or
-            @(@($requiredLabel, $allLabel) | Where-Object { ($snapshotLabels -ccontains $_) -ne ($liveLabels -ccontains $_) }).Count -gt 0) {
+            $state.Authorized -ne $liveAuthorized -or $state.OptionalSelected -ne $liveOptional) {
             Write-AvmReportAnnotation -Level warning -Message 'Skipped stale E2E feedback because the PR head or E2E labels changed.'
             return $report
         }

@@ -393,6 +393,45 @@ edges without a publisher change. There is no fixed group-ID interface or
 licensing, first portal access, and Fabric tenant settings remain bootstrap
 operator work outside repository sync.
 
+### Azure Local fixture activation
+
+Repository sync selects all active AVM HCI and Azure Local Terraform modules
+through the checked-in `azure-local-*` groups. Each repository has an explicit
+`consumer`, `lifecycle`, or `migration` role. The reusable Terraform workflow
+implements consumer readiness today. Lifecycle and migration roles retain their
+existing E2E path and remain explicitly unsupported until their module-specific
+contracts are added.
+
+To activate a supported consumer, the Tools `avm` environment must provide both:
+
+- `AVM_AZURE_LOCAL_ENVIRONMENT_LOCK`: the exact nonsecret version-1 BRM lock
+  configuration containing the storage account resource ID, container, canonical
+  subscription-digest blob name, and control resource-group ID.
+- `AVM_AZURE_LOCAL_ENTRA_GROUPS`: a JSON array of existing Entra group display
+  names. Together these groups must grant control-resource-group Reader and
+  lock-container Blob Data Contributor access without broadening unrelated
+  identities.
+
+Repository sync reads the target repository's own
+`AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER` before activating a consumer. A missing
+adapter leaves that repository unchanged even if the global values are
+present. Once the adapter is present, supplying either global value alone
+fails; when both are present, repository
+sync validates them before local writes or GitHub/Azure operations, adds the
+supplied groups to the dedicated test identity, and publishes
+`AVM_AZURE_LOCAL_ENVIRONMENT_LOCK` plus `AVM_AZURE_LOCAL_ENVIRONMENT_MODE` only
+to consumer repositories. Lifecycle and migration repositories remain on the
+existing path. The lock source must be a verified BRM bootstrap output, not a
+hand-authored production value in this repository.
+
+Each consumer repository must also publish the module-owned
+`AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER` variable. It is version-1 JSON with
+`terraformVariables` mapping exact Terraform input names to supported BRM
+projection fields. The shared workflow writes those bindings as `TF_VAR_*`;
+publishing the projection alone does not imply that a module example consumed
+it. Repositories without the adapter remain fail-closed until their own
+module/fixture contract is implemented.
+
 BAMI creates no direct Owner assignment. A future approved saved plan destroys
 only the obsolete deterministic
 Owner assignment for the same repository principal, pinned management group,
