@@ -344,7 +344,7 @@ jobs:
                       }
                       Assert-AvmTerraformPublicationPolicyFile `
                           -SourcePath $policyPath -TargetRoot $targetCheckout `
-                          -TargetPath ([string]$file.target)
+                          -TargetPath ([string]$file.target) -ExportRoot $export
                       Copy-Item -LiteralPath $policyPath -Destination (
                           Join-Path $export $file.target
                       ) -Force

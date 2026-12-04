@@ -146,19 +146,37 @@ Describe 'Terraform publication resume state' {
     It 'rejects differing policy overlays and accepts identical bytes' {
         $source = Join-Path $TestDrive 'source-LICENSE'
         $targetRoot = Join-Path $TestDrive 'target'
+        $exportRoot = Join-Path $TestDrive 'export'
         $null = New-Item -ItemType Directory -Path $targetRoot
+        $null = New-Item -ItemType Directory -Path $exportRoot
         Set-Content -LiteralPath $source -Value 'reviewed' -NoNewline
         Set-Content -LiteralPath (Join-Path $targetRoot 'LICENSE') -Value 'reviewed' -NoNewline
+        Set-Content -LiteralPath (Join-Path $exportRoot 'LICENSE') -Value 'reviewed' -NoNewline
 
         {
             Assert-AvmTerraformPublicationPolicyFile -SourcePath $source `
-                -TargetRoot $targetRoot -TargetPath 'LICENSE'
+                -TargetRoot $targetRoot -TargetPath 'LICENSE' -ExportRoot $exportRoot
         } | Should -Not -Throw
-        Set-Content -LiteralPath (Join-Path $targetRoot 'LICENSE') -Value 'module-specific' -NoNewline
-        {
-            Assert-AvmTerraformPublicationPolicyFile -SourcePath $source `
-                -TargetRoot $targetRoot -TargetPath 'LICENSE'
-        } | Should -Throw '*differs*'
+        foreach ($root in @($targetRoot, $exportRoot)) {
+            Set-Content -LiteralPath (Join-Path $root 'LICENSE') -Value 'module-specific' -NoNewline
+            {
+                Assert-AvmTerraformPublicationPolicyFile -SourcePath $source `
+                    -TargetRoot $targetRoot -TargetPath 'LICENSE' -ExportRoot $exportRoot
+            } | Should -Throw '*differs*'
+            Set-Content -LiteralPath (Join-Path $root 'LICENSE') -Value 'reviewed' -NoNewline
+        }
+    }
+
+    It 'checks module-owned policy files before the workflow copies reviewed content' {
+        $workflow = Get-Content -LiteralPath (
+            Join-Path $script:root '.github' 'workflows' 'terraform-publish.yml') -Raw
+        $validation = $workflow.IndexOf(
+            '-TargetPath ([string]$file.target) -ExportRoot $export',
+            [StringComparison]::Ordinal)
+        $copy = $workflow.IndexOf('Copy-Item -LiteralPath $policyPath', [StringComparison]::Ordinal)
+
+        $validation | Should -BeGreaterThan -1
+        $validation | Should -BeLessThan $copy
     }
 
     It 'validates an isolated publication export with Terraform init and validate' {

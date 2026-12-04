@@ -50,17 +50,22 @@ function Assert-AvmTerraformPublicationPolicyFile {
     param(
         [Parameter(Mandatory)] [string] $SourcePath,
         [Parameter(Mandatory)] [string] $TargetRoot,
-        [Parameter(Mandatory)] [string] $TargetPath
+        [Parameter(Mandatory)] [string] $TargetPath,
+        [string] $ExportRoot
     )
 
-    $target = Join-Path $TargetRoot $TargetPath
-    if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { return }
     $sourceBytes = [IO.File]::ReadAllBytes($SourcePath)
-    $targetBytes = [IO.File]::ReadAllBytes($target)
-    if ($sourceBytes.Length -ne $targetBytes.Length -or
-        -not [Linq.Enumerable]::SequenceEqual($sourceBytes, $targetBytes)) {
-        throw [InvalidOperationException]::new(
-            "Publishing file '$TargetPath' differs from the reviewed target repository content.")
+    foreach ($root in @($TargetRoot) + @(
+            if (-not [string]::IsNullOrWhiteSpace($ExportRoot)) { $ExportRoot }
+        )) {
+        $target = Join-Path $root $TargetPath
+        if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { continue }
+        $targetBytes = [IO.File]::ReadAllBytes($target)
+        if ($sourceBytes.Length -ne $targetBytes.Length -or
+            -not [Linq.Enumerable]::SequenceEqual($sourceBytes, $targetBytes)) {
+            throw [InvalidOperationException]::new(
+                "Publishing file '$TargetPath' differs from the reviewed content.")
+        }
     }
 }
 
