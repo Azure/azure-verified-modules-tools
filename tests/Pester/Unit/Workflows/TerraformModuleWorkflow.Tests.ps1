@@ -379,7 +379,7 @@ Describe 'Terraform monorepo PR classification' {
                 repositoryGroups = @(
                     @{
                         name = 'default'
-                        pullRequestBypassTeams = @('azure-verified-modules-engineering-owners')
+                        teams = @(@{ name = 'azure-verified-modules-engineering-owners' })
                     }
                 )
             } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (

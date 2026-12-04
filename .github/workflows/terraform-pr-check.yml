@@ -226,7 +226,8 @@ jobs:
               if ($requiresEngineeringOwner) {
                   $engineeringOwnerTeam = @($config.repositoryGroups |
                       Where-Object name -CEQ 'default' |
-                      ForEach-Object { $_.pullRequestBypassTeams } |
+                      ForEach-Object { $_.teams } |
+                      ForEach-Object name |
                       Where-Object { $_ -ceq 'azure-verified-modules-engineering-owners' })
                   if ($engineeringOwnerTeam.Count -ne 1) {
                       throw 'The v1+ engineering-owner team is not configured.'
