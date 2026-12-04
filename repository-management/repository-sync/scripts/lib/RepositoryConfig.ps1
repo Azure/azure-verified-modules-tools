@@ -94,7 +94,7 @@ function Resolve-AvmRepositoryMigration {
     $migration = $configured[0].migration
     $required = @(
         'moduleId', 'modulePath', 'repository', 'repositoryId',
-        'environment', 'releaseEnvironment', 'policyFiles'
+        'environment', 'policyFiles'
     )
     foreach ($name in $required) {
         if (-not $migration.PSObject.Properties[$name]) {
@@ -139,17 +139,14 @@ function Resolve-AvmRepositoryMigration {
         throw [System.ArgumentException]::new(
             "Repository '$RepositoryId' migration repositoryId must be positive.")
     }
-    foreach ($environmentProperty in @('environment', 'releaseEnvironment')) {
-        $environmentName = [string]$migration.$environmentProperty
-        if ($environmentName -cnotmatch '^[a-z][a-z0-9-]*$') {
-            throw [System.ArgumentException]::new(
-                "Repository '$RepositoryId' migration $environmentProperty must be a lowercase deployment environment name.")
-        }
-    }
-    if ($migration.environment -cne "tf-$RepositoryId" -or
-        $migration.releaseEnvironment -cne "tf-$RepositoryId-release") {
+    $environmentName = [string]$migration.environment
+    if ($environmentName -cnotmatch '^[a-z][a-z0-9-]*$') {
         throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration environments must match the protected module identity.")
+            "Repository '$RepositoryId' migration environment must be a lowercase deployment environment name.")
+    }
+    if ($migration.environment -cne "tf-$RepositoryId") {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' migration environment must match the protected module identity.")
     }
     $policyFiles = @($migration.policyFiles)
     if ($policyFiles.Count -eq 0) {
@@ -205,7 +202,6 @@ function Resolve-AvmRepositoryMigration {
         RepositoryId = [long]$migration.repositoryId
         RegistryAddress = $registryAddress
         Environment = [string]$migration.environment
-        ReleaseEnvironment = [string]$migration.releaseEnvironment
         IdentitySource = if ($moduleMatches.Count -eq 1) { 'metadata' } else { 'onboarding' }
         PolicyFiles = @($policyFiles)
     }

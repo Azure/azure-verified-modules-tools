@@ -54,12 +54,13 @@ Describe 'Repository sync unified driver' -Tag Component {
             stateContainerName         = 'tme-state'
             bamiSettings               = New-AvmTestBamiSettings
             repositorySyncRepositoryId = '1239632211'
-            terraformMonorepoModule = @([pscustomobject]@{
-                    ModuleId = 'avm-ptn-example-repo'
-                    ModulePath = 'tf/ptn/example-repo'
-                    Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-                    RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
-                })
+            terraformMonorepoModule = @()
+        }
+        $script:terraformMetadataModule = [pscustomobject]@{
+            ModuleId = 'avm-ptn-example-repo'
+            ModulePath = 'tf/ptn/example-repo'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
         }
         $script:fixture = @{
             Events              = [System.Collections.Generic.List[string]]::new()
@@ -215,13 +216,13 @@ Describe 'Repository sync unified driver' -Tag Component {
                 repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
                 repositoryId = 1234
                 environment = 'tf-avm-ptn-example-repo'
-                releaseEnvironment = 'tf-avm-ptn-example-repo-release'
                 policyFiles = @(@{
                         source = 'LICENSE'; target = 'LICENSE'
                     })
             }
         }
         $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
         $script:arguments.planOnly = $true
 
         $null = & $script:driver @script:arguments
@@ -241,13 +242,13 @@ Describe 'Repository sync unified driver' -Tag Component {
                 repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
                 repositoryId = 1234
                 environment = 'tf-avm-ptn-example-repo'
-                releaseEnvironment = 'tf-avm-ptn-example-repo-release'
                 policyFiles = @(@{
                         source = 'LICENSE'; target = 'LICENSE'
                     })
             }
         }
         $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
         $script:arguments.planOnly = $false
 
         $null = & $script:driver @script:arguments
@@ -265,13 +266,13 @@ Describe 'Repository sync unified driver' -Tag Component {
                 repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
                 repositoryId = 1234
                 environment = 'tf-avm-ptn-example-repo'
-                releaseEnvironment = 'tf-avm-ptn-example-repo-release'
                 policyFiles = @(@{
                         source = 'LICENSE'; target = 'LICENSE'
                     })
             }
         }
         $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
         $script:arguments.planOnly = $true
         $script:arguments.candidateOutputDirectory = Join-Path $script:terraformRoot 'candidate'
 
@@ -293,13 +294,13 @@ Describe 'Repository sync unified driver' -Tag Component {
                 repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
                 repositoryId = 1234
                 environment = 'tf-avm-ptn-example-repo'
-                releaseEnvironment = 'tf-avm-ptn-example-repo-release'
                 policyFiles = @(@{
                         source = 'LICENSE'; target = 'LICENSE'
                     })
             }
         }
         $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
         $script:arguments.planOnly = $true
 
         $null = & $script:driver @script:arguments
@@ -327,7 +328,6 @@ Describe 'Repository sync unified driver' -Tag Component {
                 repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
                 repositoryId = 1234
                 environment = 'tf-avm-ptn-example-repo'
-                releaseEnvironment = 'tf-avm-ptn-example-repo-release'
                 policyFiles = @(@{ source = 'LICENSE'; target = 'LICENSE' })
             }
         }
