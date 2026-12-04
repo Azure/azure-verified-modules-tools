@@ -400,26 +400,26 @@ function Get-AvmTerraformReleasePlanInternal {
         }
         $notes = Get-AvmTerraformReleaseNote -PullRequest $pullRequests
         $proposal = [pscustomobject]@{
-            ModuleId           = $entry.ModuleId
-            ModulePath         = $entry.ModulePath
-            Repository         = $entry.Repository
-            RegistryAddress    = $entry.RegistryAddress
-            Version            = $version.ToString()
-            Tag                = $tag
-            Bump               = $bump
-            PullRequests       = @($pullRequests.Number)
-            Notes              = $notes
-            Annotation         = @(
+            ModuleId        = $entry.ModuleId
+            ModulePath      = $entry.ModulePath
+            Repository      = $entry.Repository
+            RegistryAddress = $entry.RegistryAddress
+            Version         = $version.ToString()
+            Tag             = $tag
+            Bump            = $bump
+            PullRequests    = @($pullRequests.Number)
+            Notes           = $notes
+            Annotation      = @(
                 "AVM Terraform release $tag"
                 "Bump: $bump"
                 "Pull requests: $((@($pullRequests.Number) | ForEach-Object { "#$_" }) -join ', ')"
                 ''
                 $notes
             ) -join "`n"
-            TaggerName         = 'azure-verified-modules[bot]'
-            TaggerEmail        = '187664033+azure-verified-modules[bot]@users.noreply.github.com'
-            TargetCommit       = $TargetCommit
-            Reused             = [bool]$state.ReusedTag
+            TaggerName      = 'azure-verified-modules[bot]'
+            TaggerEmail     = '187664033+azure-verified-modules[bot]@users.noreply.github.com'
+            TargetCommit    = $TargetCommit
+            Reused          = [bool]$state.ReusedTag
         }
         $proposal | Add-Member -NotePropertyName ProposalId `
             -NotePropertyValue (Get-AvmTerraformReleaseProposalId -Plan $proposal)
