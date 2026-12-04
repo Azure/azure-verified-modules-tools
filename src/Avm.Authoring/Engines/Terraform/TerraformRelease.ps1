@@ -83,8 +83,8 @@ function Get-AvmTerraformReleaseTagState {
     )
 
     $prefix = "$ModulePath/"
-    $pattern = '^' + [regex]::Escape($prefix) +
-        '(?<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$'
+    $versionPattern = '(?<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$'
+    $pattern = '^' + [regex]::Escape($prefix) + $versionPattern
     $versions = @{}
     foreach ($tag in @($Tags.Keys)) {
         if (-not $tag.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
@@ -484,6 +484,7 @@ function Set-AvmTerraformReleaseTagsInternal {
 }
 
 function Set-AvmTerraformSourceReleaseInternal {
+    [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)] [string] $Tag,
         [Parameter(Mandatory)] [string] $Body
@@ -492,12 +493,15 @@ function Set-AvmTerraformSourceReleaseInternal {
     $existing = Invoke-AvmGitHubApi `
         -Endpoint "repos/Azure/avm/releases/tags/$Tag" -AllowNotFound
     if ($null -eq $existing) {
-        Invoke-AvmGitHubApi -Method POST `
-            -Endpoint 'repos/Azure/avm/releases' -Body @{
-                tag_name = $Tag
-                name = $Tag
-                body = $Body
-            } | Out-Null
+        $release = @{
+            tag_name = $Tag
+            name     = $Tag
+            body     = $Body
+        }
+        if ($PSCmdlet.ShouldProcess($Tag, 'Create missing source GitHub Release')) {
+            Invoke-AvmGitHubApi -Method POST `
+                -Endpoint 'repos/Azure/avm/releases' -Body $release | Out-Null
+        }
         return
     }
     Assert-AvmReleaseBodyInternal -Body ([string]$existing.body) -Expected $Body
