@@ -196,11 +196,9 @@ Describe 'Bicep prepared runtime package manager bootstrap' {
 
 Describe 'Bicep runtime dependency qualification' {
     BeforeEach {
-        $script:runtimeCapability = 1
         $script:dependencyCapability = 1
         Mock Get-Module {
             [pscustomobject]@{ PrivateData = @{ AvmCapabilities = @{
-                        BicepWorkflowE2eRuntime = $script:runtimeCapability
                         BicepAzureDependencyInventory = $script:dependencyCapability
                     } } }
         } -ParameterFilter { $Name -eq 'Avm.Authoring' }
@@ -223,28 +221,6 @@ Describe 'Bicep runtime dependency qualification' {
         $script:dependencyCapability = $Value
         { & $script:dependencyBootstrap } | Should -Throw '*BicepAzureDependencyInventory*'
         Should -Invoke Install-PSResource -Exactly 0
-    }
-
-    It 'stops before Azure work when runtime capability is not an integer' {
-        $script:runtimeCapability = '1'
-        { & $script:dependencyBootstrap } | Should -Throw '*BicepWorkflowE2eRuntime*'
-        Should -Invoke Install-PSResource -Exactly 0
-    }
-
-    It 'requires runtime capability two only for the Azure Local route' {
-        $savedRoute = $env:E2E_ROUTE
-        try {
-            $env:E2E_ROUTE = 'azure-local'
-            { & $script:dependencyBootstrap } | Should -Throw '*BicepWorkflowE2eRuntime >= 2*'
-            $script:runtimeCapability = 2
-            { & $script:dependencyBootstrap } | Should -Not -Throw
-            $env:E2E_ROUTE = 'native'
-            $script:runtimeCapability = 1
-            { & $script:dependencyBootstrap } | Should -Not -Throw
-        }
-        finally {
-            $env:E2E_ROUTE = $savedRoute
-        }
     }
 }
 
@@ -365,7 +341,7 @@ Describe 'Bicep reusable workflow ownership and syntax' {
         $moduleDeployment.githubSecretsContext | Should -BeExactly '${{ secrets.AVM_SECRETS_CONTEXT }}'
     }
 
-    It 'uses the shared pinned installer and retains runtime capabilities' {
+    It 'uses the shared pinned installer' {
         $runtimeNames = @(
             'bicep-module-runtime', 'bicep-module-runtime-deployment',
             'bicep-module-runtime-e2e', 'bicep-module-runtime-release',
@@ -386,7 +362,6 @@ Describe 'Bicep reusable workflow ownership and syntax' {
                 $installer.uses | Should -Match '^Azure/azure-verified-modules-tools/\.github/actions/install-avm-authoring@[0-9a-f]{40}$'
             }
             $text | Should -Not -Match 'Install-PSResource -Name Avm\.Authoring'
-            $text | Should -Match 'AvmCapabilities'
         }
         $release = $script:workflows['bicep-module-runtime-release'].jobs.release
         $tagging = $release.steps | Where-Object { $_.name -eq 'Create module release tags' }
