@@ -19,6 +19,7 @@
         'Get-AvmCatalogTelemetryPrefix',
         'Get-AvmE2eScenarioSelection',
         'Get-AvmModuleContext',
+        'Get-AvmTerraformMonorepoModuleIndex',
         'Get-AvmTool',
         'Get-AvmVersion',
         'Export-AvmTerraformModule',
@@ -26,6 +27,7 @@
         'Initialize-AvmModuleMetadata',
         'Initialize-AvmBicepReleaseMatrix',
         'Initialize-AvmBicepWorkflowMatrix',
+        'Initialize-AvmTerraformReleaseMatrix',
         'Install-AvmTool',
         'New-AvmTelemetryIdPrefix',
         'Invoke-Avm',
@@ -49,6 +51,7 @@
         'Register-AvmFeature',
         'Select-AvmTestSubscription',
         'Set-AvmBicepReleaseTags',
+        'Set-AvmTerraformReleaseTags',
         'Test-AvmModuleMetadata',
         'Update-AvmAuthoring',
         'Write-AvmError'
@@ -64,6 +67,7 @@
             PowerShellModuleArchiveRecovery = 1
             BicepWorkflowOrchestration      = 1
             BicepReleaseSelection           = 1
+            TerraformMonorepoRelease        = 2
             BicepAzureDependencyInventory   = 1
         }
         PSData          = @{

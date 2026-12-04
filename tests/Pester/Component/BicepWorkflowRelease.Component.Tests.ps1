@@ -40,7 +40,7 @@ Describe 'Component: Bicep workflow release-tag safeguards' -Tag Component {
         $script:remoteTags = ''
         $script:pushExitCode = 0
         $script:concurrentTarget = ''
-        Mock Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring {
+        Mock Invoke-AvmReleaseGit -ModuleName Avm.Authoring {
             $code = 0
             $output = switch ($Arguments[0]) {
                 'rev-parse' {
@@ -59,7 +59,9 @@ Describe 'Component: Bicep workflow release-tag safeguards' -Tag Component {
             [pscustomobject]@{ ExitCode = $code; StdOut = [string]$output; StdErr = '' }
         }
         Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-            if ($ArgumentList[0] -notin @('tag', 'push')) { throw "Unexpected Git mutation: $($ArgumentList[0])" }
+            if ($ArgumentList -notcontains 'tag' -and $ArgumentList -notcontains 'push') {
+                throw "Unexpected Git mutation: $($ArgumentList -join ' ')"
+            }
             if ($ArgumentList[0] -eq 'push') {
                 if ($script:concurrentTarget) {
                     $script:remoteTags = "$script:concurrentTarget`trefs/tags/$script:modulePath/1.2.0"
@@ -76,6 +78,15 @@ Describe 'Component: Bicep workflow release-tag safeguards' -Tag Component {
         $result[0].Tag | Should -BeExactly "$script:modulePath/1.2.0"
         $result[0].Created | Should -BeFalse
         Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
+    }
+
+    It 'preserves explicit preview and confirmation preferences at tag mutation' {
+        Mock Set-AvmReleaseTagProposalsInternal -ModuleName Avm.Authoring
+        $null = Set-AvmWorkflowReleaseTags -Root $script:root `
+            -ModulePath $script:modulePath -TargetCommit $script:target `
+            -BaseCommit $script:base -WhatIf -Confirm:$false
+        Should -Invoke Set-AvmReleaseTagProposalsInternal -ModuleName Avm.Authoring `
+            -Exactly 1 -ParameterFilter { $WhatIf -and -not $Confirm }
     }
 
     It 'does not publish metadata-only edits' {
@@ -104,6 +115,30 @@ Describe 'Component: Bicep workflow release-tag safeguards' -Tag Component {
         }
     }
 
+    It 'preserves release annotations on annotated tags' {
+        Mock Assert-AvmReleaseTagInternal -ModuleName Avm.Authoring
+        InModuleScope Avm.Authoring -Parameters @{ F = $script:root } {
+            param($F)
+            Set-AvmReleaseTagProposalsInternal -Root $F `
+                -TargetCommit ('a' * 40) -Proposal @([pscustomobject]@{
+                    Module = 'tf/ptn/example-repo'
+                    Tag = 'tf/ptn/example-repo/0.1.0'
+                    Commit = 'a' * 40
+                    Annotation = 'Bump: patch'
+                    TaggerName = 'azure-verified-modules[bot]'
+                    TaggerEmail = '187664033+azure-verified-modules[bot]@users.noreply.github.com'
+                    Reused = $false
+                    Created = $false
+                }) -Confirm:$false
+        }
+        Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 `
+            -ParameterFilter {
+                $ArgumentList -contains 'tag' -and
+                $ArgumentList -contains '--annotate' -and
+                $ArgumentList -contains 'Bump: patch'
+            }
+    }
+
     It 'resets patch on a major/minor change and refuses an occupied target tag' {
         $script:previousVersion = '{"version":"0.9"}'
         $script:remoteTags = "$script:base`trefs/tags/$script:modulePath/1.2.0"
@@ -118,7 +153,7 @@ Describe 'Component: Bicep workflow release-tag safeguards' -Tag Component {
         $result = Set-AvmWorkflowReleaseTags -Root $script:root -ModulePath $script:modulePath -TargetCommit $script:target -BaseCommit $script:base -Confirm:$false
         $result.Created | Should -BeTrue
         Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter { $ArgumentList[0] -eq 'push' }
-        Should -Invoke Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring -Exactly 2 -ParameterFilter { $Arguments[0] -eq 'ls-remote' }
+        Should -Invoke Invoke-AvmReleaseGit -ModuleName Avm.Authoring -Exactly 2 -ParameterFilter { $Arguments[0] -eq 'ls-remote' }
     }
 
     It 'retains a failed push when the remote does not confirm the same target' {
@@ -146,15 +181,15 @@ Describe 'Component: Bicep workflow release-tag safeguards' -Tag Component {
     }
 
     It 'rejects modified module inputs and a conflicting local tag' {
-        Mock Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring {
+        Mock Invoke-AvmReleaseGit -ModuleName Avm.Authoring {
             [pscustomobject]@{ ExitCode = 0; StdOut = ' M main.json'; StdErr = '' }
         } -ParameterFilter { $Arguments[0] -eq 'status' }
         { Set-AvmWorkflowReleaseTags -Root $script:root -ModulePath $script:modulePath -TargetCommit $script:target -BaseCommit $script:base -Confirm:$false } |
             Should -Throw '*unchanged from the target*'
-        Mock Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring {
+        Mock Invoke-AvmReleaseGit -ModuleName Avm.Authoring {
             [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
         } -ParameterFilter { $Arguments[0] -eq 'status' }
-        Mock Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring {
+        Mock Invoke-AvmReleaseGit -ModuleName Avm.Authoring {
             [pscustomobject]@{ ExitCode = 0; StdOut = $script:base; StdErr = '' }
         } -ParameterFilter { $Arguments[0] -eq 'rev-parse' -and $Arguments[1] -eq '-q' }
         { Set-AvmWorkflowReleaseTags -Root $script:root -ModulePath $script:modulePath -TargetCommit $script:target -BaseCommit $script:base -Confirm:$false } |
@@ -163,11 +198,11 @@ Describe 'Component: Bicep workflow release-tag safeguards' -Tag Component {
     }
 
     It 'uses the target parent for ordinary per-module publication' {
-        Mock Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring {
+        Mock Invoke-AvmReleaseGit -ModuleName Avm.Authoring {
             [pscustomobject]@{ ExitCode = 0; StdOut = $script:base; StdErr = '' }
         } -ParameterFilter { $Arguments[0] -eq 'rev-parse' -and $Arguments[1] -eq '--verify' }
         $null = Set-AvmWorkflowReleaseTags -Root $script:root -ModulePath $script:modulePath -TargetCommit $script:target -WhatIf
-        Should -Invoke Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
+        Should -Invoke Invoke-AvmReleaseGit -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
             $Arguments[0] -eq 'diff' -and $Arguments -ccontains $script:base -and $Arguments -ccontains $script:target
         }
     }
@@ -188,7 +223,7 @@ Describe 'Component: Bicep workflow release-tag safeguards' -Tag Component {
     It 'rejects option-shaped commit inputs before invoking Git' {
         { Set-AvmWorkflowReleaseTags -Root $script:root -ModulePath $script:modulePath -TargetCommit '--help' -WhatIf } |
             Should -Throw '*full SHA-1*'
-        Should -Invoke Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring -Exactly 0
+        Should -Invoke Invoke-AvmReleaseGit -ModuleName Avm.Authoring -Exactly 0
     }
 
     It 'orders changed versioned children before the parent' {
@@ -267,6 +302,18 @@ Describe 'Component: Bicep pending release discovery' -Tag Component {
             if ($script:allowReleaseWrites -and [IO.Path]::GetFileNameWithoutExtension($FilePath) -ceq 'git' -and
                 $ArgumentList[0] -in @('push', 'tag')) {
                 $script:releaseWrites.Add($ArgumentList -join ' ')
+                if ($ArgumentList[0] -eq 'tag') {
+                    Push-Location $WorkingDirectory
+                    try {
+                        $null = & $FilePath @ArgumentList
+                        if ($LASTEXITCODE -ne 0) {
+                            throw "Fixture Git tag failed with exit code $LASTEXITCODE."
+                        }
+                    }
+                    finally {
+                        Pop-Location
+                    }
+                }
                 return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
             }
             throw 'Release discovery must not mutate Git or execute protected tools.'
@@ -716,13 +763,13 @@ Describe 'Component: Bicep pending release discovery' -Tag Component {
         $script:releaseTarget = New-AvmReleaseFixtureCommit -Message 'legacy release without changelog'
         $script:allowReleaseWrites = $true
         $env:GITHUB_TOKEN = 'fixture-not-a-real-token'
-        Mock Assert-AvmBicepWorkflowReleaseChangelog -ModuleName Avm.Authoring { throw 'Default callers must not validate changelogs.' }
+        Mock Assert-AvmReleaseChangelog -ModuleName Avm.Authoring { throw 'Default callers must not validate changelogs.' }
         $parameters = @{}
         if ($ExplicitFalse) { $parameters.RequireChangelog = $false }
         $tags = @(Set-AvmWorkflowReleaseTags -Root $script:releaseRoot -ModulePath $script:modulePath `
                 -TargetCommit $script:releaseTarget -PendingRelease -Confirm:$false @parameters)
         $tags.Tag | Should -Be @("$script:modulePath/1.2.3")
         $tags.Created | Should -BeTrue
-        Should -Invoke Assert-AvmBicepWorkflowReleaseChangelog -ModuleName Avm.Authoring -Exactly 0
+        Should -Invoke Assert-AvmReleaseChangelog -ModuleName Avm.Authoring -Exactly 0
     }
 }
