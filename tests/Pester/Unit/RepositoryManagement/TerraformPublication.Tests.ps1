@@ -1,6 +1,11 @@
 BeforeAll {
     $script:root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
+    Import-Module (Join-Path $script:root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
     . (Join-Path $script:root 'repository-management' 'repository-sync' 'scripts' 'lib' 'TerraformPublication.ps1')
+}
+
+AfterAll {
+    Remove-Module Avm.Authoring -Force -ErrorAction SilentlyContinue
 }
 
 Describe 'Terraform publication resume state' {
@@ -103,6 +108,75 @@ Describe 'Terraform publication resume state' {
         $historical | Should -BeGreaterThan -1
         $historical | Should -BeLessThan $sourceRelease
         $historical | Should -BeLessThan $export
+    }
+
+    It 'enumerates metadata-authoritative modules before requiring operational mappings' {
+        $config = [pscustomobject]@{
+            repositoryGroups = @(
+                [pscustomobject]@{
+                    name = 'existing'
+                    migration = @{ moduleId = 'avm-ptn-configured' }
+                }
+            )
+        }
+        $modules = @(
+            [pscustomobject]@{ ModuleId = 'avm-ptn-metadata-only' }
+        )
+
+        Resolve-AvmTerraformPublicationModuleIds -RepositoryConfig $config `
+            -TerraformModule $modules -Requested All |
+            Should -Be @('avm-ptn-configured', 'avm-ptn-metadata-only')
+        {
+            Resolve-AvmTerraformPublicationModuleIds -RepositoryConfig $config `
+                -TerraformModule $modules -Requested 'avm-ptn-missing'
+        } | Should -Throw '*no trusted metadata or migration mapping*'
+    }
+
+    It 'requires annotations only for new source tags' {
+        {
+            Assert-AvmTerraformSourcePublicationTag -SourceTag 'tf/ptn/example/1.2.3' `
+                -SourceType 'commit' -TargetTags @('v1.2.3')
+        } | Should -Not -Throw
+        {
+            Assert-AvmTerraformSourcePublicationTag -SourceTag 'tf/ptn/example/1.2.3' `
+                -SourceType 'commit'
+        } | Should -Throw '*annotated provenance tag*'
+    }
+
+    It 'rejects differing policy overlays and accepts identical bytes' {
+        $source = Join-Path $TestDrive 'source-LICENSE'
+        $targetRoot = Join-Path $TestDrive 'target'
+        $null = New-Item -ItemType Directory -Path $targetRoot
+        Set-Content -LiteralPath $source -Value 'reviewed' -NoNewline
+        Set-Content -LiteralPath (Join-Path $targetRoot 'LICENSE') -Value 'reviewed' -NoNewline
+
+        {
+            Assert-AvmTerraformPublicationPolicyFile -SourcePath $source `
+                -TargetRoot $targetRoot -TargetPath 'LICENSE'
+        } | Should -Not -Throw
+        Set-Content -LiteralPath (Join-Path $targetRoot 'LICENSE') -Value 'module-specific' -NoNewline
+        {
+            Assert-AvmTerraformPublicationPolicyFile -SourcePath $source `
+                -TargetRoot $targetRoot -TargetPath 'LICENSE'
+        } | Should -Throw '*differs*'
+    }
+
+    It 'validates an isolated publication export with Terraform init and validate' {
+        Mock Get-Command {
+            [pscustomobject]@{ Source = 'terraform' }
+        } -ParameterFilter { $Name -ceq 'terraform' }
+        Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+            [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        Assert-AvmTerraformPublicationExport -Root $TestDrive
+
+        Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
+            ($ArgumentList -join ' ') -ceq 'init -backend=false -input=false'
+        }
+        Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
+            ($ArgumentList -join ' ') -ceq 'validate -no-color'
+        }
     }
 
 }

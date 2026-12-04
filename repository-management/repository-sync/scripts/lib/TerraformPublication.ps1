@@ -1,3 +1,88 @@
+function Resolve-AvmTerraformPublicationModuleIds {
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [Parameter(Mandatory)] [object] $RepositoryConfig,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $TerraformModule,
+        [AllowEmptyString()] [string] $Requested = 'All'
+    )
+
+    $ids = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($group in @($RepositoryConfig.repositoryGroups)) {
+        if ($group.PSObject.Properties['migration']) {
+            $null = $ids.Add([string]$group.migration.moduleId)
+        }
+    }
+    foreach ($module in @($TerraformModule)) {
+        $null = $ids.Add([string]$module.ModuleId)
+    }
+    if ([string]::IsNullOrWhiteSpace($Requested) -or $Requested -ieq 'All') {
+        return @($ids | Sort-Object)
+    }
+    $selected = @(
+        $Requested -split ',' | ForEach-Object { $_.Trim() } |
+            Where-Object { $_ } | Select-Object -Unique
+    )
+    $unknown = @($selected | Where-Object { -not $ids.Contains($_) })
+    if ($unknown.Count -gt 0) {
+        throw [InvalidOperationException]::new(
+            "The requested modules have no trusted metadata or migration mapping: $($unknown -join ', ').")
+    }
+    return @($ids | Where-Object { $_ -cin $selected } | Sort-Object)
+}
+
+function Assert-AvmTerraformSourcePublicationTag {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $SourceTag,
+        [Parameter(Mandatory)] [string] $SourceType,
+        [AllowEmptyCollection()] [string[]] $TargetTags = @()
+    )
+
+    if (@($TargetTags).Count -eq 0 -and $SourceType -cne 'tag') {
+        throw [InvalidOperationException]::new(
+            "New source release tag '$SourceTag' must be an annotated provenance tag.")
+    }
+}
+
+function Assert-AvmTerraformPublicationPolicyFile {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $SourcePath,
+        [Parameter(Mandatory)] [string] $TargetRoot,
+        [Parameter(Mandatory)] [string] $TargetPath
+    )
+
+    $target = Join-Path $TargetRoot $TargetPath
+    if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { return }
+    $sourceBytes = [IO.File]::ReadAllBytes($SourcePath)
+    $targetBytes = [IO.File]::ReadAllBytes($target)
+    if ($sourceBytes.Length -ne $targetBytes.Length -or
+        -not [Linq.Enumerable]::SequenceEqual($sourceBytes, $targetBytes)) {
+        throw [InvalidOperationException]::new(
+            "Publishing file '$TargetPath' differs from the reviewed target repository content.")
+    }
+}
+
+function Assert-AvmTerraformPublicationExport {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Root)
+
+    $terraform = (Get-Command -Name terraform -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1).Source
+    $module = Get-Module Avm.Authoring -ErrorAction Stop | Select-Object -First 1
+    $null = & $module {
+        param($FilePath, $WorkingDirectory)
+        Invoke-AvmProcess -FilePath $FilePath -WorkingDirectory $WorkingDirectory `
+            -ArgumentList @('init', '-backend=false', '-input=false')
+    } $terraform $Root
+    $null = & $module {
+        param($FilePath, $WorkingDirectory)
+        Invoke-AvmProcess -FilePath $FilePath -WorkingDirectory $WorkingDirectory `
+            -ArgumentList @('validate', '-no-color')
+    } $terraform $Root
+}
+
 function Get-AvmTerraformPublicationTree {
     [CmdletBinding()]
     [OutputType([object[]])]
