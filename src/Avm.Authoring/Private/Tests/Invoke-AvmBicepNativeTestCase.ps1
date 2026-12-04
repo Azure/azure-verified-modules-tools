@@ -41,7 +41,7 @@ function Invoke-AvmBicepNativeTestCase {
         ResourceGroupPrefix                      = $ResourceGroupPrefix
         SubscriptionCleanupManagementGroupId = $SubscriptionCleanupManagementGroupId
         ResourceLocation                         = $ResourceLocation; StatePath = $StatePath; Phase = $Phase
-        ProtectedResourceIds                     = @($ProtectedResourceIds)
+        ProtectedResourceIds                     = @($ProtectedResourceIds | Where-Object { $null -ne $_ })
         DeploymentRetryLimit                     = $DeploymentRetryLimit; ValidationRetryLimit = $ValidationRetryLimit
         KeepResources                            = [bool]$KeepResources
         RecoveryDeadlineUtc                      = (Get-Date -AsUTC).AddSeconds($Item.RetryPolicy['observation']['coordinatorTimeoutSeconds'])
