@@ -235,6 +235,10 @@ Describe 'Bicep module identity entry points with real files and mocked services
                             '    sensitive_attribute = (sensitive value)'
                         ) -join "`n"
                     }
+                    elseif ($ArgumentList.Count -eq 2) {
+                        $ArgumentList | Should -Be @('show', '-json')
+                        $body = ConvertTo-Json -InputObject @{ values = $state.Plan.prior_state.values } -Depth 100 -Compress
+                    }
                     else {
                         $ArgumentList | Should -Be @('show', '-json', $state.PlanPath)
                         $body = ConvertTo-Json -InputObject $state.Plan -Depth 100 -Compress
@@ -323,7 +327,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
         ($information | Out-String) | Should -Match '\(sensitive value\)'
         ($information | Out-String) | Should -Not -Match 'raw-plan-sentinel|fixture-token|unused-secret-sentinel'
         @($script:state.Calls | Where-Object Command -CEQ 'terraform' | ForEach-Object { $_.Arguments[0] }) |
-            Should -Be @('init', 'plan', 'show', 'show')
+            Should -Be @('init', 'show', 'plan', 'show', 'show')
     }
 
     It 'plans the complete identity inventory from a manually dispatched trusted branch' {
@@ -356,7 +360,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
         $mapping['avm/res/fabric/capacity'] | Should -BeExactly '10000000-0000-4000-8000-000000000006'
         $mapping['avm/res/storage/storage-account'] | Should -BeExactly '10000000-0000-4000-8000-000000000016'
         @($script:state.Calls | Where-Object Command -CEQ 'terraform' | ForEach-Object { $_.Arguments[0] }) |
-            Should -Be @('init', 'plan', 'show', 'show', 'apply', 'output')
+            Should -Be @('init', 'show', 'plan', 'show', 'show', 'apply', 'output')
         $script:state.Writes | Should -HaveCount 0
     }
 
@@ -430,7 +434,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
         { & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -Apply } |
             Should -Throw '*complete dedicated repository identity*'
         @($script:state.Calls | Where-Object Command -CEQ 'terraform' | ForEach-Object { $_.Arguments[0] }) |
-            Should -Be @('init', 'plan', 'show')
+            Should -Be @('init', 'show', 'plan', 'show')
         Test-Path -LiteralPath $script:mappingPath | Should -BeFalse
         $script:state.Writes | Should -HaveCount 0
     }
@@ -471,14 +475,14 @@ Describe 'Bicep module identity entry points with real files and mocked services
         }
         ConvertTo-Json -InputObject $remaining -Depth 5 -Compress | Should -BeExactly $script:beforeVariables
         @($script:state.Calls | Where-Object Command -CEQ 'terraform' | ForEach-Object { $_.Arguments[0] }) |
-            Should -Be @('init', 'plan', 'show', 'show', 'apply', 'output')
+            Should -Be @('init', 'show', 'plan', 'show', 'show', 'apply', 'output')
     }
 
     It 'preflights the exact Bicep state before plan and apply' {
         $null = & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -Apply
 
         @($script:state.Events) | Should -Be @(
-            'terraform-init', 'state-preflight', 'terraform-plan', 'terraform-show',
+            'terraform-init', 'terraform-show', 'state-preflight', 'terraform-plan', 'terraform-show',
             'terraform-show', 'state-preflight', 'terraform-apply', 'terraform-output'
         )
         [IO.Path]::GetFullPath($script:state.LockRecovery.WorkingDirectory) | Should -BeExactly $script:terraformRoot
