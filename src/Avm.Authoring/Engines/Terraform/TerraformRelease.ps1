@@ -443,7 +443,8 @@ function Get-AvmTerraformReleaseRepairPlan {
         $object.object.type -cne 'commit' -or $object.object.sha -cne $TargetCommit) {
         throw [InvalidOperationException]::new("Repair tag '$Tag' does not annotate the selected commit.")
     }
-    $pattern = '\AAVM Terraform release {0}\nBump: (?<bump>major|minor|patch)\nPull requests: (?<requests>#[1-9][0-9]*(?:, #[1-9][0-9]*)*)\nProposal digest: [0-9a-f]{64}\n\n(?<notes>[\s\S]+)\z' -f [regex]::Escape($Tag)
+    $escapedTag = [regex]::Escape($Tag)
+    $pattern = '\AAVM Terraform release ' + $escapedTag + '\nBump: (?<bump>major|minor|patch)\nPull requests: (?<requests>#[1-9][0-9]*(?:, #[1-9][0-9]*)*)\nProposal digest: [0-9a-f]{64}\n\n(?<notes>[\s\S]+)\z'
     if ($object.message -cnotmatch $pattern) {
         throw [InvalidOperationException]::new("Repair tag '$Tag' lacks Terraform release provenance.")
     }
