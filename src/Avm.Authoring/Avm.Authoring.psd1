@@ -63,7 +63,7 @@
             PowerShellModuleArchiveRecovery = 1
             BicepWorkflowOrchestration      = 1
             BicepReleaseSelection           = 1
-            BicepWorkflowE2eRuntime         = 1
+            BicepWorkflowE2eRuntime         = 2
             BicepAzureDependencyInventory   = 1
         }
         PSData          = @{

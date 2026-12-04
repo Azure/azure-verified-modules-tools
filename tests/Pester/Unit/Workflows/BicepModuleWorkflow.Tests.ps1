@@ -61,10 +61,11 @@ AfterAll {
 Describe 'Bicep runtime resource retention' {
     BeforeEach {
         $saved = @{}
-        foreach ($name in @('TOOLS_REF', 'EVENT_NAME', 'REMOVE_DEPLOYMENT', 'ISOLATION_MODE')) {
+        foreach ($name in @('TOOLS_REF', 'EVENT_NAME', 'REMOVE_DEPLOYMENT', 'ISOLATION_MODE', 'E2E_ROUTE')) {
             $saved[$name] = [Environment]::GetEnvironmentVariable($name)
         }
         $env:TOOLS_REF = 'a' * 40
+        $env:E2E_ROUTE = 'native'
         $steps = $script:workflows['bicep-module-runtime-deployment'].jobs.deploy.steps
     }
 
@@ -111,7 +112,7 @@ Describe 'Bicep runtime resource retention' {
         $complete = $steps | Where-Object name -EQ 'Run post-deployment tests, then clean up if enabled'
         $commands = @(
             $deploy.run.Substring($deploy.run.IndexOf('$arguments = @('))
-            $complete.run.Substring($complete.run.LastIndexOf("`navm -SkipModuleVersionCheck"))
+            $complete.run.Substring($complete.run.IndexOf('$result = avm -SkipModuleVersionCheck'))
         )
         foreach ($command in $commands) {
             & ([scriptblock]::Create($command))
@@ -191,6 +192,22 @@ Describe 'Bicep runtime dependency qualification' {
         $script:runtimeCapability = '1'
         { & $script:dependencyBootstrap } | Should -Throw '*BicepWorkflowE2eRuntime*'
         Should -Invoke Install-PSResource -Exactly 0
+    }
+
+    It 'requires runtime capability two only for the Azure Local route' {
+        $savedRoute = $env:E2E_ROUTE
+        try {
+            $env:E2E_ROUTE = 'azure-local'
+            { & $script:dependencyBootstrap } | Should -Throw '*BicepWorkflowE2eRuntime >= 2*'
+            $script:runtimeCapability = 2
+            { & $script:dependencyBootstrap } | Should -Not -Throw
+            $env:E2E_ROUTE = 'native'
+            $script:runtimeCapability = 1
+            { & $script:dependencyBootstrap } | Should -Not -Throw
+        }
+        finally {
+            $env:E2E_ROUTE = $savedRoute
+        }
     }
 }
 
@@ -534,7 +551,7 @@ Describe 'Bicep reusable workflow ownership and syntax' {
         $caller.with.testCase | Should -BeExactly '${{ toJSON(matrix.testCase) }}'
         $leaf = $script:workflows['bicep-module-runtime-deployment'].jobs.deploy
         $leaf.Contains('uses') | Should -BeFalse
-        $leaf.concurrency.group | Should -BeExactly '${{ fromJSON(inputs.testCase).ConcurrencyGroup }}'
+        $leaf.concurrency.group | Should -BeExactly '${{ fromJSON(inputs.testCase).EnvironmentConcurrencyGroup || fromJSON(inputs.testCase).ConcurrencyGroup }}'
         $leaf.concurrency.queue | Should -BeExactly 'max'
         $leaf.environment | Should -BeExactly 'avm-validation'
         foreach ($phase in @('Validate (What-If) and deploy test to Azure', 'Run post-deployment tests, then clean up if enabled', 'Retry deleting leftover test resources (only if an earlier step failed)')) {
@@ -605,6 +622,61 @@ Describe 'Bicep reusable workflow ownership and syntax' {
         $inner.on.workflow_call.inputs.targetCommit.required | Should -BeFalse
         ($inner.jobs.job_module_deploy_validation.steps | Where-Object { $_['name'] -eq 'Check out module repository' }).with.ref |
             Should -BeExactly '${{ inputs.targetCommit || github.sha }}'
+    }
+
+    It 'routes Azure Local consumers through the shared runtime without another workflow' {
+        $runtime = $script:workflows['bicep-module-runtime']
+        $alternate = $script:workflows['bicep-module-runtime-e2e']
+        $deployment = $script:workflows['bicep-module-runtime-deployment']
+
+        $runtime.jobs.'discover-examples'.if | Should -Match "e2eRoute == 'azure-local'"
+        $runtime.jobs.'e2e-test'.with.e2eRoute | Should -BeExactly '${{ inputs.e2eRoute }}'
+        $alternate.on.workflow_call.inputs.e2eRoute.default | Should -BeExactly 'native'
+        $alternate.jobs.deploy.with.e2eRoute | Should -BeExactly '${{ inputs.e2eRoute }}'
+        $deployment.on.workflow_call.inputs.e2eRoute.default | Should -BeExactly 'native'
+        foreach ($workflow in @($runtime, $alternate)) {
+            $selection = @($workflow.jobs.Values | ForEach-Object {
+                    if ($_.Contains('steps')) {
+                        @($_.steps | Where-Object { $_['id'] -ceq 'select' })
+                    }
+                } | Where-Object { $null -ne $_ })[0]
+            $selection.env.E2E_ROUTE | Should -BeExactly '${{ inputs.e2eRoute }}'
+            $selection.run | Should -Match 'ExpectedSubscriptionTag'
+        }
+
+        $steps = $deployment.jobs.deploy.steps
+        $names = @($steps | ForEach-Object name)
+        foreach ($name in @(
+                'Prepare Azure Local consumer lock',
+                'Preflight Azure Local fixture',
+                'Inspect Azure Local environment lock',
+                'Acquire Azure Local environment lock',
+                'Initialize Azure Local consumer',
+                'Complete Azure Local consumer',
+                'Release Azure Local environment lock'
+            )) {
+            $names | Should -Contain $name
+        }
+        $checkout = $steps | Where-Object name -EQ 'Check out workflow support'
+        $checkout.with.'sparse-checkout' | Should -Match '\.github/actions/azure-local-environment-lease'
+        $leaseSteps = @($steps | Where-Object { $_['uses'] -ceq './.avm-tools/.github/actions/azure-local-environment-lease' })
+        @($leaseSteps.with.operation) | Should -Be @('status', 'acquire', 'release')
+        $preflight = $steps | Where-Object name -EQ 'Preflight Azure Local fixture'
+        $preflight.run | Should -Match '(?s)Initialize-HciTestConsumer.*-PreflightOnly'
+        $preflight.if | Should -Match "e2eRoute == 'azure-local'"
+        $initialize = $steps | Where-Object name -EQ 'Initialize Azure Local consumer'
+        $initialize.run | Should -Match 'Initialize-HciTestConsumer'
+        $initialize.if | Should -Match "hci-lease-acquire\.outputs\.acquired == 'true'"
+        $deployStep = $steps | Where-Object name -EQ 'Validate (What-If) and deploy test to Azure'
+        $deployStep.run | Should -Match 'avm-hci-deployment-parameters\.json'
+        $deployStep.run | Should -Match ([regex]::Escape("'--parameter-file', `$parameterFile"))
+        $complete = $steps | Where-Object name -EQ 'Run post-deployment tests, then clean up if enabled'
+        $complete.run | Should -Match 'CleanupDeferred'
+        $release = $steps | Where-Object name -EQ 'Release Azure Local environment lock'
+        $release.if | Should -Match 'hci-consumer-complete\.outcome == ''success'''
+        $release.if | Should -Match 'hci-initializer-lease\.outputs\.release == ''true'''
+        @((Get-ChildItem -LiteralPath (Join-Path $script:root '.github' 'workflows') -Filter '*azure-local*.yml')) |
+            Should -BeNullOrEmpty
     }
 
     It 'resolves initializer implementations from the remote action checkout rather than the caller' {
@@ -927,7 +999,9 @@ Describe 'Bicep required checks and deployment guards' {
         $ids = @($steps | Where-Object { $_['id'] } | ForEach-Object id)
         $ids | Should -Be @('auth', 'setup', 'login_oidc', 'context', 'deploy', 'renew_oidc', 'complete')
         foreach ($step in $steps) {
-            if ($step.Contains('env') -and ($step.env['AVM_CI_SECRETS'] -or $step.env['AVM_CI_VARIABLES'])) { $step.id | Should -BeIn @('auth', 'deploy') }
+            if ($step.Contains('env') -and ($step.env['AVM_CI_SECRETS'] -or $step.env['AVM_CI_VARIABLES'])) {
+                $step.id | Should -BeIn @('auth', 'deploy', 'hci-preflight', 'hci-consumer')
+            }
             if ($step['id'] -in @('renew_oidc', 'complete') -or $step.name -eq 'Retry deleting leftover test resources (only if an earlier step failed)') {
                 $step.if | Should -Match '!cancelled\(\)'
             }
