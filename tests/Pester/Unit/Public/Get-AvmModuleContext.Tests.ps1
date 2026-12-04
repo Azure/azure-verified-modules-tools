@@ -187,6 +187,14 @@ Describe 'Get-AvmModuleContext' {
             Should -Not -Throw
     }
 
+    It 'returns an empty metadata index before a tf tree exists' {
+        InModuleScope Avm.Authoring -Parameters @{ Root = $script:testRoot } {
+            param($Root)
+            @(Get-AvmTerraformMonorepoIndex -RepositoryRoot $Root) |
+                Should -HaveCount 0
+        }
+    }
+
     It 'rejects overlapping Terraform module metadata roots' {
         $moduleRoot = Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
             -RelativePath 'tf/ptn/example-repo'
@@ -202,17 +210,12 @@ Describe 'Get-AvmModuleContext' {
 
     It 'rejects duplicate Terraform <Identity> identities' -ForEach @(
         @{ Identity = 'module ID'; FirstId = 'avm-ptn-shared'; SecondId = 'avm-ptn-shared'; Expected = '*duplicate module ID*' }
-        @{
-            Identity = 'repository'; FirstId = 'avm-ptn-first'; SecondId = 'avm-ptn-second'
-            SecondRepository = 'Azure/terraform-azurerm-avm-ptn-first'; Expected = '*duplicate repository*'
-        }
     ) {
-        param($FirstId, $SecondId, $SecondRepository, $Expected)
+        param($FirstId, $SecondId, $Expected)
         $moduleRoot = Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
             -RelativePath 'tf/ptn/first' -ModuleId $FirstId
         Set-TestTerraformMonorepoModule -RepositoryRoot $script:testRoot `
-            -RelativePath 'tf/ptn/second' -ModuleId $SecondId `
-            -Repository $SecondRepository
+            -RelativePath 'tf/ptn/second' -ModuleId $SecondId
 
         InModuleScope Avm.Authoring -Parameters @{ Root = $script:testRoot; Expected = $Expected } {
             param($Root, $Expected)

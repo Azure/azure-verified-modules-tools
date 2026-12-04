@@ -1,6 +1,6 @@
 function Get-AvmTerraformMonorepoIndex {
     [CmdletBinding()]
-    [OutputType([pscustomobject[]])]
+    [OutputType([object[]])]
     param(
         [Parameter(Mandatory)]
         [string] $RepositoryRoot
@@ -11,6 +11,9 @@ function Get-AvmTerraformMonorepoIndex {
 
     $repositoryRoot = (Resolve-Path -LiteralPath $RepositoryRoot -ErrorAction Stop).ProviderPath
     $tfRoot = Join-Path -Path $repositoryRoot -ChildPath 'tf'
+    if (-not (Test-Path -LiteralPath $tfRoot -PathType Container)) {
+        return @()
+    }
     $pathPattern = '^tf/(res/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*|(ptn|utl)/[a-z0-9]+(?:-[a-z0-9]+)*)$'
     $identityFields = @('moduleId', 'repository')
     $moduleMetadata = @(

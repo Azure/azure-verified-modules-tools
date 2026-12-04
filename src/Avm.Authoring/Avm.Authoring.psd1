@@ -21,6 +21,7 @@
         'Get-AvmModuleContext',
         'Get-AvmTool',
         'Get-AvmVersion',
+        'Export-AvmTerraformModule',
         'Initialize-AvmModule',
         'Initialize-AvmModuleMetadata',
         'Initialize-AvmBicepReleaseMatrix',
