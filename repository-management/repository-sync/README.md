@@ -113,11 +113,29 @@ plan, even when a new identity's client ID is unknown. Apply validates that save
 plan and applies it once. Foreign GitHub ownership, unexpected addresses/providers,
 and unrelated identity deletions or replacements are rejected. Only the exact
 naming transition and permission retirement below are allowed. Failed or uncertain
-operations stop without a second plan/apply, automatic import, or state rewrite.
+operations stop without a second plan/apply or automatic import.
 The sole retry exception is a verified lock-acquisition failure before the native
 operation starts, as described below. `-WhatIf` returns before external discovery
 or file writes.
 Sync does not run module deployment tests.
+
+### BAMI tenant rotation
+
+After initialization and before plan, sync reads current state without
+refreshing it and compares its BAMI identity tenant and administration
+subscription with the configured `TEST_BAMI_*` values. Matching or empty BAMI
+state is a no-op. A state owned by one consistent previous tenant is first
+copied with `terraform state pull` to a timestamped
+`<repoId>.tfstate.bami-rotation-*` blob in the same TME container. Sync then
+runs `terraform state rm module.bami[0]` under the backend lock. This removes
+only Terraform's BAMI ownership records; it does not call providers, refresh,
+delete Azure objects, or touch `module.github`.
+
+The normal guarded plan then creates the BAMI identity resources in the new
+tenant and updates repository settings. Mixed current/previous or
+multiple-previous-tenant evidence fails closed. The timestamped state backup
+and the old tenant variables remain the rollback evidence; old-tenant objects
+are left for separate cleanup.
 
 ### Automatic state-lock recovery
 
