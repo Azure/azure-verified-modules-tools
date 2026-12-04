@@ -44,6 +44,27 @@ Describe 'Repository sync project prerequisites' -Tag Component {
         $script:steps['Create GitHub App token'] | Should -Not -Match 'continue-on-error|(?m)^        if:'
     }
 
+    It 'loads the checked-out authoring source for a scheduled compatible runtime' {
+        $env:USE_WORKFLOW_AUTHORING_SOURCE = 'true'
+        $previousWorkspace = $env:GITHUB_WORKSPACE
+        $env:GITHUB_WORKSPACE = $script:root
+        Mock Import-Module {}
+        try {
+            & $script:stepCode['Load Avm.Authoring']
+            Should -Invoke Import-Module -Exactly 1 -ParameterFilter {
+                $Name -ceq (Join-Path $script:root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1')
+            }
+        }
+        finally {
+            if ($null -eq $previousWorkspace) {
+                Remove-Item Env:GITHUB_WORKSPACE -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:GITHUB_WORKSPACE = $previousWorkspace
+            }
+        }
+    }
+
     It 'runs project synchronization after earlier failures only when token setup succeeded' {
         $project = $script:steps['Add repository items to the AVM All Up project']
         $condition = [regex]::Match($project, '(?m)^        if: (.+)$').Groups[1].Value.Trim()

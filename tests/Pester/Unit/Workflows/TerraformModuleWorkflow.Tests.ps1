@@ -104,6 +104,8 @@ Describe 'terraform-module reusable workflow' {
         $runtime = ConvertFrom-Yaml $runtimeText
 
         $release.on.workflow_call.inputs.'tools-ref'.required | Should -BeTrue
+        $release.on.workflow_call.inputs.authoringSource.required | Should -BeTrue
+        $release.on.workflow_call.inputs.authoringRef.required | Should -BeTrue
         $runtime.on.workflow_call.inputs.'tools-ref'.required | Should -BeTrue
         (@($release.jobs.initialize.steps |
                 Where-Object name -EQ 'Check out trusted onboarding record')[0]).with.ref |
