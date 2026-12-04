@@ -70,7 +70,20 @@ function Resolve-AvmRepositoryMigration {
         throw [System.ArgumentException]::new(
             "Repository '$RepositoryId' matches more than one Terraform migration group.")
     }
+    $metadataMatches = @(
+        $TerraformModule | Where-Object {
+            $_.ModuleId -ceq $RepositoryId
+        }
+    )
+    if ($metadataMatches.Count -gt 1) {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' matches more than one Terraform monorepo metadata entry.")
+    }
     if ($configured.Count -eq 0) {
+        if ($metadataMatches.Count -eq 1) {
+            throw [System.ArgumentException]::new(
+                "Repository '$RepositoryId' has trusted Terraform metadata but no trusted Terraform migration mapping.")
+        }
         if ($PreviouslyMigrated) {
             throw [System.ArgumentException]::new(
                 "Repository '$RepositoryId' is marked as migrated, but has no trusted Terraform migration mapping.")

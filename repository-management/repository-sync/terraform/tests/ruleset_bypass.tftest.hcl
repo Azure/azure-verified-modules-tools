@@ -121,6 +121,50 @@ run "configured_teams_bypass_pull_requests_only" {
   }
 }
 
+run "publishing_only_grants_direct_app_bypass_without_team_bypass" {
+  command = plan
+
+  module {
+    source = "./modules/github"
+  }
+
+  variables {
+    terraform_monorepo_migration_state = "publishing-only"
+    github_teams = {
+      "azure-verified-modules-engineering-owners" = {
+        slug                         = "azure-verified-modules-engineering-owners"
+        repository_access_permission = "push"
+      }
+    }
+    pull_request_bypass_teams = ["azure-verified-modules-engineering-owners"]
+  }
+
+  override_data {
+    target = data.github_team.this["azure-verified-modules-engineering-owners"]
+    values = {
+      id = "501"
+    }
+  }
+
+  assert {
+    condition = (
+      length(github_repository_ruleset.main[0].bypass_actors) == 1 &&
+      github_repository_ruleset.main[0].bypass_actors[0].actor_type == "Integration" &&
+      github_repository_ruleset.main[0].bypass_actors[0].actor_id == tonumber(var.github_avm_app_id) &&
+      github_repository_ruleset.main[0].bypass_actors[0].bypass_mode == "always"
+    )
+    error_message = "Publishing-only mode must grant direct bypass only to the App and remove legacy team bypasses."
+  }
+
+  assert {
+    condition = (
+      length(github_repository_ruleset.tag_prevent_v1_plus[0].bypass_actors) == 1 &&
+      github_repository_ruleset.tag_prevent_v1_plus[0].bypass_actors[0].actor_id == 501
+    )
+    error_message = "Publishing-only mode must retain engineering-owner v1+ tag protection."
+  }
+}
+
 run "version_tags_remain_pre_v1_and_immutable" {
   command = plan
 

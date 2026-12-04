@@ -336,6 +336,26 @@ Describe 'Existing repository-sync publication core' -Tag Component {
         $result.GeneratedFiles['.github/CODEOWNERS'] | Should -Not -Match '(?m)^\* '
     }
 
+    It 'rejects a module-specific publishing policy collision' {
+        $migration = @{
+            Mode = 'publishing-only'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            RepositoryId = 42
+            PolicyFiles = @(
+                [pscustomobject]@{ source = 'LICENSE'; target = 'LICENSE' }
+            )
+        }
+        Mock Invoke-RepositoryFileSync
+
+        {
+            Invoke-AvmPolicySyncForRepository `
+                -orgAndRepoName $migration.Repository -defaultBranch main `
+                -migration $migration -codeOwnersFileProtectionTeams @() `
+                -existingBlobs @{ LICENSE = 'f' * 40 } -planOnly $true
+        } | Should -Throw '*already exists*different content*'
+        Should -Invoke Invoke-RepositoryFileSync -Exactly 0
+    }
+
     It 'publishes receipt-qualified Terraform preparation with the original publication defaults' {
         $script:state.Repo.full_name = 'Azure/terraform-test'
         $script:state.LocalPaths = @('main.tf', '.github/CODEOWNERS')
