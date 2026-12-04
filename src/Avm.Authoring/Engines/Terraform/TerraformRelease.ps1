@@ -39,8 +39,7 @@ function Read-AvmTerraformReleaseOnboardingIndex {
         }
         $values = @{}
         foreach ($name in @(
-                'ModuleId', 'ModulePath', 'Repository',
-                'Environment', 'ReleaseEnvironment'
+                'ModuleId', 'ModulePath', 'Repository'
             )) {
             $propertyValue = if ($record -is [System.Collections.IDictionary]) {
                 if ($record.Contains($name)) { $record[$name] } else { $null }
@@ -55,11 +54,6 @@ function Read-AvmTerraformReleaseOnboardingIndex {
                     "Terraform onboarding records require a non-empty '$name'.")
             }
             $values[$name] = [string]$propertyValue
-        }
-        if ($values.Environment -cne "tf-$($values.ModuleId)" -or
-            $values.ReleaseEnvironment -cne "$($values.Environment)-release") {
-            throw [AvmConfigurationException]::new(
-                "Terraform onboarding record '$($values.ModuleId)' has invalid protected environment names.")
         }
         $identity = Assert-AvmTerraformMonorepoIdentity `
             -ModuleId $values.ModuleId `
@@ -410,8 +404,6 @@ function Get-AvmTerraformReleasePlanInternal {
             ModulePath         = $entry.ModulePath
             Repository         = $entry.Repository
             RegistryAddress    = $entry.RegistryAddress
-            Environment        = $trustedPublishing[0].Environment
-            ReleaseEnvironment = $trustedPublishing[0].ReleaseEnvironment
             Version            = $version.ToString()
             Tag                = $tag
             Bump               = $bump
