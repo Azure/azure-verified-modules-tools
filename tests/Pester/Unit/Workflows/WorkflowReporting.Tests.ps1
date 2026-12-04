@@ -106,12 +106,12 @@ Describe 'Shared AVM workflow reporting' {
             @($script:api.Calls | Where-Object Method -NE GET) | Should -HaveCount 0
         }
 
-        It 'passes non-E2E checks with deployment tests deferred and explains authorization' {
+        It 'blocks merging without authorization when required E2E tests exist, even if non-E2E checks pass' {
             Set-TestWorkflowSelection -Authorized $false
             $script:results['select-e2e-tests'].result = 'skipped'
             $script:results['e2e-test'].result = 'skipped'
             $report = Invoke-TestWorkflowReport
-            $report.Passed | Should -BeTrue
+            $report.Passed | Should -BeFalse
             $report.RequiredLabelMissing | Should -BeTrue
             $report.CommentPublished | Should -BeTrue
             $body = $script:api.Calls[-1].Body.body
@@ -122,29 +122,37 @@ Describe 'Shared AVM workflow reporting' {
             $body | Should -Match 'release-branch handoff'
             $body | Should -Match '\[View PR-check run\]'
             $summary = Get-Content -LiteralPath $script:summaryPath -Raw
-            $summary | Should -Match 'Applicable merge checks passed'
-            $summary | Should -Match 'E2E tests deferred'
-            $summary | Should -Not -Match 'Merging is blocked'
+            $summary | Should -Match 'Required E2E tests must run and pass before merging'
+            $summary | Should -Match 'Merging is blocked'
+            $summary | Should -Not -Match 'Applicable merge checks passed'
         }
 
         It 'does not hide non-E2E failures while deployment tests are deferred' {
-            Set-TestWorkflowSelection -Authorized $false
+            Set-TestWorkflowSelection -Required $false -Authorized $false
             if ($Ecosystem -ceq 'terraform') { $script:results['pr-check'].result = 'failure' }
             else { $script:results.check.result = 'failure' }
             (Invoke-TestWorkflowReport).Passed | Should -BeFalse
         }
 
-        It 'refreshes stale labeled feedback using the rerun selection, not the event labels' {
-            Set-TestWorkflowSelection -Authorized $false
+        It 'refreshes feedback after label removal with required tests present=<Required> and gate pass=<Passed>' -ForEach @(
+            @{ Required = $true; Passed = $false }
+            @{ Required = $false; Passed = $true }
+        ) {
+            Set-TestWorkflowSelection -Required $Required -Authorized $false
             $script:event.pull_request.labels = @(@{ name = 'PR: Run All E2E Tests' })
             $script:api.Comments = @(@{ id = 7; user = @{ login = 'github-actions[bot]' }; body = "$script:marker`nFailed E2E" })
             $script:results['select-e2e-tests'].result = 'skipped'
             $script:results['e2e-test'].result = 'skipped'
             $report = Invoke-TestWorkflowReport
-            $report.Passed | Should -BeTrue
+            $report.Passed | Should -Be $Passed
             $report.CommentPublished | Should -BeTrue
             $script:api.Calls[-1].Method | Should -BeExactly 'PATCH'
-            $script:api.Calls[-1].Body.body | Should -Match 'E2E tests deferred'
+            if ($Required) {
+                $script:api.Calls[-1].Body.body | Should -Match 'Merging is blocked: existing required E2E tests must run and pass'
+            }
+            else {
+                $script:api.Calls[-1].Body.body | Should -Match 'absence does not currently block merging'
+            }
         }
 
         It 'updates only bot-owned marked comments and preserves human comments' -ForEach @(
@@ -289,7 +297,7 @@ Describe 'Shared AVM workflow reporting' {
         ) {
             Set-TestWorkflowSelection -Authorized $Authorized
             $script:api.Status = 403
-            (Invoke-TestWorkflowReport).Passed | Should -BeTrue
+            (Invoke-TestWorkflowReport).Passed | Should -Be $Authorized
             Get-Content -LiteralPath $script:summaryPath -Raw | Should -Match 'HTTP 403'
         }
 

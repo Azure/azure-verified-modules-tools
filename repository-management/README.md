@@ -276,8 +276,9 @@ rerun handler reruns only the matching PR-check workflow for the unchanged live
 head. The full rerun refreshes validation and report checks, reading live labels
 instead of the original event snapshot. Removing the last E2E label reruns
 non-E2E checks with deployment tests deferred; it does not stop cloud work
-already authorized. Labels persist across commits, but results must be produced
-for the new revision.
+already authorized. The refreshed merge gate still fails unless existing required
+E2E tests are authorized and pass. Labels persist across commits, but
+results must be produced for the new revision.
 Manual dispatch retains both E2E tiers. Merge queues are not supported: callers
 must omit `merge_group`, and legacy merge-group invocations cannot access cloud
 credentials and fail the gate explicitly. Do not require a merge queue for
@@ -285,10 +286,11 @@ these repositories.
 Forks receive unprivileged checks only and need a same-repository release-branch
 handoff before authenticated validation can satisfy the merge checks.
 
-When required tests lack authorization, the gate evaluates non-E2E checks and
-adds a deferred-E2E run summary naming both labels, and creates or updates one
-bot-owned PR comment. Selected E2E tests must pass; deferred tests are not
-reported as passed. Forks receive the summary and handoff guidance without
+When required tests lack authorization, the merge gate fails with an actionable
+run summary and Actions error naming both labels, and creates or updates one
+bot-owned PR comment. Required tests must run and pass before merging; removing
+labels cannot bypass them. Selected optional tests must also pass.
+Forks receive the summary and handoff guidance without
 attempting a write with their read-only token. Callers must grant
 `pull-requests: write`; only the reporting job uses that permission.
 When no required examples exist, the summary and sticky comment warn that their

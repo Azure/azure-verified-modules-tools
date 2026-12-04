@@ -192,8 +192,9 @@ function Invoke-AvmWorkflowReport {
     $forkInstructions = 'Labels on a fork do not authorize cloud tests. Ask a maintainer for an authorized same-repository release-branch handoff.'
     $feedback = [Collections.Generic.List[string]]::new()
     if ($missing) {
-        $feedback.Add('## E2E tests deferred')
-        $feedback.Add('E2E deployment tests were not authorized for this run. Only non-E2E checks are evaluated; this does not mean E2E validation passed.')
+        $state.Failures.Add("Required E2E tests must run and pass before merging. $labelInstructions $forkInstructions")
+        $feedback.Add('## Action required: authorize E2E tests')
+        $feedback.Add('Merging is blocked: existing required E2E tests must run and pass.')
     }
     elseif ($noRequired) {
         $feedback.Add('## E2E scenario selection')
