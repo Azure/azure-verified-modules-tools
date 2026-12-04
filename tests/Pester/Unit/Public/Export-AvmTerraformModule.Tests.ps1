@@ -105,6 +105,7 @@ module "sibling" {
     It 'rejects absolute local module source <Source>' -ForEach @(
         @{ Source = '/opt/shared/module' }
         @{ Source = 'C:\shared\module' }
+        @{ Source = 'C:shared\module' }
         @{ Source = 'file:///opt/shared/module' }
     ) {
         param($Source)
