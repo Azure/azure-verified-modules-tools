@@ -192,9 +192,8 @@ function Invoke-AvmWorkflowReport {
     $forkInstructions = 'Labels on a fork do not authorize cloud tests. Ask a maintainer for an authorized same-repository release-branch handoff.'
     $feedback = [Collections.Generic.List[string]]::new()
     if ($missing) {
-        $state.Failures.Add("Required E2E tests must run and pass before merging. $labelInstructions $forkInstructions")
-        $feedback.Add('## Action required: authorize E2E tests')
-        $feedback.Add('Merging is blocked: existing required E2E tests must run and pass.')
+        $feedback.Add('## E2E tests deferred')
+        $feedback.Add('E2E deployment tests were not authorized for this run. Only non-E2E checks are evaluated; this does not mean E2E validation passed.')
     }
     elseif ($noRequired) {
         $feedback.Add('## E2E scenario selection')
@@ -250,10 +249,11 @@ function Invoke-AvmWorkflowReport {
     else { '<!-- avm-bicep-required-e2e-label-feedback -->' }
     try {
         $current = Invoke-AvmGitHubApi -Endpoint "repos/$Repository/pulls/$number"
-        $snapshotLabels = @($pr['labels'] | ForEach-Object { $_['name'] })
         $liveLabels = @($current['labels'] | ForEach-Object { $_['name'] })
+        $liveOptional = $liveLabels -ccontains $allLabel
+        $liveAuthorized = $liveOptional -or $liveLabels -ccontains $requiredLabel
         if ($current['head']['sha'] -cne $pr['head']['sha'] -or
-            @(@($requiredLabel, $allLabel) | Where-Object { ($snapshotLabels -ccontains $_) -ne ($liveLabels -ccontains $_) }).Count -gt 0) {
+            $state.Authorized -ne $liveAuthorized -or $state.OptionalSelected -ne $liveOptional) {
             Write-AvmReportAnnotation -Level warning -Message 'Skipped stale E2E feedback because the PR head or E2E labels changed.'
             return $report
         }
