@@ -314,6 +314,10 @@ if (!$repositoryCreationModeEnabled) {
         Write-Warning "Skipping file updates for $orgAndRepoName because repository sync reported errors."
     }
     elseif ($migration.Mode -ceq 'publishing-only') {
+        if (-not $repoTree.Success) {
+            throw [System.InvalidOperationException]::new(
+                "Publishing-only policy sync requires a verified target tree for '$orgAndRepoName'.")
+        }
         $existingBlobs = if ($repoTree -is [System.Collections.IDictionary] -and
             $repoTree.Contains('Blobs')) {
             $repoTree.Blobs
