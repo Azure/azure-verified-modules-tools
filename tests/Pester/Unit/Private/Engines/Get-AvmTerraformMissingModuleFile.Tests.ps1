@@ -15,8 +15,6 @@ Describe 'Get-AvmTerraformMissingModuleFile' {
         $root = @(
             @{ path = 'terraform.tf'; type = 'blob'; size = 20 }
             @{ path = '_header.md'; type = 'blob'; size = 5 }
-            @{ path = 'CHANGELOG.md'; type = 'blob'; size = 50 }
-            @{ path = 'version.json'; type = 'blob'; size = 24 }
             @{ path = 'examples'; type = 'tree' }
             @{ path = 'tests'; type = 'tree' }
         )
@@ -40,8 +38,6 @@ Describe 'Get-AvmTerraformMissingModuleFile' {
             Root     = @(
                 @{ path = 'terraform.tf'; type = 'blob'; size = 0 }
                 @{ path = '_header.md'; type = 'blob'; size = 5 }
-                @{ path = 'CHANGELOG.md'; type = 'blob'; size = 50 }
-                @{ path = 'version.json'; type = 'blob'; size = 24 }
                 @{ path = 'tests'; type = 'tree' }
             )
             Examples = @(@{ path = 'README.md'; type = 'blob'; size = 5 })
@@ -52,8 +48,6 @@ Describe 'Get-AvmTerraformMissingModuleFile' {
             Root     = @(
                 @{ path = 'terraform.tf'; type = 'tree' }
                 @{ path = '_header.md'; type = 'tree' }
-                @{ path = 'CHANGELOG.md'; type = 'tree' }
-                @{ path = 'version.json'; type = 'tree' }
                 @{ path = 'tests'; type = 'blob'; size = 5 }
             )
             Examples = @()
