@@ -3,10 +3,9 @@ function Get-AvmTerraformMissingModuleFile {
     .SYNOPSIS
         List the minimum Terraform module files that a repository's main branch lacks.
     .DESCRIPTION
-        Checks the legacy module files the AVM convention rules require at the
-        module root: a non-empty terraform.tf, _header.md, at least one example
-        directory, and a tests directory. Returns an empty array when all are
-        present. Monorepo release files are validated during release planning.
+        Checks the files the AVM convention rules require at the module root:
+        a non-empty terraform.tf, _header.md, at least one example directory,
+        and a tests directory. Returns an empty array when all are present.
     .PARAMETER Root
         Entries of the root tree from the GitHub Git trees API, with path,
         type, and size.
