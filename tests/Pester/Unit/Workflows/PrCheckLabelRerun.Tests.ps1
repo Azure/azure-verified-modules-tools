@@ -52,7 +52,8 @@ function currentRuns() {
   if (fixture.noRuns) return [];
   return clone(fixture.runs).map(run => {
     const activeRunId = fixture.activeRunId ?? fixture.runs[0].id;
-    if (fixture.activeUntilCall && runCall <= fixture.activeUntilCall && run.id === activeRunId) {
+    if (fixture.activeUntilCall && runCall >= (fixture.activeFromCall ?? 1) &&
+        runCall <= fixture.activeUntilCall && run.id === activeRunId) {
       run.status = 'in_progress';
     }
     return run;
@@ -89,6 +90,7 @@ const github = {
       calls.push({ kind: 'labels', options });
       if (fixture.apiErrorStage === 'labels') throw new Error('labels unavailable');
       labelCall++;
+      if (fixture.labelsAfter && labelCall >= 2) return clone(fixture.labelsAfter);
       if (fixture.labelRemovedAt && labelCall >= fixture.labelRemovedAt) return [];
       return clone(fixture.labels);
     }
@@ -289,24 +291,40 @@ Describe 'PR-check label rerun action' {
         @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
     }
 
-    It 'reruns an E2E removal when another E2E label remains' {
+    It 'reruns the complete status-producing workflow for <Case>' -ForEach @(
+        @{ Case = 'adding required'; Labels = @('PR: Run Required E2E Tests') }
+        @{ Case = 'adding all'; Labels = @('PR: Run All E2E Tests') }
+        @{ Case = 'removing the last label'; Labels = @() }
+        @{ Case = 'all to required'; Labels = @('PR: Run Required E2E Tests') }
+        @{ Case = 'required to all'; Labels = @('PR: Run All E2E Tests') }
+        @{ Case = 'removing one of both labels'; Labels = @('PR: Run Required E2E Tests', 'PR: Run All E2E Tests') }
+    ) {
         $fixture = New-PrCheckRerunFixture
-        $fixture.labels = @([pscustomobject]@{ name = 'PR: Run Required E2E Tests' })
+        $fixture.labels = @($Labels | ForEach-Object { @{ name = $_ } })
         $result = Invoke-PrCheckRerunScript -Fixture $fixture
         $result.ExitCode | Should -Be 0
         $output = $result.StdOut | ConvertFrom-Json
         $output.outputs.outcome | Should -BeExactly 'rerun-requested'
+        $reruns = @($output.calls | Where-Object kind -EQ 'rerun')
+        $reruns | Should -HaveCount 1
+        $reruns[0].options.run_id | Should -Be 100
+        @($output.calls | Where-Object kind -EQ 'runs')[0].options.workflow_id | Should -BeExactly 'pr-check.yml'
     }
 
-    It 'skips a removal when no E2E label remains' {
+    It 'refreshes a stale completed failure after the last label is removed' {
         $fixture = New-PrCheckRerunFixture
         $fixture.labelRemovedAt = 1
+        $fixture.runs[0] | Add-Member -NotePropertyName conclusion -NotePropertyValue failure
+        $older = $fixture.runs[0].PSObject.Copy()
+        $older.id = 99
+        $older.created_at = '2026-11-26T09:00:00Z'
+        $fixture.runs += $older
         $result = Invoke-PrCheckRerunScript -Fixture $fixture
         $result.ExitCode | Should -Be 0
         $output = $result.StdOut | ConvertFrom-Json
-        $output.outputs.outcome | Should -BeExactly 'label-removed'
-        @($output.calls | Where-Object kind -EQ 'runs') | Should -HaveCount 0
-        @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
+        $output.outputs.outcome | Should -BeExactly 'rerun-requested'
+        $output.outputs.runId | Should -BeExactly '100'
+        @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 1
     }
 
     It 'waits for matching active runs before requesting a rerun' {
@@ -316,6 +334,24 @@ Describe 'PR-check label rerun action' {
         $result.ExitCode | Should -Be 0
         $output = $result.StdOut | ConvertFrom-Json
         @($output.calls | Where-Object kind -EQ 'sleep') | Should -HaveCount 1
+        @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 1
+    }
+
+    It 'reselects when an older duplicate becomes active during final verification' {
+        $fixture = New-PrCheckRerunFixture
+        $fixture.labels = @()
+        $older = $fixture.runs[0].PSObject.Copy()
+        $older.id = 99
+        $older.created_at = '2026-11-26T09:00:00Z'
+        $fixture.runs += $older
+        $fixture.activeRunId = 99
+        $fixture.activeFromCall = 2
+        $fixture.activeUntilCall = 2
+        $result = Invoke-PrCheckRerunScript -Fixture $fixture
+        $result.ExitCode | Should -Be 0
+        $output = $result.StdOut | ConvertFrom-Json
+        $output.outputs.outcome | Should -BeExactly 'rerun-requested'
+        @($output.calls | Where-Object kind -EQ 'runs') | Should -HaveCount 4
         @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 1
     }
 
@@ -391,8 +427,12 @@ Describe 'PR-check label rerun action' {
         $output.outputs.outcome | Should -BeExactly 'rerun-requested'
     }
 
-    It 'waits for an older active run before accepting a newer observed attempt' {
+    It 'waits for an older active run before accepting a newer observed attempt with <Case>' -ForEach @(
+        @{ Case = 'E2E selected'; Removed = $false }
+        @{ Case = 'E2E deferred'; Removed = $true }
+    ) {
         $fixture = New-PrCheckRerunFixture
+        if ($Removed) { $fixture.labels = @() }
         $newer = $fixture.runs[0].PSObject.Copy()
         $newer.id = 101
         $newer.created_at = '2026-11-26T10:00:01Z'
@@ -408,9 +448,12 @@ Describe 'PR-check label rerun action' {
         @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
     }
 
-    It 'leaves a moved head to its synchronize run' {
+    It 'leaves a head moved at read <Read> to its synchronize run without E2E labels' -ForEach @(
+        @{ Read = 1 }, @{ Read = 2 }
+    ) {
         $fixture = New-PrCheckRerunFixture
-        $fixture.headChangeAt = 1
+        $fixture.labels = @()
+        $fixture.headChangeAt = $Read
         $result = Invoke-PrCheckRerunScript -Fixture $fixture
         $result.ExitCode | Should -Be 0
         $output = $result.StdOut | ConvertFrom-Json
@@ -418,14 +461,18 @@ Describe 'PR-check label rerun action' {
         @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
     }
 
-    It 'rechecks labels immediately before rerun' {
+    It 'still reruns when labels change during final verification to <Case>' -ForEach @(
+        @{ Case = 'none'; Labels = @() }
+        @{ Case = 'all'; Labels = @(@{ name = 'PR: Run All E2E Tests' }) }
+    ) {
         $fixture = New-PrCheckRerunFixture
-        $fixture.labelRemovedAt = 2
+        $fixture.labelsAfter = $Labels
         $result = Invoke-PrCheckRerunScript -Fixture $fixture
         $result.ExitCode | Should -Be 0
         $output = $result.StdOut | ConvertFrom-Json
-        $output.outputs.outcome | Should -BeExactly 'label-removed'
-        @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
+        $output.outputs.outcome | Should -BeExactly 'rerun-requested'
+        @($output.calls | Where-Object kind -EQ 'labels') | Should -HaveCount 2
+        @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 1
     }
 
     It 'fails closed for untrusted observer metadata' -ForEach @(
@@ -449,6 +496,7 @@ Describe 'PR-check label rerun action' {
         @{ Case = 'fork'; Change = { $fixture.fork = $true }; Error = '.*from a fork.*' }
         @{ Case = 'base change'; Change = { $fixture.baseChangeAt = 1 }; Error = '.*base changed.*' }
         @{ Case = 'missing run'; Change = { $fixture.noRuns = $true }; Error = '.*No PR-check run matched.*' }
+        @{ Case = 'missing run without labels'; Change = { $fixture.noRuns = $true; $fixture.labels = @() }; Error = '.*No PR-check run matched.*' }
         @{ Case = 'observer API error'; Change = { $fixture.apiErrorStage = 'observer' }; Error = '.*Failed to read observer run.*observer unavailable.*' }
         @{ Case = 'jobs API error'; Change = { $fixture.apiErrorStage = 'jobs' }; Error = '.*Failed to list jobs.*jobs unavailable.*' }
         @{ Case = 'label API error'; Change = { $fixture.apiErrorStage = 'labels' }; Error = '.*Failed to read current labels.*labels unavailable.*' }

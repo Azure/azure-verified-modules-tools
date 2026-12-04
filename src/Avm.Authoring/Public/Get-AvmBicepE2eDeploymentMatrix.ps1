@@ -4,11 +4,12 @@ function Get-AvmBicepE2eDeploymentMatrix {
         Build native Bicep E2E deployment selections without Azure access.
 
     .DESCRIPTION
-        Validates mapped module identity and tenant inputs, selects only General
-        subscriptions through Select-AvmTestSubscription, compiles each runnable
-        test, and records its reviewed isolation/concurrency evidence. Ignored
-        tests remain in the returned matrix but do not require credentials,
-        identity mapping, compilation, or a subscription.
+        Validates mapped module identity and tenant inputs, selects the expected
+        subscription tag through Select-AvmTestSubscription, compiles each
+        runnable test, and records its reviewed isolation/concurrency evidence.
+        Azure Local cases use a separate whole-environment concurrency group.
+        Ignored tests remain in the returned matrix but do not require
+        credentials, identity mapping, compilation, or a subscription.
 
     .PARAMETER Root
         Existing filesystem repository root.
@@ -24,6 +25,8 @@ function Get-AvmBicepE2eDeploymentMatrix {
         Required JSON object mapping canonical module roots to client GUIDs.
     .PARAMETER TenantId
         Required nonempty tenant GUID.
+    .PARAMETER ExpectedSubscriptionTag
+        Exact General or Azure Local tag admitted by the workflow route.
     .PARAMETER RandomSeed
         Deterministic subscription-selection seed.
     .PARAMETER DisplaySubscriptionNames
@@ -48,6 +51,7 @@ function Get-AvmBicepE2eDeploymentMatrix {
         [AllowEmptyString()] [string] $FallbackSubscriptionId,
         [AllowEmptyString()] [string] $ModuleClientIds,
         [AllowEmptyString()] [string] $TenantId,
+        [ValidateSet('General', 'Azure Local')] [string] $ExpectedSubscriptionTag = 'General',
         [ValidateRange(0, [int]::MaxValue)] [int] $RandomSeed = 0,
         [switch] $DisplaySubscriptionNames,
         [switch] $SkipModuleVersionCheck
