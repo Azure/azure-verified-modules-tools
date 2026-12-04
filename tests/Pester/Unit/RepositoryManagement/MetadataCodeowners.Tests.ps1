@@ -75,7 +75,7 @@ Describe 'Existing metadata review enforcement prerequisites' {
         $rulesets = Get-Content -LiteralPath (Join-Path $terraformRoot 'modules' 'github' 'github.rulesets.tf') -Raw
         $rulesets | Should -Match '(?m)^\s*enforcement\s*=\s*"active"$'
         $rulesets | Should -Match '(?m)^\s*require_code_owner_review\s*=\s*true$'
-        $rulesets | Should -Match '(?s)dynamic "bypass_actors".*?actor_id\s*=\s*var\.github_avm_app_id\s+actor_type\s*=\s*"Integration"\s+bypass_mode\s*=\s*"pull_request"'
+        $rulesets | Should -Match '(?s)dynamic "bypass_actors".*?actor_id\s*=\s*var\.github_avm_app_id\s+actor_type\s*=\s*"Integration"\s+bypass_mode\s*=\s*var\.terraform_monorepo_migration_state == "publishing-only" \? "always" : "pull_request"'
         $main = Get-Content -LiteralPath (Join-Path $terraformRoot 'main.tf') -Raw
         $main | Should -Match '(?m)^\s*bypass_ruleset_for_approval_enabled\s*=\s*true$'
         $config = Get-Content -LiteralPath (Join-Path $script:root 'repository-management' 'repository-config' 'config.json') -Raw | ConvertFrom-Json
@@ -92,7 +92,7 @@ Describe 'Existing metadata review enforcement prerequisites' {
     It 'wires configured team IDs into the existing pull-request-only ruleset bypass' {
         $terraformRoot = Join-Path $script:root 'repository-management' 'repository-sync' 'terraform'
         $rulesets = Get-Content -LiteralPath (Join-Path $terraformRoot 'modules' 'github' 'github.rulesets.tf') -Raw
-        $rulesets | Should -Match '(?s)dynamic "bypass_actors" \{\s*for_each\s*=\s*toset\(var\.pull_request_bypass_teams\)\s*content \{\s*actor_id\s*=\s*data\.github_team\.this\[bypass_actors\.value\]\.id\s+actor_type\s*=\s*"Team"\s+bypass_mode\s*=\s*"pull_request"'
+        $rulesets | Should -Match '(?s)dynamic "bypass_actors" \{\s*for_each\s*=\s*var\.terraform_monorepo_migration_state == "publishing-only" \? \[\] : toset\(var\.pull_request_bypass_teams\)\s*content \{\s*actor_id\s*=\s*data\.github_team\.this\[bypass_actors\.value\]\.id\s+actor_type\s*=\s*"Team"\s+bypass_mode\s*=\s*"pull_request"'
         $main = Get-Content -LiteralPath (Join-Path $terraformRoot 'main.tf') -Raw
         $main | Should -Match '(?m)^\s*pull_request_bypass_teams\s*=\s*var\.pull_request_bypass_teams$'
         $rootVariables = Get-Content -LiteralPath (Join-Path $terraformRoot 'variables.tf') -Raw

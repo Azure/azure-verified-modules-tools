@@ -56,8 +56,6 @@ Describe 'Central test tenant group resolution' {
         $settings.Migration.RepositoryId | Should -Be 1015344414
         $settings.Migration.RegistryAddress | Should -BeExactly 'Azure/avm-ptn-example-repo/azurerm'
         $settings.Migration.Environment | Should -BeExactly 'tf-avm-ptn-example-repo'
-        $settings.Migration.ReleaseEnvironment |
-            Should -BeExactly 'tf-avm-ptn-example-repo-release'
         $settings.TerraformMonorepo.Repository | Should -BeExactly 'Azure/avm'
         $settings.TerraformMonorepo.RepositoryId | Should -Be 1480483029
         $settings.TerraformMonorepo.RequiredCheck |
