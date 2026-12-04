@@ -325,7 +325,8 @@ Describe 'Terraform monorepo PR classification' {
         function New-TerraformPrClassificationFixture {
             param(
                 [Parameter(Mandatory)] [string[]] $Files,
-                [string[]] $Labels = @('patch')
+                [string[]] $Labels = @('patch'),
+                [string[]] $BaseFiles = @()
             )
 
             foreach ($path in $Files) {
@@ -337,6 +338,16 @@ Describe 'Terraform monorepo PR classification' {
             & git -C $script:fixtureRoot commit --quiet -m 'fix(example): module change'
             $headCommit = (& git -C $script:fixtureRoot rev-parse HEAD).Trim()
             & git -C $script:fixtureRoot switch --quiet main
+            foreach ($path in $BaseFiles) {
+                $file = Join-Path $script:fixtureRoot $path
+                $null = New-Item -ItemType Directory -Path (Split-Path $file -Parent) -Force
+                Set-Content -LiteralPath $file -Value 'terraform {}' -Encoding utf8NoBOM
+            }
+            if ($BaseFiles.Count -gt 0) {
+                & git -C $script:fixtureRoot add --all
+                & git -C $script:fixtureRoot commit --quiet -m 'advance base'
+            }
+            $prBaseCommit = (& git -C $script:fixtureRoot rev-parse HEAD).Trim()
             & git -C $script:fixtureRoot merge --quiet --no-ff fixture-head -m 'merge fixture'
             $targetCommit = (& git -C $script:fixtureRoot rev-parse HEAD).Trim()
 
@@ -371,7 +382,16 @@ Describe 'Terraform monorepo PR classification' {
             $toolsRef = (& git -C $script:toolsRoot rev-parse HEAD).Trim()
 
             Mock Import-Module {}
-            Mock Get-AvmTerraformMonorepoModuleIndex {
+            Mock Get-AvmTerraformMonorepoModule -ModuleName Avm.Authoring {
+                [pscustomobject]@{
+                    ModuleId = 'avm-ptn-example-repo'
+                    ModulePath = 'tf/ptn/example-repo'
+                    ModuleType = 'ptn'
+                    Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                    RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+                }
+            }
+            Mock Get-AvmTerraformMonorepoModuleIndex -ModuleName Avm.Authoring {
                 [pscustomobject]@{
                     ModuleId = 'avm-ptn-example-repo'
                     ModulePath = 'tf/ptn/example-repo'
@@ -389,7 +409,7 @@ Describe 'Terraform monorepo PR classification' {
             $env:GITHUB_STEP_SUMMARY = Join-Path $script:fixtureRoot 'summary'
             $env:MODULE_PATHS = ''
             $env:PR_HEAD = $headCommit
-            $env:PR_BASE = $script:baseCommit
+            $env:PR_BASE = $prBaseCommit
             $env:PR_LABELS = (ConvertTo-Json -InputObject @($Labels) -Compress)
             $env:PR_TITLE = 'fix(example): module change'
             $env:PR_BODY = ''
@@ -455,6 +475,30 @@ Describe 'Terraform monorepo PR classification' {
 
         { & $script:initializeScript } |
             Should -Throw '*exactly one major, minor, or patch label*'
+    }
+
+    It 'uses merge-base to exclude unrelated changes made only on the advanced base' {
+        New-TerraformPrClassificationFixture `
+            -Files @('tf/ptn/example-repo/main.tf') `
+            -BaseFiles @('tf/ptn/unmapped/main.tf')
+
+        { & $script:initializeScript } | Should -Not -Throw
+        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw |
+            ConvertFrom-StringData
+        (@(ConvertFrom-Json $outputs.moduleMatrix).include.ModulePath) |
+            Should -Be @('tf/ptn/example-repo')
+    }
+
+    It 'validates only selected roots instead of scanning the metadata fleet' {
+        New-TerraformPrClassificationFixture `
+            -Files @('tf/ptn/example-repo/main.tf')
+        Mock Get-AvmTerraformMonorepoModuleIndex -ModuleName Avm.Authoring {
+            throw 'An unrelated duplicate metadata entry must not be scanned.'
+        }
+
+        { & $script:initializeScript } | Should -Not -Throw
+        Should -Invoke Get-AvmTerraformMonorepoModule -ModuleName Avm.Authoring -Exactly 1
+        Should -Invoke Get-AvmTerraformMonorepoModuleIndex -ModuleName Avm.Authoring -Exactly 0
     }
 }
 
