@@ -74,7 +74,7 @@ function Assert-AvmTerraformPublicationExport {
     $null = & $module {
         param($FilePath, $WorkingDirectory)
         Invoke-AvmProcess -FilePath $FilePath -WorkingDirectory $WorkingDirectory `
-            -ArgumentList @('init', '-backend=false', '-input=false')
+            -ArgumentList @('init', '-upgrade', '-backend=false', '-input=false')
     } $terraform $Root
     $null = & $module {
         param($FilePath, $WorkingDirectory)

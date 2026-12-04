@@ -172,7 +172,7 @@ Describe 'Terraform publication resume state' {
         Assert-AvmTerraformPublicationExport -Root $TestDrive
 
         Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-            ($ArgumentList -join ' ') -ceq 'init -backend=false -input=false'
+            ($ArgumentList -join ' ') -ceq 'init -upgrade -backend=false -input=false'
         }
         Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
             ($ArgumentList -join ' ') -ceq 'validate -no-color'
