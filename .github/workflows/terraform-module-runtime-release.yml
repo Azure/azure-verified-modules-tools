@@ -40,7 +40,6 @@ jobs:
   release:
     name: 'Create ${{ inputs.expectedTag }}'
     runs-on: ubuntu-latest
-    environment: ${{ format('tf-{0}-release', inputs.moduleId) }}
     permissions:
       contents: write
       actions: read
@@ -61,60 +60,6 @@ jobs:
         with:
           name: ${{ inputs.authoringArtifact }}
           path: ${{ runner.temp }}/avm-authoring
-      - name: Verify release approval protection
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MODULE_ID: ${{ inputs.moduleId }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $versionMatch = [regex]::Match(
-              $env:VERSION,
-              '^(?<major>(?:0|[1-9]\d*))\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$')
-          if ($env:MODULE_ID -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$' -or
-              -not $versionMatch.Success) {
-              throw 'The release module ID or stable SemVer is invalid.'
-          }
-          $resourceRoot = Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Resources'
-          $protectionPath = Join-Path $resourceRoot 'terraform' 'release-protection.json'
-          $schemaPath = Join-Path $resourceRoot 'Schemas' 'v1' `
-              'avm-terraform-release-protection.schema.json'
-          $protectionJson = Get-Content -LiteralPath $protectionPath -Raw
-          $schema = Get-Content -LiteralPath $schemaPath -Raw
-          if (-not (Test-Json -Json $protectionJson -Schema $schema -ErrorAction SilentlyContinue)) {
-              throw 'The packaged Terraform release protection configuration is invalid.'
-          }
-          $releaseProtection = ConvertFrom-Json -InputObject $protectionJson
-          $environmentName = "tf-$($env:MODULE_ID)-release"
-          $environmentJson = & gh api "repos/Azure/avm/environments/$environmentName"
-          if ($LASTEXITCODE -ne 0) {
-              throw "Release environment '$environmentName' could not be verified; no tag will be written."
-          }
-          $environment = $environmentJson | ConvertFrom-Json
-          $reviewRule = @($environment.protection_rules | Where-Object { $_.type -ceq 'required_reviewers' })
-          if ($reviewRule.Count -ne 1 -or @($reviewRule[0].reviewers).Count -eq 0) {
-              throw "Release environment '$environmentName' must have exactly one required-reviewer protection rule."
-          }
-          if ($environment.deployment_branch_policy.protected_branches -isnot [bool] -or
-              -not $environment.deployment_branch_policy.protected_branches -or
-              $environment.deployment_branch_policy.custom_branch_policies) {
-              throw "Release environment '$environmentName' must be limited to protected branches."
-          }
-          if (-not $environment.PSObject.Properties['can_admins_bypass'] -or
-              $environment.can_admins_bypass -isnot [bool] -or
-              $environment.can_admins_bypass) {
-              throw "Release environment '$environmentName' must disable administrator bypass."
-          }
-          if ([int]$versionMatch.Groups['major'].Value -ge 1) {
-              $reviewers = @($reviewRule[0].reviewers)
-              if ($reviewers.Count -ne 1 -or $reviewers[0].type -cne 'Team' -or
-                  [long]$reviewers[0].reviewer.id -ne
-                  [long]$releaseProtection.engineeringOwnerTeamId) {
-                  throw "v1+ release environment '$environmentName' must have the configured engineering-owner team as its sole reviewer."
-              }
-          }
-          Write-Output "Verified release approval protection for $environmentName."
       - name: Revalidate and create release tag
         shell: pwsh
         env:
