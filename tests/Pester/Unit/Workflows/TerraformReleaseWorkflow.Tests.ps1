@@ -26,6 +26,16 @@ Describe 'Terraform release reusable workflows' {
         $script:runtime | Should -Match "github\.ref == 'refs/heads/main'"
     }
 
+    It 'requires an explicit compatible Authoring runtime selection' {
+        $inputs = $script:releaseDefinition.on.workflow_call.inputs
+        $inputs.authoringSource.required | Should -BeTrue
+        $inputs.authoringSource.PSObject.Properties['default'] |
+            Should -BeNullOrEmpty
+        $inputs.authoringRef.required | Should -BeTrue
+        $inputs.authoringRef.PSObject.Properties['default'] |
+            Should -BeNullOrEmpty
+    }
+
     It 'uses the approved plan revalidation without a separate release environment' {
         $script:release | Should -Match 'Initialize-AvmTerraformReleaseMatrix'
         $script:release | Should -Match 'proposalId'
