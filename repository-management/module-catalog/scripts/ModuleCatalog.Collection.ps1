@@ -885,6 +885,55 @@ function Get-AvmCatalogEnrichment {
     return [pscustomobject]@{ GitHub = $github; Registry = $registry }
 }
 
+function Resolve-AvmCatalogTerraformCutover {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][object] $RepositoryConfig,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]] $TerraformModule = @()
+    )
+
+    $migrations = @(
+        $RepositoryConfig.repositoryGroups |
+            Where-Object { $_.PSObject.Properties['migration'] } |
+            ForEach-Object { $_.migration }
+    )
+    $mappedIds = @(
+        @($migrations | ForEach-Object { [string]$_.moduleId }) +
+        @($TerraformModule | ForEach-Object { [string]$_.ModuleId }) |
+            Select-Object -Unique
+    )
+    $cutover = [System.Collections.Generic.List[object]]::new()
+    foreach ($moduleId in $mappedIds) {
+        $resolved = (Resolve-RepositorySettings `
+                -repositoryConfig $RepositoryConfig `
+                -repoId $moduleId `
+                -TerraformModule $TerraformModule).Migration
+        if ($resolved.Mode -cne 'publishing-only') {
+            throw [System.IO.InvalidDataException]::new(
+                "Configured Terraform migration '$moduleId' has no matching monorepo metadata entry.")
+        }
+        $matching = @(
+            $TerraformModule | Where-Object {
+                $_.ModuleId -ceq $moduleId -or
+                $_.ModulePath -ceq $resolved.ModulePath
+            }
+        )
+        if ($matching.Count -ne 1 -or
+            $matching[0].ModuleId -cne $resolved.ModuleId -or
+            $matching[0].ModulePath -cne $resolved.ModulePath -or
+            $matching[0].Repository -cne $resolved.Repository -or
+            $matching[0].RegistryAddress -cne $resolved.RegistryAddress) {
+            throw [System.IO.InvalidDataException]::new(
+                "Migration mapping '$moduleId' conflicts with Terraform monorepo metadata.")
+        }
+        $cutover.Add([pscustomobject]@{
+                Migration = $resolved
+                Module = $matching[0]
+            })
+    }
+    return , $cutover.ToArray()
+}
+
 function Get-AvmCatalogTerraformRepositories {
     [CmdletBinding()]
     param(

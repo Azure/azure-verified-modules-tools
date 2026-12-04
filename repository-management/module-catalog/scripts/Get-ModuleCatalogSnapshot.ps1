@@ -61,13 +61,6 @@ try {
     $repositoryConfig = Get-Content -LiteralPath (
         Join-Path $toolsRoot 'repository-management' 'repository-config' 'config.json'
     ) -Raw | ConvertFrom-Json
-    $migrations = @(
-        $repositoryConfig.repositoryGroups |
-            Where-Object {
-                $_.PSObject.Properties['migration']
-            } |
-            ForEach-Object { $_.migration }
-    )
     if ([string]::IsNullOrWhiteSpace($TerraformMonorepoRoot)) {
         throw [System.IO.DirectoryNotFoundException]::new(
             'Terraform catalog discovery requires the Azure/avm monorepo root.')
@@ -76,38 +69,8 @@ try {
         Get-AvmTerraformMonorepoModuleIndex -RepositoryRoot $TerraformMonorepoRoot `
             -SkipModuleVersionCheck
     )
-    $mappedIds = @(
-        @($migrations | ForEach-Object { [string]$_.moduleId }) +
-        @($index | ForEach-Object { [string]$_.ModuleId }) |
-            Select-Object -Unique
-    )
-    $cutover = @(
-        foreach ($moduleId in $mappedIds) {
-            $resolved = (Resolve-RepositorySettings -repositoryConfig $repositoryConfig `
-                    -repoId $moduleId `
-                    -TerraformModule $index).Migration
-            if ($resolved.Mode -cne 'publishing-only') { continue }
-            $matching = @(
-                $index | Where-Object {
-                    $_.ModuleId -ceq $moduleId -or
-                    $_.ModulePath -ceq $resolved.ModulePath
-                }
-            )
-            if ($matching.Count -eq 0) { continue }
-            if ($matching.Count -ne 1 -or
-                $matching[0].ModuleId -cne $resolved.ModuleId -or
-                $matching[0].ModulePath -cne $resolved.ModulePath -or
-                $matching[0].Repository -cne $resolved.Repository -or
-                $matching[0].RegistryAddress -cne $resolved.RegistryAddress) {
-                throw [System.IO.InvalidDataException]::new(
-                    "Migration mapping '$moduleId' conflicts with Terraform monorepo metadata.")
-            }
-            [pscustomobject]@{
-                Migration = $resolved
-                Module = $matching[0]
-            }
-        }
-    )
+    $cutover = @(Resolve-AvmCatalogTerraformCutover `
+            -RepositoryConfig $repositoryConfig -TerraformModule $index)
     $cutoverIds = @($cutover | ForEach-Object {
             [string]$_.Migration.repository
         })
