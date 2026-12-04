@@ -253,7 +253,6 @@ Describe 'terraform-module reusable workflow' {
                         repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
                         repositoryId = 42
                         environment = 'tf-avm-ptn-example-repo'
-                        releaseEnvironment = 'tf-avm-ptn-example-repo-release'
                     }
                 }
             )
