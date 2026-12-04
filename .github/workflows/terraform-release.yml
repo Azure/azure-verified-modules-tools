@@ -6,11 +6,11 @@ on:
       authoringSource:
         description: Where to obtain the Avm.Authoring PowerShell module.
         type: string
-        default: gallery
+        required: true
       authoringRef:
         description: 'Avm.Authoring reference: authoringSource=gallery uses a package version; authoringSource=repo uses a Tools SHA, tag, or branch.'
         type: string
-        default: ''
+        required: true
       targetCommit:
         description: Full lowercase manual target SHA on Azure/avm main.
         type: string
