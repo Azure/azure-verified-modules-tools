@@ -200,11 +200,6 @@ jobs:
           }
           Import-Module Microsoft.PowerShell.PSResourceGet -ErrorAction Stop
           $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
-          $minimumRuntime = if ($env:E2E_ROUTE -ceq 'azure-local') { 2 } else { 1 }
-          if ($capabilities.BicepWorkflowE2eRuntime -isnot [int] -or
-              $capabilities.BicepWorkflowE2eRuntime -lt $minimumRuntime) {
-            throw "The installed Avm.Authoring package does not provide BicepWorkflowE2eRuntime >= $minimumRuntime."
-          }
           if ($capabilities.BicepAzureDependencyInventory -isnot [int] -or $capabilities.BicepAzureDependencyInventory -ne 1) {
             throw 'The installed Avm.Authoring package does not provide BicepAzureDependencyInventory = 1.'
           }

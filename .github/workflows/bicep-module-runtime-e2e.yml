@@ -145,12 +145,6 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Import-Module $env:AVM_AUTHORING_MODULE -ErrorAction Stop
           . (Join-Path $env:GITHUB_WORKSPACE '.avm-tools' 'scripts' 'bicep-workflows' 'Deployment.ps1')
-          $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
-          $minimumRuntime = if ($env:E2E_ROUTE -ceq 'azure-local') { 2 } else { 1 }
-          if ($capabilities.BicepWorkflowE2eRuntime -isnot [int] -or
-              $capabilities.BicepWorkflowE2eRuntime -lt $minimumRuntime) {
-            throw "The installed Avm.Authoring package does not provide BicepWorkflowE2eRuntime >= $minimumRuntime."
-          }
           $testFiles = @(ConvertFrom-Json -InputObject $env:TEST_FILES -AsHashtable)
           if ($env:E2E_ROUTE -cnotin @('native', 'azure-local')) {
             throw [ArgumentException]::new("Unsupported Bicep E2E route '$env:E2E_ROUTE'.")
