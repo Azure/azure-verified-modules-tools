@@ -137,4 +137,48 @@ Describe 'Component: Terraform release tag identity' -Tag Component {
                 Should -Throw '*annotation differs*'
         }
     }
+
+    It 'repairs a missing source Release without creating or moving a tag' {
+        Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+            throw 'Release repair must not invoke Git.'
+        }
+        Mock Invoke-AvmGitHubApi -ModuleName Avm.Authoring {
+            param($Endpoint, $Method, $AllowNotFound, $Body)
+            if ($null -eq $Method -or $Method -ceq 'GET') { return $null }
+            [pscustomobject]@{ id = 1; body = [string]$Body.body }
+        }
+
+        InModuleScope Avm.Authoring -Parameters @{
+            Tag = $script:proposal.Tag
+            Body = $script:annotation
+        } {
+            param($Tag, $Body)
+            Set-AvmTerraformSourceReleaseInternal -Tag $Tag -Body $Body
+        }
+
+        Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
+        Should -Invoke Invoke-AvmGitHubApi -ModuleName Avm.Authoring -Exactly 1 `
+            -ParameterFilter {
+                $Method -ceq 'POST' -and
+                $Body.tag_name -ceq $script:proposal.Tag -and
+                $Body.body -ceq $script:annotation
+            }
+    }
+
+    It 'rejects an existing source Release body that differs from its verified tag' {
+        Mock Invoke-AvmGitHubApi -ModuleName Avm.Authoring {
+            param($Method)
+            if ($Method -ceq 'POST') { throw 'A differing Release must not be overwritten.' }
+            [pscustomobject]@{ body = '# Different' }
+        }
+
+        InModuleScope Avm.Authoring -Parameters @{
+            Tag = $script:proposal.Tag
+            Body = $script:annotation
+        } {
+            param($Tag, $Body)
+            { Set-AvmTerraformSourceReleaseInternal -Tag $Tag -Body $Body } |
+                Should -Throw '*approved tag annotation*'
+        }
+    }
 }

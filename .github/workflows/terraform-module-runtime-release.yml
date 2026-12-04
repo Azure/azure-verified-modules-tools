@@ -108,27 +108,8 @@ jobs:
               -ExpectedProposalId $env:EXPECTED_PROPOSAL_ID `
               -TargetCommit $env:TARGET_COMMIT -OnboardingModule $publishingModule `
               -SkipModuleVersionCheck -Confirm:$false
-          $existing = & (Get-Module Avm.Authoring) {
-              param($Tag)
-              Invoke-AvmGitHubApi `
-                  -Endpoint "repos/Azure/avm/releases/tags/$Tag" `
-                  -AllowNotFound
-          } $result.Tag
-          if ($null -eq $existing) {
-              $null = & (Get-Module Avm.Authoring) {
-                  param($Release)
-                  Invoke-AvmGitHubApi -Method POST `
-                      -Endpoint 'repos/Azure/avm/releases' -Body $Release
-              } @{
-                  tag_name = $result.Tag
-                  name = $result.Tag
-                  body = $result.Annotation
-              }
-          }
-          else {
-              & (Get-Module Avm.Authoring) {
-                  param($Body, $Expected)
-                  Assert-AvmReleaseBodyInternal -Body $Body -Expected $Expected
-              } ([string]$existing.body) $result.Annotation
-          }
+          & (Get-Module Avm.Authoring) {
+              param($Tag, $Body)
+              Set-AvmTerraformSourceReleaseInternal -Tag $Tag -Body $Body
+          } $result.Tag $result.Annotation
           Write-Output "$($result.Tag): created=$($result.Created), reused=$($result.Reused)"

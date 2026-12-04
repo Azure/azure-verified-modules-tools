@@ -482,3 +482,23 @@ function Set-AvmTerraformReleaseTagsInternal {
         Created    = $result.Created
     }
 }
+
+function Set-AvmTerraformSourceReleaseInternal {
+    param(
+        [Parameter(Mandatory)] [string] $Tag,
+        [Parameter(Mandatory)] [string] $Body
+    )
+
+    $existing = Invoke-AvmGitHubApi `
+        -Endpoint "repos/Azure/avm/releases/tags/$Tag" -AllowNotFound
+    if ($null -eq $existing) {
+        Invoke-AvmGitHubApi -Method POST `
+            -Endpoint 'repos/Azure/avm/releases' -Body @{
+                tag_name = $Tag
+                name = $Tag
+                body = $Body
+            } | Out-Null
+        return
+    }
+    Assert-AvmReleaseBodyInternal -Body ([string]$existing.body) -Expected $Body
+}
