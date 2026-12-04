@@ -153,6 +153,26 @@ Describe 'Terraform monorepo release planning' {
         $plan[0].Version | Should -BeExactly '2.0.0'
     }
 
+    It 'rejects a zero-padded source tag instead of normalizing it' {
+        $fixture = New-TerraformReleaseFixture
+        InModuleScope Avm.Authoring -Parameters @{
+            F = $fixture
+            P = (Get-TestTerraformPublishingModule)
+            Request = (Get-TestTerraformReleasePullRequest)
+        } {
+            param($F, $P, $Request)
+            Mock Get-AvmReleaseRemoteTags {
+                @{ 'tf/ptn/example-repo/0.01.0' = $F.Base }
+            }
+            Mock Get-AvmTerraformReleasePullRequest { @($Request) }
+            {
+                Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
+                    -TargetCommit $F.Target -OnboardingModule @($P) `
+                    -SkipModuleVersionCheck
+            } | Should -Throw '*stable SemVer*'
+        }
+    }
+
     It 'returns no proposal when no pull request touched the module' {
         $fixture = New-TerraformReleaseFixture
         $plan = InModuleScope Avm.Authoring -Parameters @{ F = $fixture } {

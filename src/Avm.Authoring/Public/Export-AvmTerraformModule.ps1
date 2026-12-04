@@ -187,6 +187,10 @@ function Export-AvmTerraformModule {
                                 "Module declarations in '$terraformDirectory' require a static source.")
                         }
                         $moduleSource = ([string]$call.source).Replace('\', '/')
+                        if ($moduleSource -imatch '^(?:/|[a-z]:/|~/|file://)') {
+                            throw [AvmConfigurationException]::new(
+                                "Terraform configuration in '$terraformDirectory' references unsupported absolute local module source '$moduleSource'.")
+                        }
                         if (-not $moduleSource.StartsWith('./', [StringComparison]::Ordinal) -and
                             -not $moduleSource.StartsWith('../', [StringComparison]::Ordinal)) {
                             continue
