@@ -50,8 +50,6 @@ BeforeAll {
             ModuleId = 'avm-ptn-example-repo'
             ModulePath = 'tf/ptn/example-repo'
             Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-            Environment = 'tf-avm-ptn-example-repo'
-            ReleaseEnvironment = 'tf-avm-ptn-example-repo-release'
         }
     }
 

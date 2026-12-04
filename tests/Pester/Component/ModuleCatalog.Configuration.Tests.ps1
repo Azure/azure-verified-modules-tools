@@ -6,6 +6,8 @@ BeforeAll {
     $script:catalogScripts = Join-Path $script:repoRoot 'repository-management' 'module-catalog' 'scripts'
     $script:manifestPath = Join-Path $script:catalogScripts '..' 'config.json'
     . (Join-Path $script:catalogScripts 'ModuleCatalog.ps1')
+    . (Join-Path $script:catalogScripts 'ModuleCatalog.Collection.ps1')
+    . (Join-Path $script:repoRoot 'repository-management' 'repository-sync' 'scripts' 'lib' 'RepositoryConfig.ps1')
 
     function New-ManifestFixture {
         param([scriptblock] $Change)
@@ -125,5 +127,25 @@ Describe 'Component: module catalog artifact manifest' -Tag Component {
         $identity = New-AvmCatalogIdentity -Ecosystem bicep -Repository 'Azure/bicep-fixture' `
             -ModulePath 'avm/res/storage/storage-account' -Configuration $configuration
         $identity.RepoURL | Should -BeExactly 'https://github.com/Azure/bicep-fixture/tree/main/avm/res/storage/storage-account'
+    }
+
+    It 'requires monorepo metadata for every configured Terraform migration' {
+        $repositoryConfig = Get-Content -LiteralPath (
+            Join-Path $script:repoRoot 'repository-management' 'repository-config' 'config.json'
+        ) -Raw | ConvertFrom-Json
+        $module = [pscustomobject]@{
+            ModuleId = 'avm-ptn-example-repo'
+            ModulePath = 'tf/ptn/example-repo'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+        }
+
+        @(Resolve-AvmCatalogTerraformCutover `
+                -RepositoryConfig $repositoryConfig -TerraformModule @($module)) |
+            Should -HaveCount 1
+        {
+            Resolve-AvmCatalogTerraformCutover `
+                -RepositoryConfig $repositoryConfig -TerraformModule @()
+        } | Should -Throw '*Configured Terraform migration*monorepo metadata*'
     }
 }
