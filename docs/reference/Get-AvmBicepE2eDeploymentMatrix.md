@@ -8,16 +8,17 @@ Build native Bicep E2E deployment selections without Azure access.
 
 ## Description
 
-Validates mapped module identity and tenant inputs, selects only General
-subscriptions through Select-AvmTestSubscription, compiles each runnable
-test, and records its reviewed isolation/concurrency evidence. Ignored
-tests remain in the returned matrix but do not require credentials,
-identity mapping, compilation, or a subscription.
+Validates mapped module identity and tenant inputs, selects the expected
+subscription tag through Select-AvmTestSubscription, compiles each
+runnable test, and records its reviewed isolation/concurrency evidence.
+Azure Local cases use a separate whole-environment concurrency group.
+Ignored tests remain in the returned matrix but do not require
+credentials, identity mapping, compilation, or a subscription.
 
 ## Syntax
 
 ```powershell
-Get-AvmBicepE2eDeploymentMatrix [-Root] <string> [-ModulePath] <string> [-TestFiles] <Object[]> [[-PoolJson] <string>] [[-FallbackSubscriptionId] <string>] [[-ModuleClientIds] <string>] [[-TenantId] <string>] [[-RandomSeed] <int>] [-DisplaySubscriptionNames] [-SkipModuleVersionCheck] [<CommonParameters>]
+Get-AvmBicepE2eDeploymentMatrix [-Root] <string> [-ModulePath] <string> [-TestFiles] <Object[]> [[-PoolJson] <string>] [[-FallbackSubscriptionId] <string>] [[-ModuleClientIds] <string>] [[-TenantId] <string>] [[-ExpectedSubscriptionTag] <string>] [[-RandomSeed] <int>] [-DisplaySubscriptionNames] [-SkipModuleVersionCheck] [<CommonParameters>]
 ```
 
 ## Parameters
@@ -32,6 +33,19 @@ Include configured subscription names rather than ordinal display names.
 | Required | false |
 | Position | named |
 | Default value | False |
+| Accept pipeline input | false |
+| Accept wildcard characters | false |
+
+### -ExpectedSubscriptionTag
+
+Exact General or Azure Local tag admitted by the workflow route.
+
+| Property | Value |
+| --- | --- |
+| Type | `String` |
+| Required | false |
+| Position | 8 |
+| Default value | General |
 | Accept pipeline input | false |
 | Accept wildcard characters | false |
 
@@ -95,7 +109,7 @@ Deterministic subscription-selection seed.
 | --- | --- |
 | Type | `Int32` |
 | Required | false |
-| Position | 8 |
+| Position | 9 |
 | Default value | 0 |
 | Accept pipeline input | false |
 | Accept wildcard characters | false |

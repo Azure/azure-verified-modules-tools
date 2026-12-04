@@ -103,7 +103,7 @@ Listing does not resolve tools or credentials. An absent tier is
 ## Syntax
 
 ```powershell
-Invoke-AvmTestE2e [[-Path] <string>] [-Ecosystem <string>] [-AllowPathFallback] [-Example <string[]>] [-List] [-MaxRetry <int>] [-Recurse] [-SubscriptionId <string>] [-TenantId <string>] [-ManagementGroupId <string>] [-SubscriptionCleanupManagementGroupId <string>] [-Location <string>] [-ResourceLocation <string>] [-ResourceGroupPrefix <string>] [-TokenFile <string>] [-Tokens <IDictionary>] [-ParameterFile <string>] [-Parameters <IDictionary>] [-UseCiInputs] [-TestSubscriptionIds <string>] [-SubscriptionSelectionSeed <int>] [-SubscriptionJobIndex <int>] [-Phase <string>] [-CleanupStatePath <string>] [-KeepResources] [-RequireResourceIsolation] [-DeploymentRetryLimit <int>] [-ValidationRetryLimit <int>] [-SkipModuleVersionCheck] [-WhatIf] [-Confirm] [<CommonParameters>]
+Invoke-AvmTestE2e [[-Path] <string>] [-Ecosystem <string>] [-AllowPathFallback] [-Example <string[]>] [-List] [-MaxRetry <int>] [-Recurse] [-SubscriptionId <string>] [-TenantId <string>] [-ManagementGroupId <string>] [-SubscriptionCleanupManagementGroupId <string>] [-Location <string>] [-ResourceLocation <string>] [-ResourceGroupPrefix <string>] [-TokenFile <string>] [-Tokens <IDictionary>] [-ParameterFile <string>] [-Parameters <IDictionary>] [-ProtectedResourceIds <string[]>] [-UseCiInputs] [-TestSubscriptionIds <string>] [-SubscriptionSelectionSeed <int>] [-SubscriptionJobIndex <int>] [-Phase <string>] [-CleanupStatePath <string>] [-KeepResources] [-RequireResourceIsolation] [-DeploymentRetryLimit <int>] [-ValidationRetryLimit <int>] [-SkipModuleVersionCheck] [-WhatIf] [-Confirm] [<CommonParameters>]
 ```
 
 ## Parameters
@@ -300,6 +300,20 @@ Bicep All (default), Deploy, or Complete for caller-owned sign-in renewal.
 | Required | false |
 | Position | named |
 | Default value | All |
+| Accept pipeline input | false |
+| Accept wildcard characters | false |
+
+### -ProtectedResourceIds
+
+Bicep ARM resource IDs that cleanup must retain. Direct callers may pass
+an array; the CLI accepts one JSON array string.
+
+| Property | Value |
+| --- | --- |
+| Type | `String[]` |
+| Required | false |
+| Position | named |
+| Default value | @() |
 | Accept pipeline input | false |
 | Accept wildcard characters | false |
 

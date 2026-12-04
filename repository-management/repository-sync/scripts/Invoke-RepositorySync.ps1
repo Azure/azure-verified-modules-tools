@@ -2,6 +2,7 @@
 # GH_TOKEN
 # TEST_BAMI_* (the eight-field BAMI settings bundle)
 # ARM_BACKEND_* (the separate state-only identity and storage)
+# AVM_AZURE_LOCAL_ENVIRONMENT_LOCK and AVM_AZURE_LOCAL_ENTRA_GROUPS for selected HCI modules
 
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -30,6 +31,8 @@ param(
     ),
     [switch]$forceFileUpdate,
     [hashtable]$bamiSettings = @{},
+    [AllowEmptyString()] [string]$azureLocalEnvironmentLock = $env:AVM_AZURE_LOCAL_ENVIRONMENT_LOCK,
+    [AllowEmptyString()] [string]$azureLocalEntraGroups = $env:AVM_AZURE_LOCAL_ENTRA_GROUPS,
     [string]$candidateOutputDirectory = "",
     [string]$authoringModulePath = "",
     [string]$repositorySyncRepositoryId = $env:GITHUB_REPOSITORY_ID
@@ -107,9 +110,34 @@ $testTenant = if ($repositoryCreationModeEnabled) {
 else {
     Resolve-RepositoryTestTenantSettings -TestTenant $selectedTestTenant -BamiValues $bamiSettings
 }
+$effectiveEntraGroups = @($settings.EntraGroups)
+$hasAzureLocalConsumerInputs = $settings.AzureLocalEnvironment -ceq 'consumer' -and
+    (-not [string]::IsNullOrWhiteSpace($azureLocalEnvironmentLock) -or
+        -not [string]::IsNullOrWhiteSpace($azureLocalEntraGroups))
 $existingIdentity = Resolve-AvmSubscriptionVendingIdentity -ExistingIdentity $settings.ExistingIdentity -Values $bamiSettings
 if (-not $PSCmdlet.ShouldProcess($orgAndRepoName, ($planOnly ? 'Plan repository sync' : 'Apply repository sync'))) {
     return [pscustomobject]@{ Status = 'Preview'; Repository = $orgAndRepoName }
+}
+$resolvedAzureLocalLock = $null
+if ($hasAzureLocalConsumerInputs) {
+    $adapter = Get-AvmRepositoryAzureLocalAdapter -Repository $orgAndRepoName
+    if ($null -eq $adapter) {
+        Write-Information (
+            "Repository $orgAndRepoName has no validated AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER; " +
+            'retaining its existing test path.'
+        ) -InformationAction Continue
+    }
+    else {
+        if ([string]::IsNullOrWhiteSpace($azureLocalEnvironmentLock) -or
+            [string]::IsNullOrWhiteSpace($azureLocalEntraGroups)) {
+            throw [ArgumentException]::new(
+                'AVM_AZURE_LOCAL_ENVIRONMENT_LOCK and AVM_AZURE_LOCAL_ENTRA_GROUPS must be supplied together.'
+            )
+        }
+        $resolvedAzureLocalLock = ConvertFrom-AvmAzureLocalEnvironmentLock -Json $azureLocalEnvironmentLock
+        $configuredAzureLocalGroups = @(ConvertFrom-AvmAzureLocalEntraGroups -Json $azureLocalEntraGroups)
+        $effectiveEntraGroups = @($effectiveEntraGroups + $configuredAzureLocalGroups | Select-Object -Unique)
+    }
 }
 if ($candidateOutputDirectory -and $migration.Mode -ceq 'legacy') {
     Set-RepositorySyncCandidatePhase -Directory $candidateOutputDirectory `
@@ -162,7 +190,11 @@ $terraformVariables = @{
 
 if ($null -ne $testTenant.Settings) {
     $terraformVariables["bami_test_settings"] = ConvertTo-AvmRepositoryTerraformSettings -Settings $testTenant.Settings
-    $terraformVariables["entra_group_names"] = @($settings.EntraGroups)
+    $terraformVariables["entra_group_names"] = @($effectiveEntraGroups)
+}
+if ($null -ne $resolvedAzureLocalLock) {
+    $terraformVariables["azure_local_environment_lock"] = $resolvedAzureLocalLock
+    $terraformVariables["azure_local_environment_mode"] = 'consumer'
 }
 if ($null -ne $existingIdentity) {
     $terraformVariables["existing_identity"] = @{
@@ -199,46 +231,46 @@ $terraformVariables | ConvertTo-Json -Depth 100 |
 
 $environment = Get-RepositorySyncTerraformEnvironment -Root $terraformModulePath -Settings $testTenant.Settings
 $issueLog = @(Invoke-RepositorySyncLogGroup -Name 'Terraform repository configuration and test identity' -Action {
-        $issues = @(Invoke-TerraformInit `
-                -terraformModulePath $terraformModulePath `
-                -repositoryCreationModeEnabled $repositoryCreationModeEnabled.IsPresent `
-                -repoId $repoId `
-                -orgAndRepoName $orgAndRepoName `
-                -stateStorageAccountName $stateStorageAccountName `
-                -stateContainerName $stateContainerName `
-                -stateTenantId $stateTenantId `
-                -stateSubscriptionId $stateSubscriptionId `
-                -stateClientId $stateClientId `
-                -environment $environment `
-                -issueLog $issueLog)
-        $planParameters = @{
-            terraformModulePath                = $terraformModulePath
-            repoId                             = $repoId
-            orgAndRepoName                     = $orgAndRepoName
-            planOnly                           = $planOnly
-            resourceTypesThatCannotBeDestroyed = $resourceTypesThatCannotBeDestroyed
-            environment                        = $environment
-            bamiSettings                       = $testTenant.Settings
-            entraGroupNames                    = @($settings.EntraGroups)
-            existingIdentity                   = $existingIdentity
-            issueLog                           = $issues
-        }
-        if ($null -ne $repositorySyncContext) {
-            $planParameters.repository = $repositorySyncContext.Repository
-            $planParameters.repositorySyncRepositoryId = $repositorySyncContext.RepositoryId
-        }
-        if ($settings.WorkloadIdentityFederationSubjectClaimOverrides.ContainsKey('jobWorkflowPath')) {
-            $planParameters.jobWorkflowPath = $settings.WorkloadIdentityFederationSubjectClaimOverrides['jobWorkflowPath']
-        }
-        if (-not $repositoryCreationModeEnabled) {
-            $planParameters.stateStorageAccountName = $stateStorageAccountName
-            $planParameters.stateContainerName = $stateContainerName
-            $planParameters.stateSubscriptionId = $stateSubscriptionId
-            $planParameters.stateTenantId = $stateTenantId
-            $planParameters.stateClientId = $stateClientId
-        }
-        Invoke-TerraformPlanAndApply @planParameters -Confirm:$false
-    })
+    $issues = @(Invoke-TerraformInit `
+        -terraformModulePath $terraformModulePath `
+        -repositoryCreationModeEnabled $repositoryCreationModeEnabled.IsPresent `
+        -repoId $repoId `
+        -orgAndRepoName $orgAndRepoName `
+        -stateStorageAccountName $stateStorageAccountName `
+        -stateContainerName $stateContainerName `
+        -stateTenantId $stateTenantId `
+        -stateSubscriptionId $stateSubscriptionId `
+        -stateClientId $stateClientId `
+        -environment $environment `
+        -issueLog $issueLog)
+    $planParameters = @{
+        terraformModulePath = $terraformModulePath
+        repoId = $repoId
+        orgAndRepoName = $orgAndRepoName
+        planOnly = $planOnly
+        resourceTypesThatCannotBeDestroyed = $resourceTypesThatCannotBeDestroyed
+        environment = $environment
+        bamiSettings = $testTenant.Settings
+        entraGroupNames = @($effectiveEntraGroups)
+        existingIdentity = $existingIdentity
+        issueLog = $issues
+    }
+    if ($null -ne $repositorySyncContext) {
+        $planParameters.repository = $repositorySyncContext.Repository
+        $planParameters.repositorySyncRepositoryId = $repositorySyncContext.RepositoryId
+    }
+    if ($settings.WorkloadIdentityFederationSubjectClaimOverrides.ContainsKey('jobWorkflowPath')) {
+        $planParameters.jobWorkflowPath = $settings.WorkloadIdentityFederationSubjectClaimOverrides['jobWorkflowPath']
+    }
+    if (-not $repositoryCreationModeEnabled) {
+        $planParameters.stateStorageAccountName = $stateStorageAccountName
+        $planParameters.stateContainerName = $stateContainerName
+        $planParameters.stateSubscriptionId = $stateSubscriptionId
+        $planParameters.stateTenantId = $stateTenantId
+        $planParameters.stateClientId = $stateClientId
+    }
+    Invoke-TerraformPlanAndApply @planParameters -Confirm:$false
+})
 Write-Information ($planOnly ? 'Terraform plan completed; nothing applied.' : 'Terraform apply completed.') -InformationAction Continue
 
 $candidatePlan = $null

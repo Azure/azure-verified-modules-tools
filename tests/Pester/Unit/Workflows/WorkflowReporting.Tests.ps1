@@ -106,8 +106,10 @@ Describe 'Shared AVM workflow reporting' {
             @($script:api.Calls | Where-Object Method -NE GET) | Should -HaveCount 0
         }
 
-        It 'blocks missing authorization and explains both labels and the fork handoff' {
+        It 'blocks merging without authorization when required E2E tests exist, even if non-E2E checks pass' {
             Set-TestWorkflowSelection -Authorized $false
+            $script:results['select-e2e-tests'].result = 'skipped'
+            $script:results['e2e-test'].result = 'skipped'
             $report = Invoke-TestWorkflowReport
             $report.Passed | Should -BeFalse
             $report.RequiredLabelMissing | Should -BeTrue
@@ -119,7 +121,38 @@ Describe 'Shared AVM workflow reporting' {
             $body | Should -Match 'required and optional scenarios'
             $body | Should -Match 'release-branch handoff'
             $body | Should -Match '\[View PR-check run\]'
-            Get-Content -LiteralPath $script:summaryPath -Raw | Should -Match 'Merging is blocked'
+            $summary = Get-Content -LiteralPath $script:summaryPath -Raw
+            $summary | Should -Match 'Required E2E tests must run and pass before merging'
+            $summary | Should -Match 'Merging is blocked'
+            $summary | Should -Not -Match 'Applicable merge checks passed'
+        }
+
+        It 'does not hide non-E2E failures while deployment tests are deferred' {
+            Set-TestWorkflowSelection -Required $false -Authorized $false
+            if ($Ecosystem -ceq 'terraform') { $script:results['pr-check'].result = 'failure' }
+            else { $script:results.check.result = 'failure' }
+            (Invoke-TestWorkflowReport).Passed | Should -BeFalse
+        }
+
+        It 'refreshes feedback after label removal with required tests present=<Required> and gate pass=<Passed>' -ForEach @(
+            @{ Required = $true; Passed = $false }
+            @{ Required = $false; Passed = $true }
+        ) {
+            Set-TestWorkflowSelection -Required $Required -Authorized $false
+            $script:event.pull_request.labels = @(@{ name = 'PR: Run All E2E Tests' })
+            $script:api.Comments = @(@{ id = 7; user = @{ login = 'github-actions[bot]' }; body = "$script:marker`nFailed E2E" })
+            $script:results['select-e2e-tests'].result = 'skipped'
+            $script:results['e2e-test'].result = 'skipped'
+            $report = Invoke-TestWorkflowReport
+            $report.Passed | Should -Be $Passed
+            $report.CommentPublished | Should -BeTrue
+            $script:api.Calls[-1].Method | Should -BeExactly 'PATCH'
+            if ($Required) {
+                $script:api.Calls[-1].Body.body | Should -Match 'Merging is blocked: existing required E2E tests must run and pass'
+            }
+            else {
+                $script:api.Calls[-1].Body.body | Should -Match 'absence does not currently block merging'
+            }
         }
 
         It 'updates only bot-owned marked comments and preserves human comments' -ForEach @(
@@ -136,6 +169,7 @@ Describe 'Shared AVM workflow reporting' {
             @{ Optional = $false }, @{ Optional = $true }
         ) {
             Set-TestWorkflowSelection -Optional $Optional
+            $script:event.pull_request.labels = @()
             $script:api.Comments = @(@{ id = 7; user = @{ login = 'github-actions[bot]' }; body = "$script:marker`nprevious" })
             $null = Invoke-TestWorkflowReport
             $script:api.Calls[-1].Method | Should -BeExactly 'PATCH'
@@ -220,6 +254,8 @@ Describe 'Shared AVM workflow reporting' {
             Set-TestWorkflowSelection -Authorized $false
             $script:event.pull_request.head.repo.full_name = 'contributor/module'
             $script:event.pull_request.labels = @(@{ name = 'PR: Run All E2E Tests' })
+            if ($Ecosystem -ceq 'terraform') { $script:results['pr-check'].result = 'skipped' }
+            else { $script:results.check.result = 'failure' }
             (Invoke-TestWorkflowReport).Passed | Should -BeFalse
             $script:api.Calls | Should -HaveCount 0
             Get-Content -LiteralPath $script:summaryPath -Raw | Should -Match 'release-branch handoff'
