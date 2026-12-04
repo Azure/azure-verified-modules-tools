@@ -57,6 +57,76 @@ variable. Disabling stops manual dispatch as well as automatic runs.
 Re-enabling permits scheduled and repository-dispatch applies too; obtain
 approval for that consequence before running manual canaries.
 
+## Terraform monorepo cutover
+
+Dedicated repository mappings carry the reviewed module path, Registry and
+GitHub repository identity, protected environment names, and shared-file
+projection. They do not select cutover. A valid matching metadata file on
+`Azure/avm` `main` selects `publishing-only`; absence keeps an unmigrated
+repository in `legacy`. A repository that previously recorded
+`AVM_TERRAFORM_MONOREPO_MIGRATION=publishing-only` fails closed if that metadata
+disappears.
+
+Publishing-only sync skips module authoring and copies only the configured
+allowlist under `repository-sync/publishing-files/`. It adds missing files
+and updates only regular files whose Git blobs match current or previous
+reviewed Tools policy. Resolve any other collision explicitly before retrying.
+It also writes the monorepo
+environment's OIDC subjects and the persistent migration marker through
+repository Terraform. Settings and policy work keep `repository-sync-state-<moduleId>`.
+When a live publisher is introduced, drain queued and running jobs under the
+old key before switching either workflow to a shared key.
+
+Before merging the metadata-dependent sync workflow, release Avm.Authoring
+with `Get-AvmTerraformMonorepoModuleIndex` to PowerShell Gallery using the
+[maintainer release procedure](../../CONTRIBUTING.md#8-cut-a-release-maintainers-only).
+Scheduled and repository-dispatch sync use the released package and stop if
+it lacks the index command. Manual previews can use the workflow checkout.
+
+### One-off import procedure
+
+Run the following as a bounded, approved agent batch for selected repositories.
+Do not turn it into an always-running migration framework.
+
+1. Disable the repository-sync workflow and scheduled triggers. Snapshot live
+   repository settings, rulesets, Actions status, environments, variables,
+   default branch, HEAD, and every tag; preserve the raw responses.
+1. Apply the temporary branch and tag freeze. It must prevent create, update,
+   and delete for ordinary identities without adding a broad bypass. Before
+   using the intended rule JSON, verify in the live repository API that the
+   selected GitHub ruleset capabilities and bypass actor semantics support
+   every required operation; the capability is not assumed by Tools.
+1. Disable Actions and let in-flight runs drain. Capture final refs only after
+   the queue is empty.
+1. Import the reviewed history into the exact mapped module path. Resolve every
+   existing standalone release to the canonical
+   `<module-path>/X.Y.Z` tag; reject missing objects, collisions, divergent
+   aliases, and annotations that cannot be preserved byte-for-byte. Record
+   anomalies instead of normalizing them silently.
+1. After history import, inspect each module-root `_header.md` and editorially
+   move only useful module-specific guidance into the optional root
+   `README.notes.md`. Omit headings, descriptions, and boilerplate already
+   supplied by metadata or the standard template; remove the migrated
+   module-root `_header.md`. This is judgment-based editing, not an exact
+   conversion, and needs no converter tool. Do not apply this step to examples
+   or nested modules.
+1. Rebuild docs and verify metadata, local source projection, tag ancestry,
+   annotation bytes, release bodies, policy files, and the module-specific
+   environment/OIDC plan. A failed check stops the batch before merge.
+1. Submit and merge the import only with approval. Repository sync then derives
+   publishing-only from the merged metadata, writes the persistent migration
+   marker, and synchronizes the protected environment/OIDC and policy state.
+1. Verify the marker, environment, federated credential, required
+   `Terraform monorepo PR check`, registry publication state, and absent
+   standalone writers before removing the temporary freeze. Publishing-only
+   sync preserves temporary repository rulesets; retry any policy commit
+   blocked by the freeze only after its approved removal.
+
+GitHub repository environments, rule changes, Azure federated credentials, and
+workflow-disable/resume operations require their normal live authorization.
+The procedure only defines and verifies desired state; Tools does not perform
+them while planning.
+
 ## Unified BAMI ownership
 
 The central `testTenant` default selects BAMI for all repositories discovered by

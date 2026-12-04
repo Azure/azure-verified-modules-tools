@@ -15,6 +15,7 @@ $toolsRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..' '..' '.
 Import-Module -Name (Join-Path $toolsRoot 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
 . (Join-Path $PSScriptRoot 'ModuleCatalog.ps1')
 . (Join-Path $PSScriptRoot 'ModuleCatalog.Collection.ps1')
+. (Join-Path $toolsRoot 'repository-management' 'repository-sync' 'scripts' 'lib' 'RepositoryConfig.ps1')
 
 $configuration = Read-AvmCatalogConfiguration -Path $ConfigurationPath
 if (-not $env:GH_TOKEN) {
@@ -56,13 +57,46 @@ try {
         $revision = Invoke-AvmCatalogProcess -FilePath $git -ArgumentList @('rev-parse', 'HEAD') -WorkingDirectory $inputRepository.Path
         $revisions.Add([ordered]@{ repository = $inputRepository.Name; commit = $revision.StdOut.Trim(); status = 'collected' })
     }
-    $repositories = Get-AvmCatalogTerraformRepositories -GitHubToken $token -LegacyPath $legacy -Configuration $configuration
+    $repositoryConfig = Get-Content -LiteralPath (
+        Join-Path $toolsRoot 'repository-management' 'repository-config' 'config.json'
+    ) -Raw | ConvertFrom-Json
+    if ([string]::IsNullOrWhiteSpace($TerraformMonorepoRoot)) {
+        throw [System.IO.DirectoryNotFoundException]::new(
+            'Terraform catalog discovery requires the Azure/avm monorepo root.')
+    }
+    $index = @(
+        Get-AvmTerraformMonorepoModuleIndex -RepositoryRoot $TerraformMonorepoRoot `
+            -SkipModuleVersionCheck
+    )
+    $cutover = @(Resolve-AvmCatalogTerraformCutover `
+            -RepositoryConfig $repositoryConfig -TerraformModule $index)
+    $cutoverIds = @($cutover | ForEach-Object {
+            [string]$_.Migration.repository
+        })
+    $repositories = @(
+        Get-AvmCatalogTerraformRepositories -GitHubToken $token `
+            -LegacyPath $legacy -Configuration $configuration |
+            Where-Object { $_ -cnotin $cutoverIds }
+    )
     Write-AvmCatalogProgress ("Discovered {0} Terraform module repositories." -f $repositories.Count)
     $sources = Save-AvmCatalogTerraformSourceSet -GitHubToken $token -Confirm:$false -Target @(foreach ($repository in $repositories) {
             @{ Repository = $repository; Destination = (Join-Path $terraform $repository.Substring('Azure/'.Length)) }
         })
     foreach ($result in $sources) {
         $revisions.Add($result)
+    }
+    if ($cutover.Count -gt 0) {
+        Copy-AvmCatalogTerraformMonorepoSource `
+            -RepositoryRoot $TerraformMonorepoRoot `
+            -Destination $terraform -Module @($cutover.Module) -Confirm:$false
+        $monorepoCommit = Invoke-AvmCatalogProcess -FilePath $git `
+            -ArgumentList @('rev-parse', 'HEAD') `
+            -WorkingDirectory $TerraformMonorepoRoot
+        $revisions.Add([ordered]@{
+                repository = 'Azure/avm'
+                commit = $monorepoCommit.StdOut.Trim()
+                status = 'collected'
+            })
     }
     Write-AvmCatalogProgress 'Building the local catalog inventory.'
     $inventory = Get-AvmCatalogInventory -BicepRoot $bicep -TerraformRoot $terraform -LegacyPath $legacy -Configuration $configuration

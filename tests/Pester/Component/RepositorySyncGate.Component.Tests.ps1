@@ -24,39 +24,54 @@ Describe 'Repository sync unified driver' -Tag Component {
         $null = New-Item -ItemType Directory -Path $script:terraformRoot -Force
         $script:configPath = Join-Path $TestDrive 'repository-config.json'
         $script:config = @{
+            terraformMonorepo = @{
+                repository = 'Azure/avm'
+                repositoryId = 1480483029
+                ownerId = 6844498
+                defaultBranch = 'main'
+                requiredCheck = 'Terraform monorepo PR check'
+                engineeringOwnerTeamId = 17891492
+            }
             repositoryGroups = @(@{
-                name = 'default'; order = -1; repositories = @('*'); testTenant = 'bami'
-                entraGroups = @('avm-test-entra-readers', 'avm-test-management-group-owners')
-                workloadIdentityFederationSubjectClaimOverrides = @{
-                    jobWorkflowPath = 'Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml'
-                }
-            })
+                    name = 'default'; order = -1; repositories = @('*'); testTenant = 'bami'
+                    entraGroups                                     = @('avm-test-entra-readers', 'avm-test-management-group-owners')
+                    workloadIdentityFederationSubjectClaimOverrides = @{
+                        jobWorkflowPath = 'Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml'
+                    }
+                })
         }
         $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
         $script:arguments = @{
-            repoId = 'avm-ptn-example-repo'
-            repoUrl = 'https://github.com/Azure/terraform-azurerm-avm-ptn-example-repo'
-            repoConfigFilePath = $script:configPath
-            terraformModulePath = $script:terraformRoot
-            outputDirectory = $TestDrive
-            stateTenantId = '44444444-4444-4444-8444-444444444444'
-            stateSubscriptionId = '55555555-5555-4555-8555-555555555555'
-            stateClientId = '66666666-6666-4666-8666-666666666666'
-            stateStorageAccountName = 'tmestorage'
-            stateContainerName = 'tme-state'
-            bamiSettings = New-AvmTestBamiSettings
+            repoId                     = 'avm-ptn-example-repo'
+            repoUrl                    = 'https://github.com/Azure/terraform-azurerm-avm-ptn-example-repo'
+            repoConfigFilePath         = $script:configPath
+            terraformModulePath        = $script:terraformRoot
+            outputDirectory            = $TestDrive
+            stateTenantId              = '44444444-4444-4444-8444-444444444444'
+            stateSubscriptionId        = '55555555-5555-4555-8555-555555555555'
+            stateClientId              = '66666666-6666-4666-8666-666666666666'
+            stateStorageAccountName    = 'tmestorage'
+            stateContainerName         = 'tme-state'
+            bamiSettings               = New-AvmTestBamiSettings
             repositorySyncRepositoryId = '1239632211'
+            terraformMonorepoModule = @()
+        }
+        $script:terraformMetadataModule = [pscustomobject]@{
+            ModuleId = 'avm-ptn-example-repo'
+            ModulePath = 'tf/ptn/example-repo'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
         }
         $script:fixture = @{
-            Events = [System.Collections.Generic.List[string]]::new()
-            FailAt = ''
-            CandidatePlan = New-AvmTestRepositorySyncPlan -KnownClient
+            Events              = [System.Collections.Generic.List[string]]::new()
+            FailAt              = ''
+            CandidatePlan       = New-AvmTestRepositorySyncPlan -KnownClient
             CandidateHasChanges = $false
-            Tools = [pscustomobject]@{
+            Tools               = [pscustomobject]@{
                 full_name = 'Azure/azure-verified-modules-tools'; id = 1239632211; fork = $false
                 owner = [pscustomobject]@{ login = 'Azure'; id = 6844498 }
             }
-            Repository = [pscustomobject]@{
+            Repository          = [pscustomobject]@{
                 full_name = 'Azure/terraform-azurerm-avm-ptn-example-repo'; id = 1234; fork = $false
                 owner = [pscustomobject]@{ login = 'Azure'; id = 6844498 }
             }
@@ -85,52 +100,57 @@ Describe 'Repository sync unified driver' -Tag Component {
             }
             throw 'Unexpected API endpoint in isolated driver test.'
         }.GetNewClosure())
+        Mock Get-RepositoryTerraformMonorepoMigrationState { $false }
         Mock Invoke-RepositorySyncProcess { throw 'External process forbidden in isolated driver test.' }
         Mock Start-Process { throw 'Legacy process forbidden in isolated driver test.' }
         Mock Clear-TerraformWorkspace ({ $fixture.Events.Add('cleanup') }.GetNewClosure())
         Mock Get-RepositoryDefaultBranchTree ({
-            $fixture.Events.Add('tree')
-            @{ Success = $true; DefaultBranch = 'main' }
-        }.GetNewClosure())
+                $fixture.Events.Add('tree')
+                @{ Success = $true; DefaultBranch = 'main' }
+            }.GetNewClosure())
         Mock Resolve-GitHubTeams ({
-            param($issueLog)
-            $fixture.Events.Add('teams')
-            @{ GithubTeams = @{}; IssueLog = @($issueLog) }
-        }.GetNewClosure())
+                param($issueLog)
+                $fixture.Events.Add('teams')
+                @{ GithubTeams = @{}; IssueLog = @($issueLog) }
+            }.GetNewClosure())
         Mock Invoke-TerraformInit ({ param($issueLog) $fixture.Events.Add('init'); $issueLog }.GetNewClosure())
         Mock Invoke-TerraformPlanAndApply ({
-            param($issueLog)
-            $fixture.Events.Add('terraform')
-            if ($fixture.FailAt -ceq 'terraform') { throw 'verified Terraform operation failed' }
-            $issueLog
-        }.GetNewClosure())
+                param($issueLog)
+                $fixture.Events.Add('terraform')
+                if ($fixture.FailAt -ceq 'terraform') { throw 'verified Terraform operation failed' }
+                $issueLog
+            }.GetNewClosure())
         Mock Invoke-RepositorySyncTerraform ({
-            param($Arguments, $Json)
-            if (-not $Json) { throw 'Only private candidate output reads are permitted.' }
-            if ($Arguments[0] -ceq 'show') { return $fixture.CandidatePlan }
-            if ($Arguments[0] -ceq 'output') { return $fixture.CandidatePlan.planned_values.outputs }
-            throw 'Unexpected Terraform operation in candidate preparation.'
-        }.GetNewClosure())
+                param($Arguments, $Json)
+                if (-not $Json) { throw 'Only private candidate output reads are permitted.' }
+                if ($Arguments[0] -ceq 'show') { return $fixture.CandidatePlan }
+                if ($Arguments[0] -ceq 'output') { return $fixture.CandidatePlan.planned_values.outputs }
+                throw 'Unexpected Terraform operation in candidate preparation.'
+            }.GetNewClosure())
         Mock Set-RepositoryForkApprovalPolicy ({
-            $fixture.Events.Add('fork-approval')
-            if ($fixture.FailAt -ceq 'fork-approval') { throw 'fork workflow approval configuration failed' }
-            [pscustomobject]@{ Status = 'Unchanged' }
-        }.GetNewClosure())
+                $fixture.Events.Add('fork-approval')
+                if ($fixture.FailAt -ceq 'fork-approval') { throw 'fork workflow approval configuration failed' }
+                [pscustomobject]@{ Status = 'Unchanged' }
+            }.GetNewClosure())
         Mock Remove-LegacyBranchProtection ({
-            param($issueLog)
-            $fixture.Events.Add('protection')
-            @{ IssueLog = @($issueLog) }
-        }.GetNewClosure())
+                param($issueLog)
+                $fixture.Events.Add('protection')
+                @{ IssueLog = @($issueLog) }
+            }.GetNewClosure())
         Mock Remove-UnmanagedRulesets ({ param($issueLog) $fixture.Events.Add('rulesets'); @{ IssueLog = @($issueLog) } }.GetNewClosure())
         Mock Disable-CodeQlDefaultSetup ({ param($issueLog) $fixture.Events.Add('codeql'); @{ IssueLog = @($issueLog) } }.GetNewClosure())
         Mock Remove-DirectCollaborators ({ param($issueLog) $fixture.Events.Add('collaborators'); $issueLog }.GetNewClosure())
         Mock Remove-UnmanagedRepositoryTeams ({ param($issueLog) $fixture.Events.Add('unmanaged-teams'); $issueLog }.GetNewClosure())
         Mock Invoke-AvmPreCommitForRepository ({
-            param($issueLog)
-            $fixture.Events.Add('files')
-            if ($fixture.FailAt -ceq 'files') { throw 'authoring pre-commit failed' }
-            @{ HasChanges = $fixture.CandidateHasChanges; IssueLog = @($issueLog) }
-        }.GetNewClosure())
+                param($issueLog)
+                $fixture.Events.Add('files')
+                if ($fixture.FailAt -ceq 'files') { throw 'authoring pre-commit failed' }
+                @{ HasChanges = $fixture.CandidateHasChanges; IssueLog = @($issueLog) }
+            }.GetNewClosure())
+        Mock Invoke-AvmPolicySyncForRepository ({
+                $fixture.Events.Add('policy')
+                @{ Status = 'Planned'; HasChanges = $true }
+            }.GetNewClosure())
     }
 
     AfterEach {
@@ -411,6 +431,165 @@ Describe 'Repository sync unified driver' -Tag Component {
         $script:fixture.Events[-1] | Should -Be 'files'
         $variables = Get-Content -Raw -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') | ConvertFrom-Json -AsHashtable
         $variables.ContainsKey('state_layout') | Should -BeFalse
+    }
+
+    It 'derives publishing-only behavior from matching monorepo metadata' {
+        $script:config.repositoryGroups += @{
+            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
+            migration = @{
+                moduleId = 'avm-ptn-example-repo'
+                modulePath  = 'tf/ptn/example-repo'
+                repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                repositoryId = 1234
+                environment = 'tf-avm-ptn-example-repo'
+                policyFiles = @(@{
+                        source = 'LICENSE'; target = 'LICENSE'
+                    })
+            }
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
+        $script:arguments.planOnly = $true
+
+        $null = & $script:driver @script:arguments
+
+        Should -Invoke Invoke-AvmPreCommitForRepository -Exactly 0
+        Should -Invoke Invoke-AvmPolicySyncForRepository -Exactly 1
+        $script:fixture.Events | Should -Not -Contain 'files'
+        $script:fixture.Events | Should -Contain 'policy'
+    }
+
+    It 'preserves unmanaged freeze rulesets during a verified publishing-only apply' {
+        $script:config.repositoryGroups += @{
+            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
+            migration = @{
+                moduleId = 'avm-ptn-example-repo'
+                modulePath  = 'tf/ptn/example-repo'
+                repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                repositoryId = 1234
+                environment = 'tf-avm-ptn-example-repo'
+                policyFiles = @(@{
+                        source = 'LICENSE'; target = 'LICENSE'
+                    })
+            }
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
+        $script:arguments.planOnly = $false
+
+        $null = & $script:driver @script:arguments
+        Should -Invoke Invoke-TerraformInit -Exactly 1
+        Should -Invoke Invoke-TerraformPlanAndApply -Exactly 1
+        Should -Invoke Invoke-AvmPreCommitForRepository -Exactly 0
+        Should -Invoke Remove-UnmanagedRulesets -Exactly 0
+    }
+
+    It 'writes a terminal skipped candidate manifest for a nonlegacy plan' {
+        $script:config.repositoryGroups += @{
+            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
+            migration = @{
+                moduleId = 'avm-ptn-example-repo'
+                modulePath  = 'tf/ptn/example-repo'
+                repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                repositoryId = 1234
+                environment = 'tf-avm-ptn-example-repo'
+                policyFiles = @(@{
+                        source = 'LICENSE'; target = 'LICENSE'
+                    })
+            }
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
+        $script:arguments.planOnly = $true
+        $script:arguments.candidateOutputDirectory = Join-Path $script:terraformRoot 'candidate'
+
+        $null = & $script:driver @script:arguments
+        $candidate = Read-RepositorySyncCandidate `
+            -Directory $script:arguments.candidateOutputDirectory `
+            -Repository 'Azure/terraform-azurerm-avm-ptn-example-repo'
+
+        $candidate.phase | Should -Be 'skipped'
+        $candidate.hasChanges | Should -BeFalse
+    }
+
+    It 'runs only policy sync in publishing-only mode' {
+        $script:config.repositoryGroups += @{
+            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
+            migration = @{
+                moduleId = 'avm-ptn-example-repo'
+                modulePath  = 'tf/ptn/example-repo'
+                repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                repositoryId = 1234
+                environment = 'tf-avm-ptn-example-repo'
+                policyFiles = @(@{
+                        source = 'LICENSE'; target = 'LICENSE'
+                    })
+            }
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
+        $script:arguments.planOnly = $true
+
+        $null = & $script:driver @script:arguments
+
+        Should -Invoke Invoke-AvmPreCommitForRepository -Exactly 0
+        Should -Invoke Invoke-AvmPolicySyncForRepository -Exactly 1 -ParameterFilter {
+            $orgAndRepoName -ceq 'Azure/terraform-azurerm-avm-ptn-example-repo' -and
+            $defaultBranch -ceq 'main' -and $migration.Mode -ceq 'publishing-only'
+        }
+        $variables = Get-Content -Raw -LiteralPath (
+            Join-Path $script:terraformRoot 'terraform.tfvars.json'
+        ) | ConvertFrom-Json -AsHashtable
+        $variables.github_monorepo_repository_id | Should -BeExactly '1480483029'
+        $variables.github_monorepo_environment_names |
+            Should -Be @('tf-avm-ptn-example-repo')
+        $script:fixture.Events[-1] | Should -Be 'policy'
+    }
+
+    It 'refuses publishing-only policy sync without a verified target tree' {
+        $script:config.repositoryGroups += @{
+            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
+            migration = @{
+                moduleId = 'avm-ptn-example-repo'
+                modulePath = 'tf/ptn/example-repo'
+                repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                repositoryId = 1234
+                environment = 'tf-avm-ptn-example-repo'
+                policyFiles = @(@{ source = 'LICENSE'; target = 'LICENSE' })
+            }
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
+        $fixture = $script:fixture
+        Mock Get-RepositoryDefaultBranchTree ({
+            $fixture.Events.Add('tree')
+            @{ Success = $false; DefaultBranch = 'main'; Blobs = @{} }
+        }.GetNewClosure())
+
+        { & $script:driver @script:arguments } |
+            Should -Throw '*requires a verified target tree*'
+        Should -Invoke Invoke-AvmPolicySyncForRepository -Exactly 0
+    }
+
+    It 'fails closed when migrated metadata is absent' {
+        $script:config.repositoryGroups += @{
+            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
+            migration = @{
+                moduleId = 'avm-ptn-example-repo'
+                modulePath = 'tf/ptn/example-repo'
+                repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                repositoryId = 1234
+                environment = 'tf-avm-ptn-example-repo'
+                policyFiles = @(@{ source = 'LICENSE'; target = 'LICENSE' })
+            }
+        }
+        $script:config | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath $script:configPath
+        $script:arguments.terraformMonorepoModule = @()
+        Mock Get-RepositoryTerraformMonorepoMigrationState { $true }
+
+        { & $script:driver @script:arguments } |
+            Should -Throw '*marked as migrated*'
     }
 
     It 'preserves the complete tagged input for Terraform filtering in plan-only <PlanOnly>' -ForEach @(

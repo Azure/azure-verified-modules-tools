@@ -150,6 +150,7 @@ function Resolve-AvmPrReviewerRouting {
         [Parameter(Mandatory)] [hashtable] $CatalogIndex,
         [Parameter(Mandatory)] [string[]] $ChangedFilePaths,
         [ValidateSet('bicep', 'terraform')] [string] $Ecosystem = 'bicep',
+        [AllowEmptyCollection()] [string[]] $TerraformMonorepoModulePath = @(),
         [hashtable] $EligibilityCache = @{}
     )
 
@@ -157,7 +158,21 @@ function Resolve-AvmPrReviewerRouting {
     $touchedMetadataModulePaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     $coreTeamPaths = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($path in $ChangedFilePaths) {
-        $topLevelModulePath = if ($Ecosystem -ceq 'terraform') { '.' } else { Get-AvmBicepTopLevelModulePath -Path $path }
+        $topLevelModulePath = if ($Ecosystem -ceq 'bicep') {
+            Get-AvmBicepTopLevelModulePath -Path $path
+        }
+        elseif ($Repository -ieq 'Azure/avm') {
+            Get-AvmTerraformMonorepoTopLevelModulePath -Path $path
+        }
+        else {
+            '.'
+        }
+        if ($Repository -ieq 'Azure/avm' -and
+            $null -ne $topLevelModulePath -and
+            $topLevelModulePath -cnotin $TerraformMonorepoModulePath) {
+            $null = $coreTeamPaths.Add($path)
+            continue
+        }
         if ($null -eq $topLevelModulePath -or $path -like '*avm.core.team.tests.ps1' -or $path -like '*.e2eignore') {
             $null = $coreTeamPaths.Add($path)
         }
@@ -381,6 +396,7 @@ function Set-AvmPrReviewerRoutingForPullRequest {
         [Parameter(Mandatory)] [string] $Repository,
         [Parameter(Mandatory)] [hashtable] $CatalogIndex,
         [ValidateSet('bicep', 'terraform')] [string] $Ecosystem = 'bicep',
+        [AllowEmptyCollection()] [string[]] $TerraformMonorepoModulePath = @(),
         [hashtable] $EligibilityCache = @{}
     )
 
@@ -406,7 +422,9 @@ function Set-AvmPrReviewerRoutingForPullRequest {
 
     $changedFilePaths = @(Get-AvmPrReviewerRoutingChangedFiles -Repository $Repository -Number $pr.number)
     $routing = Resolve-AvmPrReviewerRouting -PullRequest $pr -Repository $Repository -CatalogIndex $CatalogIndex `
-        -ChangedFilePaths $changedFilePaths -Ecosystem $Ecosystem -EligibilityCache $EligibilityCache
+        -ChangedFilePaths $changedFilePaths -Ecosystem $Ecosystem `
+        -TerraformMonorepoModulePath $TerraformMonorepoModulePath `
+        -EligibilityCache $EligibilityCache
     $outcome.Warnings = $routing.Warnings
 
     # Only write when something actually changes, so a reprocessed pull
@@ -497,6 +515,7 @@ function Invoke-AvmPrReviewerRouting {
         [ValidateRange(0, [int]::MaxValue)] [int] $UpdatedWithinMinutes = 0,
         [ValidateSet('bicep', 'terraform')] [string] $Ecosystem = 'bicep',
         [hashtable] $CatalogIndex,
+        [AllowEmptyCollection()] [string[]] $TerraformMonorepoModulePath = @(),
         [AllowEmptyCollection()] [object[]] $PullRequests
     )
 
@@ -547,7 +566,9 @@ function Invoke-AvmPrReviewerRouting {
             }
             try {
                 $outcome = Set-AvmPrReviewerRoutingForPullRequest -PullRequest $pr -Repository $Repository `
-                    -CatalogIndex $CatalogIndex -Ecosystem $Ecosystem -EligibilityCache $eligibilityCache -WhatIf:$WhatIfPreference
+                    -CatalogIndex $CatalogIndex -Ecosystem $Ecosystem `
+                    -TerraformMonorepoModulePath $TerraformMonorepoModulePath `
+                    -EligibilityCache $eligibilityCache -WhatIf:$WhatIfPreference
                 if ($commentError) { throw [System.InvalidOperationException]::new("Fork guidance: $commentError") }
                 $outcomes.Add($outcome)
             }

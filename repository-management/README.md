@@ -425,11 +425,12 @@ wait does not retry writes or bypass complete and final verification.
 
 Repository sync renders [CODEOWNERS.template](repository-sync/CODEOWNERS.template)
 from [repository configuration](repository-config/config.json). Matching groups,
-including the wildcard `default` group, contribute `codeOwnersTeams` for the
-default `*` rule and `codeOwnersFileProtectionTeams` for the subsequent
-`.github/CODEOWNERS` rule. Teams are deduplicated and qualified with the target
-organization; a group targeting one repository can supply its specific owners.
-An empty team list omits that configured rule.
+including the wildcard `default` group, contribute
+`codeOwnersFileProtectionTeams` for the `.github/CODEOWNERS` rule. No wildcard
+module-owner rule is generated: normal pull-request reviewers are resolved from
+each module's `metadata.json` by repository reviewer routing. Teams are
+deduplicated and qualified with the target organization; an empty team list
+omits the administrative rule.
 
 The final rule is always
 `metadata.json @Azure/azure-verified-modules-engineering-owners @Azure/azure-verified-modules-module-owners`, including when

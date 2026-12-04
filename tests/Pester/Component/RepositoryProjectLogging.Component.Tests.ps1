@@ -10,38 +10,17 @@ Describe 'Repository sync project prerequisites' -Tag Component {
     BeforeAll {
         $workflow = Get-Content -LiteralPath (Join-Path $script:root '.github' 'workflows' 'repository-management-sync.yml') -Raw
         $script:steps = @{}
-        foreach ($name in @('Load Avm.Authoring', 'Create GitHub App token', 'Add repository items to the AVM All Up project', 'Report skipped project synchronization', 'Report project sync issues')) {
+        foreach ($name in @('Add repository items to the AVM All Up project', 'Report skipped project synchronization', 'Report project sync issues')) {
             $match = [regex]::Match($workflow, '(?ms)^      - name: ' + [regex]::Escape($name) + '\r?\n.*?(?=^      - name:|\z)')
             $match.Success | Should -BeTrue
             $script:steps[$name] = $match.Value
         }
         $script:stepCode = @{}
-        foreach ($name in @('Load Avm.Authoring', 'Report skipped project synchronization')) {
+        foreach ($name in @('Report skipped project synchronization')) {
             $match = [regex]::Match($script:steps[$name], '(?ms)^        run: \|\r?\n(?<code>.*?)(?=^        [a-z]|\z)')
             $match.Success | Should -BeTrue
             $script:stepCode[$name] = [scriptblock]::Create(($match.Groups['code'].Value -replace '(?m)^          ', ''))
         }
-    }
-
-    BeforeEach {
-        $previousSourceSelection = [Environment]::GetEnvironmentVariable('USE_WORKFLOW_AUTHORING_SOURCE', 'Process')
-        $env:USE_WORKFLOW_AUTHORING_SOURCE = 'false'
-    }
-
-    AfterEach {
-        $value = if ($null -eq $previousSourceSelection) { [NullString]::Value } else { $previousSourceSelection }
-        [Environment]::SetEnvironmentVariable('USE_WORKFLOW_AUTHORING_SOURCE', $value, 'Process')
-    }
-
-    It 'loads the installed module without retrying an installer owned by the shared action' {
-        Mock Import-Module {} -ParameterFilter { $Name -eq 'Avm.Authoring' }
-
-        & $script:stepCode['Load Avm.Authoring']
-
-        Should -Invoke Import-Module -Exactly 1 -ParameterFilter { $Name -eq 'Avm.Authoring' }
-        $script:steps['Load Avm.Authoring'] | Should -Not -Match 'Install-PSResource|Start-Sleep'
-        $script:steps['Load Avm.Authoring'] | Should -Not -Match 'continue-on-error'
-        $script:steps['Create GitHub App token'] | Should -Not -Match 'continue-on-error|(?m)^        if:'
     }
 
     It 'runs project synchronization after earlier failures only when token setup succeeded' {

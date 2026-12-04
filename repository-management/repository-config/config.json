@@ -1,4 +1,12 @@
 {
+  "terraformMonorepo": {
+    "repository": "Azure/avm",
+    "repositoryId": 1480483029,
+    "ownerId": 6844498,
+    "defaultBranch": "main",
+    "requiredCheck": "Terraform monorepo PR check",
+    "engineeringOwnerTeamId": 17891492
+  },
   "repositoryGroups": [
     {
       "name": "default",
@@ -49,6 +57,34 @@
           "repositoryPermission": "push"
         }
       ]
+    },
+    {
+      "name": "terraform-monorepo-migration-example",
+      "order": 30,
+      "repositories": [
+        "avm-ptn-example-repo"
+      ],
+      "migration": {
+        "moduleId": "avm-ptn-example-repo",
+        "modulePath": "tf/ptn/example-repo",
+        "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
+        "repositoryId": 1015344414,
+        "environment": "tf-avm-ptn-example-repo",
+        "policyFiles": [
+          {
+            "source": "LICENSE",
+            "target": "LICENSE"
+          },
+          {
+            "source": "SECURITY.md",
+            "target": "SECURITY.md"
+          },
+          {
+            "source": "CONTRIBUTING.md",
+            "target": "CONTRIBUTING.md"
+          }
+        ]
+      }
     },
     {
       "name": "fabric",

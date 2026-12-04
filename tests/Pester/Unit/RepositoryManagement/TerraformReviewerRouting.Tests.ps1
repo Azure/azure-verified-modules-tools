@@ -221,6 +221,46 @@ Describe 'Terraform reviewer routing decisions' {
         }
     }
 
+    It 'routes Azure/avm changes by each Terraform module metadata root' {
+        Mock Get-AvmRepositoryFileAtRef {
+            param($Path)
+            $owner = if ($Path -ceq 'tf/ptn/example-repo/metadata.json') {
+                'example-owner'
+            }
+            else {
+                'shared-owner'
+            }
+            [pscustomobject]@{ Content = (@{ owners = @($owner) } | ConvertTo-Json -Compress) }
+        }
+        $routing = Resolve-AvmPrReviewerRouting -PullRequest $script:terraformRoutingPr `
+            -Repository 'Azure/avm' -CatalogIndex @{} -ChangedFilePaths @(
+                'tf/ptn/example-repo/main.tf'
+                'tf/ptn/shared/modules/child/main.tf'
+                'README.md'
+            ) -Ecosystem terraform -TerraformMonorepoModulePath @(
+                'tf/ptn/example-repo', 'tf/ptn/shared'
+            )
+
+        $routing.NewReviewers | Should -Be @('example-owner', 'shared-owner')
+        $routing.Modules.ModulePath |
+            Should -Be @('tf/ptn/example-repo', 'tf/ptn/shared')
+        $routing.Modules.Source | Should -Be @('metadata.json', 'metadata.json')
+        $routing.CoreTeamPaths | Should -Be @('README.md')
+        Should -Invoke Get-AvmRepositoryFileAtRef -Exactly 2 -ParameterFilter {
+            $Repository -eq 'Azure/avm' -and $Ref -eq $script:terraformRoutingPr.headRefOid
+        }
+    }
+
+    It 'does not route Azure/avm modules before their migration group cuts over' {
+        $routing = Resolve-AvmPrReviewerRouting -PullRequest $script:terraformRoutingPr `
+            -Repository 'Azure/avm' -CatalogIndex @{} `
+            -ChangedFilePaths @('tf/ptn/example-repo/main.tf') -Ecosystem terraform
+
+        $routing.Modules | Should -HaveCount 0
+        $routing.CoreTeamPaths | Should -Be @('tf/ptn/example-repo/main.tf')
+        Should -Invoke Get-AvmRepositoryFileAtRef -Exactly 0
+    }
+
     It 'uses the shared orphan team for an explicitly unowned root' {
         $script:terraformRoutingIndex['.'].owners = @()
         $routing = Resolve-AvmPrReviewerRouting -PullRequest $script:terraformRoutingPr `
@@ -311,6 +351,7 @@ Describe 'Terraform reviewer routing installed targets' {
     BeforeEach {
         $script:terraformRoutingInstalled = @(
             [pscustomobject]@{ name = 'bicep-registry-modules'; full_name = 'Azure/bicep-registry-modules'; archived = $false }
+            [pscustomobject]@{ name = 'avm'; full_name = 'Azure/avm'; archived = $false }
             [pscustomobject]@{ name = 'terraform-azure-avm-res-storage-storageaccount'; full_name = $script:terraformRoutingRepository; archived = $false }
             [pscustomobject]@{ name = 'terraform-azurerm-avm-res-keyvault-vault'; full_name = $script:secondTerraformRoutingRepository; archived = $false }
             [pscustomobject]@{ name = 'terraform-azapi-avm-utl-example'; full_name = 'Azure/terraform-azapi-avm-utl-example'; archived = $false }
@@ -324,8 +365,9 @@ Describe 'Terraform reviewer routing installed targets' {
 
     It 'includes only active installed Bicep and supported Terraform modules' {
         $repositories = @(Get-AvmPrReviewerRoutingRepositories)
-        $repositories | Should -HaveCount 4
+        $repositories | Should -HaveCount 5
         $repositories | Should -Contain 'Azure/bicep-registry-modules'
+        $repositories | Should -Contain 'Azure/avm'
         $repositories | Should -Contain $script:terraformRoutingRepository
         $repositories | Should -Contain $script:secondTerraformRoutingRepository
         $repositories | Should -Contain 'Azure/terraform-azapi-avm-utl-example'
@@ -337,6 +379,8 @@ Describe 'Terraform reviewer routing installed targets' {
             Should -Be @($script:terraformRoutingRepository)
         @(Get-AvmPrReviewerRoutingRepositories -PullRequestUrl "https://api.github.com/repos/$script:terraformRoutingRepository/pulls/42") |
             Should -Be @($script:terraformRoutingRepository)
+        @(Get-AvmPrReviewerRoutingRepositories -PullRequestUrl 'https://github.com/Azure/avm/pull/42') |
+            Should -Be @('Azure/avm')
     }
 
     It 'rejects archived, unrelated, and uninstalled URL targets' -ForEach @(
