@@ -101,7 +101,7 @@ Describe 'Repository sync candidate workflow' {
 
     It 'shares the guarded source selection with bootstrap and optional project synchronization' {
         $script:prepare | Should -Match ([regex]::Escape(
-                'USE_WORKFLOW_AUTHORING_SOURCE: ${{ github.event_name == ''workflow_dispatch'' && (inputs.allow_example_repository_branch_apply || (inputs.plan_only && inputs.use_workflow_authoring_source)) }}'))
+                'USE_WORKFLOW_AUTHORING_SOURCE: ${{ github.event_name != ''workflow_dispatch'' || inputs.allow_example_repository_branch_apply || inputs.use_workflow_authoring_source }}'))
         foreach ($name in @('Load Avm.Authoring', 'Add repository items to the AVM All Up project')) {
             $step = [regex]::Match($script:prepare,
                 '(?ms)^      - name: ' + [regex]::Escape($name) + '\r?\n(?<body>.*?)(?=^      - name:|\z)')
