@@ -25,6 +25,13 @@ resource "github_actions_variable" "test_subscription_ids" {
   value         = jsonencode(var.test_subscription_ids)
 }
 
+resource "github_actions_variable" "terraform_monorepo_migration" {
+  count         = var.terraform_monorepo_migration_state == null ? 0 : 1
+  repository    = github_repository.this.name
+  variable_name = "AVM_TERRAFORM_MONOREPO_MIGRATION"
+  value         = var.terraform_monorepo_migration_state
+}
+
 resource "github_actions_variable" "azure_local_environment_lock" {
   count         = var.azure_local_environment_lock == null ? 0 : 1
   repository    = github_repository.this.name

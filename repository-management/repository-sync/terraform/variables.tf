@@ -228,6 +228,18 @@ variable "github_repository_no_approval_environment_name" {
   default     = "no-approval"
 }
 
+variable "terraform_monorepo_migration_state" {
+  type        = string
+  description = "Persistent publishing-only marker for repositories migrated to the Terraform monorepo."
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.terraform_monorepo_migration_state == null || var.terraform_monorepo_migration_state == "publishing-only"
+    error_message = "The Terraform monorepo migration state must be null or publishing-only."
+  }
+}
+
 variable "github_teams" {
   type = map(object({
     slug                         = string
@@ -289,6 +301,33 @@ variable "github_job_workflow_path" {
       can(regex("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/\\.github/workflows/[A-Za-z0-9][A-Za-z0-9_.-]*\\.ya?ml$", var.github_job_workflow_path))
     )
     error_message = "Normal repository sync requires a configured owner/repository/.github/workflows/name.yml reusable workflow path without a Git ref."
+  }
+}
+
+variable "github_monorepo_repository_id" {
+  type        = string
+  description = "Optional Azure/avm numeric repository ID for module federation from the monorepo."
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.github_monorepo_repository_id == null || can(regex("^[1-9][0-9]*$", var.github_monorepo_repository_id))
+    error_message = "The Azure/avm repository ID must be a positive decimal string."
+  }
+}
+
+variable "github_monorepo_environment_names" {
+  type        = set(string)
+  description = "Azure/avm deployment environments that may execute this module identity through the Tools workflow."
+  default     = []
+
+  validation {
+    condition = (
+      length(var.github_monorepo_environment_names) == 0 ?
+      var.github_monorepo_repository_id == null :
+      var.github_monorepo_repository_id != null
+    )
+    error_message = "Azure/avm environment names require the monorepo repository ID, and the repository ID requires at least one environment."
   }
 }
 

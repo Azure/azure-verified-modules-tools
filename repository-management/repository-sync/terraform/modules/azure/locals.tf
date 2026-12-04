@@ -14,6 +14,10 @@ locals {
     for environment in var.github_repository_environment_names :
     environment => "repository_owner_id:${var.github_organization_id}:repository_id:${var.github_repository_id}:environment:${environment}:*"
   }
+  monorepo_module_subject_patterns = var.github_monorepo_repository_id == null ? {} : {
+    for environment in var.github_monorepo_environment_names :
+    environment => "repository_owner_id:${var.github_organization_id}:repository_id:${var.github_monorepo_repository_id}:environment:${environment}:*"
+  }
   module_federated_credentials = merge(
     var.github_module_federation_enabled ? {
       for environment, subject_pattern in local.module_subject_patterns :
@@ -25,6 +29,16 @@ locals {
         repository_id           = var.github_repository_id
       }
     } : {},
+    {
+      for environment, subject_pattern in local.monorepo_module_subject_patterns :
+      "monorepo-${environment}" => {
+        name                    = "${local.federation_identity_name}-fic-mm-${environment}"
+        subject_pattern         = subject_pattern
+        job_workflow_pattern    = "${var.github_job_workflow_path}@*"
+        caller_subject_patterns = local.caller_subject_patterns
+        repository_id           = var.github_monorepo_repository_id
+      }
+    },
     {
       for item in flatten([
         for environment, subject_pattern in local.module_subject_patterns : [

@@ -45,7 +45,6 @@ Describe 'Repository sync candidate workflow' {
             ForEach-Object { $_.Groups[1].Value }) | Should -Be @('generate-matrix', 'sync-repository')
         $script:worker | Should -Match ([regex]::Escape('name: ''Manage repository and update files: ${{ matrix.repoName }}'''))
         $script:worker | Should -Match '(?m)^    environment: avm\r?$'
-        $script:worker | Should -Match ([regex]::Escape('group: repository-sync-state-${{ matrix.repoId }}'))
         $script:worker | Should -Match '(?m)^      cancel-in-progress: false\r?$'
         $script:worker | Should -Match '(?ms)^    defaults:\r?\n      run:\r?\n        working-directory: \./repository-management/repository-sync\r?$'
         $script:worker | Should -Match ([regex]::Escape("PROJECT_URL: 'https://github.com/orgs/Azure/projects/1011'"))
@@ -54,11 +53,15 @@ Describe 'Repository sync candidate workflow' {
         @($ids | Sort-Object -Unique).Count | Should -Be $ids.Count
     }
 
-    It 'keeps the phases ordered on one checkout without artifact downloads' {
+    It 'keeps the phases ordered with separate Tools and monorepo checkouts' {
         foreach ($phase in @($script:prepare, $script:validate, $script:publish)) {
             $phase | Should -Not -BeNullOrEmpty
         }
-        ([regex]::Matches($script:worker, 'uses: actions/checkout@')).Count | Should -Be 1
+        ([regex]::Matches($script:worker, 'uses: actions/checkout@')).Count | Should -Be 2
+        $script:worker | Should -Match '(?m)^          repository: Azure/avm\r?$'
+        $script:worker | Should -Match '(?m)^          path: \.avm-monorepo\r?$'
+        $script:worker | Should -Not -Match 'steps\.cutover'
+        $script:worker | Should -Not -Match '\.migration\.mode'
         $script:worker | Should -Not -Match 'uses: actions/download-artifact@'
         $script:prepare | Should -Match '(?m)^      - name: Run Terraform, reconcile repository settings and prepare file updates\r?$'
         $script:prepare | Should -Match '(?m)^          persist-credentials: false\r?$'
@@ -70,45 +73,79 @@ Describe 'Repository sync candidate workflow' {
         }
     }
 
-    It 'defaults manual plan-only runs to the checked-out authoring source' {
-        $script:workflow | Should -Match '(?ms)^      use_workflow_authoring_source:\r?\n.*?^        default:\s*true\s*$'
-        $script:workflow | Should -Match '(?ms)^      plan_only:\r?\n.*?^        default:\s*true\s*$'
-        $script:prepare | Should -Match '\$triggerType -eq ''workflow_dispatch'' -and \$env:USE_WORKFLOW_AUTHORING_SOURCE -eq ''true'''
-        $script:workflow | Should -Match '(?ms)^      allow_example_repository_branch_apply:\r?\n.*?^        default:\s*false\s*$'
-        $script:prepare | Should -Match '-authoringModulePath \$authoringModulePath'
-        $script:prepare | Should -Match '-candidateOutputDirectory \$candidateDirectory'
-        $script:prepare | Should -Match 'REPO_META_DATA_JSON: \$\{\{ toJson\(matrix\.repoMetaData\) \}\}'
-        $script:prepare | Should -Match '-repoId \$env:REPO_ID'
-        $script:prepare | Should -Match 'REPO_ID: \$\{\{ matrix\.repoId \}\}'
-        $script:prepare | Should -Match '-repoUrl \$env:REPO_URL'
-        $script:prepare | Should -Match 'REPO_URL: \$\{\{ matrix\.repoUrl \}\}'
-        $script:prepare | Should -Match '(?s)if\(\$triggerType -eq "workflow_dispatch"\).*?\$forceFileUpdate = "\$\{\{ inputs\.force_file_update \}\}"'
-        $script:prepare | Should -Match ([regex]::Escape(
-                "(github.event_name != 'workflow_dispatch' || inputs.sync_project_items)"))
-    }
+    It 'uses one selected runtime to validate and load the index for <Scenario>' -TestCases @(
+        @{ Scenario = 'schedule'; Event = 'schedule'; Runtime = 'gallery'; Compatible = $true }
+        @{ Scenario = 'repository dispatch'; Event = 'repository_dispatch'; Runtime = 'gallery'; Compatible = $true }
+        @{ Scenario = 'manual checkout'; Event = 'workflow_dispatch'; Runtime = 'checkout'; Compatible = $true }
+        @{ Scenario = 'old Gallery package'; Event = 'schedule'; Runtime = 'gallery'; Compatible = $false }
+    ) {
+        param($Event, $Runtime, $Compatible)
 
-    It 'installs Gallery authoring for example branch-apply candidate checks' {
-        $step = [regex]::Match($script:prepare,
-            '(?ms)^      - name: Install Avm\.Authoring\r?\n(?<body>.*?)(?=^      - name:|\z)')
-        $step.Success | Should -BeTrue
-        $step.Groups['body'].Value | Should -Match ([regex]::Escape(
-                "if: env.USE_WORKFLOW_AUTHORING_SOURCE != 'true' || (github.event_name == 'workflow_dispatch' && inputs.allow_example_repository_branch_apply)"))
-    }
-
-    It 'shares the guarded source selection with bootstrap and optional project synchronization' {
-        $script:prepare | Should -Match ([regex]::Escape(
-                'USE_WORKFLOW_AUTHORING_SOURCE: ${{ github.event_name == ''workflow_dispatch'' && (inputs.allow_example_repository_branch_apply || (inputs.plan_only && inputs.use_workflow_authoring_source)) }}'))
-        foreach ($name in @('Load Avm.Authoring', 'Add repository items to the AVM All Up project')) {
-            $step = [regex]::Match($script:prepare,
-                '(?ms)^      - name: ' + [regex]::Escape($name) + '\r?\n(?<body>.*?)(?=^      - name:|\z)')
-            $step.Success | Should -BeTrue
-            $step.Groups['body'].Value | Should -Match '\$env:USE_WORKFLOW_AUTHORING_SOURCE -eq ''true'''
-            $step.Groups['body'].Value | Should -Match ([regex]::Escape(
-                    "Join-Path `$env:GITHUB_WORKSPACE 'src' 'Avm.Authoring' 'Avm.Authoring.psd1'"))
-            $step.Groups['body'].Value | Should -Match 'Import-Module -Name \$moduleToLoad -Force -ErrorAction Stop'
+        $body = [regex]::Match($script:prepare,
+            '(?ms)^      - name: Run Terraform, reconcile repository settings and prepare file updates\r?\n        run: \|\r?\n(?<body>.*?)^        shell: pwsh').Groups['body'].Value
+        $run = [scriptblock]::Create($body)
+        $fixture = (New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid().ToString('N')))).FullName
+        foreach ($kind in 'gallery', 'checkout') {
+            $relative = if ($kind -eq 'gallery') { 'gallery' } else { 'src' }
+            $path = Join-Path $fixture $relative 'Avm.Authoring'
+            $null = New-Item -ItemType Directory -Path $path -Force
+            @'
+function Invoke-AvmPreCommit { param($RepoId) }
+'@ | Set-Content -LiteralPath (Join-Path $path 'Avm.Authoring.psm1')
+            if ($Compatible -or $kind -eq 'checkout') {
+                @"
+function Get-AvmTerraformMonorepoModuleIndex {
+    param(`$RepositoryRoot, [switch] `$SkipModuleVersionCheck)
+    [pscustomobject]@{ ModuleId = '$kind'; Root = `$RepositoryRoot }
+}
+"@ | Add-Content -LiteralPath (Join-Path $path 'Avm.Authoring.psm1')
+            }
+            New-ModuleManifest -Path (Join-Path $path 'Avm.Authoring.psd1') -RootModule 'Avm.Authoring.psm1' -FunctionsToExport '*'
         }
-        $script:prepare | Should -Match '\$triggerType -eq ''workflow_dispatch'' -and \$env:USE_WORKFLOW_AUTHORING_SOURCE -eq ''true'''
-        $script:workflow | Should -Match '"\$\{\{ inputs.repositories \}\}" -cne ''avm-ptn-example-repo'''
+        $scripts = New-Item -ItemType Directory -Path (Join-Path $fixture 'scripts')
+        @'
+param($terraformMonorepoModule, $authoringModulePath)
+[pscustomobject]@{ Index = $terraformMonorepoModule; AuthoringPath = $authoringModulePath }
+'@ | Set-Content -LiteralPath (Join-Path $scripts.FullName 'Invoke-RepositorySync.ps1')
+        $workspace = @{
+            GITHUB_WORKSPACE = $fixture
+            RUNNER_TEMP = $fixture
+            SYNC_EVENT = $Event
+            SYNC_REPO_NAME = 'fixture'
+            USE_WORKFLOW_AUTHORING_SOURCE = ($Runtime -eq 'checkout').ToString().ToLowerInvariant()
+            PSModulePath = (Join-Path $fixture 'gallery') + [IO.Path]::PathSeparator + (Join-Path $PSHOME 'Modules')
+        }
+        $previous = @{}
+        $previousModule = Get-Module Avm.Authoring | Select-Object -First 1
+        Push-Location $fixture
+        try {
+            Remove-Module Avm.Authoring -ErrorAction SilentlyContinue
+            foreach ($name in $workspace.Keys) {
+                $previous[$name] = [Environment]::GetEnvironmentVariable($name)
+                [Environment]::SetEnvironmentVariable($name, $workspace[$name])
+            }
+            if ($Compatible) {
+                $result = @(& $run)[-1]
+                $result.Index.ModuleId | Should -BeExactly $Runtime
+                $result.Index.Root | Should -BeExactly (Join-Path $fixture '.avm-monorepo')
+                if ($Runtime -eq 'checkout') {
+                    $result.AuthoringPath | Should -BeExactly (Join-Path $fixture 'src' 'Avm.Authoring' 'Avm.Authoring.psd1')
+                }
+                else { $result.AuthoringPath | Should -BeNullOrEmpty }
+            }
+            else {
+                { & $run } | Should -Throw '*does not support repository sync metadata*'
+            }
+        }
+        finally {
+            Remove-Module Avm.Authoring -ErrorAction SilentlyContinue
+            foreach ($name in $previous.Keys) {
+                $value = $previous[$name]
+                [Environment]::SetEnvironmentVariable($name, ($null -eq $value ? [NullString]::Value : $value))
+            }
+            if ($previousModule) { Import-Module $previousModule.Path -Global -ErrorAction Stop }
+            Pop-Location
+        }
     }
 
     It 'stops validation after preparation failures without passing preparation credentials to checks' {

@@ -142,10 +142,12 @@ function Invoke-RepositoryFileSync {
         [Parameter(Mandatory)] [string] $DefaultBranch,
         [switch] $PlanOnly,
         [switch] $ReviewOnly,
+        [switch] $DirectCommit,
         [switch] $PlanHasChanges,
         [string] $CandidateOutputDirectory,
         [scriptblock] $Prepare,
         [hashtable] $GeneratedFiles = @{},
+        [hashtable] $PolicyBlobs = @{},
         [string[]] $AllowedPaths = @(),
         [switch] $FullCheckout,
         [string] $StableBranch,
@@ -154,6 +156,7 @@ function Invoke-RepositoryFileSync {
         [object] $ExpectedActor,
         [scriptblock] $ValidateChange,
         [string] $ExpectedBaseSha,
+        [long] $ExpectedRepositoryId,
         [hashtable] $State = @{},
         [string] $Title = 'chore: run avm pre-commit [skip ci]',
         [string] $CommitMessage,
@@ -167,7 +170,7 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
     $modulePublication = $Repository -match '^[^/]+/terraform-(?:azure|azapi|azurerm)-avm-' -and
-        -not $PlanOnly -and -not $CandidateOutputDirectory
+        -not $PlanOnly -and -not $CandidateOutputDirectory -and -not $DirectCommit
     if ($modulePublication) {
         if (-not $State.ContainsKey('Candidate') -or -not $State.ContainsKey('ValidationReceiptDirectory') -or
             -not (Get-Command Assert-RepositorySyncValidationReceipt -CommandType Function -ErrorAction SilentlyContinue)) {
@@ -188,6 +191,18 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
     }
     if ($CandidateOutputDirectory -and ($StableBranch -or $VerifyCandidate -or $ReviewOnly)) {
         throw [System.ArgumentException]::new('Local candidate staging cannot use stable branches, candidate verification, or review-only publication.')
+    }
+    if ($DirectCommit -and (
+        $CandidateOutputDirectory -or $StableBranch -or $ReviewOnly -or $VerifyCandidate -or
+        $ExpectedActor -or $ValidateChange -or $AllowedPaths.Count -eq 0 -or
+        $ExpectedRepositoryId -le 0 -or -not $ExpectedBaseSha -or $PolicyBlobs.Count -eq 0
+    )) {
+        throw [System.ArgumentException]::new(
+            'Direct repository synchronization requires the expected repository ID, base SHA, and approved policy blobs, and cannot use candidate or pull-request publication options.')
+    }
+    if ($DirectCommit -and [string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+        throw [System.InvalidOperationException]::new(
+            'Direct repository synchronization requires an explicit app installation token.')
     }
     if ($CandidateOutputDirectory) {
         $oldPatch = Join-Path $CandidateOutputDirectory 'candidate.patch'
@@ -217,10 +232,14 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
         }
     }
     $repo = [pscustomobject]@{ full_name = $Repository }
-    if ($VerifyCandidate) {
+    if ($VerifyCandidate -or $DirectCommit) {
         $repo = Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository"
         if ($repo.full_name -cne $Repository -or $repo.default_branch -cne $DefaultBranch -or $repo.fork -or $repo.archived -or $repo.disabled) {
             throw [System.InvalidOperationException]::new('The synchronization target or default branch is unexpected.')
+        }
+        if ($DirectCommit -and $repo.id -ne $ExpectedRepositoryId) {
+            throw [System.InvalidOperationException]::new(
+                "The synchronization target repository ID changed from $ExpectedRepositoryId to $($repo.id).")
         }
         if ($ExpectedActor -and $repo.id -ne $installation.repositories[0].id) {
             throw [System.InvalidOperationException]::new('The synchronization target repository ID does not match the app installation.')
@@ -234,7 +253,10 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
         $sparseCheckout = $AllowedPaths.Count -gt 0 -and -not $FullCheckout
         if ($sparseCheckout) { $clone += @('--filter=blob:none', '--no-checkout') }
         $null = Invoke-RepositoryGit -Arguments ($clone + @("https://github.com/$Repository.git", $root)) -WorkingDirectory $parent -MaxRetries 5 -ReadOnly
-        if ($sparseCheckout) {
+        if ($DirectCommit) {
+            $null = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('read-tree', 'HEAD')
+        }
+        elseif ($sparseCheckout) {
             $null = Invoke-RepositoryGit -WorkingDirectory $root -Arguments (@('sparse-checkout', 'set', '--no-cone', '--') + $AllowedPaths)
             $null = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('checkout', '--quiet', $DefaultBranch)
         }
@@ -254,19 +276,51 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
         Push-Location $root
         try {
             if ($Prepare) { & $Prepare $context }
+            if ($DirectCommit) {
+                $rootEntries = (Invoke-RepositoryGit -WorkingDirectory $root -Arguments @(
+                        'ls-tree', '--name-only', '-z', $baseSha
+                    )).Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)
+            }
             foreach ($path in $GeneratedFiles.Keys) {
                 if ($path -cmatch '(^/|\\|(^|/)\.\.?(/|$)|(^|/)\.git(/|$)|[\r\n])') {
                     throw [System.ArgumentException]::new('Generated files must use repository-relative paths without traversal.')
                 }
                 Assert-RepositorySyncFileScope -Paths @($path) -AllowedPaths $AllowedPaths
-                $entry = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('ls-tree', 'HEAD', '--', $path)
-                if ($entry -cnotmatch '^100(?:644|755) blob [0-9a-f]{40}\t') {
+                $entry = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('ls-tree', $baseSha, '--', $path)
+                if ($DirectCommit) {
+                    if ($path.Contains('/') -or -not $PolicyBlobs.ContainsKey($path)) {
+                        throw [System.IO.InvalidDataException]::new("Policy synchronization has no approved projection for '$path'.")
+                    }
+                    if ($path -iin $rootEntries -and $path -cnotin $rootEntries) {
+                        throw [System.IO.InvalidDataException]::new(
+                            "Policy synchronization cannot replace a differently cased path '$path' at $baseSha.")
+                    }
+                    if ($entry -and ($entry -cnotmatch '^100(?:644|755) blob ([0-9a-f]{40})\t' -or
+                            $Matches[1] -cnotin $PolicyBlobs[$path])) {
+                        throw [System.IO.InvalidDataException]::new(
+                            "Policy synchronization cannot replace module-owned content or a non-regular path '$path' at $baseSha.")
+                    }
+                    $projection = Join-Path $parent 'policy-projection'
+                    [System.IO.File]::WriteAllText($projection, [string]$GeneratedFiles[$path], [System.Text.UTF8Encoding]::new($false))
+                    $blob = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('hash-object', '-w', '--no-filters', $projection)
+                    $mode = if ($entry) { $entry.Substring(0, 6) } else { '100644' }
+                    $null = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @(
+                        'update-index', '--add', '--cacheinfo', "$mode,$blob,$path"
+                    )
+                    continue
+                }
+                elseif ($entry -cnotmatch '^100(?:644|755) blob [0-9a-f]{40}\t') {
                     throw [System.IO.InvalidDataException]::new('Generated-file synchronization requires an existing regular target file.')
                 }
                 $destination = Join-Path $root $path.Replace('/', [System.IO.Path]::DirectorySeparatorChar)
                 [System.IO.File]::WriteAllText($destination, [string]$GeneratedFiles[$path], [System.Text.UTF8Encoding]::new($false))
             }
-            $status = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('status', '--porcelain')
+            $status = if ($DirectCommit) {
+                Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('diff', '--cached', '--name-status')
+            }
+            else {
+                Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('status', '--porcelain')
+            }
             $result.HasChanges = -not [string]::IsNullOrWhiteSpace($status)
             if (-not $result.HasChanges) {
                 if ($CandidateOutputDirectory) {
@@ -289,7 +343,9 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
             }
             Write-Host $status
             if ($PlanOnly -and -not $CandidateOutputDirectory) { $result.Status = 'Planned'; return $result }
-            $null = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('add', '--all')
+            if (-not $DirectCommit) {
+                $null = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('add', '--all')
+            }
             $paths = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('diff', '--cached', '--no-renames', '--name-only', '-z')
             $context.ChangedPaths = @($paths.Split([char]0, [System.StringSplitOptions]::RemoveEmptyEntries))
             Assert-RepositorySyncFileScope -Paths $context.ChangedPaths -AllowedPaths $AllowedPaths
@@ -307,6 +363,44 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
             $email = "$($commitActor.id)+$($commitActor.login)@users.noreply.github.com"
             $identity = @('-c', "user.name=$author", '-c', "user.email=$email")
             $message = if ($CommitMessage) { $CommitMessage } else { $Title }
+            if ($DirectCommit) {
+                $null = Invoke-RepositoryGit -WorkingDirectory $root -Arguments ($identity + @(
+                    'commit', '--quiet', '-m', $message
+                ))
+                $headSha = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('rev-parse', 'HEAD')
+                if ($headSha -cnotmatch '^[0-9a-f]{40}$' -or
+                    (Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('rev-parse', 'HEAD^{tree}')) -cne $context.TreeSha -or
+                    (Get-RepositoryBranchHead -Repository $Repository -Branch $DefaultBranch) -cne $baseSha) {
+                    throw [System.InvalidOperationException]::new(
+                        'The direct synchronization base or prepared commit changed before publication.')
+                }
+                $pushError = $null
+                try {
+                    $null = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @(
+                        'push', '--quiet', 'origin', "HEAD:refs/heads/$DefaultBranch"
+                    )
+                }
+                catch {
+                    $pushError = $_
+                }
+                $mainSha = Get-RepositoryBranchHead -Repository $Repository -Branch $DefaultBranch
+                if ($mainSha -cne $headSha) {
+                    if ($pushError) { throw $pushError }
+                    throw [System.InvalidOperationException]::new(
+                        'The direct synchronization commit is not the target branch head.')
+                }
+                $commit = Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/commits/$headSha"
+                Assert-RepositorySyncActor -Actor $commit.author -ExpectedActor $commitActor
+                Assert-RepositorySyncActor -Actor $commit.committer -ExpectedActor $commitActor
+                if ($commit.sha -cne $headSha -or $commit.commit.tree.sha -cne $context.TreeSha -or
+                    @($commit.parents).Count -ne 1 -or $commit.parents[0].sha -cne $baseSha) {
+                    throw [System.InvalidOperationException]::new(
+                        'The direct synchronization commit has an unexpected tree, actor, or parent.')
+                }
+                $result.Status = 'DirectCommit'
+                $result.HeadSha = $headSha
+                return $result
+            }
             if ($CandidateOutputDirectory) {
                 $null = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('checkout', '--quiet', '-b', $branch)
                 $null = Invoke-RepositoryGit -WorkingDirectory $root -Arguments ($identity + @('commit', '--quiet', '-m', $message))

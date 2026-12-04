@@ -118,6 +118,18 @@ variable "github_repository_no_approval_environment_name" {
   description = "Name of the environment used by jobs that do not require approval."
 }
 
+variable "terraform_monorepo_migration_state" {
+  type        = string
+  description = "Persistent publishing-only marker for repositories migrated to the Terraform monorepo."
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.terraform_monorepo_migration_state == null || var.terraform_monorepo_migration_state == "publishing-only"
+    error_message = "The Terraform monorepo migration state must be null or publishing-only."
+  }
+}
+
 variable "github_teams" {
   type = map(object({
     slug                         = string
