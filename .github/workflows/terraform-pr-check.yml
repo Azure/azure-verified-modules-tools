@@ -125,10 +125,6 @@ jobs:
                   } |
                   ForEach-Object { $_.migration }
           )
-          $index = @(
-              Get-AvmTerraformMonorepoModuleIndex -RepositoryRoot $env:GITHUB_WORKSPACE `
-                  -SkipModuleVersionCheck
-          )
           $requested = @(
               $env:MODULE_PATHS -split ',' |
                   ForEach-Object { $_.Trim() } |
@@ -136,8 +132,13 @@ jobs:
           )
           $changed = @(
               if ($env:EVENT_NAME -ceq 'pull_request') {
+                  $mergeBase = @(& git merge-base $env:PR_BASE $env:PR_HEAD)
+                  if ($LASTEXITCODE -ne 0 -or $mergeBase.Count -ne 1 -or
+                      [string]$mergeBase[0] -cnotmatch '^[0-9a-f]{40}$') {
+                      throw 'The pull request merge base could not be read.'
+                  }
                   $output = @(& git diff --no-renames --name-only -z `
-                          $env:PR_BASE $env:PR_HEAD)
+                          ([string]$mergeBase[0]) $env:PR_HEAD)
                   if ($LASTEXITCODE -ne 0) {
                       throw 'The pull request base/head change set could not be read.'
                   }
@@ -166,21 +167,19 @@ jobs:
           )
           $selected = @(
               foreach ($migration in $selectedMappings) {
-                  $matching = @(
-                      $index | Where-Object {
-                          $_.ModuleId -ceq $migration.moduleId -or
-                          $_.ModulePath -ceq $migration.modulePath
-                      }
-                  )
-                  if ($matching.Count -ne 1 -or
-                      $matching[0].ModuleId -cne $migration.moduleId -or
-                      $matching[0].ModulePath -cne $migration.modulePath -or
-                      $matching[0].Repository -cne $migration.repository) {
+                  $module = & (Get-Module Avm.Authoring) {
+                      param($Path)
+                      Get-AvmTerraformMonorepoModule -Path $Path
+                  } (Join-Path $env:GITHUB_WORKSPACE $migration.modulePath)
+                  if ($null -eq $module -or
+                      $module.ModuleId -cne $migration.moduleId -or
+                      $module.ModulePath -cne $migration.modulePath -or
+                      $module.Repository -cne $migration.repository) {
                       throw "Migration mapping '$($migration.moduleId)' conflicts with Terraform monorepo metadata."
                   }
-                  $matching[0] | Add-Member -NotePropertyName Environment `
+                  $module | Add-Member -NotePropertyName Environment `
                       -NotePropertyValue $migration.environment -Force
-                  $matching[0]
+                  $module
               }
           )
           $changedTerraform = @($changed | Where-Object {
