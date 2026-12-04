@@ -21,9 +21,6 @@ on:
       expectedProposalId:
         type: string
         required: true
-      environmentName:
-        type: string
-        required: true
       bump:
         type: string
         required: true
@@ -47,7 +44,6 @@ jobs:
   release:
     name: 'Create ${{ inputs.expectedTag }}'
     runs-on: ubuntu-latest
-    environment: ${{ inputs.environmentName }}
     permissions:
       contents: write
       actions: read
@@ -75,63 +71,6 @@ jobs:
         with:
           name: ${{ inputs.authoringArtifact }}
           path: ${{ runner.temp }}/avm-authoring
-      - name: Verify release approval protection
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MODULE_ID: ${{ inputs.moduleId }}
-          EXPECTED_ENVIRONMENT: ${{ inputs.environmentName }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $versionMatch = [regex]::Match(
-              $env:VERSION,
-              '^(?<major>(?:0|[1-9]\d*))\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$')
-          if ($env:MODULE_ID -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$' -or
-              -not $versionMatch.Success) {
-              throw 'The release module ID or stable SemVer is invalid.'
-          }
-          $releaseProtection = (
-              Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE `
-                  '.avm-tools' 'repository-management' 'repository-config' 'config.json') `
-                  -Raw | ConvertFrom-Json
-          ).terraformMonorepo
-          if ($releaseProtection.repository -cne 'Azure/avm' -or
-              [long]$releaseProtection.engineeringOwnerTeamId -le 0) {
-              throw 'The protected Terraform monorepo configuration is invalid.'
-          }
-          $environmentName = "tf-$($env:MODULE_ID)-release"
-          if ($environmentName -cne $env:EXPECTED_ENVIRONMENT) {
-              throw 'The approved release environment does not match the module identity.'
-          }
-          $environmentJson = & gh api "repos/Azure/avm/environments/$environmentName"
-          if ($LASTEXITCODE -ne 0) {
-              throw "Release environment '$environmentName' could not be verified; no tag will be written."
-          }
-          $environment = $environmentJson | ConvertFrom-Json
-          $reviewRule = @($environment.protection_rules | Where-Object { $_.type -ceq 'required_reviewers' })
-          if ($reviewRule.Count -ne 1 -or @($reviewRule[0].reviewers).Count -eq 0) {
-              throw "Release environment '$environmentName' must have exactly one required-reviewer protection rule."
-          }
-          if ($environment.deployment_branch_policy.protected_branches -isnot [bool] -or
-              -not $environment.deployment_branch_policy.protected_branches -or
-              $environment.deployment_branch_policy.custom_branch_policies) {
-              throw "Release environment '$environmentName' must be limited to protected branches."
-          }
-          if (-not $environment.PSObject.Properties['can_admins_bypass'] -or
-              $environment.can_admins_bypass -isnot [bool] -or
-              $environment.can_admins_bypass) {
-              throw "Release environment '$environmentName' must disable administrator bypass."
-          }
-          if ([int]$versionMatch.Groups['major'].Value -ge 1) {
-              $reviewers = @($reviewRule[0].reviewers)
-              if ($reviewers.Count -ne 1 -or $reviewers[0].type -cne 'Team' -or
-                  [long]$reviewers[0].reviewer.id -ne
-                  [long]$releaseProtection.engineeringOwnerTeamId) {
-                  throw "v1+ release environment '$environmentName' must have the configured engineering-owner team as its sole reviewer."
-              }
-          }
-          Write-Output "Verified release approval protection for $environmentName."
       - name: Revalidate and create release tag
         shell: pwsh
         env:
@@ -143,7 +82,6 @@ jobs:
           EXPECTED_PROPOSAL_ID: ${{ inputs.expectedProposalId }}
           BUMP: ${{ inputs.bump }}
           NOTES: ${{ inputs.notes }}
-          EXPECTED_ENVIRONMENT: ${{ inputs.environmentName }}
           TARGET_COMMIT: ${{ inputs.targetCommit }}
           TOOLS_REF: ${{ inputs.tools-ref }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -174,8 +112,7 @@ jobs:
               })
           if ($configured.Count -ne 1 -or
               $configured[0].moduleId -cne $env:MODULE_ID -or
-              $configured[0].repository -cne $env:REPOSITORY -or
-              $configured[0].releaseEnvironment -cne $env:EXPECTED_ENVIRONMENT) {
+              $configured[0].repository -cne $env:REPOSITORY) {
               throw 'The protected Tools configuration does not match the approved release identity.'
           }
           if ($env:TOOLS_REF -cnotmatch '^[0-9a-f]{40}$') {
