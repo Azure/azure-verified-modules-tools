@@ -682,6 +682,7 @@ function Select-AvmBicepWorkflowDeploymentSubscriptionInternal {
         [Parameter(Mandatory)] [string] $Example,
         [AllowEmptyString()] [string] $PoolJson,
         [AllowEmptyString()] [string] $FallbackSubscriptionId,
+        [ValidateSet('General', 'Azure Local')] [string] $ExpectedSubscriptionTag = 'General',
         [ValidateRange(0, [int]::MaxValue)] [int] $RandomSeed = 0,
         [ValidateRange(0, [int]::MaxValue)] [int] $CaseIndex = 0
     )
@@ -694,9 +695,13 @@ function Select-AvmBicepWorkflowDeploymentSubscriptionInternal {
     if ($selected.Count -ne 1) {
         throw [InvalidOperationException]::new('Native subscription selection must return exactly one eligible target.')
     }
-    if ($selected[0].Tag -cne 'General') {
+    if ($selected[0].Tag -cne $ExpectedSubscriptionTag) {
+        if ($ExpectedSubscriptionTag -ceq 'General') {
+            throw [InvalidOperationException]::new(
+                "Native Bicep workflows reject reserved subscription tag '$($selected[0].Tag)': protected whole-lifecycle locking is not implemented for this route. No registry fallback is invoked.")
+        }
         throw [InvalidOperationException]::new(
-            "Native Bicep workflows reject reserved subscription tag '$($selected[0].Tag)': protected whole-lifecycle locking is not implemented. No registry fallback is invoked.")
+            "The selected subscription tag '$($selected[0].Tag)' does not match the admitted '$ExpectedSubscriptionTag' E2E route.")
     }
     $ownerPath = Resolve-AvmBicepWorkflowPath -Root $Root -RelativePath $selected[0].ModulePath
     $null = Get-AvmModuleContext -Path $ownerPath -Ecosystem bicep -SkipModuleVersionCheck
@@ -843,6 +848,7 @@ function Get-AvmBicepE2eDeploymentMatrixInternal {
         [AllowEmptyString()] [string] $FallbackSubscriptionId,
         [AllowEmptyString()] [string] $ModuleClientIds,
         [AllowEmptyString()] [string] $TenantId,
+        [ValidateSet('General', 'Azure Local')] [string] $ExpectedSubscriptionTag = 'General',
         [ValidateRange(0, [int]::MaxValue)] [int] $RandomSeed = 0,
         [switch] $DisplaySubscriptionNames,
         [scriptblock] $ToolResolver,
@@ -861,6 +867,7 @@ function Get-AvmBicepE2eDeploymentMatrixInternal {
         if (-not (ConvertTo-AvmBicepWorkflowBooleanInternal -Value $test.e2eIgnore)) {
             $selections[$index] = Select-AvmBicepWorkflowDeploymentSubscriptionInternal -Root $Root -ModulePath $ModulePath `
                 -Example $test.path -PoolJson $PoolJson -FallbackSubscriptionId $FallbackSubscriptionId `
+                -ExpectedSubscriptionTag $ExpectedSubscriptionTag `
                 -RandomSeed $RandomSeed -CaseIndex $index
         }
     }
@@ -876,6 +883,7 @@ function Get-AvmBicepE2eDeploymentMatrixInternal {
                     Path = $test.path; Name = $test.name; E2eIgnore = $true; SubscriptionIndex = $null; SubscriptionKey = ''
                     SelectionSeed = $null; CaseIndex = $index; SubscriptionModulePath = ''; IdentityKey = ''
                     SubscriptionName = 'Deployment disabled'; ConcurrencyGroup = "avm-deploy-$moduleKey-ignored-$([guid]::NewGuid().ToString('N'))"
+                    EnvironmentConcurrencyGroup = ''
                     IsolationMode = 'ignored'; IsolationBoundary = ''; IsolationDiagnostic = 'Deployment disabled.'
                     FallbackModuleLock = $false
                 })
@@ -892,6 +900,7 @@ function Get-AvmBicepE2eDeploymentMatrixInternal {
                 SelectionSeed = $RandomSeed; CaseIndex = $index; SubscriptionModulePath = $selected.ModulePath; IdentityKey = $identity.IdentityKey
                 SubscriptionName = if ($DisplaySubscriptionNames) { $selected.Name } else { "Configured subscription $($selected.Index + 1)" }
                 IsolationMode = $isolation.IsolationMode; ConcurrencyGroup = $isolation.ConcurrencyGroup
+                EnvironmentConcurrencyGroup = if ($ExpectedSubscriptionTag -ceq 'Azure Local') { "avm-hci-$($selected.Key)" } else { '' }
                 IsolationBoundary = $isolation.IsolationBoundary; IsolationDiagnostic = $isolation.IsolationDiagnostic
                 FallbackModuleLock = $isolation.FallbackModuleLock
             })
@@ -955,6 +964,8 @@ function Get-AvmBicepWorkflowSubscriptionCleanupManagementGroupInternal {
 
 function Get-AvmBicepE2eTestContextInternal {
     [CmdletBinding()]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAlignAssignmentStatement', '',
+        Justification = 'Context field names preserve the public E2E execution contract.')]
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory)] [string] $Root,
@@ -964,6 +975,7 @@ function Get-AvmBicepE2eTestContextInternal {
         [AllowEmptyString()] [string] $FallbackSubscriptionId,
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $ModuleClientIds,
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $TenantId,
+        [ValidateSet('General', 'Azure Local')] [string] $ExpectedSubscriptionTag = 'General',
         [AllowEmptyString()] [string] $ModuleSubscriptionCleanupManagementGroupIds,
         [AllowEmptyString()] [string] $NamePrefix,
         [scriptblock] $ToolResolver,
@@ -980,7 +992,8 @@ function Get-AvmBicepE2eTestContextInternal {
     $index = [int](Get-AvmBicepWorkflowTestCaseValueInternal -TestCase $TestCase -Name CaseIndex)
     $path = Get-AvmBicepWorkflowTestCaseValueInternal -TestCase $TestCase -Name Path
     $selected = Select-AvmBicepWorkflowDeploymentSubscriptionInternal -Root $Root -ModulePath $ModulePath -Example $path `
-        -PoolJson $PoolJson -FallbackSubscriptionId $FallbackSubscriptionId -RandomSeed $seed -CaseIndex $index
+        -PoolJson $PoolJson -FallbackSubscriptionId $FallbackSubscriptionId `
+        -ExpectedSubscriptionTag $ExpectedSubscriptionTag -RandomSeed $seed -CaseIndex $index
     $caseSubscriptionIndex = Get-AvmBicepWorkflowTestCaseValueInternal -TestCase $TestCase -Name SubscriptionIndex -Optional
     $caseSubscriptionKey = Get-AvmBicepWorkflowTestCaseValueInternal -TestCase $TestCase -Name SubscriptionKey
     $caseSubscriptionModulePath = Get-AvmBicepWorkflowTestCaseValueInternal -TestCase $TestCase -Name SubscriptionModulePath
@@ -1007,12 +1020,24 @@ function Get-AvmBicepE2eTestContextInternal {
         ($isolation.IsolationMode -eq 'isolated' -and $caseConcurrencyGroup -cnotmatch '^avm-deploy-isolated-[0-9a-f]{32}$')) {
         throw [ArgumentException]::new('Isolation evidence or lifecycle lock changed after selection. Rerun selection before authentication.')
     }
+    $caseEnvironmentConcurrencyGroup = Get-AvmBicepWorkflowTestCaseValueInternal `
+        -TestCase $TestCase -Name EnvironmentConcurrencyGroup -Optional
+    $environmentConcurrencyGroup = if ($ExpectedSubscriptionTag -ceq 'Azure Local') {
+        "avm-hci-$($selected.Key)"
+    }
+    else {
+        ''
+    }
+    if ([string]$caseEnvironmentConcurrencyGroup -cne $environmentConcurrencyGroup) {
+        throw [ArgumentException]::new('The selected environment lock changed after selection. Rerun selection before authentication.')
+    }
     $prefix = Get-AvmBicepWorkflowNamePrefixInternal -IsolationMode $isolation.IsolationMode -Prefix $NamePrefix
     return [pscustomobject]@{
         SubscriptionId = $selected.SubscriptionId; TenantId = $identity.TenantId; ClientId = $identity.ClientId
         ModulePath = $selected.ModulePath; Example = $example; NamePrefix = $prefix
         ArtifactKey = "bicep-e2e-$($selected.Key)-$index"; IsolationMode = $isolation.IsolationMode
-        ConcurrencyGroup = $isolation.ConcurrencyGroup; RequireResourceIsolation = $isolation.IsolationMode -ne 'fallback'
+        ConcurrencyGroup = $isolation.ConcurrencyGroup; EnvironmentConcurrencyGroup = $environmentConcurrencyGroup
+        RequireResourceIsolation = $ExpectedSubscriptionTag -cne 'Azure Local' -and $isolation.IsolationMode -ne 'fallback'
         SubscriptionCleanupManagementGroupId = $subscriptionCleanupManagementGroupId
     }
 }

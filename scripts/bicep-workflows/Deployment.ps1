@@ -279,6 +279,7 @@ function Get-AvmWorkflowDeploymentMatrix {
         [string] $FallbackSubscriptionId,
         [string] $ModuleClientIds,
         [string] $TenantId,
+        [ValidateSet('General', 'Azure Local')] [string] $ExpectedSubscriptionTag = 'General',
         [ValidateRange(0, 2147483647)] [int] $RandomSeed = 0,
         [switch] $DisplaySubscriptionNames
     )
@@ -314,7 +315,8 @@ function Get-AvmWorkflowAuthentication {
         [string] $PoolJson,
         [string] $FallbackSubscriptionId,
         [string] $ModuleClientIds,
-        [string] $TenantId
+        [string] $TenantId,
+        [ValidateSet('General', 'Azure Local')] [string] $ExpectedSubscriptionTag = 'General'
     )
 
     $null = Get-AvmWorkflowModuleIdentity -Root $Root -ModulePath $ModulePath `

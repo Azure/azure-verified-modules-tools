@@ -16,10 +16,23 @@ sign-in, Azure call, deployment, cleanup, or artifact write.
 ## Syntax
 
 ```powershell
-Get-AvmBicepE2eTestContext [-Root] <string> [-ModulePath] <string> [-TestCase] <Object> [[-PoolJson] <string>] [[-FallbackSubscriptionId] <string>] [-ModuleClientIds] <string> [-TenantId] <string> [[-ModuleSubscriptionCleanupManagementGroupIds] <string>] [[-NamePrefix] <string>] [-SkipModuleVersionCheck] [<CommonParameters>]
+Get-AvmBicepE2eTestContext [-Root] <string> [-ModulePath] <string> [-TestCase] <Object> [[-PoolJson] <string>] [[-FallbackSubscriptionId] <string>] [-ModuleClientIds] <string> [-TenantId] <string> [[-ExpectedSubscriptionTag] <string>] [[-ModuleSubscriptionCleanupManagementGroupIds] <string>] [[-NamePrefix] <string>] [-SkipModuleVersionCheck] [<CommonParameters>]
 ```
 
 ## Parameters
+
+### -ExpectedSubscriptionTag
+
+Exact General or Azure Local tag admitted during matrix selection.
+
+| Property | Value |
+| --- | --- |
+| Type | `String` |
+| Required | false |
+| Position | 8 |
+| Default value | General |
+| Accept pipeline input | false |
+| Accept wildcard characters | false |
 
 ### -FallbackSubscriptionId
 
@@ -69,7 +82,7 @@ the isolated management group used only for subscription cleanup.
 | --- | --- |
 | Type | `String` |
 | Required | false |
-| Position | 8 |
+| Position | 9 |
 | Default value |  |
 | Accept pipeline input | false |
 | Accept wildcard characters | false |
@@ -83,7 +96,7 @@ execution. Fallback execution uses no prefix.
 | --- | --- |
 | Type | `String` |
 | Required | false |
-| Position | 9 |
+| Position | 10 |
 | Default value |  |
 | Accept pipeline input | false |
 | Accept wildcard characters | false |
@@ -164,5 +177,6 @@ Get-AvmBicepE2eTestContext -Root $repo -ModulePath $module -TestCase $matrix[0] 
 ## Outputs
 
 - `PSCustomObject with SubscriptionId, TenantId, ClientId, ModulePath,
-Example, NamePrefix, ArtifactKey, IsolationMode, ConcurrencyGroup, and
-RequireResourceIsolation, and SubscriptionCleanupManagementGroupId.`
+Example, NamePrefix, ArtifactKey, IsolationMode, ConcurrencyGroup,
+EnvironmentConcurrencyGroup, RequireResourceIsolation, and
+SubscriptionCleanupManagementGroupId.`

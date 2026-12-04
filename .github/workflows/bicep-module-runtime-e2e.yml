@@ -12,6 +12,10 @@ on:
       moduleTestFilePaths:
         type: string
         required: true
+      e2eRoute:
+        description: Native or Azure Local E2E route.
+        type: string
+        default: native
       targetCommit:
         type: string
         required: true
@@ -129,6 +133,7 @@ jobs:
           MODULE_PATH: ${{ inputs.modulePath }}
           TEST_FILES: ${{ inputs.moduleTestFilePaths }}
           TEST_SUBSCRIPTION_IDS: ${{ vars.VALIDATE_SUBSCRIPTION_IDS || vars.TEST_SUBSCRIPTION_IDS || secrets.VALIDATE_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS }}
+          E2E_ROUTE: ${{ inputs.e2eRoute }}
           VALIDATE_SUBSCRIPTION_ID: ${{ vars.VALIDATE_SUBSCRIPTION_ID || secrets.VALIDATE_SUBSCRIPTION_ID }}
           VALIDATE_MODULE_CLIENT_IDS: ${{ vars.VALIDATE_MODULE_CLIENT_IDS }}
           VALIDATE_TENANT_ID: ${{ vars.VALIDATE_TENANT_ID || secrets.VALIDATE_TENANT_ID }}
@@ -141,10 +146,15 @@ jobs:
           Import-Module $env:AVM_AUTHORING_MODULE -ErrorAction Stop
           . (Join-Path $env:GITHUB_WORKSPACE '.avm-tools' 'scripts' 'bicep-workflows' 'Deployment.ps1')
           $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
-          if ($capabilities.BicepWorkflowE2eRuntime -isnot [int] -or $capabilities.BicepWorkflowE2eRuntime -ne 1) {
-            throw 'The installed Avm.Authoring package does not provide BicepWorkflowE2eRuntime = 1.'
+          $minimumRuntime = if ($env:E2E_ROUTE -ceq 'azure-local') { 2 } else { 1 }
+          if ($capabilities.BicepWorkflowE2eRuntime -isnot [int] -or
+              $capabilities.BicepWorkflowE2eRuntime -lt $minimumRuntime) {
+            throw "The installed Avm.Authoring package does not provide BicepWorkflowE2eRuntime >= $minimumRuntime."
           }
           $testFiles = @(ConvertFrom-Json -InputObject $env:TEST_FILES -AsHashtable)
+          if ($env:E2E_ROUTE -cnotin @('native', 'azure-local')) {
+            throw [ArgumentException]::new("Unsupported Bicep E2E route '$env:E2E_ROUTE'.")
+          }
           $validation = Resolve-AvmWorkflowValidationConfiguration -ModulePath $env:MODULE_PATH `
               -PoolJson $env:TEST_SUBSCRIPTION_IDS -FallbackSubscriptionId $env:VALIDATE_SUBSCRIPTION_ID `
               -ModuleClientIds $env:VALIDATE_MODULE_CLIENT_IDS -TenantId $env:VALIDATE_TENANT_ID `
@@ -152,11 +162,22 @@ jobs:
               -ArmSubscriptionIdOverride $env:ARM_SUBSCRIPTION_ID_OVERRIDE `
               -AllowOverrides:(ConvertTo-AvmWorkflowBoolean $env:ALLOW_VALIDATION_OVERRIDES)
           Write-Host "Selecting E2E test cases and subscriptions for '$env:MODULE_PATH' with Get-AvmBicepE2eDeploymentMatrix."
-          $matrix = @(Get-AvmBicepE2eDeploymentMatrix -Root $env:GITHUB_WORKSPACE -ModulePath $env:MODULE_PATH `
-              -TestFiles $testFiles -PoolJson $validation.poolJson -FallbackSubscriptionId $validation.fallbackSubscriptionId `
-              -ModuleClientIds $validation.moduleClientIds -TenantId $validation.tenantId `
-              -RandomSeed ([int](([long]$env:GITHUB_RUN_ID + [long]$env:GITHUB_RUN_ATTEMPT) % [int]::MaxValue)) `
-              -DisplaySubscriptionNames:($validation.poolJson -ne '') -SkipModuleVersionCheck)
+          $selectionParameters = @{
+            Root = $env:GITHUB_WORKSPACE
+            ModulePath = $env:MODULE_PATH
+            TestFiles = $testFiles
+            PoolJson = $validation.poolJson
+            FallbackSubscriptionId = $validation.fallbackSubscriptionId
+            ModuleClientIds = $validation.moduleClientIds
+            TenantId = $validation.tenantId
+            RandomSeed = [int](([long]$env:GITHUB_RUN_ID + [long]$env:GITHUB_RUN_ATTEMPT) % [int]::MaxValue)
+            DisplaySubscriptionNames = $validation.poolJson -ne ''
+            SkipModuleVersionCheck = $true
+          }
+          if ($env:E2E_ROUTE -ceq 'azure-local') {
+            $selectionParameters.ExpectedSubscriptionTag = 'Azure Local'
+          }
+          $matrix = @(Get-AvmBicepE2eDeploymentMatrix @selectionParameters)
           $moduleTypeMatch = [regex]::Match($env:MODULE_PATH, '^avm/(?<type>res|ptn|utl)/')
           if (-not $moduleTypeMatch.Success) {
             throw [System.IO.InvalidDataException]::new("Unsupported AVM module path: $env:MODULE_PATH")
@@ -190,6 +211,7 @@ jobs:
     uses: ./.github/workflows/bicep-module-runtime-deployment.yml
     with:
       modulePath: ${{ inputs.modulePath }}
+      e2eRoute: ${{ inputs.e2eRoute }}
       workflowInput: ${{ inputs.workflowInput }}
       testCase: ${{ toJSON(matrix.testCase) }}
       targetCommit: ${{ inputs.targetCommit }}

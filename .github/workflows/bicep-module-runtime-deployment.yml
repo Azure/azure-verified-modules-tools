@@ -12,6 +12,10 @@ on:
       testCase:
         type: string
         required: true
+      e2eRoute:
+        description: Native or Azure Local E2E route.
+        type: string
+        default: native
       targetCommit:
         type: string
         required: true
@@ -62,7 +66,7 @@ jobs:
     env:
       AVM_AUTHORING_MODULE: Avm.Authoring
     concurrency:
-      group: ${{ fromJSON(inputs.testCase).ConcurrencyGroup }}
+      group: ${{ fromJSON(inputs.testCase).EnvironmentConcurrencyGroup || fromJSON(inputs.testCase).ConcurrencyGroup }}
       queue: max
     steps:
       - name: Skip test (not selected to run)
@@ -127,8 +131,15 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REMOVE_DEPLOYMENT: ${{ fromJSON(inputs.workflowInput).removeDeployment }}
           ISOLATION_MODE: ${{ fromJSON(inputs.testCase).IsolationMode }}
+          E2E_ROUTE: ${{ inputs.e2eRoute }}
         run: |
           if ($env:TOOLS_REF -cnotmatch '^[0-9a-f]{40}$') { throw 'tools-ref must be the full immutable SHA used by the caller.' }
+          if ($env:E2E_ROUTE -cnotin @('native', 'azure-local')) {
+            throw [ArgumentException]::new("Unsupported Bicep E2E route '$env:E2E_ROUTE'.")
+          }
+          if ($env:E2E_ROUTE -ceq 'azure-local' -and $env:REMOVE_DEPLOYMENT -cne 'true') {
+            throw [ArgumentException]::new('Azure Local E2E consumers require cleanup before the shared environment can be reused.')
+          }
           if ($env:REMOVE_DEPLOYMENT -ceq 'false') {
             if ($env:EVENT_NAME -cne 'workflow_dispatch') {
               throw [ArgumentException]::new('Resource retention requires manual dispatch.')
@@ -146,6 +157,7 @@ jobs:
           path: .avm-tools
           persist-credentials: false
           sparse-checkout: |
+            .github/actions/azure-local-environment-lease
             scripts/bicep-workflows
             repository-management/shared
       - name: Check selected test and install Azure tools
@@ -161,6 +173,7 @@ jobs:
           VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS: ${{ vars.VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS }}
           VALIDATE_TENANT_ID: ${{ vars.VALIDATE_TENANT_ID || secrets.VALIDATE_TENANT_ID }}
           TOKEN_NAMEPREFIX: ${{ secrets.TOKEN_NAMEPREFIX }}
+          E2E_ROUTE: ${{ inputs.e2eRoute }}
           AVM_SECRETS_CONTEXT: ${{ secrets.AVM_SECRETS_CONTEXT }}
           ALLOW_VALIDATION_OVERRIDES: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.fork }}
           ARM_CLIENT_ID_OVERRIDE: ${{ secrets.ARM_CLIENT_ID_OVERRIDE || vars.ARM_CLIENT_ID_OVERRIDE }}
@@ -187,8 +200,10 @@ jobs:
           }
           Import-Module Microsoft.PowerShell.PSResourceGet -ErrorAction Stop
           $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
-          if ($capabilities.BicepWorkflowE2eRuntime -isnot [int] -or $capabilities.BicepWorkflowE2eRuntime -ne 1) {
-            throw 'The installed Avm.Authoring package does not provide BicepWorkflowE2eRuntime = 1.'
+          $minimumRuntime = if ($env:E2E_ROUTE -ceq 'azure-local') { 2 } else { 1 }
+          if ($capabilities.BicepWorkflowE2eRuntime -isnot [int] -or
+              $capabilities.BicepWorkflowE2eRuntime -lt $minimumRuntime) {
+            throw "The installed Avm.Authoring package does not provide BicepWorkflowE2eRuntime >= $minimumRuntime."
           }
           if ($capabilities.BicepAzureDependencyInventory -isnot [int] -or $capabilities.BicepAzureDependencyInventory -ne 1) {
             throw 'The installed Avm.Authoring package does not provide BicepAzureDependencyInventory = 1.'
@@ -203,13 +218,68 @@ jobs:
               -SecretContextJson $env:AVM_SECRETS_CONTEXT `
               -AllowOverrides:(ConvertTo-AvmWorkflowBoolean $env:ALLOW_VALIDATION_OVERRIDES)
           Write-Host "Revalidating the test case and selected identity for '$env:MODULE_PATH' with Get-AvmBicepE2eTestContext."
-          $context = Get-AvmBicepE2eTestContext -Root $env:GITHUB_WORKSPACE -ModulePath $env:MODULE_PATH `
-              -TestCase $testCase -PoolJson $validation.poolJson -FallbackSubscriptionId $validation.fallbackSubscriptionId `
-              -ModuleClientIds $validation.moduleClientIds -TenantId $validation.tenantId `
-              -ModuleSubscriptionCleanupManagementGroupIds $env:VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS `
-              -NamePrefix $validation.tokenNamePrefix -SkipModuleVersionCheck
+          $contextParameters = @{
+            Root = $env:GITHUB_WORKSPACE
+            ModulePath = $env:MODULE_PATH
+            TestCase = $testCase
+            PoolJson = $validation.poolJson
+            FallbackSubscriptionId = $validation.fallbackSubscriptionId
+            ModuleClientIds = $validation.moduleClientIds
+            TenantId = $validation.tenantId
+            ModuleSubscriptionCleanupManagementGroupIds = $env:VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS
+            NamePrefix = $validation.tokenNamePrefix
+            SkipModuleVersionCheck = $true
+          }
+          if ($env:E2E_ROUTE -ceq 'azure-local') {
+            $contextParameters.ExpectedSubscriptionTag = 'Azure Local'
+          }
+          $context = Get-AvmBicepE2eTestContext @contextParameters
           foreach ($property in $context.PSObject.Properties) {
             "$($property.Name)=$($property.Value)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+      - name: Prepare Azure Local consumer lock
+        id: hci-lock
+        if: ${{ inputs.e2eRoute == 'azure-local' && !fromJSON(inputs.testCase).E2eIgnore }}
+        shell: pwsh
+        env:
+          LOCK_CONFIG: ${{ vars.AVM_AZURE_LOCAL_ENVIRONMENT_LOCK }}
+          MODULE_PATH: ${{ inputs.modulePath }}
+          TEST_CASE: ${{ inputs.testCase }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . (Join-Path $env:GITHUB_WORKSPACE '.avm-tools' 'repository-management' 'shared' 'GroupSettings.ps1')
+          if ([string]::IsNullOrWhiteSpace($env:LOCK_CONFIG)) {
+            throw [ArgumentException]::new('Azure Local E2E consumers require AVM_AZURE_LOCAL_ENVIRONMENT_LOCK.')
+          }
+          $config = ConvertFrom-AvmAzureLocalEnvironmentLock -Json $env:LOCK_CONFIG
+          $testCase = ConvertFrom-Json -InputObject $env:TEST_CASE -AsHashtable -NoEnumerate -ErrorAction Stop
+          $fixture = [regex]::Match(
+            [string]$config.fixtureResourceGroupId,
+            '\A/subscriptions/(?<id>[0-9a-fA-F-]{36})/resourceGroups/[^/]+\z',
+            [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+          $subscriptionId = ([guid]$fixture.Groups['id'].Value).ToString('D')
+          $subscriptionKey = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($subscriptionId))
+          ).ToLowerInvariant()
+          if ([string]$testCase.SubscriptionKey -cne $subscriptionKey) {
+            throw [InvalidOperationException]::new('The selected Azure Local subscription does not match the published environment lock.')
+          }
+          $runIdentity = "$($env:REPOSITORY)|$($env:RUN_ID)"
+          $ownerHash = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData(
+              [Text.Encoding]::UTF8.GetBytes("$runIdentity|$($env:MODULE_PATH)|$($testCase.Path)"))
+          ).ToLowerInvariant()
+          foreach ($entry in ([ordered]@{
+              storageAccountResourceId = $config.storageAccountResourceId
+              fixtureResourceGroupId = $config.fixtureResourceGroupId
+              containerName = $config.containerName
+              blobName = $config.blobName
+              subscriptionId = $subscriptionId
+              ownerHash = $ownerHash
+            }).GetEnumerator()) {
+            "$($entry.Key)=$($entry.Value)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
       - name: Sign in to Azure
         if: ${{ !fromJSON(inputs.testCase).E2eIgnore }}
@@ -219,9 +289,95 @@ jobs:
           tenant-id: ${{ steps.context.outputs.TenantId }}
           subscription-id: ${{ steps.context.outputs.SubscriptionId }}
           enable-AzPSSession: true
+      - name: Preflight Azure Local fixture
+        id: hci-preflight
+        if: ${{ inputs.e2eRoute == 'azure-local' && !fromJSON(inputs.testCase).E2eIgnore }}
+        shell: pwsh
+        env:
+          MODULE_PATH: ${{ inputs.modulePath }}
+          TEST_CASE: ${{ inputs.testCase }}
+          TEST_SUBSCRIPTION_IDS: ${{ vars.VALIDATE_SUBSCRIPTION_IDS || vars.TEST_SUBSCRIPTION_IDS || secrets.VALIDATE_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS }}
+          VALIDATE_TENANT_ID: ${{ steps.context.outputs.TenantId }}
+          HCI_RUN_IDENTITY: ${{ github.repository }}|${{ github.run_id }}
+          AVM_CI_VARIABLES: ${{ toJSON(vars) }}
+          AVM_CI_SECRETS: ${{ toJSON(secrets) }}
+          AVM_SECRETS_CONTEXT: ${{ secrets.AVM_SECRETS_CONTEXT }}
+          CI_KEY_VAULT_NAME: ${{ vars.CI_KEY_VAULT_NAME }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module $env:AVM_AUTHORING_MODULE -ErrorAction Stop
+          . (Join-Path $env:GITHUB_WORKSPACE '.avm-tools' 'scripts' 'bicep-workflows' 'Deployment.ps1')
+          $env:AVM_CI_SECRETS = Resolve-AvmWorkflowSecretsJson `
+            -DirectJson $env:AVM_CI_SECRETS -SecretContextJson $env:AVM_SECRETS_CONTEXT
+          $tool = Get-AvmTool -Name bicep -Path (Join-Path $env:GITHUB_WORKSPACE $env:MODULE_PATH) `
+            -SkipModuleVersionCheck
+          if ($tool.Status -cne 'installed') { throw 'The managed Bicep compiler is unavailable for the Azure Local preflight.' }
+          Set-Alias -Name bicep -Value $tool.Path -Scope Local
+          . (Join-Path $env:GITHUB_WORKSPACE 'utilities' 'pipelines' 'sharedScripts' 'Invoke-HciTestConsumer.ps1')
+          Initialize-HciTestConsumer -RepoRootPath $env:GITHUB_WORKSPACE -ModulePath $env:MODULE_PATH `
+            -TestCase (ConvertFrom-Json -InputObject $env:TEST_CASE -AsHashtable) `
+            -TestSubscriptionIds $env:TEST_SUBSCRIPTION_IDS -TenantId $env:VALIDATE_TENANT_ID `
+            -RunIdentity $env:HCI_RUN_IDENTITY -RunnerTempPath $env:RUNNER_TEMP `
+            -GitHubVariables $env:AVM_CI_VARIABLES -GitHubSecrets $env:AVM_CI_SECRETS `
+            -KeyVaultName $env:CI_KEY_VAULT_NAME -PreflightOnly
+      - name: Inspect Azure Local environment lock
+        id: hci-lease-status
+        if: ${{ inputs.e2eRoute == 'azure-local' && steps.hci-preflight.outcome == 'success' }}
+        uses: ./.avm-tools/.github/actions/azure-local-environment-lease
+        with:
+          operation: status
+          storageAccountResourceId: ${{ steps.hci-lock.outputs.storageAccountResourceId }}
+          fixtureResourceGroupId: ${{ steps.hci-lock.outputs.fixtureResourceGroupId }}
+          containerName: ${{ steps.hci-lock.outputs.containerName }}
+          blobName: ${{ steps.hci-lock.outputs.blobName }}
+          ownerHash: ${{ steps.hci-lock.outputs.ownerHash }}
+          mode: consumer
+      - name: Acquire Azure Local environment lock
+        id: hci-lease-acquire
+        if: ${{ inputs.e2eRoute == 'azure-local' && steps.hci-preflight.outcome == 'success' }}
+        uses: ./.avm-tools/.github/actions/azure-local-environment-lease
+        with:
+          operation: acquire
+          storageAccountResourceId: ${{ steps.hci-lock.outputs.storageAccountResourceId }}
+          fixtureResourceGroupId: ${{ steps.hci-lock.outputs.fixtureResourceGroupId }}
+          containerName: ${{ steps.hci-lock.outputs.containerName }}
+          blobName: ${{ steps.hci-lock.outputs.blobName }}
+          ownerHash: ${{ steps.hci-lock.outputs.ownerHash }}
+          expectedGeneration: ${{ steps.hci-lease-status.outputs.fixtureGeneration }}
+          mode: consumer
+      - name: Initialize Azure Local consumer
+        id: hci-consumer
+        if: ${{ inputs.e2eRoute == 'azure-local' && steps.hci-lease-acquire.outputs.acquired == 'true' }}
+        shell: pwsh
+        env:
+          MODULE_PATH: ${{ inputs.modulePath }}
+          TEST_CASE: ${{ inputs.testCase }}
+          TEST_SUBSCRIPTION_IDS: ${{ vars.VALIDATE_SUBSCRIPTION_IDS || vars.TEST_SUBSCRIPTION_IDS || secrets.VALIDATE_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS }}
+          VALIDATE_TENANT_ID: ${{ steps.context.outputs.TenantId }}
+          HCI_RUN_IDENTITY: ${{ github.repository }}|${{ github.run_id }}
+          AVM_CI_VARIABLES: ${{ toJSON(vars) }}
+          AVM_CI_SECRETS: ${{ toJSON(secrets) }}
+          AVM_SECRETS_CONTEXT: ${{ secrets.AVM_SECRETS_CONTEXT }}
+          CI_KEY_VAULT_NAME: ${{ vars.CI_KEY_VAULT_NAME }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module $env:AVM_AUTHORING_MODULE -ErrorAction Stop
+          . (Join-Path $env:GITHUB_WORKSPACE '.avm-tools' 'scripts' 'bicep-workflows' 'Deployment.ps1')
+          $env:AVM_CI_SECRETS = Resolve-AvmWorkflowSecretsJson `
+            -DirectJson $env:AVM_CI_SECRETS -SecretContextJson $env:AVM_SECRETS_CONTEXT
+          $tool = Get-AvmTool -Name bicep -Path (Join-Path $env:GITHUB_WORKSPACE $env:MODULE_PATH) `
+            -SkipModuleVersionCheck
+          Set-Alias -Name bicep -Value $tool.Path -Scope Local
+          . (Join-Path $env:GITHUB_WORKSPACE 'utilities' 'pipelines' 'sharedScripts' 'Invoke-HciTestConsumer.ps1')
+          Initialize-HciTestConsumer -RepoRootPath $env:GITHUB_WORKSPACE -ModulePath $env:MODULE_PATH `
+            -TestCase (ConvertFrom-Json -InputObject $env:TEST_CASE -AsHashtable) `
+            -TestSubscriptionIds $env:TEST_SUBSCRIPTION_IDS -TenantId $env:VALIDATE_TENANT_ID `
+            -RunIdentity $env:HCI_RUN_IDENTITY -RunnerTempPath $env:RUNNER_TEMP `
+            -GitHubVariables $env:AVM_CI_VARIABLES -GitHubSecrets $env:AVM_CI_SECRETS `
+            -KeyVaultName $env:CI_KEY_VAULT_NAME
       - name: Validate (What-If) and deploy test to Azure
         id: deploy
-        if: ${{ !fromJSON(inputs.testCase).E2eIgnore }}
+        if: ${{ !fromJSON(inputs.testCase).E2eIgnore && (inputs.e2eRoute != 'azure-local' || steps.hci-consumer.outcome == 'success') }}
         shell: pwsh
         env:
           MODULE_PATH: ${{ steps.context.outputs.ModulePath }}
@@ -238,6 +394,8 @@ jobs:
           AVM_CI_VARIABLES: ${{ toJSON(vars) }}
           AVM_CI_SECRETS: ${{ toJSON(secrets) }}
           AVM_SECRETS_CONTEXT: ${{ secrets.AVM_SECRETS_CONTEXT }}
+          E2E_ROUTE: ${{ inputs.e2eRoute }}
+          HCI_DATA_PATH: ${{ runner.temp }}/avm-module-deployment-data.json
           STATE_PATH: ${{ runner.temp }}/avm-bicep-state/${{ steps.context.outputs.ArtifactKey }}.cleanup.json
         run: |
           $ErrorActionPreference = 'Stop'
@@ -264,6 +422,41 @@ jobs:
           if (-not [string]::IsNullOrWhiteSpace($env:SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_ID)) {
             $arguments += '--subscription-cleanup-management-group-id', $env:SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_ID
           }
+          if ($env:E2E_ROUTE -ceq 'azure-local') {
+            $data = Get-Content -LiteralPath $env:HCI_DATA_PATH -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable
+            if ($data.parameterOverrides -isnot [Collections.IDictionary] -or $data.parameterOverrides.Count -eq 0) {
+              throw [InvalidOperationException]::new('The Azure Local consumer did not provide deployment parameter overrides.')
+            }
+            $parameterFile = Join-Path $env:RUNNER_TEMP 'avm-hci-deployment-parameters.json'
+            $parameters = [ordered]@{}
+            foreach ($entry in $data.parameterOverrides.GetEnumerator()) {
+              $value = $entry.Value
+              if ($entry.Key -ceq 'preparedHciEnvironment') {
+                if ($value -isnot [string]) {
+                  throw [InvalidOperationException]::new(
+                    'The preparedHciEnvironment adapter override must be a serialized JSON object.')
+                }
+                $value = ConvertFrom-Json -InputObject $value -AsHashtable -NoEnumerate -ErrorAction Stop
+                if ($value -isnot [Collections.IDictionary]) {
+                  throw [InvalidOperationException]::new(
+                    'The preparedHciEnvironment adapter override must decode to an object.')
+                }
+              }
+              $parameters[$entry.Key] = [ordered]@{ value = $value }
+            }
+            [ordered]@{
+              '$schema' = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
+              contentVersion = '1.0.0.0'
+              parameters = $parameters
+            } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $parameterFile -Encoding utf8NoBOM
+            $arguments += '--parameter-file', $parameterFile
+            if ($data.protectedResourceIds -isnot [System.Collections.IList] -or
+                $data.protectedResourceIds.Count -eq 0) {
+              throw [InvalidOperationException]::new('The Azure Local consumer did not provide protected resource IDs.')
+            }
+            $protectedResourceIds = ConvertTo-Json -InputObject @($data.protectedResourceIds) -Compress
+            $arguments += '--protected-resource-ids', $protectedResourceIds
+          }
           Write-Host "Running avm test e2e --ecosystem bicep --example '$env:EXAMPLE' --phase Deploy for '$env:MODULE_PATH'; metadata location '$env:METADATA_LOCATION', isolation '$env:REQUIRE_ISOLATION'."
           avm -SkipModuleVersionCheck @arguments
       - name: Sign in to Azure again before tests and clean-up
@@ -276,6 +469,7 @@ jobs:
           subscription-id: ${{ steps.context.outputs.SubscriptionId }}
           enable-AzPSSession: true
       - name: Run post-deployment tests, then clean up if enabled
+        id: complete
         if: ${{ !cancelled() && (success() || failure()) && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure') && steps.renew_oidc.outcome == 'success' }}
         shell: pwsh
         env:
@@ -283,15 +477,33 @@ jobs:
           SUBSCRIPTION_ID: ${{ steps.context.outputs.SubscriptionId }}
           TENANT_ID: ${{ steps.context.outputs.TenantId }}
           REMOVE_DEPLOYMENT: ${{ fromJSON(inputs.workflowInput).removeDeployment }}
+          E2E_ROUTE: ${{ inputs.e2eRoute }}
           STATE_PATH: ${{ runner.temp }}/avm-bicep-state/${{ steps.context.outputs.ArtifactKey }}.cleanup.json
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module $env:AVM_AUTHORING_MODULE -ErrorAction Stop
           Set-Location (Join-Path $env:GITHUB_WORKSPACE $env:MODULE_PATH)
           Write-Host "Running post-deployment tests and optional clean-up for '$env:MODULE_PATH' with avm test e2e --ecosystem bicep --phase Complete and the saved cleanup state."
-          avm -SkipModuleVersionCheck test e2e --ecosystem bicep --subscription-id $env:SUBSCRIPTION_ID `
+          $result = avm -SkipModuleVersionCheck test e2e --ecosystem bicep --subscription-id $env:SUBSCRIPTION_ID `
             --tenant-id $env:TENANT_ID --phase Complete --cleanup-state-path $env:STATE_PATH `
-            --keep-resources=$($env:REMOVE_DEPLOYMENT -ceq 'false') --confirm=false
+            --keep-resources=$($env:REMOVE_DEPLOYMENT -ceq 'false') --confirm=false --passthru
+          if ($env:E2E_ROUTE -ceq 'azure-local' -and (
+              $result.Status -cne 'pass' -or $result.CleanupDeferred -or @($result.CleanupPending).Count -gt 0)) {
+            throw [InvalidOperationException]::new(
+              'Azure Local consumer validation did not complete with authoritative cleanup.')
+          }
+      - name: Complete Azure Local consumer
+        id: hci-consumer-complete
+        if: ${{ inputs.e2eRoute == 'azure-local' && steps.deploy.outcome == 'success' && steps.complete.outcome == 'success' }}
+        shell: pwsh
+        env:
+          DEPLOYMENT_OUTCOME: ${{ steps.deploy.outcome }}
+          CONTEXT_FILE: ${{ runner.temp }}/avm-hci-test-context.json
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . (Join-Path $env:GITHUB_WORKSPACE 'utilities' 'pipelines' 'sharedScripts' 'Invoke-HciTestConsumer.ps1')
+          Complete-HciTestConsumer -ContextFile $env:CONTEXT_FILE `
+            -DeploymentOutcome $env:DEPLOYMENT_OUTCOME -CleanupStatus confirmed
       - name: Retry deleting leftover test resources (only if an earlier step failed)
         if: ${{ !cancelled() && failure() && steps.deploy.outcome != 'skipped' && fromJSON(inputs.workflowInput).removeDeployment == 'true' && steps.renew_oidc.outcome == 'success' }}
         shell: pwsh
@@ -305,6 +517,43 @@ jobs:
           Write-Host 'Running avm test cleanup using the saved cleanup state and selected subscription.'
           avm -SkipModuleVersionCheck test cleanup --state-path $env:STATE_PATH --subscription-id $env:SUBSCRIPTION_ID `
             --tenant-id $env:TENANT_ID --confirm=false
+      - name: Decide whether an Azure Local initializer failure changed ownership
+        id: hci-initializer-lease
+        if: ${{ always() && steps.hci-lease-acquire.outputs.acquired == 'true' && steps.hci-consumer.outcome == 'failure' }}
+        shell: pwsh
+        env:
+          CONTEXT_FILE: ${{ runner.temp }}/avm-hci-test-context.json
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = $true
+          if (Test-Path -LiteralPath $env:CONTEXT_FILE -PathType Leaf) {
+            $context = Get-Content -LiteralPath $env:CONTEXT_FILE -Raw | ConvertFrom-Json -AsHashtable
+            $release = $context.EnvironmentAcquireAttempted -ne $true
+          }
+          "release=$($release.ToString().ToLowerInvariant())" |
+            Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Release Azure Local environment lock
+        if: >-
+          always() &&
+          steps.hci-lease-acquire.outputs.acquired == 'true' &&
+          (
+            (
+              steps.renew_oidc.outcome == 'success' &&
+              steps.hci-consumer-complete.outcome == 'success'
+            ) ||
+            steps.hci-initializer-lease.outputs.release == 'true'
+          )
+        uses: ./.avm-tools/.github/actions/azure-local-environment-lease
+        with:
+          operation: release
+          storageAccountResourceId: ${{ steps.hci-lock.outputs.storageAccountResourceId }}
+          fixtureResourceGroupId: ${{ steps.hci-lock.outputs.fixtureResourceGroupId }}
+          containerName: ${{ steps.hci-lock.outputs.containerName }}
+          blobName: ${{ steps.hci-lock.outputs.blobName }}
+          ownerHash: ${{ steps.hci-lock.outputs.ownerHash }}
+          expectedGeneration: ${{ steps.hci-lease-status.outputs.fixtureGeneration }}
+          cleanupConfirmed: 'true'
+          mode: consumer
       - name: Upload clean-up state for later recovery
         if: always() && steps.context.outcome == 'success'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
