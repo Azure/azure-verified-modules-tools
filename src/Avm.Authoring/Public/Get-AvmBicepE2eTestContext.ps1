@@ -23,6 +23,8 @@ function Get-AvmBicepE2eTestContext {
         Required JSON object mapping canonical module roots to client GUIDs.
     .PARAMETER TenantId
         Required nonempty tenant GUID.
+    .PARAMETER ExpectedSubscriptionTag
+        Exact General or Azure Local tag admitted during matrix selection.
     .PARAMETER ModuleSubscriptionCleanupManagementGroupIds
         Optional JSON object mapping the canonical subscription-vending root to
         the isolated management group used only for subscription cleanup.
@@ -33,8 +35,9 @@ function Get-AvmBicepE2eTestContext {
         Skip the PowerShell Gallery version check for source or offline callers.
     .OUTPUTS
         PSCustomObject with SubscriptionId, TenantId, ClientId, ModulePath,
-        Example, NamePrefix, ArtifactKey, IsolationMode, ConcurrencyGroup, and
-        RequireResourceIsolation, and SubscriptionCleanupManagementGroupId.
+        Example, NamePrefix, ArtifactKey, IsolationMode, ConcurrencyGroup,
+        EnvironmentConcurrencyGroup, RequireResourceIsolation, and
+        SubscriptionCleanupManagementGroupId.
     .EXAMPLE
         PS> Get-AvmBicepE2eTestContext -Root $repo -ModulePath $module -TestCase $matrix[0] -FallbackSubscriptionId $subscription -ModuleClientIds $mapping -TenantId $tenant
     #>
@@ -48,6 +51,7 @@ function Get-AvmBicepE2eTestContext {
         [AllowEmptyString()] [string] $FallbackSubscriptionId,
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $ModuleClientIds,
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $TenantId,
+        [ValidateSet('General', 'Azure Local')] [string] $ExpectedSubscriptionTag = 'General',
         [AllowEmptyString()] [string] $ModuleSubscriptionCleanupManagementGroupIds,
         [AllowEmptyString()] [string] $NamePrefix,
         [switch] $SkipModuleVersionCheck
