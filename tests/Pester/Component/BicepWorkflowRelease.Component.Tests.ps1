@@ -302,6 +302,18 @@ Describe 'Component: Bicep pending release discovery' -Tag Component {
             if ($script:allowReleaseWrites -and [IO.Path]::GetFileNameWithoutExtension($FilePath) -ceq 'git' -and
                 $ArgumentList[0] -in @('push', 'tag')) {
                 $script:releaseWrites.Add($ArgumentList -join ' ')
+                if ($ArgumentList[0] -eq 'tag') {
+                    Push-Location $WorkingDirectory
+                    try {
+                        $null = & $FilePath @ArgumentList
+                        if ($LASTEXITCODE -ne 0) {
+                            throw "Fixture Git tag failed with exit code $LASTEXITCODE."
+                        }
+                    }
+                    finally {
+                        Pop-Location
+                    }
+                }
                 return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
             }
             throw 'Release discovery must not mutate Git or execute protected tools.'
