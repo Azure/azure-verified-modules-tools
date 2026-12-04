@@ -873,7 +873,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Evaluate and report check status
-        uses: Azure/azure-verified-modules-tools/.github/actions/report-check-status@fff771b3675646c6bf7196be38aac7ec078f765d
+        uses: Azure/azure-verified-modules-tools/.github/actions/report-check-status@632770bf8e682fd70e01891deb36b78320a94436
         with:
           ecosystem: terraform
           results: ${{ toJSON(needs) }}
