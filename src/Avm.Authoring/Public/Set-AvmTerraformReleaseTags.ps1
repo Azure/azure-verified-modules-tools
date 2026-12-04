@@ -5,7 +5,7 @@ function Set-AvmTerraformReleaseTags {
 
     .DESCRIPTION
         Revalidates the selected pull requests, release notes, module metadata,
-        trusted publishing-only match, exact expected tag, and proposal
+        exact expected tag, and proposal
         identifier immediately before creating the annotated tag. Existing
         matching remote tags are reused without another mutation.
 
@@ -23,10 +23,6 @@ function Set-AvmTerraformReleaseTags {
 
     .PARAMETER TargetCommit
         Full lowercase source commit SHA on main.
-
-    .PARAMETER OnboardingModule
-        Reviewed identity records. Pass the same records used during release
-        planning; valid target metadata selects the exact publishing-only match.
 
     .PARAMETER WhatIf
         Revalidate and report the selected tag without mutating Git state.
@@ -52,7 +48,6 @@ function Set-AvmTerraformReleaseTags {
         [Parameter(Mandatory)] [string] $ExpectedTag,
         [Parameter(Mandatory)] [string] $ExpectedProposalId,
         [Parameter(Mandatory)] [string] $TargetCommit,
-        [AllowEmptyCollection()][object[]] $OnboardingModule = @(),
         [switch] $SkipModuleVersionCheck
     )
 

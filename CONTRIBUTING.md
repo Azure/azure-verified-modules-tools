@@ -262,6 +262,15 @@ Version stamping and release-note extraction happen in the pipeline, so the stag
 
 Note that `build` produces an **unsigned** staged module. Only the ADO pipeline can sign, so a locally built module is for inspection and break-glass publishing, never for a normal release.
 
+### Approve Terraform monorepo releases
+
+Before enabling write runs in `Azure/avm`, configure the Bicep-style
+`publish-approval` environment with required reviewers, no self-review or
+administrator bypass, and deployments from `main` only. Review the complete
+proposal in the workflow summary before approving. If a tag was created but its
+GitHub Release failed, dispatch with the exact `repairTag`; the workflow uses
+the tag's frozen annotation and never pushes a ref.
+
 ---
 
 ## 9. Publish to PSGallery by hand (break-glass only)

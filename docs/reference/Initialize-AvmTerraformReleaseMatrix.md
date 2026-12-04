@@ -11,15 +11,14 @@ Build the guarded release matrix for Terraform AVM monorepo modules.
 Validates the Azure/avm checkout, resolves module identity from root
 metadata, and derives releases from merged pull requests since each
 module's latest canonical monorepo tag. Exactly one major, minor, or
-patch label selects the bump. Conventional-commit titles and
-module-scoped release-note files provide the release notes. Every
-request requires exactly one matching trusted publishing-only record.
+patch label selects the bump. Conventional-commit titles and optional
+Additional Release Notes sections provide the release notes.
 Matching existing target tags are retained as resumable requests.
 
 ## Syntax
 
 ```powershell
-Initialize-AvmTerraformReleaseMatrix [-Root] <string> [-TargetCommit] <string> [[-ModulePath] <string>] [[-OnboardingModule] <Object[]>] [-SkipModuleVersionCheck] [<CommonParameters>]
+Initialize-AvmTerraformReleaseMatrix [-Root] <string> [-TargetCommit] <string> [[-ModulePath] <string>] [-SkipModuleVersionCheck] [<CommonParameters>]
 ```
 
 ## Parameters
@@ -34,21 +33,6 @@ Optional exact module path. Omit to inspect all metadata-declared modules.
 | Required | false |
 | Position | 3 |
 | Default value |  |
-| Accept pipeline input | false |
-| Accept wildcard characters | false |
-
-### -OnboardingModule
-
-Reviewed identity records with ModuleId, ModulePath, and Repository.
-The Registry address is derived from the validated repository. Valid
-target metadata selects the exact matching publishing-only record.
-
-| Property | Value |
-| --- | --- |
-| Type | `Object[]` |
-| Required | false |
-| Position | 4 |
-| Default value | @() |
 | Accept pipeline input | false |
 | Accept wildcard characters | false |
 

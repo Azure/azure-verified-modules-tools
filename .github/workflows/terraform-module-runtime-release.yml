@@ -3,13 +3,7 @@ name: 'Reusable: Terraform Module Runtime Release'
 on:
   workflow_call:
     inputs:
-      moduleId:
-        type: string
-        required: true
       modulePath:
-        type: string
-        required: true
-      version:
         type: string
         required: true
       expectedTag:
@@ -18,18 +12,12 @@ on:
       expectedProposalId:
         type: string
         required: true
-      bump:
-        type: string
-        required: true
-      notes:
-        type: string
-        required: true
       targetCommit:
         type: string
         required: true
-      publishingModuleJson:
-        type: string
-        required: true
+      repair:
+        type: boolean
+        default: false
       authoringArtifact:
         type: string
         required: true
@@ -38,16 +26,17 @@ permissions: {}
 
 jobs:
   release:
-    name: 'Create ${{ inputs.expectedTag }}'
+    name: '${{ inputs.expectedTag }}'
     runs-on: ubuntu-latest
+    environment: publish-approval
     permissions:
       contents: write
       actions: read
       pull-requests: read
     concurrency:
-      group: avm-publish-${{ inputs.moduleId }}
+      group: avm-publish-${{ inputs.modulePath }}
       cancel-in-progress: false
-    if: github.repository == 'Azure/avm' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Azure/avm' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     steps:
       - name: Check out caller
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -60,53 +49,34 @@ jobs:
         with:
           name: ${{ inputs.authoringArtifact }}
           path: ${{ runner.temp }}/avm-authoring
-      - name: Revalidate and create release tag
+      - name: Revalidate tag and complete source release
         shell: pwsh
         env:
-          MODULE_ID: ${{ inputs.moduleId }}
           MODULE_PATH: ${{ inputs.modulePath }}
-          VERSION: ${{ inputs.version }}
           EXPECTED_TAG: ${{ inputs.expectedTag }}
           EXPECTED_PROPOSAL_ID: ${{ inputs.expectedProposalId }}
-          BUMP: ${{ inputs.bump }}
-          NOTES: ${{ inputs.notes }}
+          REPAIR_RELEASE: ${{ inputs.repair }}
           TARGET_COMMIT: ${{ inputs.targetCommit }}
-          PUBLISHING_MODULE_JSON: ${{ inputs.publishingModuleJson }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
           $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
-          if ($capabilities.TerraformMonorepoRelease -ne 1) {
-              throw 'Avm.Authoring does not provide TerraformMonorepoRelease = 1.'
+          if ($capabilities.TerraformMonorepoRelease -ne 2) {
+              throw 'Avm.Authoring does not provide TerraformMonorepoRelease = 2.'
           }
-          if ($env:EXPECTED_TAG -cne "$($env:MODULE_PATH)/$($env:VERSION)" -or
-              $env:BUMP -cnotin @('major', 'minor', 'patch')) {
-              throw 'The selected release identity and tag disagree.'
-          }
-          $publishingModule = @(
+          if ([bool]::Parse($env:REPAIR_RELEASE)) {
               & (Get-Module Avm.Authoring) {
-                  param($Json)
-                  ConvertFrom-AvmStrictJson -Json $Json `
-                      -RejectCaseInsensitiveDuplicates
-              } $env:PUBLISHING_MODULE_JSON
-          )
-          $planned = @(Set-AvmTerraformReleaseTags -Root $env:GITHUB_WORKSPACE `
-              -ModulePath $env:MODULE_PATH -ExpectedTag $env:EXPECTED_TAG `
-              -ExpectedProposalId $env:EXPECTED_PROPOSAL_ID `
-              -TargetCommit $env:TARGET_COMMIT -OnboardingModule $publishingModule `
-              -SkipModuleVersionCheck -WhatIf)
-          if ($planned.Count -ne 1 -or $planned[0].Tag -cne $env:EXPECTED_TAG -or
-              $planned[0].ProposalId -cne $env:EXPECTED_PROPOSAL_ID -or
-              $planned[0].Bump -cne $env:BUMP -or
-              $planned[0].Notes -cne $env:NOTES -or
-              ($planned[0].ModuleId -and $planned[0].ModuleId -cne $env:MODULE_ID)) {
-              throw 'The release plan changed after approval.'
+                  Repair-AvmTerraformSourceRelease -Root $env:GITHUB_WORKSPACE `
+                      -TargetCommit $env:TARGET_COMMIT -Tag $env:EXPECTED_TAG `
+                      -ExpectedProposalId $env:EXPECTED_PROPOSAL_ID
+              }
+              return
           }
           $result = Set-AvmTerraformReleaseTags -Root $env:GITHUB_WORKSPACE `
               -ModulePath $env:MODULE_PATH -ExpectedTag $env:EXPECTED_TAG `
               -ExpectedProposalId $env:EXPECTED_PROPOSAL_ID `
-              -TargetCommit $env:TARGET_COMMIT -OnboardingModule $publishingModule `
+              -TargetCommit $env:TARGET_COMMIT `
               -SkipModuleVersionCheck -Confirm:$false
           & (Get-Module Avm.Authoring) {
               param($Tag, $Body)

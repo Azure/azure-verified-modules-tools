@@ -7,9 +7,8 @@ function Initialize-AvmTerraformReleaseMatrix {
         Validates the Azure/avm checkout, resolves module identity from root
         metadata, and derives releases from merged pull requests since each
         module's latest canonical monorepo tag. Exactly one major, minor, or
-        patch label selects the bump. Conventional-commit titles and
-        module-scoped release-note files provide the release notes. Every
-        request requires exactly one matching trusted publishing-only record.
+        patch label selects the bump. Conventional-commit titles and optional
+        Additional Release Notes sections provide the release notes.
         Matching existing target tags are retained as resumable requests.
 
     .PARAMETER Root
@@ -20,11 +19,6 @@ function Initialize-AvmTerraformReleaseMatrix {
 
     .PARAMETER ModulePath
         Optional exact module path. Omit to inspect all metadata-declared modules.
-
-    .PARAMETER OnboardingModule
-        Reviewed identity records with ModuleId, ModulePath, and Repository.
-        The Registry address is derived from the validated repository. Valid
-        target metadata selects the exact matching publishing-only record.
 
     .PARAMETER SkipModuleVersionCheck
         Skip the PowerShell Gallery version check for source or offline callers.
@@ -41,7 +35,6 @@ function Initialize-AvmTerraformReleaseMatrix {
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $TargetCommit,
         [AllowEmptyString()] [string] $ModulePath = '',
-        [AllowEmptyCollection()][object[]] $OnboardingModule = @(),
         [switch] $SkipModuleVersionCheck
     )
 
@@ -49,6 +42,5 @@ function Initialize-AvmTerraformReleaseMatrix {
     $ErrorActionPreference = 'Stop'
     Test-AvmModuleVersion -SkipModuleVersionCheck:$SkipModuleVersionCheck
     return Get-AvmTerraformReleasePlanInternal -Root $Root `
-        -TargetCommit $TargetCommit -ModulePath $ModulePath `
-        -OnboardingModule $OnboardingModule
+        -TargetCommit $TargetCommit -ModulePath $ModulePath
 }

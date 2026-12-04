@@ -138,31 +138,96 @@ Describe 'Component: Terraform release tag identity' -Tag Component {
         }
     }
 
-    It 'repairs a missing source Release without creating or moving a tag' {
-        Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-            throw 'Release repair must not invoke Git.'
-        }
-        Mock Invoke-AvmGitHubApi -ModuleName Avm.Authoring {
-            param($Endpoint, $Method, $AllowNotFound, $Body)
-            if ($null -eq $Method -or $Method -ceq 'GET') { return $null }
-            [pscustomobject]@{ id = 1; body = [string]$Body.body }
-        }
-
+    It 'repairs exactly one Release from a pushed tag after main advances and PR notes change' {
+        $module = New-Item -ItemType Directory -Path (Join-Path $script:root 'tf' 'ptn' 'example-repo') -Force
+        @'
+{
+  "$schema": "https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/avm-module-metadata.schema.json",
+  "moduleDisplayName": "Example repository",
+  "moduleDescription": "Example repository.",
+  "canonicalType": "example/repository",
+  "owners": [],
+  "telemetryIdPrefix": "46d3xtrf.ptn.a1b2c3d",
+  "moduleId": "avm-ptn-example-repo",
+  "repository": "Azure/terraform-azurerm-avm-ptn-example-repo"
+}
+'@ | Set-Content -LiteralPath (Join-Path $module.FullName 'metadata.json')
+        & git -C $script:root add --all
+        & git -C $script:root commit --quiet -m 'Add module'
+        $taggedCommit = (& git -C $script:root rev-parse HEAD).Trim()
         InModuleScope Avm.Authoring -Parameters @{
+            Root = $script:root
+            Remote = $script:remote
+            Target = $taggedCommit
             Tag = $script:proposal.Tag
-            Body = $script:annotation
         } {
-            param($Tag, $Body)
-            Set-AvmTerraformSourceReleaseInternal -Tag $Tag -Body $Body
-        }
-
-        Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-        Should -Invoke Invoke-AvmGitHubApi -ModuleName Avm.Authoring -Exactly 1 `
-            -ParameterFilter {
-                $Method -ceq 'POST' -and
-                $Body.tag_name -ceq $script:proposal.Tag -and
-                $Body.body -ceq $script:annotation
+            param($Root, $Remote, $Target, $Tag)
+            $proposal = [pscustomobject]@{
+                ModuleId = 'avm-ptn-example-repo'
+                ModulePath = 'tf/ptn/example-repo'
+                Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                Tag = $Tag
+                Bump = 'minor'
+                PullRequests = @([long]42)
+                Notes = "## Pull requests`n- #42 feat: original [minor]`n`n### Original notes"
+                TargetCommit = $Target
+                Reused = $false
+                Created = $false
             }
+            Add-AvmTerraformReleaseProvenance -Proposal $proposal
+            $result = Set-AvmReleaseTagProposalsInternal -Root $Root `
+                -TargetCommit $Target -Proposal @($proposal) -Confirm:$false
+            $result.Created | Should -BeTrue
+            $tagSha = (& git "--git-dir=$Remote" rev-parse "refs/tags/$Tag").Trim()
+            $message = ((& git "--git-dir=$Remote" cat-file tag $tagSha) -join "`n").Split("`n`n", 2)[1]
+            $api = @{ Failed = $false; Release = $null; PullBody = $proposal.Notes }
+            Mock Invoke-AvmGitHubApiCollection { throw "Must not replan from PR: $($api.PullBody)" }
+            Mock Invoke-AvmGitHubApi {
+                if ($Endpoint -like '*/git/ref/tags/*') {
+                    return @{ ref = "refs/tags/$Tag"; object = @{ type = 'tag'; sha = $tagSha } }
+                }
+                if ($Endpoint -like '*/git/tags/*') {
+                    return @{
+                        sha = $tagSha; tag = $Tag; message = $message
+                        object = @{ type = 'commit'; sha = $Target }
+                        tagger = @{ name = $proposal.TaggerName; email = $proposal.TaggerEmail }
+                    }
+                }
+                if ($Method -ceq 'POST') {
+                    if (-not $api.Failed) {
+                        $api.Failed = $true
+                        throw 'Injected Release failure'
+                    }
+                    $api.Release = $Body
+                    return $api.Release
+                }
+                return $api.Release
+            }
+            { Set-AvmTerraformSourceReleaseInternal -Tag $Tag -Body $proposal.Annotation } |
+                Should -Throw '*Injected Release failure*'
+            & git -C $Root commit --quiet --allow-empty -m 'Advance main'
+            (& git -C $Root rev-parse HEAD).Trim() | Should -Not -Be $Target
+            & git -C $Root checkout --quiet --detach $Target
+            & git -C $Root remote set-url origin 'https://github.com/Azure/avm.git'
+            $api.PullBody = 'Edited PR notes'
+            $localRefs = & git -C $Root show-ref
+            $remoteRefs = & git "--git-dir=$Remote" show-ref
+            Mock Invoke-AvmProcess -ParameterFilter { $ArgumentList[0] -notin @('config', 'rev-parse') } {
+                throw 'Repair must not modify or fetch Git refs.'
+            }
+            $repair = Get-AvmTerraformReleaseRepairPlan -Root $Root -TargetCommit $Target -Tag $Tag
+            $repair.ProposalId | Should -BeExactly $proposal.ProposalId
+            foreach ($attempt in 1, 2) {
+                Repair-AvmTerraformSourceRelease -Root $Root -TargetCommit $Target `
+                    -Tag $Tag -ExpectedProposalId $repair.ProposalId
+            }
+            $api.Release.tag_name | Should -BeExactly $Tag
+            $api.Release.body | Should -BeExactly $proposal.Annotation
+            Should -Invoke Invoke-AvmGitHubApi -Exactly 2 -ParameterFilter { $Method -ceq 'POST' }
+            Should -Invoke Invoke-AvmGitHubApiCollection -Exactly 0
+            (& git -C $Root show-ref) | Should -Be $localRefs
+            (& git "--git-dir=$Remote" show-ref) | Should -Be $remoteRefs
+        }
     }
 
     It 'rejects an existing source Release body that differs from its verified tag' {

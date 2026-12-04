@@ -24,56 +24,6 @@ function Assert-AvmTerraformReleaseContext {
     }
 }
 
-function Read-AvmTerraformReleaseOnboardingIndex {
-    param([AllowEmptyCollection()][object[]] $OnboardingModule = @())
-
-    $moduleIds = [System.Collections.Generic.HashSet[string]]::new(
-        [StringComparer]::Ordinal)
-    $paths = [System.Collections.Generic.HashSet[string]]::new(
-        [StringComparer]::Ordinal)
-    $entries = [System.Collections.Generic.List[object]]::new()
-    foreach ($record in $OnboardingModule) {
-        if ($null -eq $record) {
-            throw [AvmConfigurationException]::new(
-                'Terraform onboarding records cannot be null.')
-        }
-        $values = @{}
-        foreach ($name in @(
-                'ModuleId', 'ModulePath', 'Repository'
-            )) {
-            $propertyValue = if ($record -is [System.Collections.IDictionary]) {
-                if ($record.Contains($name)) { $record[$name] } else { $null }
-            }
-            else {
-                $property = $record.PSObject.Properties[$name]
-                if ($null -ne $property) { $property.Value } else { $null }
-            }
-            if ($propertyValue -isnot [string] -or
-                [string]::IsNullOrWhiteSpace([string]$propertyValue)) {
-                throw [AvmConfigurationException]::new(
-                    "Terraform onboarding records require a non-empty '$name'.")
-            }
-            $values[$name] = [string]$propertyValue
-        }
-        $identity = Assert-AvmTerraformMonorepoIdentity `
-            -ModuleId $values.ModuleId `
-            -ModulePath $values.ModulePath `
-            -Repository $values.Repository `
-            -MetadataPath 'trusted Terraform onboarding record'
-        $values.RegistryAddress = $identity.RegistryAddress
-        if (-not $moduleIds.Add($values.ModuleId)) {
-            throw [AvmConfigurationException]::new(
-                "Terraform onboarding records contain duplicate module ID '$($values.ModuleId)'.")
-        }
-        if (-not $paths.Add($values.ModulePath)) {
-            throw [AvmConfigurationException]::new(
-                "Terraform onboarding records contain duplicate module path '$($values.ModulePath)'.")
-        }
-        $entries.Add([pscustomobject]$values)
-    }
-    return $entries.ToArray()
-}
-
 function Get-AvmTerraformReleaseTagState {
     param(
         [Parameter(Mandatory)] [string] $Root,
@@ -183,41 +133,31 @@ function Assert-AvmTerraformReleasePullRequest {
 function Read-AvmTerraformReleaseAdditionalNote {
     param([AllowEmptyString()] [string] $Body = '')
 
-    $lines = @($Body -split '\r?\n')
-    $headings = @(
-        for ($index = 0; $index -lt $lines.Count; $index++) {
-            if ($lines[$index] -imatch
-                '^#\s+Additional Release Notes\s*$') {
-                $index
-            }
-            elseif ($lines[$index] -imatch 'Additional Release Notes') {
+    $Body = $Body.Replace("`r`n", "`n")
+    Add-Type -AssemblyName Markdig.Signed
+    $start = -1
+    $end = $Body.Length
+    foreach ($block in [Markdig.Markdown]::Parse($Body)) {
+        if ($block -isnot [Markdig.Syntax.HeadingBlock] -or $block.Level -ne 1) {
+            continue
+        }
+        $heading = $Body.Substring($block.Span.Start, $block.Span.Length)
+        if ($heading -imatch '^#[ \t]+Additional Release Notes(?:[ \t]+#+)?[ \t]*$') {
+            if ($start -ge 0) {
                 throw [AvmConfigurationException]::new(
-                    'The pull request Additional Release Notes heading is malformed.')
+                    'The pull request has more than one Additional Release Notes heading.')
             }
+            $start = $block.Span.End + 1
         }
-    )
-    if ($headings.Count -gt 1) {
-        throw [AvmConfigurationException]::new(
-            'The pull request has more than one Additional Release Notes heading.')
-    }
-    if ($headings.Count -eq 0) { return '' }
-    $start = [int]$headings[0] + 1
-    $next = $lines.Count
-    for ($index = $start; $index -lt $lines.Count; $index++) {
-        if ($lines[$index] -imatch '^#\s+') {
-            $next = $index
-            break
+        elseif ($start -ge 0) {
+            $end = [Math]::Min($end, $block.Span.Start)
         }
     }
-    $content = if ($start -lt $next) {
-        @($lines[$start..($next - 1)]) -join "`n"
-    }
-    else { '' }
-    $withoutComments = [regex]::Replace(
-        $content, '<!--[\s\S]*?-->', '',
+    if ($start -lt 0) { return '' }
+    return [regex]::Replace(
+        $Body.Substring($start, $end - $start), '<!--[\s\S]*?(?:-->|$)', '',
         [Text.RegularExpressions.RegexOptions]::None,
-        [TimeSpan]::FromSeconds(1))
-    return $withoutComments.Trim()
+        [TimeSpan]::FromSeconds(1)).Trim()
 }
 
 function Get-AvmTerraformReleasePullRequest {
@@ -327,6 +267,7 @@ function Get-AvmTerraformReleaseProposalId {
     $identity = [ordered]@{
         moduleId     = $Plan.ModuleId
         modulePath   = $Plan.ModulePath
+        repository   = $Plan.Repository
         tag          = $Plan.Tag
         bump         = $Plan.Bump
         pullRequests = @($Plan.PullRequests | Sort-Object)
@@ -347,8 +288,7 @@ function Get-AvmTerraformReleasePlanInternal {
     param(
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $TargetCommit,
-        [AllowEmptyString()] [string] $ModulePath = '',
-        [AllowEmptyCollection()][object[]] $OnboardingModule = @()
+        [AllowEmptyString()] [string] $ModulePath = ''
     )
 
     Assert-AvmTerraformReleaseContext -Root $Root -TargetCommit $TargetCommit
@@ -361,8 +301,6 @@ function Get-AvmTerraformReleasePlanInternal {
                 "Terraform release module '$ModulePath' does not match metadata.")
         }
     }
-    $onboarding = @(Read-AvmTerraformReleaseOnboardingIndex `
-            -OnboardingModule $OnboardingModule)
     $plan = [Collections.Generic.List[object]]::new()
     foreach ($entry in $entries) {
         $tags = Get-AvmReleaseRemoteTags -Root $resolvedRoot `
@@ -378,18 +316,6 @@ function Get-AvmTerraformReleasePlanInternal {
                 -Root $resolvedRoot -ModulePath $entry.ModulePath `
                 -TargetCommit $TargetCommit -BaseCommit $state.BaseCommit)
         if ($pullRequests.Count -eq 0) { continue }
-        $trustedPublishing = @(
-            $onboarding | Where-Object {
-                $_.ModuleId -ceq $entry.ModuleId -and
-                $_.ModulePath -ceq $entry.ModulePath -and
-                $_.Repository -ceq $entry.Repository -and
-                $_.RegistryAddress -ceq $entry.RegistryAddress
-            }
-        )
-        if ($trustedPublishing.Count -ne 1) {
-            throw [AvmConfigurationException]::new(
-                "Terraform release '$($entry.ModulePath)' requires exactly one trusted publishing-only configuration match.")
-        }
         $bump = Get-AvmTerraformReleaseBump -PullRequest $pullRequests
         $version = Get-AvmTerraformNextVersion `
             -BaseVersion $state.BaseVersion -Bump $bump
@@ -409,20 +335,10 @@ function Get-AvmTerraformReleasePlanInternal {
             Bump            = $bump
             PullRequests    = @($pullRequests.Number)
             Notes           = $notes
-            Annotation      = @(
-                "AVM Terraform release $tag"
-                "Bump: $bump"
-                "Pull requests: $((@($pullRequests.Number) | ForEach-Object { "#$_" }) -join ', ')"
-                ''
-                $notes
-            ) -join "`n"
-            TaggerName      = 'azure-verified-modules[bot]'
-            TaggerEmail     = '187664033+azure-verified-modules[bot]@users.noreply.github.com'
             TargetCommit    = $TargetCommit
             Reused          = [bool]$state.ReusedTag
         }
-        $proposal | Add-Member -NotePropertyName ProposalId `
-            -NotePropertyValue (Get-AvmTerraformReleaseProposalId -Plan $proposal)
+        Add-AvmTerraformReleaseProvenance -Proposal $proposal
         $plan.Add($proposal)
     }
     return $plan.ToArray()
@@ -435,14 +351,12 @@ function Set-AvmTerraformReleaseTagsInternal {
         [Parameter(Mandatory)] [string] $ModulePath,
         [Parameter(Mandatory)] [string] $ExpectedTag,
         [Parameter(Mandatory)] [string] $ExpectedProposalId,
-        [Parameter(Mandatory)] [string] $TargetCommit,
-        [AllowEmptyCollection()][object[]] $OnboardingModule = @()
+        [Parameter(Mandatory)] [string] $TargetCommit
     )
 
     $plan = @(
         Get-AvmTerraformReleasePlanInternal -Root $Root `
-            -ModulePath $ModulePath -TargetCommit $TargetCommit `
-            -OnboardingModule $OnboardingModule
+            -ModulePath $ModulePath -TargetCommit $TargetCommit
     )
     if ($plan.Count -ne 1 -or $plan[0].Tag -cne $ExpectedTag -or
         $plan[0].ProposalId -cne $ExpectedProposalId) {
@@ -483,6 +397,77 @@ function Set-AvmTerraformReleaseTagsInternal {
     }
 }
 
+function Add-AvmTerraformReleaseProvenance {
+    param([Parameter(Mandatory)] [pscustomobject] $Proposal)
+
+    $Proposal | Add-Member -NotePropertyMembers @{
+        TaggerName  = 'azure-verified-modules[bot]'
+        TaggerEmail = '187664033+azure-verified-modules[bot]@users.noreply.github.com'
+    }
+    $Proposal | Add-Member -NotePropertyName ProposalId `
+        -NotePropertyValue (Get-AvmTerraformReleaseProposalId -Plan $Proposal)
+    $Proposal | Add-Member -NotePropertyName Annotation -NotePropertyValue (@(
+            "AVM Terraform release $($Proposal.Tag)"
+            "Bump: $($Proposal.Bump)"
+            "Pull requests: $(($Proposal.PullRequests | ForEach-Object { "#$_" }) -join ', ')"
+            "Proposal digest: $($Proposal.ProposalId)"
+            ''
+            $Proposal.Notes
+        ) -join "`n")
+}
+
+function Get-AvmTerraformReleaseRepairPlan {
+    param(
+        [Parameter(Mandatory)] [string] $Root,
+        [Parameter(Mandatory)] [string] $TargetCommit,
+        [Parameter(Mandatory)] [string] $Tag
+    )
+
+    Assert-AvmTerraformReleaseContext -Root $Root -TargetCommit $TargetCommit
+    if ($Tag -cnotmatch '^(?<path>tf/(?:res/[a-z0-9-]+/[a-z0-9-]+|(?:ptn|utl)/[a-z0-9-]+))/(?<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))$') {
+        throw [ArgumentException]::new('Repair requires an exact Terraform release tag.')
+    }
+    $modulePath = $Matches.path
+    $version = $Matches.version
+    $entry = Get-AvmTerraformMonorepoModule -Path (Join-Path $Root $modulePath)
+    if ($null -eq $entry -or $entry.ModulePath -cne $modulePath) {
+        throw [InvalidOperationException]::new("Repair tag '$Tag' does not match target metadata.")
+    }
+    $ref = Invoke-AvmGitHubApi -Endpoint "repos/Azure/avm/git/ref/tags/$Tag"
+    if ($ref.ref -cne "refs/tags/$Tag" -or $ref.object.type -cne 'tag' -or
+        $ref.object.sha -cnotmatch '^[0-9a-f]{40}$') {
+        throw [InvalidOperationException]::new("Repair tag '$Tag' must be an exact annotated tag.")
+    }
+    $object = Invoke-AvmGitHubApi -Endpoint "repos/Azure/avm/git/tags/$($ref.object.sha)"
+    if ($object.sha -cne $ref.object.sha -or $object.tag -cne $Tag -or
+        $object.object.type -cne 'commit' -or $object.object.sha -cne $TargetCommit) {
+        throw [InvalidOperationException]::new("Repair tag '$Tag' does not annotate the selected commit.")
+    }
+    $pattern = '\AAVM Terraform release ' + [regex]::Escape($Tag) +
+        '\nBump: (?<bump>major|minor|patch)\nPull requests: (?<requests>#[1-9][0-9]*(?:, #[1-9][0-9]*)*)\nProposal digest: [0-9a-f]{64}\n\n(?<notes>[\s\S]+)\z'
+    if ($object.message -cnotmatch $pattern) {
+        throw [InvalidOperationException]::new("Repair tag '$Tag' lacks Terraform release provenance.")
+    }
+    $proposal = [pscustomobject]@{
+        ModuleId     = $entry.ModuleId
+        ModulePath   = $modulePath
+        Repository   = $entry.Repository
+        Version      = $version
+        Tag          = $Tag
+        Bump         = $Matches.bump
+        PullRequests = @($Matches.requests -split ', ' | ForEach-Object { [long]$_.Substring(1) })
+        Notes        = $Matches.notes
+        TargetCommit = $TargetCommit
+    }
+    Add-AvmTerraformReleaseProvenance -Proposal $proposal
+    if ($object.tagger.name -cne $proposal.TaggerName -or
+        $object.tagger.email -cne $proposal.TaggerEmail -or
+        $object.message -cne $proposal.Annotation) {
+        throw [InvalidOperationException]::new("Repair tag '$Tag' has unexpected tagger identity or provenance.")
+    }
+    return $proposal
+}
+
 function Set-AvmTerraformSourceReleaseInternal {
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -505,4 +490,22 @@ function Set-AvmTerraformSourceReleaseInternal {
         return
     }
     Assert-AvmReleaseBodyInternal -Body ([string]$existing.body) -Expected $Body
+}
+
+function Repair-AvmTerraformSourceRelease {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)] [string] $Root,
+        [Parameter(Mandatory)] [string] $TargetCommit,
+        [Parameter(Mandatory)] [string] $Tag,
+        [Parameter(Mandatory)] [string] $ExpectedProposalId
+    )
+
+    $plan = Get-AvmTerraformReleaseRepairPlan -Root $Root -TargetCommit $TargetCommit -Tag $Tag
+    if ($plan.ProposalId -cne $ExpectedProposalId) {
+        throw [InvalidOperationException]::new('The release repair proposal changed after approval.')
+    }
+    if ($PSCmdlet.ShouldProcess($Tag, 'Repair the source GitHub Release')) {
+        Set-AvmTerraformSourceReleaseInternal -Tag $Tag -Body $plan.Annotation
+    }
 }

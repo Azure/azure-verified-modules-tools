@@ -9,14 +9,14 @@ Create one guarded Terraform AVM monorepo release tag.
 ## Description
 
 Revalidates the selected pull requests, release notes, module metadata,
-trusted publishing-only match, exact expected tag, and proposal
+exact expected tag, and proposal
 identifier immediately before creating the annotated tag. Existing
 matching remote tags are reused without another mutation.
 
 ## Syntax
 
 ```powershell
-Set-AvmTerraformReleaseTags [-Root] <string> [-ModulePath] <string> [-ExpectedTag] <string> [-ExpectedProposalId] <string> [-TargetCommit] <string> [[-OnboardingModule] <Object[]>] [-SkipModuleVersionCheck] [-WhatIf] [-Confirm] [<CommonParameters>]
+Set-AvmTerraformReleaseTags [-Root] <string> [-ModulePath] <string> [-ExpectedTag] <string> [-ExpectedProposalId] <string> [-TargetCommit] <string> [-SkipModuleVersionCheck] [-WhatIf] [-Confirm] [<CommonParameters>]
 ```
 
 ## Parameters
@@ -57,20 +57,6 @@ Exact metadata-declared module root.
 | Required | true |
 | Position | 2 |
 | Default value |  |
-| Accept pipeline input | false |
-| Accept wildcard characters | false |
-
-### -OnboardingModule
-
-Reviewed identity records. Pass the same records used during release
-planning; valid target metadata selects the exact publishing-only match.
-
-| Property | Value |
-| --- | --- |
-| Type | `Object[]` |
-| Required | false |
-| Position | 6 |
-| Default value | @() |
 | Accept pipeline input | false |
 | Accept wildcard characters | false |
 
