@@ -61,7 +61,7 @@ try {
     $repositoryConfig = Get-Content -LiteralPath (
         Join-Path $toolsRoot 'repository-management' 'repository-config' 'config.json'
     ) -Raw | ConvertFrom-Json
-    $mapped = @(
+    $migrations = @(
         $repositoryConfig.repositoryGroups |
             Where-Object {
                 $_.PSObject.Properties['migration']
@@ -76,26 +76,31 @@ try {
         Get-AvmTerraformMonorepoModuleIndex -RepositoryRoot $TerraformMonorepoRoot `
             -SkipModuleVersionCheck
     )
+    $mappedIds = @(
+        @($migrations | ForEach-Object { [string]$_.moduleId }) +
+        @($index | ForEach-Object { [string]$_.ModuleId }) |
+            Select-Object -Unique
+    )
     $cutover = @(
-        foreach ($migration in $mapped) {
+        foreach ($moduleId in $mappedIds) {
             $resolved = (Resolve-RepositorySettings -repositoryConfig $repositoryConfig `
-                    -repoId ([string]$migration.moduleId) `
+                    -repoId $moduleId `
                     -TerraformModule $index).Migration
             if ($resolved.Mode -cne 'publishing-only') { continue }
             $matching = @(
                 $index | Where-Object {
-                    $_.ModuleId -ceq $migration.moduleId -or
-                    $_.ModulePath -ceq $migration.modulePath
+                    $_.ModuleId -ceq $moduleId -or
+                    $_.ModulePath -ceq $resolved.ModulePath
                 }
             )
             if ($matching.Count -eq 0) { continue }
             if ($matching.Count -ne 1 -or
-                $matching[0].ModuleId -cne $migration.moduleId -or
-                $matching[0].ModulePath -cne $migration.modulePath -or
-                $matching[0].Repository -cne $migration.repository -or
+                $matching[0].ModuleId -cne $resolved.ModuleId -or
+                $matching[0].ModulePath -cne $resolved.ModulePath -or
+                $matching[0].Repository -cne $resolved.Repository -or
                 $matching[0].RegistryAddress -cne $resolved.RegistryAddress) {
                 throw [System.IO.InvalidDataException]::new(
-                    "Migration mapping '$($migration.moduleId)' conflicts with Terraform monorepo metadata.")
+                    "Migration mapping '$moduleId' conflicts with Terraform monorepo metadata.")
             }
             [pscustomobject]@{
                 Migration = $resolved
