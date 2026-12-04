@@ -88,11 +88,20 @@ function Get-AvmTerraformReleaseTagState {
         [Parameter(Mandatory)] [Collections.IDictionary] $Tags
     )
 
-    $pattern = "^$([regex]::Escape($ModulePath))/\d+\.\d+\.\d+$"
-    $ordered = @($Tags.Keys | Where-Object { $_ -cmatch $pattern } |
-            Sort-Object {
-                [version]($_.Substring($_.LastIndexOf('/') + 1))
-            } -Descending)
+    $prefix = "$ModulePath/"
+    $pattern = '^' + [regex]::Escape($prefix) +
+        '(?<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$'
+    $versions = @{}
+    foreach ($tag in @($Tags.Keys)) {
+        if (-not $tag.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
+        $match = [regex]::Match([string]$tag, $pattern)
+        if (-not $match.Success) {
+            throw [AvmConfigurationException]::new(
+                "Terraform release tag '$tag' is not stable SemVer for '$ModulePath'.")
+        }
+        $versions[[string]$tag] = [version]$match.Groups['version'].Value
+    }
+    $ordered = @($versions.Keys | Sort-Object { $versions[$_] } -Descending)
     $reusedTag = if ($ordered.Count -gt 0 -and
         $Tags[$ordered[0]] -ceq $TargetCommit) {
         $ordered[0]
