@@ -76,11 +76,13 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_LABELS: ${{ steps.labels.outputs.names || '[]' }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
           TARGET_COMMIT: ${{ github.sha }}
           TOOLS_REF: ${{ inputs.tools-ref }}
           REPOSITORY_ID: ${{ github.repository_id }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_REPOSITORY -cne 'Azure/avm' -or
@@ -225,6 +227,55 @@ jobs:
               if ($changedTerraform -and (
                       $bumpLabels.Count -ne 1 -or $labels -contains 'no-release')) {
                   throw 'A pull request that changes tf/ must have exactly one major, minor, or patch label.'
+              }
+              $requiresEngineeringOwner = $false
+              foreach ($module in $selected) {
+                  $tagOutput = @(& git -C $env:GITHUB_WORKSPACE tag --list "$($module.ModulePath)/*")
+                  if ($LASTEXITCODE -ne 0) {
+                      throw "The release tags for '$($module.ModulePath)' could not be read."
+                  }
+                  $versions = [Collections.Generic.List[version]]::new()
+                  foreach ($tag in @($tagOutput | Where-Object { $_ })) {
+                      $match = [regex]::Match(
+                          [string]$tag,
+                          '^' + [regex]::Escape("$($module.ModulePath)/") +
+                          '(?<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$')
+                      if (-not $match.Success) {
+                          throw "Release tag '$tag' is not stable SemVer for '$($module.ModulePath)'."
+                      }
+                      $versions.Add([version]$match.Groups['version'].Value)
+                  }
+                  if ($versions.Count -gt 0 -and
+                      @($versions | Sort-Object -Descending)[0].Major -ge 1) {
+                      $requiresEngineeringOwner = $true
+                  }
+              }
+              if ($requiresEngineeringOwner) {
+                  $engineeringOwnerTeamId = [long]$monorepo.engineeringOwnerTeamId
+                  if ($engineeringOwnerTeamId -le 0) {
+                      throw 'The v1+ engineering-owner team is not configured.'
+                  }
+                  $approvers = @(
+                      & gh api --paginate `
+                          "repos/Azure/avm/pulls/$env:PR_NUMBER/reviews" `
+                          --jq '.[] | select(.state == "APPROVED") | .user.login'
+                  )
+                  if ($LASTEXITCODE -ne 0) {
+                      throw 'The pull request approvals could not be read.'
+                  }
+                  $teamMembers = @(
+                      & gh api --paginate "teams/$engineeringOwnerTeamId/members" `
+                          --jq '.[].login'
+                  )
+                  if ($LASTEXITCODE -ne 0) {
+                      throw 'The engineering-owner team membership could not be read.'
+                  }
+                  $approvedByOwner = @(
+                      $approvers | Where-Object { $_ -cin $teamMembers }
+                  ).Count -gt 0
+                  if (-not $approvedByOwner) {
+                      throw 'A v1+ Terraform release PR requires approval from the engineering-owner team.'
+                  }
               }
               if (-not $changedTerraform -and @($labels | Where-Object {
                       $_ -cin @('major', 'minor', 'patch', 'no-release')

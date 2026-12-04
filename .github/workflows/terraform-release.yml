@@ -19,6 +19,10 @@ on:
         description: Full lowercase manual target SHA on Azure/avm main.
         type: string
         default: ''
+      repairTag:
+        description: Existing module tag whose missing GitHub Release should be repaired.
+        type: string
+        default: ''
       modulePath:
         description: Exact metadata-declared module path, or empty for all modules.
         type: string
@@ -60,6 +64,8 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           REQUESTED_COMMIT: ${{ inputs.targetCommit }}
+          REPAIR_TAG: ${{ inputs.repairTag }}
+          MODULE_PATH: ${{ inputs.modulePath }}
         with:
           script: |
             if (context.repo.owner !== 'Azure' || context.repo.repo !== 'avm' ||
@@ -67,18 +73,52 @@ jobs:
               throw new Error('Terraform releases are restricted to Azure/avm main.');
             }
             const requested = process.env.REQUESTED_COMMIT || '';
+            const repairTag = process.env.REPAIR_TAG || '';
+            const modulePath = process.env.MODULE_PATH || '';
             if (context.eventName !== 'workflow_dispatch') {
               throw new Error('Terraform releases are manual only.');
-            }
-            const target = requested || context.sha;
-            if (!/^[0-9a-f]{40}$/.test(target)) {
-              throw new Error('targetCommit must be a full lowercase SHA-1 commit identifier.');
             }
             const main = await github.rest.repos.getBranch({
               owner: 'Azure', repo: 'avm', branch: 'main'
             });
-            if (target !== main.data.commit.sha) {
-              throw new Error('targetCommit must be the current upstream main SHA.');
+            let target = requested || main.data.commit.sha;
+            if (repairTag) {
+              if (!modulePath || !repairTag.startsWith(`${modulePath}/`) ||
+                  !/^tf\/(res\/[a-z0-9-]+\/[a-z0-9-]+|(ptn|utl)\/[a-z0-9-]+)\/(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(repairTag)) {
+                throw new Error('repairTag must be the exact stable tag for the selected modulePath.');
+              }
+              const ref = await github.rest.git.getRef({
+                owner: 'Azure', repo: 'avm',
+                ref: `tags/${repairTag}`
+              });
+              let object = ref.data.object;
+              if (object.type === 'tag') {
+                const tag = await github.rest.git.getTag({
+                  owner: 'Azure', repo: 'avm', tag_sha: object.sha
+                });
+                object = tag.data.object;
+              }
+              if (object.type !== 'commit' || !/^[0-9a-f]{40}$/.test(object.sha)) {
+                throw new Error('repairTag must peel to an exact commit.');
+              }
+              target = object.sha;
+              if (requested && requested !== target) {
+                throw new Error('targetCommit does not match the repaired tag target.');
+              }
+            }
+            if (!/^[0-9a-f]{40}$/.test(target)) {
+              throw new Error('targetCommit must be a full lowercase SHA-1 commit identifier.');
+            }
+            if (!repairTag && target !== main.data.commit.sha) {
+              throw new Error('A normal release target must be the current upstream main SHA.');
+            }
+            if (repairTag) {
+              const comparison = await github.rest.repos.compareCommits({
+                owner: 'Azure', repo: 'avm', base: target, head: main.data.commit.sha, per_page: 1
+              });
+              if (comparison.data.merge_base_commit.sha !== target) {
+                throw new Error('The repaired tag target must be an ancestor of current upstream main.');
+              }
             }
             core.setOutput('sha', target);
       - name: Check out caller
@@ -140,7 +180,6 @@ jobs:
           $matrix = @{ include = @($plan | ForEach-Object {
               @{
                 moduleId = $_.ModuleId
-                environmentName = $_.ReleaseEnvironment
                 modulePath = $_.ModulePath
                 repository = $_.Repository
                 registryAddress = $_.RegistryAddress
@@ -154,10 +193,17 @@ jobs:
           $summary = @(
               if ($plan.Count -eq 0) { 'No new Terraform release requests were found.' }
               else {
-                  '| Module | Bump | Planned tag | Pull requests |'
-                  '| --- | --- | --- | --- |'
+                  "Target commit: ``$($env:TARGET_COMMIT)``"
                   $plan | ForEach-Object {
-                      "| $($_.ModulePath) | $($_.Bump) | $($_.Tag) | $((@($_.PullRequests | ForEach-Object { "#$_" }) -join ', ')) |"
+                      ''
+                      "### ``$($_.ModulePath)``"
+                      "- Version: ``$($_.Version)``"
+                      "- Bump: ``$($_.Bump)``"
+                      "- Tag: ``$($_.Tag)``"
+                      "- Pull requests: $((@($_.PullRequests | ForEach-Object { "#$_" }) -join ', '))"
+                      "- Proposal digest: ``$($_.ProposalId)``"
+                      '- Approved annotation:'
+                      "<pre>$([Net.WebUtility]::HtmlEncode([string]$_.Annotation))</pre>"
                   }
               }
           )
@@ -188,7 +234,6 @@ jobs:
       version: ${{ matrix.version }}
       expectedTag: ${{ matrix.expectedTag }}
       expectedProposalId: ${{ matrix.proposalId }}
-      environmentName: ${{ matrix.environmentName }}
       bump: ${{ matrix.bump }}
       notes: ${{ matrix.notes }}
       targetCommit: ${{ needs.initialize.outputs.targetCommit }}

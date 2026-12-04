@@ -123,6 +123,76 @@ Describe 'terraform-module reusable workflow' {
             Should -Be 1
     }
 
+    It 'executes the release summary with the complete approved proposal' {
+        $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
+        $release = ConvertFrom-Yaml (Get-Content -LiteralPath (
+                Join-Path $root '.github' 'workflows' 'terraform-release.yml') -Raw)
+        $initialize = [scriptblock]::Create(
+            [string]$release.jobs.initialize.steps[-1].run)
+        $script:testReleasePlan = [pscustomobject]@{
+            ModuleId = 'avm-ptn-example-repo'
+            ModulePath = 'tf/ptn/example-repo'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+            Version = '1.2.3'
+            Tag = 'tf/ptn/example-repo/1.2.3'
+            Bump = 'patch'
+            PullRequests = @(42)
+            ProposalId = 'a' * 64
+            Notes = '## Pull requests\n- #42 fix'
+            Annotation = "AVM Terraform release tf/ptn/example-repo/1.2.3`n`n## Pull requests`n- #42 fix"
+        }
+        Mock Import-Module
+        Mock ConvertFrom-AvmStrictJson -ModuleName Avm.Authoring {
+            param($Json)
+            ConvertFrom-Json $Json
+        }
+        Mock Initialize-AvmTerraformReleaseMatrix {
+            @($script:testReleasePlan)
+        }
+        $workspace = Join-Path $TestDrive 'release-workspace'
+        $tools = Join-Path $workspace '.avm-tools'
+        $configDirectory = Join-Path $tools 'repository-management' 'repository-config'
+        $null = New-Item -ItemType Directory -Path $configDirectory -Force
+        & git -C $tools init --quiet --initial-branch=main
+        & git -C $tools config user.name 'AVM Workflow Tests'
+        & git -C $tools config user.email 'avm-workflow-tests@example.invalid'
+        @{
+            terraformMonorepo = @{
+                repository = 'Azure/avm'
+                defaultBranch = 'main'
+            }
+            repositoryGroups = @()
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (
+            Join-Path $configDirectory 'config.json') -Encoding utf8NoBOM
+        & git -C $tools add --all
+        & git -C $tools commit --quiet -m 'tools fixture'
+        $env:GITHUB_WORKSPACE = $workspace
+        $env:RUNNER_TEMP = $TestDrive
+        $env:GITHUB_STEP_SUMMARY = Join-Path $TestDrive 'release-summary.md'
+        $env:GITHUB_OUTPUT = Join-Path $TestDrive 'release-output'
+        $env:TARGET_COMMIT = 'b' * 40
+        $env:TOOLS_REF = (& git -C $tools rev-parse HEAD).Trim()
+        $env:GITHUB_REPOSITORY = 'Azure/avm'
+        $env:MODULE_PATH = ''
+        $env:PUBLISHING_MODULE_JSON = '[{"ModuleId":"avm-ptn-example-repo","ModulePath":"tf/ptn/example-repo","Repository":"Azure/terraform-azurerm-avm-ptn-example-repo"}]'
+        try {
+            { & $initialize } | Should -Not -Throw
+            $summary = Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw
+            $summary | Should -Match ([regex]::Escape($env:TARGET_COMMIT))
+            $summary | Should -Match ([regex]::Escape($script:testReleasePlan.ProposalId))
+            $summary | Should -Match ([regex]::Escape($script:testReleasePlan.Annotation))
+        }
+        finally {
+            foreach ($name in @('GITHUB_WORKSPACE', 'RUNNER_TEMP',
+                    'GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'TARGET_COMMIT',
+                    'MODULE_PATH', 'PUBLISHING_MODULE_JSON', 'TOOLS_REF',
+                    'GITHUB_REPOSITORY')) {
+                Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
     It 'validates reviewed metadata only at the exact approved checkout' {
         $root = Join-Path $TestDrive ('approved-metadata-' + [guid]::NewGuid().ToString('N'))
         $module = Join-Path $root 'tf' 'ptn' 'example-repo'
@@ -326,9 +396,13 @@ Describe 'Terraform monorepo PR classification' {
             param(
                 [Parameter(Mandatory)] [string[]] $Files,
                 [string[]] $Labels = @('patch'),
-                [string[]] $BaseFiles = @()
+                [string[]] $BaseFiles = @(),
+                [string] $BaseTag = ''
             )
 
+            if ($BaseTag) {
+                & git -C $script:fixtureRoot tag $BaseTag $script:baseCommit
+            }
             foreach ($path in $Files) {
                 $file = Join-Path $script:fixtureRoot $path
                 $null = New-Item -ItemType Directory -Path (Split-Path $file -Parent) -Force
@@ -363,6 +437,7 @@ Describe 'Terraform monorepo PR classification' {
                     repositoryId = 1480483029
                     defaultBranch = 'main'
                     requiredCheck = 'Terraform monorepo PR check'
+                    engineeringOwnerTeamId = 17891492
                 }
                 repositoryGroups = @(
                     @{
@@ -499,6 +574,33 @@ Describe 'Terraform monorepo PR classification' {
         { & $script:initializeScript } | Should -Not -Throw
         Should -Invoke Get-AvmTerraformMonorepoModule -ModuleName Avm.Authoring -Exactly 1
         Should -Invoke Get-AvmTerraformMonorepoModuleIndex -ModuleName Avm.Authoring -Exactly 0
+    }
+
+    It 'requires an engineering-owner approval for a v1+ module release' {
+        New-TerraformPrClassificationFixture `
+            -Files @('tf/ptn/example-repo/main.tf') `
+            -BaseTag 'tf/ptn/example-repo/1.0.0'
+        Mock gh {
+            $global:LASTEXITCODE = 0
+            if (($args -join ' ') -match '/reviews') { '' }
+            elseif (($args -join ' ') -match '/members') { 'engineering-owner' }
+            else { throw 'Unexpected GitHub API operation.' }
+        }
+
+        { & $script:initializeScript } |
+            Should -Throw '*engineering-owner team*'
+    }
+
+    It 'accepts an engineering-owner approval for a v1+ module release' {
+        New-TerraformPrClassificationFixture `
+            -Files @('tf/ptn/example-repo/main.tf') `
+            -BaseTag 'tf/ptn/example-repo/1.0.0'
+        Mock gh {
+            $global:LASTEXITCODE = 0
+            'engineering-owner'
+        }
+
+        { & $script:initializeScript } | Should -Not -Throw
     }
 }
 
