@@ -319,6 +319,31 @@ Describe 'Repository sync unified driver' -Tag Component {
         $script:fixture.Events[-1] | Should -Be 'policy'
     }
 
+    It 'refuses publishing-only policy sync without a verified target tree' {
+        $script:config.repositoryGroups += @{
+            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
+            migration = @{
+                moduleId = 'avm-ptn-example-repo'
+                modulePath = 'tf/ptn/example-repo'
+                repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                repositoryId = 1234
+                environment = 'tf-avm-ptn-example-repo'
+                policyFiles = @(@{ source = 'LICENSE'; target = 'LICENSE' })
+            }
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
+        $fixture = $script:fixture
+        Mock Get-RepositoryDefaultBranchTree ({
+            $fixture.Events.Add('tree')
+            @{ Success = $false; DefaultBranch = 'main'; Blobs = @{} }
+        }.GetNewClosure())
+
+        { & $script:driver @script:arguments } |
+            Should -Throw '*requires a verified target tree*'
+        Should -Invoke Invoke-AvmPolicySyncForRepository -Exactly 0
+    }
+
     It 'fails closed when migrated metadata is absent' {
         $script:config.repositoryGroups += @{
             name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
