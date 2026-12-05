@@ -466,6 +466,95 @@ Describe 'Bicep module client-ID mapping' {
         { Assert-AvmBicepModuleMappingExtension -ExistingJson $existing -ClientIds $mapping } | Should -Throw '*removed or retargeted*'
     }
 
+    It 'accepts a tenant rotation only when the old client is absent and the applied client is present' {
+        $path = 'avm/res/fabric/capacity'
+        $oldClient = '90000000-0000-4000-8000-000000000006'
+        $newClient = '10000000-0000-4000-8000-000000000006'
+        Mock Get-AvmBicepCurrentTenantClientIds {
+            param($ClientIds)
+            @($ClientIds | Sort-Object -CaseSensitive) | Should -Be @($oldClient, $newClient | Sort-Object -CaseSensitive)
+            $newClient
+        }.GetNewClosure()
+
+        {
+            Assert-AvmBicepModuleMappingExtension -ExistingJson (ConvertTo-AvmBicepModuleClientIdJson -ClientIds @{
+                $path = $oldClient
+            }) -ClientIds @{ $path = $newClient } -Settings $script:settings
+        } | Should -Not -Throw
+        Should -Invoke Get-AvmBicepCurrentTenantClientIds -Exactly 1
+    }
+
+    It 'rejects a tenant-rotation retarget when any old client is still present in the tenant' {
+        $oldClients = [ordered]@{
+            'avm/res/fabric/capacity' = '90000000-0000-4000-8000-000000000006'
+            'avm/res/storage/storage-account' = '90000000-0000-4000-8000-000000000016'
+        }
+        $newClients = [ordered]@{
+            'avm/res/fabric/capacity' = '10000000-0000-4000-8000-000000000006'
+            'avm/res/storage/storage-account' = '10000000-0000-4000-8000-000000000016'
+        }
+        Mock Get-AvmBicepCurrentTenantClientIds {
+            @($oldClients['avm/res/storage/storage-account']) + @($newClients.Values)
+        }.GetNewClosure()
+
+        {
+            Assert-AvmBicepModuleMappingExtension `
+                -ExistingJson (ConvertTo-AvmBicepModuleClientIdJson -ClientIds $oldClients) `
+                -ClientIds $newClients -Settings $script:settings
+        } | Should -Throw '*removed or retargeted*'
+    }
+
+    It 'reads batched Graph service-principal evidence with the pinned BAMI controller' {
+        $oldClient = '90000000-0000-4000-8000-000000000006'
+        $newClient = '10000000-0000-4000-8000-000000000006'
+        $script:graphRequest = $null
+        Mock Invoke-RepositorySyncProcess {
+            param($Command, $Arguments)
+            $Command | Should -BeExactly 'az'
+            if ($Arguments[0] -ceq 'account') {
+                return [pscustomobject]@{
+                    ExitCode = 0
+                    StdOut = ConvertTo-Json -Compress -InputObject @{
+                        tenantId = $script:settings.TEST_BAMI_TENANT_ID
+                        user = @{ type = 'servicePrincipal'; name = $script:settings.TEST_BAMI_CONTROLLER_CLIENT_ID }
+                    }
+                    StdErr = ''
+                }
+            }
+            $Arguments | Should -Contain 'https://graph.microsoft.com/v1.0/$batch'
+            $bodyIndex = [array]::IndexOf($Arguments, '--body') + 1
+            $script:graphRequest = Get-Content -LiteralPath $Arguments[$bodyIndex].Substring(1) -Raw |
+                ConvertFrom-Json -AsHashtable
+            $responses = @(
+                foreach ($request in $script:graphRequest.requests) {
+                    $values = [object[]]@()
+                    if ($request.url -like "*$newClient*") {
+                        $values = [object[]]@(@{ appId = $newClient })
+                    }
+                    @{
+                        id = $request.id
+                        status = 200
+                        body = @{ value = $values }
+                    }
+                }
+            )
+            [pscustomobject]@{
+                ExitCode = 0
+                StdOut = ConvertTo-Json -Compress -Depth 6 -InputObject @{ responses = $responses }
+                StdErr = ''
+            }
+        }
+
+        $present = @(Get-AvmBicepCurrentTenantClientIds `
+            -ClientIds @($oldClient, $newClient) -Settings $script:settings)
+
+        $present | Should -Be @($newClient)
+        $script:graphRequest.requests | Should -HaveCount 2
+        @($script:graphRequest.requests.url | Where-Object { $_ -clike '*servicePrincipals?*appId*' }) |
+            Should -HaveCount 2
+        Should -Invoke Invoke-RepositorySyncProcess -Exactly 2
+    }
+
     It 'permits a retarget only to the exact configured existing identity client' {
         $existing = '{"avm/ptn/lz/sub-vending":"10000000-0000-4000-8000-000000000006"}'
         $shared = '90000000-0000-4000-8000-000000000006'

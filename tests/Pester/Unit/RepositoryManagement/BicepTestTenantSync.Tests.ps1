@@ -842,10 +842,35 @@ Describe 'Guarded nonsecret Bicep variable publication' {
         It 'will not retarget or delete an existing module binding' -ForEach @('remove', 'replace') {
             Set-BicepSyncTestValue -Name 'VALIDATE_MODULE_CLIENT_IDS' -Value (ConvertTo-AvmBicepModuleClientIdJson -ClientIds $script:clientIds)
             if ($_ -ceq 'remove') { $script:clientIds.Remove('avm/res/fabric/capacity') }
-            else { $script:clientIds['avm/res/fabric/capacity'] = '90000000-0000-4000-8000-000000000006' }
+            else {
+                $oldClient = $script:clientIds['avm/res/fabric/capacity']
+                $newClient = '90000000-0000-4000-8000-000000000006'
+                $script:clientIds['avm/res/fabric/capacity'] = $newClient
+                Mock Get-AvmBicepCurrentTenantClientIds { @($oldClient, $newClient) }.GetNewClosure()
+            }
             { Invoke-AvmBicepTestTenantSync -Values $script:values -ModuleClientIds $script:clientIds -Apply } |
                 Should -Throw '*removed or retargeted*'
             Should -Invoke Invoke-AvmBicepTestTenantVariableApi -Exactly 0
+        }
+
+        It 'publishes a complete tenant-rotation mapping only after old IDs are absent from the tenant' {
+            $oldClientIds = [ordered]@{}
+            foreach ($path in $script:clientIds.Keys) {
+                $oldClientIds[$path] = $script:clientIds[$path].Replace('10000000', '90000000')
+            }
+            Set-BicepSyncTestValue -Name 'VALIDATE_MODULE_CLIENT_IDS' `
+                -Value (ConvertTo-AvmBicepModuleClientIdJson -ClientIds $oldClientIds)
+            $newClientIds = @($script:clientIds.Values)
+            Mock Get-AvmBicepCurrentTenantClientIds { $newClientIds }.GetNewClosure()
+
+            $result = Invoke-AvmBicepTestTenantSync `
+                -Values $script:values -ModuleClientIds $script:clientIds -Apply
+
+            $result.Status | Should -BeExactly 'Published'
+            $script:attempts | Should -HaveCount 1
+            $script:consumer.VALIDATE_MODULE_CLIENT_IDS.Value |
+                Should -BeExactly (ConvertTo-AvmBicepModuleClientIdJson -ClientIds $script:clientIds)
+            Should -Invoke Get-AvmBicepCurrentTenantClientIds -Exactly 1
         }
 
         It 'detects shared-identity drift during mapping publication without a rollback' {
@@ -1280,14 +1305,23 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
         $script:identitiesJob | Should -Match "'Invoke-BicepModuleIdentitySync.ps1'"
         $script:identitiesJob | Should -Match '\-ModuleClientIdPath .* -Apply'
         @([regex]::Matches($script:identitiesJob, "(?m)^        if: github.event_name != 'workflow_dispatch' \|\| !inputs.plan_only$")) |
-            Should -HaveCount 2
+            Should -HaveCount 3
         $script:identitiesJob | Should -Not -Match 'permission-secrets|permission-contents|permission-workflows'
         $login = [regex]::Match($script:identitiesJob, '(?ms)^      - name: Sign in with the state backend identity\n.*?(?=^      - |\z)').Value
         $login | Should -Match 'uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c'
         $login | Should -Match 'tenant-id: \$\{\{ vars\.ARM_BACKEND_TENANT_ID \}\}'
         $login | Should -Match 'subscription-id: \$\{\{ vars\.ARM_BACKEND_SUBSCRIPTION_ID \}\}'
         $login | Should -Match 'client-id: \$\{\{ vars\.ARM_BACKEND_CLIENT_ID \}\}'
-        @([regex]::Matches($script:identitiesJob, '(?m)^\s+uses: azure/login@')) | Should -HaveCount 1
+        $mappingLogin = [regex]::Match(
+            $script:identitiesJob,
+            '(?ms)^      - name: Sign in with the BAMI controller for mapping validation\n.*?(?=^      - |\z)'
+        ).Value
+        $mappingLogin | Should -Match 'uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c'
+        $mappingLogin | Should -Match 'tenant-id: \$\{\{ vars\.TEST_BAMI_TENANT_ID \}\}'
+        $mappingLogin | Should -Match 'subscription-id: \$\{\{ vars\.TEST_BAMI_ADMIN_SUBSCRIPTION_ID \}\}'
+        $mappingLogin | Should -Match 'client-id: \$\{\{ vars\.TEST_BAMI_CONTROLLER_CLIENT_ID \}\}'
+        $mappingLogin | Should -Match "(?m)^        if: github.event_name != 'workflow_dispatch' \|\| !inputs.plan_only$"
+        @([regex]::Matches($script:identitiesJob, '(?m)^\s+uses: azure/login@')) | Should -HaveCount 2
         foreach ($field in @('TENANT_ID', 'SUBSCRIPTION_ID', 'CLIENT_ID', 'STORAGE_ACCOUNT_NAME', 'STORAGE_CONTAINER_NAME')) {
             $script:identitiesJob | Should -Match "ARM_BACKEND_${field}:"
         }
