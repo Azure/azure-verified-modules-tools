@@ -94,6 +94,12 @@ putting the mapping on the command line. Existing variables are protected by
 the shared pre-write and readback checks; unacknowledged writes are never
 retried or rolled back automatically.
 
+A full BAMI tenant rotation may retarget an unchanged module only when a
+BAMI-controller Graph batch proves every old client ID is absent from the
+current tenant and every applied replacement client is present. Mixed evidence,
+removal, or any old client still present fails before publication. The exception
+does not permit routine retargets to unverified IDs.
+
 ### Subscription-vending billing scope handoff
 
 When the exact `avm/ptn/lz/sub-vending` selector remains configured and the
