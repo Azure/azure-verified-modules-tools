@@ -599,6 +599,43 @@ Describe 'Bicep asynchronous deployment submission' {
         }
     }
 
+    It 'classifies a submitted job rejection as Fresh when its absent deployment has regional evidence' {
+        InModuleScope Avm.Authoring {
+            Mock Start-AvmBicepNativeDeploymentJob {
+                $SubmissionState.Invoked = $true
+                Start-ThreadJob -ScriptBlock {
+                    $record = [Management.Automation.ErrorRecord]::new(
+                        [InvalidOperationException]::new('The template deployment failed with multiple errors.'),
+                        'NativeDeploymentError', [Management.Automation.ErrorCategory]::InvalidResult, $null)
+                    $record.ErrorDetails = [Management.Automation.ErrorDetails]::new((ConvertTo-Json -Depth 10 -Compress @{
+                            error = @{
+                                code = 'InvalidTemplateDeployment'
+                                message = 'The template deployment failed with multiple errors.'
+                                details = @(@{
+                                    code = 'RequestDisallowedByAzure'
+                                    message = 'The selected region is currently not accepting new customers: https://aka.ms/locationineligible'
+                                })
+                            }
+                        }))
+                    Write-Error -ErrorRecord $record -ErrorAction Stop
+                }
+            }
+            Mock Invoke-AzRestMethod {
+                @{ StatusCode = 404; Content = '{"error":{"code":"DeploymentNotFound"}}' }
+            }
+
+            $result = New-AvmBicepNativeDeployment -State $script:state -StatePath 'unused' `
+                -DeploymentInput $script:options -ShowProgress -ClassifyRetry -ResourceLocation 'koreacentral'
+
+            $result.Outcome | Should -BeExactly 'NotSubmitted'
+            $result.RetryMode | Should -BeExactly 'Fresh'
+            $pending = Get-AvmBicepPendingDeployment -State $script:state -RetryLimit 1 -RetryInterval 0
+            $pending.Pending.Count | Should -Be 0
+            Should -Invoke Invoke-AzRestMethod -Exactly 1
+            Should -Invoke Write-AvmBicepDeploymentSummary -Exactly 0
+        }
+    }
+
     It 'records a failed job initialization as not submitted without polling cleanup' {
         InModuleScope Avm.Authoring {
             Mock Write-AvmLog {}

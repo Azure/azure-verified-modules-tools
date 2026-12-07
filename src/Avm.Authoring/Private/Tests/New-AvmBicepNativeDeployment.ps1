@@ -78,6 +78,7 @@ function New-AvmBicepNativeDeployment {
     $failureQueryAllowed = $false
     $recoveredFailure = $false
     $notSubmitted = $false
+    $rejectedRetryKind = 'None'
     $submissionState = [hashtable]::Synchronized(@{ Invoked = $false })
     $observed = @{}
     $progressOptions = @{ DeploymentId = $id; Observed = $observed; SensitiveValues = $SensitiveValues }
@@ -159,6 +160,32 @@ function New-AvmBicepNativeDeployment {
             $entry['status'] = 'Failed'
         }
         else { $entry['status'] = 'Unknown' }
+        if ($entry['status'] -eq 'Unknown' -and -not $submissionReturned -and $kind -eq 'Other') {
+            try {
+                $rejectionOptions = @{
+                    DeploymentId = $id; Failure = $_; SubscriptionId = $State['subscriptionId']
+                    ResourceLocation = $ResourceLocation
+                }
+                if ($inputOptions.ContainsKey('DefaultProfile')) {
+                    $rejectionOptions.DefaultProfile = $inputOptions.DefaultProfile
+                }
+                $rejection = Get-AvmBicepRejectedSubmissionResult @rejectionOptions
+                if ($rejection.ConfirmedAbsent) {
+                    $notSubmitted = $true
+                    $entry['status'] = 'NotSubmitted'
+                    $rejectedRetryKind = $rejection.RetryKind
+                    Write-AvmLog -Level Warning -Message (
+                        "Deployment attempt '$name' was not submitted; Azure rejected it and the deployment is confirmed absent."
+                    )
+                }
+            }
+            catch {
+                $recoveryFailure = $_
+                Write-AvmLog -Level Warning -Message (
+                    "Submission absence for '$name' could not be confirmed; outcome remains unknown."
+                )
+            }
+        }
         $failureQueryAllowed = -not $notSubmitted -and -not $submissionReturned -and $kind -eq 'Other' -and -not $entry['preflightRejected']
         if ($kind -eq 'Cancellation') {
             Save-AvmBicepCleanupState -State $State -Path $StatePath -Confirm:$false
@@ -222,6 +249,9 @@ function New-AvmBicepNativeDeployment {
         }
     }
     $retryMode = ''
+    if ($ClassifyRetry -and $notSubmitted -and $rejectedRetryKind -eq 'Regional') {
+        $retryMode = 'Fresh'
+    }
     if ($ClassifyRetry -and -not $notSubmitted -and $kind -ne 'Forbidden' -and $null -eq $recoveryFailure -and
         ($entry['status'] -eq 'Failed' -or $failureQueryAllowed)) {
         $classificationFailure = $failure
