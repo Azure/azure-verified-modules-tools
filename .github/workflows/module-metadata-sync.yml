@@ -70,13 +70,16 @@ jobs:
           sparse-checkout: |
             metadata.json
 
-      - name: Checkout Terraform monorepo source as data
+      - name: Checkout Terraform monorepo metadata
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Azure/avm
           ref: main
-          path: input-avm
+          path: input-terraform-monorepo
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            tf
 
       - name: Create read-only collection token
         id: reader
@@ -96,7 +99,7 @@ jobs:
           $script = Join-Path $env:GITHUB_WORKSPACE 'tools' 'repository-management' 'module-catalog' 'scripts' 'Get-ModuleCatalogSnapshot.ps1'
           & $script -DocumentationRoot (Join-Path $env:GITHUB_WORKSPACE 'input-docs') `
             -BicepRoot (Join-Path $env:GITHUB_WORKSPACE 'input-bicep') `
-            -TerraformMonorepoRoot (Join-Path $env:GITHUB_WORKSPACE 'input-avm') `
+            -TerraformMonorepoRoot (Join-Path $env:GITHUB_WORKSPACE 'input-terraform-monorepo') `
             -SnapshotPath (Join-Path $env:RUNNER_TEMP 'catalog-input') -Confirm:$false
 
       - name: Generate validated outputs without network access

@@ -770,6 +770,35 @@ function Get-AvmCatalogTerraformRegistry {
     return (Get-AvmCatalogTerraformRegistrySet -Identities @($Identity))[$Identity.Repository]
 }
 
+function Get-AvmCatalogTerraformRegistryVersion {
+    [CmdletBinding()]
+    [OutputType([System.Collections.IDictionary])]
+    param(
+        [Parameter(Mandatory)][object] $Identity,
+        [Parameter(Mandatory)][string] $Version
+    )
+
+    if ($Version -cnotmatch '^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$') {
+        throw [System.ArgumentException]::new(
+            'Terraform Registry verification requires an exact stable MAJOR.MINOR.PATCH version.')
+    }
+    $uri = "https://registry.terraform.io/v1/modules/Azure/$($Identity.RepositoryId)/$($Identity.Provider)/$Version"
+    $response = (Invoke-AvmCatalogRequestSet `
+            -Activity "Terraform registry version $Version" `
+            -Requests @((New-AvmCatalogRequest -Uri $uri -AllowNotFound)))[0]
+    if ($response.StatusCode -eq 404) {
+        return $null
+    }
+    $release = Get-AvmCatalogResponseJson -Response $response
+    if ($release -isnot [System.Collections.IDictionary] -or
+        $release.version -cne $Version -or
+        $release.submodules -isnot [array]) {
+        throw [System.IO.InvalidDataException]::new(
+            "Terraform Registry returned an unexpected exact-version contract for $uri.")
+    }
+    return $release
+}
+
 function Get-AvmCatalogEnrichment {
     [CmdletBinding()]
     param([object] $Inventory, [securestring] $GitHubToken)

@@ -5,7 +5,9 @@
     "ownerId": 6844498,
     "defaultBranch": "main",
     "requiredCheck": "Terraform monorepo PR check",
-    "engineeringOwnerTeamId": 17891492
+    "testEnvironmentModules": {
+      "avm-ptn-example-repo": "tf/ptn/example-repo"
+    }
   },
   "legacyPolicyBlobs": {
     "Azure/terraform-azurerm-avm-ptn-example-repo": {

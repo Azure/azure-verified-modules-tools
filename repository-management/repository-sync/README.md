@@ -89,6 +89,41 @@ with `Get-AvmTerraformMonorepoModuleIndex` to PowerShell Gallery using the
 Scheduled and repository-dispatch sync use the released package and stop if
 it lacks the index command. Manual previews can use the workflow checkout.
 
+The `Azure/avm` repository's
+[v1+ tag ruleset](../../CONTRIBUTING.md#approve-terraform-monorepo-releases)
+is separate from standalone repo sync. The publishing workflow is deferred.
+
+Require the separate **Terraform merge hold** job in Azure/avm alongside the
+module aggregate. Pin this thin caller to the reviewed Tools SHA. Do not add
+path or fork filters; labels must refresh the check on the same commit.
+
+```yaml
+name: Terraform merge hold
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+permissions: {}
+jobs:
+  hold:
+    name: Hold
+    permissions:
+      issues: read
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-pr-hold.yml@REVIEWED_TOOLS_SHA
+```
+
+Require the exact emitted job context from this caller. The job reads live
+labels without a checkout or write token. Keep the existing same-repository
+observer and privileged rerun for E2E labels only.
+
+`terraformMonorepo.testEnvironmentModules` binds a reviewed module path to
+its `tf-<moduleId>` credentialed test environment. It is not used for cutover,
+release identity, or routing.
+
+Reviewer routing can request owners from validated import PR-head metadata.
+A directory in place of import `metadata.json` routes that root to the core
+team without blocking routing for other modules on the same PR.
+Repository sync, catalog cutover, and publication still use protected `main`.
+
 ### One-off import procedure
 
 Run the following as a bounded, approved agent batch for selected repositories.

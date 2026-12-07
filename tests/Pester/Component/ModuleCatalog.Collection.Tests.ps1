@@ -460,6 +460,42 @@ Describe 'Component: module catalog registry collection' -Tag Component {
         (Get-AvmCatalogTerraformRegistry -Identity $identity).Root.status | Should -BeExactly 'not-published'
     }
 
+    It 'verifies one exact Terraform Registry version through the catalog client' {
+        $identity = New-AvmCatalogIdentity -Ecosystem terraform `
+            -Repository 'Azure/terraform-azurerm-avm-res-test-module' -ModulePath '.'
+        Mock Invoke-AvmCatalogRequestSet {
+            $Requests | ForEach-Object {
+                [pscustomobject]@{
+                    StatusCode = 200
+                    Content = (@{
+                            version = '1.2.3'
+                            submodules = @()
+                            published_at = '2024-03-01T00:00:00Z'
+                        } | ConvertTo-Json -Compress)
+                }
+            }
+        }
+
+        $release = Get-AvmCatalogTerraformRegistryVersion -Identity $identity -Version '1.2.3'
+
+        $release.version | Should -BeExactly '1.2.3'
+        Should -Invoke Invoke-AvmCatalogRequestSet -Exactly 1 -ParameterFilter {
+            $Activity -eq 'Terraform registry version 1.2.3' -and
+            [string]$Requests[0].Uri -like '*/avm-res-test-module/azurerm/1.2.3'
+        }
+    }
+
+    It 'returns null when an exact Terraform Registry version is not published' {
+        $identity = New-AvmCatalogIdentity -Ecosystem terraform `
+            -Repository 'Azure/terraform-azurerm-avm-res-test-module' -ModulePath '.'
+        Mock Invoke-AvmCatalogRequestSet {
+            [pscustomobject]@{ StatusCode = 404; Content = '{}' }
+        }
+
+        Get-AvmCatalogTerraformRegistryVersion -Identity $identity -Version '1.2.3' |
+            Should -BeNullOrEmpty
+    }
+
     It 'caches every migrated user and team across modules with nullable display data' {
         $owners = @('owner-one', '@Azure/avm-core-modules', '@Azure/second-team')
         $inventory = [pscustomobject]@{

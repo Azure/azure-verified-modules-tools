@@ -203,7 +203,7 @@ AfterAll {
 }
 
 Describe 'PR-check label observer reusable workflow' {
-    It 'is read-only and admits only same-repository E2E label changes' {
+    It 'keeps the observer read-only and limited to same-repository E2E signals' {
         @($script:observerWorkflow.on.Keys) | Should -Be @('workflow_call')
         $script:observerWorkflow.permissions.Keys | Should -BeNullOrEmpty
         $job = $script:observerWorkflow.jobs.observe
@@ -311,8 +311,13 @@ Describe 'PR-check label rerun action' {
         @($output.calls | Where-Object kind -EQ 'runs')[0].options.workflow_id | Should -BeExactly 'pr-check.yml'
     }
 
-    It 'refreshes a stale completed failure after the last label is removed' {
+    It 'refreshes a stale completed failure in <Repository> after the last label is removed' -ForEach @(
+        @{ Repository = 'bicep-registry-modules' }
+        @{ Repository = 'avm' }
+    ) {
         $fixture = New-PrCheckRerunFixture
+        $fixture.repository = $Repository
+        $fixture.observer.head_repository.full_name = "Azure/$Repository"
         $fixture.labelRemovedAt = 1
         $fixture.runs[0] | Add-Member -NotePropertyName conclusion -NotePropertyValue failure
         $older = $fixture.runs[0].PSObject.Copy()
@@ -364,6 +369,10 @@ Describe 'PR-check label rerun action' {
             Ecosystem = 'Terraform'; Repository = 'terraform-azurerm-avm-res-example'
             JobName = 'run managed workflow / Discover E2E tests'; StepName = 'Read current pull request labels'
         }
+        @{
+            Ecosystem = 'Terraform monorepo'; Repository = 'avm'
+            JobName = 'Terraform monorepo PR check / Initialize module checks'; StepName = 'Read current pull request labels'
+        }
     ) {
         $fixture = New-PrCheckRerunFixture
         $fixture.repository = $Repository
@@ -382,6 +391,24 @@ Describe 'PR-check label rerun action' {
         $output.outputs.outcome | Should -BeExactly 'already-observed'
         @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
         @($output.calls | Where-Object kind -EQ 'sleep') | Should -HaveCount 0
+    }
+
+    It 'reruns Azure/avm when an unscoped E2E label was not observed by the monorepo initializer' {
+        $fixture = New-PrCheckRerunFixture
+        $fixture.repository = 'avm'
+        $fixture.observer.head_repository.full_name = 'Azure/avm'
+        $fixture.runJobs = @([pscustomobject]@{
+                name = 'Terraform monorepo PR check / Initialize module checks'
+                steps = @([pscustomobject]@{
+                        name = 'Read current pull request labels'; status = 'completed'; conclusion = 'success'
+                        started_at = '2026-11-26T09:59:59Z'
+                    })
+            })
+
+        $result = Invoke-PrCheckRerunScript -Fixture $fixture
+
+        $result.ExitCode | Should -Be 0
+        ($result.StdOut | ConvertFrom-Json).outputs.outcome | Should -BeExactly 'rerun-requested'
     }
 
     It 'reruns when the Bicep initializer cannot prove it read labels after the observer started' -ForEach @(

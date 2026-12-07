@@ -8,6 +8,26 @@ BeforeAll {
     . (Join-Path $lib 'ModuleOwners.ps1')
     . (Join-Path $lib 'RunSummary.ps1')
     . (Join-Path $lib 'IssueOwnerRouting.ps1')
+    . (Join-Path $lib 'PrReviewerRoutingDiscovery.ps1')
+}
+
+Describe 'Protected Terraform routing roots' {
+    It 'discovers a new root from main without a Tools mapping and ignores nested metadata' {
+        Mock Invoke-RepositoryGitHubApi {
+            [pscustomobject]@{
+                truncated = $false
+                tree = @(
+                    [pscustomobject]@{ type = 'blob'; mode = '100644'; path = 'tf/res/edge/site/metadata.json' }
+                    [pscustomobject]@{ type = 'blob'; mode = '100644'; path = 'tf/res/edge/site/examples/default/metadata.json' }
+                    [pscustomobject]@{ type = 'blob'; mode = '120000'; path = 'tf/ptn/linked/metadata.json' }
+                )
+            }
+        }
+        Get-AvmTerraformMonorepoRoutingPath | Should -BeExactly 'tf/res/edge/site'
+        Should -Invoke Invoke-RepositoryGitHubApi -Exactly 1 -ParameterFilter {
+            $Endpoint -ceq 'repos/Azure/avm/git/trees/main?recursive=1'
+        }
+    }
 }
 
 Describe 'Get-AvmIssueOwnerRoutingModuleReference' {
@@ -16,6 +36,13 @@ Describe 'Get-AvmIssueOwnerRoutingModuleReference' {
         $result = Get-AvmIssueOwnerRoutingModuleReference -Body $body
         $result.ModuleName | Should -Be 'avm/res/storage/storage-account'
         $result.ModuleType | Should -Be 'res'
+    }
+
+    It 'extracts a Terraform monorepo module reference' {
+        $result = Get-AvmIssueOwnerRoutingModuleReference `
+            -Body "### Module`n`ntf/ptn/example-repo`n`n### Description"
+        $result.ModuleName | Should -Be 'tf/ptn/example-repo'
+        $result.ModuleType | Should -Be 'ptn'
     }
 
     It 'returns $null when the body has no module reference' {
@@ -102,6 +129,32 @@ Describe 'Resolve-AvmIssueOwnerRouting' {
         $routing.NewLabels | Should -Contain 'Class: Resource Module :package:'
         $routing.NewComment | Should -Match 'storage-owner'
         $routing.IsOrphaned | Should -BeFalse
+    }
+
+    It 'routes Azure/avm issues only for cutover module paths' {
+        $script:issue.body = "### Module`n`ntf/ptn/example-repo`n`n### Description`nDetails."
+        $script:issue.url = 'https://github.com/Azure/avm/issues/42'
+        Mock Get-AvmRepositoryFileAtRef {
+            [pscustomobject]@{ Content = '{"owners":["monorepo-owner"]}' }
+        }
+
+        $routing = Resolve-AvmIssueOwnerRouting -Issue $script:issue `
+            -Repository 'Azure/avm' -CatalogIndex @{} -DefaultRef main `
+            -TerraformMonorepoModulePath @('tf/ptn/example-repo') -TimelineEvents @()
+
+        $routing.Skip | Should -BeFalse
+        $routing.AssigneesToAdd | Should -Contain 'monorepo-owner'
+        $routing.NewLabels | Should -Contain 'Class: Pattern Module :package:'
+        $routing.ModuleName | Should -Be 'tf/ptn/example-repo'
+    }
+
+    It 'leaves non-cutover Azure/avm module issues to the existing path' {
+        $script:issue.body = "### Module`n`ntf/ptn/example-repo"
+        $routing = Resolve-AvmIssueOwnerRouting -Issue $script:issue `
+            -Repository 'Azure/avm' -CatalogIndex @{} -DefaultRef main `
+            -TerraformMonorepoModulePath @() -TimelineEvents @()
+
+        $routing.Skip | Should -BeTrue
     }
 
     It 'flags an orphaned module and mentions the tooling-contributors team instead of assigning' {
@@ -333,15 +386,26 @@ Describe 'Invoke-AvmIssueOwnerRouting diagnostics' {
 Describe 'Invoke-AvmIssueOwnerRouting entry point diagnostics' {
     BeforeAll {
         $script:entryPointPath = Join-Path $root 'repository-management' 'reviewer-routing' 'scripts' 'Invoke-AvmIssueOwnerRouting.ps1'
-        $script:entryPointText = Get-Content -Raw -Path $script:entryPointPath
     }
 
     It 'exists' {
         Test-Path $script:entryPointPath | Should -BeTrue
     }
 
-    It 'wraps the sweep invocation in a try/catch that prints a FATAL banner and rethrows' {
-        $script:entryPointText | Should -Match '(?ms)try\s*\{\s*Invoke-AvmIssueOwnerRouting\b.*?\}\s*catch\s*\{.*?Write-Host\s+"FATAL:.*?Write-Host\s+\$_\.ScriptStackTrace.*?throw\s*\r?\n\}'
+    It 'logs and rethrows protected-root discovery failures without starting the sweep' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:entryPointPath, [ref]$null, [ref]$null)
+        $guardedSweep = $ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.TryStatementAst] }
+        $run = [scriptblock]::Create($guardedSweep.Extent.Text)
+        Mock Get-AvmTerraformMonorepoRoutingPath { throw [System.IO.InvalidDataException]::new('incomplete protected tree') }
+        Mock Invoke-AvmIssueOwnerRouting { throw 'The sweep must not run after discovery fails' }
+        Mock Write-Host {}
+
+        $Repository = 'Azure/avm'
+        { & $run } | Should -Throw '*incomplete protected tree*'
+        Should -Invoke Write-Host -Exactly 1 -ParameterFilter {
+            $Object -eq 'FATAL: System.IO.InvalidDataException: incomplete protected tree'
+        }
+        Should -Invoke Invoke-AvmIssueOwnerRouting -Exactly 0
     }
 }
 
@@ -386,6 +450,11 @@ Describe 'Issue owner routing workflow safety' {
         $script:workflowText | Should -Match '(?m)^\s{10}WHAT_IF:\s*\$\{\{\s*inputs\.what_if\s*\}\}\s*$'
         $script:workflowText | Should -Match "\`$whatIf\s*=\s*\`$env:WHAT_IF\s*-eq\s*'true'"
         ([int]'') | Should -Be 0
+    }
+
+    It 'routes publishing-only Azure/avm module issues with the same owner rules' {
+        $script:workflowText | Should -Match 'repositories: bicep-registry-modules,avm'
+        $script:workflowText | Should -Match "-Repository 'Azure/avm'"
     }
 
     It 'maps each scheduled cron to an explicit non-empty lookback, using the dispatch input only for workflow_dispatch' {

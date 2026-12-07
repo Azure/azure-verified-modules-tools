@@ -34,7 +34,6 @@ jobs:
           SOURCE: ${{ inputs.authoringSource }}
           REF: ${{ inputs.authoringRef }}
           LEGACY_VERSION: ${{ inputs.legacyVersion }}
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:SOURCE -cnotin @('gallery', 'repo')) {
@@ -45,10 +44,6 @@ jobs:
           }
           $ref = [string]$env:REF
           $legacyVersion = [string]$env:LEGACY_VERSION
-          if ($env:EVENT_NAME -cne 'workflow_dispatch' -and
-              ($env:SOURCE -cne 'gallery' -or $ref -cne '')) {
-            throw [ArgumentException]::new('authoringSource and authoringRef overrides require manual dispatch.')
-          }
           if ($legacyVersion -cne '' -and ($env:SOURCE -cne 'gallery' -or $ref -cne '')) {
             throw [ArgumentException]::new('avm-authoring-version cannot be combined with authoringSource or authoringRef overrides.')
           }

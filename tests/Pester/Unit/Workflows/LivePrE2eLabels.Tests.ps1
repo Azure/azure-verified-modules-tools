@@ -23,6 +23,8 @@ BeforeAll {
             Join-Path $script:root '.github' 'workflows' 'bicep-pr-check.yml') -Raw)
     $terraform = ConvertFrom-Yaml (Get-Content -LiteralPath (
             Join-Path $script:root '.github' 'workflows' 'terraform-module.yml') -Raw)
+    $script:holdWorkflow = ConvertFrom-Yaml (Get-Content -LiteralPath (
+            Join-Path $script:root '.github' 'workflows' 'terraform-pr-hold.yml') -Raw)
     $script:labelAction = $labelsAction
     $script:labelScript = $labelsAction.runs.steps[0].with.script
 
@@ -69,7 +71,7 @@ process.env.PR_NUMBER = fixture.number;
 new AsyncFunction('github', 'core', 'context', script)(
   github,
   core,
-  { repo: { owner: 'Azure', repo: 'example-module' } }
+  { repo: { owner: 'Azure', repo: fixture.repository ?? 'example-module' } }
 )
   .then(() => process.stdout.write(JSON.stringify({ outputs, calls })))
   .catch(error => { process.stderr.write(error.message); process.exitCode = 1; });
@@ -158,6 +160,56 @@ Describe 'Live pull request E2E label callers' {
         $caller.Consumer.env.PR_LABELS | Should -BeExactly '${{ steps.labels.outputs.names || ''[]'' }}'
         if ($null -ne $caller.RequiresPermission) {
             $caller.RequiresPermission | Should -BeTrue
+        }
+    }
+}
+
+Describe 'Terraform merge hold' {
+    It 'fails after adding and passes after removing the hold on the same fork head' {
+        $job = $script:holdWorkflow.jobs.hold
+        $job.ContainsKey('if') | Should -BeFalse
+        $job.permissions.Keys | Should -Be @('issues')
+        $job.permissions.issues | Should -BeExactly 'read'
+        @($job.steps | Where-Object { $_.ContainsKey('uses') }).uses | Should -BeExactly (
+            'Azure/azure-verified-modules-tools/.github/actions/pull-request-labels@f336012d8b69f57ae65193f8a5c79141660078c5')
+        $job.steps[1].env.PR_LABELS | Should -BeExactly '${{ steps.labels.outputs.names }}'
+        $gate = [scriptblock]::Create($job.steps[1].run)
+        $environment = @{
+            GITHUB_REPOSITORY = 'Azure/avm'
+            GITHUB_EVENT_NAME = 'pull_request'
+            GITHUB_HEAD_REF = 'fork-change'
+            GITHUB_SHA = 'a' * 40
+            PR_LABELS = ''
+        }
+        $original = @{}
+        foreach ($entry in $environment.GetEnumerator()) {
+            $original[$entry.Key] = [Environment]::GetEnvironmentVariable($entry.Key)
+            [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value)
+        }
+        try {
+            $hold = 'Status: Do Not Merge :no_entry:'
+            foreach ($held in $false, $true, $false) {
+                $result = Invoke-LiveLabelScript -Fixture @{
+                    repository = 'avm'
+                    number = '42'
+                    pages = ,@(if ($held) { @{ name = $hold } })
+                }
+                $result.ExitCode | Should -Be 0
+                $env:PR_LABELS = ($result.StdOut | ConvertFrom-Json).outputs.names
+                if ($held) {
+                    { & $gate } | Should -Throw "*$hold*"
+                }
+                else {
+                    { & $gate } | Should -Not -Throw
+                }
+            }
+            $env:PR_LABELS = ''
+            { & $gate } | Should -Throw '*labels could not be read*'
+        }
+        finally {
+            foreach ($entry in $original.GetEnumerator()) {
+                [Environment]::SetEnvironmentVariable($entry.Key, ($null -eq $entry.Value ? [NullString]::Value : $entry.Value))
+            }
         }
     }
 }

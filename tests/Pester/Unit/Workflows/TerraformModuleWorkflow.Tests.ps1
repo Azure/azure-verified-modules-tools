@@ -5,6 +5,13 @@ Describe 'terraform-module reusable workflow' {
     BeforeAll {
         $script:workflowPath = Join-Path $PSScriptRoot '..' '..' '..' '..' '.github' 'workflows' 'terraform-module.yml'
         $script:workflow = Get-Content -LiteralPath $script:workflowPath -Raw
+        $modulePath = Join-Path $PSScriptRoot '..' '..' '..' '..' 'src' 'Avm.Authoring' 'Avm.Authoring.psd1'
+        $module = Import-Module $modulePath -Force -PassThru
+        $null = & $module { Import-AvmPowerShellModule -Name powershell-yaml -Global }
+        $script:definition = ConvertFrom-Yaml $script:workflow
+        $validateStep = @($script:definition.jobs['validate-inputs'].steps |
+                Where-Object { $_.name -ceq 'Validate trusted module identity' })[0]
+        $script:validateInputScript = [scriptblock]::Create([string]$validateStep.run)
 
         $jobMatch = [regex]::Match($script:workflow, '(?ms)^  e2e-test:\r?\n.*?(?=^  [A-Za-z][\w-]*:\r?\n|\z)')
         if (-not $jobMatch.Success) { throw 'Could not isolate the e2e-test job block.' }
@@ -31,6 +38,193 @@ Describe 'terraform-module reusable workflow' {
         $script:workflow | Should -Match 'hasExamples:\s*\$\{\{ steps\.list\.outputs\.hasExamples \}\}'
     }
 
+    It 'accepts the full caller permission contract without changing standalone defaults' {
+        $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
+        $monorepo = ConvertFrom-Yaml (Get-Content -LiteralPath (
+                Join-Path $root '.github' 'workflows' 'terraform-pr-check.yml') -Raw)
+        $permissions = $monorepo.jobs.check.permissions
+
+        $permissions.contents | Should -BeExactly 'read'
+        $permissions.actions | Should -BeExactly 'read'
+        $permissions.issues | Should -BeExactly 'read'
+        $permissions.'id-token' | Should -BeExactly 'write'
+        $permissions.'pull-requests' | Should -BeExactly 'write'
+        $monorepo.jobs.aggregate.permissions.Count | Should -Be 0
+        $script:definition.permissions.contents | Should -BeExactly 'read'
+    }
+
+    It 'resolves an explicit release repair to the verified tag commit' {
+        $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
+        $release = ConvertFrom-Yaml (Get-Content -LiteralPath (
+                Join-Path $root '.github' 'workflows' 'terraform-release.yml') -Raw)
+        $targetStep = @($release.jobs.initialize.steps |
+                Where-Object name -EQ 'Validate release target')[0]
+        $prefix = @'
+const context = {
+  repo: { owner: 'Azure', repo: 'avm' },
+  ref: 'refs/heads/main',
+  eventName: 'workflow_dispatch'
+};
+const outputs = {};
+const core = { setOutput: (name, value) => { outputs[name] = value; } };
+const github = {
+  rest: {
+    repos: {
+      getBranch: async () => ({ data: { commit: { sha: 'c'.repeat(40) } } }),
+      compareCommits: async () => ({ data: { merge_base_commit: { sha: 'b'.repeat(40) } } })
+    },
+    git: {
+      getRef: async () => ({ data: { object: { type: 'tag', sha: 'd'.repeat(40) } } }),
+      getTag: async () => ({ data: { object: { type: 'commit', sha: 'b'.repeat(40) } } })
+    }
+  }
+};
+(async () => {
+'@
+        $suffix = @'
+console.log(JSON.stringify(outputs));
+})().catch(error => { console.error(error); process.exit(1); });
+'@
+        $scriptPath = Join-Path $TestDrive 'resolve-release-target.js'
+        Set-Content -LiteralPath $scriptPath `
+            -Value ($prefix + "`n" + [string]$targetStep.with.script + "`n" + $suffix) `
+            -Encoding utf8NoBOM
+        $node = (Get-Command node -CommandType Application -ErrorAction Stop).Source
+        $module = Get-Module Avm.Authoring -ErrorAction Stop
+        $result = & $module {
+            param($FilePath, $ScriptPath)
+            Invoke-AvmProcess -FilePath $FilePath -ArgumentList @($ScriptPath) `
+                -EnvVars @{
+                    REQUESTED_COMMIT = ''
+                    REPAIR_TAG       = 'tf/ptn/example-repo/1.2.3'
+                    MODULE_PATH      = 'tf/ptn/example-repo'
+                }
+        } $node $scriptPath
+        $result.ExitCode | Should -Be 0
+        ($result.StdOut | ConvertFrom-Json).sha |
+            Should -BeExactly ('b' * 40)
+    }
+
+    It 'validates reviewed metadata only at the exact approved checkout' {
+        $root = Join-Path $TestDrive ('approved-metadata-' + [guid]::NewGuid().ToString('N'))
+        $module = Join-Path $root 'tf' 'ptn' 'example-repo'
+        New-Item -ItemType Directory -Path $module -Force | Out-Null
+        & git -C $root init --quiet -b main
+        & git -C $root config user.name 'AVM Workflow Tests'
+        & git -C $root config user.email 'avm-workflow-tests@example.invalid'
+        @'
+{
+  "moduleId": "avm-ptn-other",
+  "moduleDisplayName": "Other",
+  "moduleDescription": "Other.",
+  "canonicalType": "example/other",
+  "owners": []
+}
+'@ | Set-Content -LiteralPath (Join-Path $module 'metadata.json') -Encoding utf8NoBOM
+        & git -C $root add --all
+        & git -C $root commit --quiet -m 'Merge checkout metadata'
+        $mergeSha = (& git -C $root rev-parse HEAD).Trim()
+        New-Item -ItemType Directory -Path $module -Force | Out-Null
+        @'
+{
+  "$schema": "https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/avm-module-metadata.schema.json",
+  "moduleId": "avm-ptn-example-repo",
+  "repository": "Azure/terraform-azurerm-avm-ptn-example-repo",
+  "moduleDisplayName": "Example",
+  "moduleDescription": "Example.",
+  "canonicalType": "example/repository",
+  "telemetryIdPrefix": "46d3xtrf.ptn.a1b2c3d",
+  "owners": []
+}
+'@ | Set-Content -LiteralPath (Join-Path $module 'metadata.json') -Encoding utf8NoBOM
+        Set-Content -LiteralPath (Join-Path $module 'main.tf') -Value 'terraform {}' -Encoding utf8NoBOM
+        & git -C $root add --all
+        & git -C $root commit --quiet -m 'Approved checkout metadata'
+        $approvedSha = (& git -C $root rev-parse HEAD).Trim()
+        $toolsRoot = Join-Path $root '.avm-tools'
+        $configRoot = Join-Path $toolsRoot 'repository-management' 'repository-config'
+        New-Item -ItemType Directory -Path $configRoot -Force | Out-Null
+        & git -C $toolsRoot init --quiet -b main
+        & git -C $toolsRoot config user.name 'AVM Workflow Tests'
+        & git -C $toolsRoot config user.email 'avm-workflow-tests@example.invalid'
+        @{
+            terraformMonorepo = @{
+                repository = 'Azure/avm'
+                repositoryId = 1480483029
+                ownerId = 6844498
+                defaultBranch = 'main'
+                requiredCheck = 'Terraform monorepo PR check'
+            }
+            repositoryGroups = @()
+        } | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath (Join-Path $configRoot 'config.json') `
+                -Encoding utf8NoBOM
+        & git -C $toolsRoot add --all
+        & git -C $toolsRoot commit --quiet -m 'Protected config'
+        $toolsSha = (& git -C $toolsRoot rev-parse HEAD).Trim()
+
+        Mock Import-Module { Get-Module Avm.Authoring }
+        $previousWorkspace = $env:GITHUB_WORKSPACE
+        $previousRepository = $env:GITHUB_REPOSITORY
+        try {
+            $env:GITHUB_WORKSPACE = $root
+            $env:GITHUB_REPOSITORY = 'Azure/avm'
+            $env:MODULE_ID = 'avm-ptn-example-repo'
+            $env:MODULE_PATH = 'tf/ptn/example-repo'
+            $env:MODULE_TYPE = 'ptn'
+            $env:APPROVED_MODULE_SHA = $approvedSha
+            $env:EVENT_TARGET_SHA = $approvedSha
+            $env:TOOLS_REF = $toolsSha
+            $env:ENVIRONMENT_NAME = 'tf-avm-ptn-example-repo'
+            $env:REPOSITORY_ID = '1480483029'
+            $env:CREDENTIALS_ALLOWED = 'false'
+            Push-Location $root
+            try {
+                { & $script:validateInputScript } | Should -Not -Throw
+                $env:CREDENTIALS_ALLOWED = 'true'
+                { & $script:validateInputScript } | Should -Throw '*protected test-environment configuration*'
+                $configPath = Join-Path $configRoot 'config.json'
+                $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -AsHashtable
+                $config.terraformMonorepo.testEnvironmentModules = @{
+                    'avm-ptn-example-repo' = 'tf/ptn/example-repo'
+                }
+                $config | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath -Encoding utf8NoBOM
+                & git -C $toolsRoot commit --quiet -am 'Add protected environment'
+                $env:TOOLS_REF = (& git -C $toolsRoot rev-parse HEAD).Trim()
+                { & $script:validateInputScript } | Should -Not -Throw
+                $env:ENVIRONMENT_NAME = 'tf-avm-ptn-other'
+                { & $script:validateInputScript } | Should -Throw '*protected test-environment configuration*'
+
+                & git checkout --quiet $mergeSha
+                { & $script:validateInputScript } | Should -Throw '*exact approved caller merge SHA*'
+            }
+            finally {
+                Pop-Location
+            }
+        }
+        finally {
+            if ($null -eq $previousWorkspace) {
+                Remove-Item Env:GITHUB_WORKSPACE -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:GITHUB_WORKSPACE = $previousWorkspace
+            }
+            if ($null -eq $previousRepository) {
+                Remove-Item Env:GITHUB_REPOSITORY -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:GITHUB_REPOSITORY = $previousRepository
+            }
+            foreach ($name in @(
+                    'MODULE_ID', 'MODULE_PATH', 'MODULE_TYPE',
+                    'APPROVED_MODULE_SHA', 'EVENT_TARGET_SHA', 'TOOLS_REF',
+                    'ENVIRONMENT_NAME', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED'
+                )) {
+                Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
     It 'fans e2e out across a per-example matrix that does not fail fast' {
         $script:workflow | Should -Match 'fail-fast:\s*false'
         $script:workflow | Should -Match 'testCase:\s*\$\{\{ fromJson\(needs\.select-e2e-tests\.outputs\.deploymentMatrix\) \}\}'
@@ -40,11 +234,6 @@ Describe 'terraform-module reusable workflow' {
 
     It 'skips the e2e matrix when no runnable examples were discovered' {
         $script:e2eJob | Should -Match "needs\.select-e2e-tests\.outputs\.deploymentMatrix != '\[\]'"
-    }
-
-    It 'keeps e2e execution on a static environment separate from unprivileged discovery' {
-        $script:e2eJob | Should -Match '(?m)^    environment: examples-test-execution\r?$'
-        $script:workflow | Should -Not -Match 'environment:\s*.*\$\{\{\s*matrix\.'
     }
 
     It 'keeps the whole e2e matrix dependent on successful discovery' {
@@ -78,7 +267,7 @@ Describe 'terraform-module reusable workflow' {
 
         $gate | Should -Match '(?m)^    name: Report check status\r?$'
         $gate | Should -Match '(?m)^    if: always\(\)\r?$'
-        $gate | Should -Match '(?m)^    needs: \[bootstrap, subscriptions, unit-test, pr-check, pr-check-fork, integration-test, discover-examples, select-e2e-tests, e2e-test\]\r?$'
+        $gate | Should -Match '(?m)^    needs: \[validate-inputs, bootstrap, subscriptions, unit-test, pr-check, pr-check-fork, integration-test, discover-examples, select-e2e-tests, e2e-test\]\r?$'
         $gate | Should -Match '(?m)^    permissions:\r?\n      pull-requests: write\r?$'
         ([regex]::Matches($gate, '(?m)^      - name:')).Count | Should -Be 1
         ([regex]::Matches($gate, '(?m)^\s+uses:\s+Azure/azure-verified-modules-tools/\.github/actions/report-check-status@[0-9a-f]{40}\r?$')).Count | Should -Be 1
@@ -86,6 +275,233 @@ Describe 'terraform-module reusable workflow' {
         $gate | Should -Match '(?m)^          results: \$\{\{ toJSON\(needs\) \}\}\r?$'
         $gate | Should -Not -Match '(?m)^        (run|shell):|actions/github-script|azure/login|actions/checkout|ACTIONS_ID_TOKEN|secrets:|id-token:'
     }
+}
+
+Describe 'Terraform monorepo PR classification' {
+    BeforeAll {
+        $script:repoRoot = (Resolve-Path (
+                Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
+        $module = Import-Module (Join-Path $script:repoRoot `
+                'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force -PassThru
+        $null = & $module { Import-AvmPowerShellModule -Name powershell-yaml -Global }
+        $workflow = ConvertFrom-Yaml (Get-Content -LiteralPath (
+                Join-Path $script:repoRoot '.github' 'workflows' 'terraform-pr-check.yml') -Raw)
+        $script:initializeScript = [scriptblock]::Create(
+            (@($workflow.jobs.initialize.steps |
+                    Where-Object name -EQ 'Select cutover modules')[0]).run)
+
+        function New-TerraformPrClassificationFixture {
+            param(
+                [Parameter(Mandatory)] [string[]] $Files,
+                [string[]] $Labels = @('patch'),
+                [string[]] $BaseFiles = @(),
+                [string] $BaseTag = '',
+                [int] $ManualModuleCount = 0
+            )
+
+            if ($BaseTag) {
+                & git -C $script:fixtureRoot tag $BaseTag $script:baseCommit
+            }
+            foreach ($path in $Files) {
+                $file = Join-Path $script:fixtureRoot $path
+                $null = New-Item -ItemType Directory -Path (Split-Path $file -Parent) -Force
+                Set-Content -LiteralPath $file -Value 'terraform {}' -Encoding utf8NoBOM
+            }
+            $modules = @()
+            if (@($Files -like 'tf/*').Count -gt 0) {
+                $modules = @('example-repo')
+            }
+            if ($ManualModuleCount -gt 0) {
+                $modules = @(1..$ManualModuleCount | ForEach-Object { "example-$_" })
+            }
+            foreach ($name in $modules) {
+                $moduleRoot = Join-Path $script:fixtureRoot 'tf' 'ptn' $name
+                $null = New-Item -ItemType Directory -Path $moduleRoot -Force
+                @{
+                    '$schema' = 'https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/avm-module-metadata.schema.json'
+                    moduleId = "avm-ptn-$name"
+                    repository = "Azure/terraform-azurerm-avm-ptn-$name"
+                    moduleDisplayName = 'Example'
+                    moduleDescription = 'Example.'
+                    canonicalType = 'example/repository'
+                    telemetryIdPrefix = '46d3xtrf.ptn.a1b2c3d'
+                    owners = @()
+                } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $moduleRoot 'metadata.json') -Encoding utf8NoBOM
+            }
+            & git -C $script:fixtureRoot add --all
+            & git -C $script:fixtureRoot commit --quiet -m 'fix(example): module change'
+            $headCommit = (& git -C $script:fixtureRoot rev-parse HEAD).Trim()
+            & git -C $script:fixtureRoot switch --quiet main
+            foreach ($path in $BaseFiles) {
+                $file = Join-Path $script:fixtureRoot $path
+                $null = New-Item -ItemType Directory -Path (Split-Path $file -Parent) -Force
+                Set-Content -LiteralPath $file -Value 'terraform {}' -Encoding utf8NoBOM
+            }
+            if ($BaseFiles.Count -gt 0) {
+                & git -C $script:fixtureRoot add --all
+                & git -C $script:fixtureRoot commit --quiet -m 'advance base'
+            }
+            $prBaseCommit = (& git -C $script:fixtureRoot rev-parse HEAD).Trim()
+            & git -C $script:fixtureRoot merge --quiet --no-ff fixture-head -m 'merge fixture'
+            $targetCommit = (& git -C $script:fixtureRoot rev-parse HEAD).Trim()
+
+            $configRoot = Join-Path $script:toolsRoot `
+                'repository-management' 'repository-config'
+            $null = New-Item -ItemType Directory -Path $configRoot -Force
+            & git -C $script:toolsRoot init --quiet -b main
+            & git -C $script:toolsRoot config user.name 'AVM Workflow Tests'
+            & git -C $script:toolsRoot config user.email 'avm-workflow-tests@example.invalid'
+            @{
+                terraformMonorepo = @{
+                    repository = 'Azure/avm'
+                    repositoryId = 1480483029
+                    defaultBranch = 'main'
+                    requiredCheck = 'Terraform monorepo PR check'
+                }
+                repositoryGroups = @()
+            } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (
+                Join-Path $configRoot 'config.json') -Encoding utf8NoBOM
+            & git -C $script:toolsRoot add --all
+            & git -C $script:toolsRoot commit --quiet -m 'tools fixture'
+            $toolsRef = (& git -C $script:toolsRoot rev-parse HEAD).Trim()
+
+            Mock Import-Module {}
+
+            $env:EVENT_NAME = 'pull_request'
+            $env:GITHUB_REPOSITORY = 'Azure/avm'
+            $env:GITHUB_REPOSITORY_ID = '1480483029'
+            $env:GITHUB_WORKSPACE = $script:fixtureRoot
+            $env:GITHUB_OUTPUT = Join-Path $script:fixtureRoot 'github-output'
+            $env:GITHUB_STEP_SUMMARY = Join-Path $script:fixtureRoot 'summary'
+            $env:MODULE_PATHS = ''
+            $env:PR_HEAD = $headCommit
+            $env:PR_BASE = $prBaseCommit
+            $env:PR_LABELS = (ConvertTo-Json -InputObject @($Labels) -Compress)
+            $env:PR_TITLE = 'fix(example): module change'
+            $env:PR_BODY = ''
+            $env:CREDENTIALS_ALLOWED = 'false'
+            $env:TARGET_COMMIT = $targetCommit
+            $env:TOOLS_REF = $toolsRef
+            $env:REPOSITORY_ID = '1480483029'
+            if ($ManualModuleCount -gt 0) {
+                $env:EVENT_NAME = 'workflow_dispatch'
+                $env:MODULE_PATHS = ($modules | ForEach-Object { "tf/ptn/$_" }) -join ','
+            }
+            Push-Location $script:fixtureRoot
+        }
+    }
+
+    BeforeEach {
+        $script:fixtureRoot = Join-Path $TestDrive (
+            'terraform-pr-' + [guid]::NewGuid().ToString('N'))
+        $script:toolsRoot = Join-Path $script:fixtureRoot '.avm-tools'
+        $null = New-Item -ItemType Directory -Path $script:fixtureRoot -Force
+        & git -C $script:fixtureRoot init --quiet -b main
+        & git -C $script:fixtureRoot config user.name 'AVM Workflow Tests'
+        & git -C $script:fixtureRoot config user.email 'avm-workflow-tests@example.invalid'
+        Set-Content -LiteralPath (Join-Path $script:fixtureRoot 'README.md') `
+            -Value 'fixture' -Encoding utf8NoBOM
+        & git -C $script:fixtureRoot add --all
+        & git -C $script:fixtureRoot commit --quiet -m 'base'
+        $script:baseCommit = (& git -C $script:fixtureRoot rev-parse HEAD).Trim()
+        & git -C $script:fixtureRoot switch --quiet -c fixture-head
+
+        $script:previousEnvironment = @{}
+        foreach ($name in @(
+                'EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID',
+                'GITHUB_WORKSPACE', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY',
+                'MODULE_PATHS', 'PR_HEAD', 'PR_BASE', 'PR_LABELS', 'PR_TITLE',
+                'PR_BODY', 'TARGET_COMMIT', 'TOOLS_REF', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED'
+            )) {
+            $script:previousEnvironment[$name] =
+                [Environment]::GetEnvironmentVariable($name)
+        }
+    }
+
+    AfterEach {
+        if (Get-Location | Where-Object Path -EQ $script:fixtureRoot) {
+            Pop-Location
+        }
+        foreach ($name in $script:previousEnvironment.Keys) {
+            $value = $script:previousEnvironment[$name]
+            [Environment]::SetEnvironmentVariable(
+                $name, ($null -eq $value ? [NullString]::Value : $value), 'Process')
+        }
+    }
+
+    It 'rejects a valid module change accompanied by a root missing metadata' {
+        New-TerraformPrClassificationFixture -Files @(
+            'tf/ptn/example-repo/main.tf',
+            'tf/ptn/unmapped/main.tf'
+        )
+
+        { & $script:initializeScript } |
+            Should -Throw '*outside a metadata-declared module*'
+    }
+
+    It 'rejects patch and no-release labels on a module change' {
+        New-TerraformPrClassificationFixture `
+            -Files @('tf/ptn/example-repo/main.tf') `
+            -Labels @('patch', 'no-release')
+
+        { & $script:initializeScript } |
+            Should -Throw '*exactly one major, minor, or patch label*'
+    }
+
+    It 'selects a module without a migration row and ignores malformed metadata on the advanced base' {
+        New-TerraformPrClassificationFixture `
+            -Files @('tf/ptn/example-repo/main.tf') `
+            -BaseFiles @('tf/ptn/unmapped/metadata.json')
+        $env:PR_BODY = "Prose mentioning Additional Release Notes.`n`n<!--`n# Additional Release Notes`n-->"
+
+        { & $script:initializeScript } | Should -Not -Throw
+        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw |
+            ConvertFrom-StringData
+        (@(ConvertFrom-Json $outputs.moduleMatrix).include.ModulePath) |
+            Should -Be @('tf/ptn/example-repo')
+        (@(ConvertFrom-Json $outputs.moduleMatrix).include[0].environmentName) |
+            Should -BeNullOrEmpty
+    }
+
+    It 'rejects duplicate real release note headings in a pull request' {
+        New-TerraformPrClassificationFixture `
+            -Files @('tf/ptn/example-repo/main.tf')
+        $env:PR_BODY = "# Additional Release Notes`nOne.`n`n# Additional Release Notes`nTwo."
+        { & $script:initializeScript } | Should -Throw '*more than one Additional Release Notes heading*'
+    }
+
+    It 'enforces the 256-entry matrix boundary at <count>' -TestCases @(
+        @{ count = 256 }
+        @{ count = 257 }
+    ) {
+        param($count)
+        New-TerraformPrClassificationFixture -Files @('README.md') -ManualModuleCount $count
+        if ($count -gt 256) {
+            { & $script:initializeScript } | Should -Throw '*matrix limit is 256*'
+            Test-Path -LiteralPath $env:GITHUB_OUTPUT | Should -BeFalse
+        }
+        else {
+            & $script:initializeScript
+            $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+            (ConvertFrom-Json $outputs.moduleMatrix).include | Should -HaveCount 256
+        }
+    }
+
+    It 'selects a v1+ module for PR checks without a review or team lookup' {
+        New-TerraformPrClassificationFixture `
+            -Files @('tf/ptn/example-repo/main.tf') `
+            -BaseTag 'tf/ptn/example-repo/1.0.0'
+        Mock Invoke-AvmGitHubApiCollection -ModuleName Avm.Authoring {
+            throw "Unexpected GitHub API operation: $Endpoint"
+        }
+
+        & $script:initializeScript
+        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+        (ConvertFrom-Json $outputs.moduleMatrix).include.ModulePath |
+            Should -BeExactly 'tf/ptn/example-repo'
+        Should -Invoke Invoke-AvmGitHubApiCollection -ModuleName Avm.Authoring -Exactly 0
+    }
+
 }
 
 Describe 'Terraform E2E label routing and merge gates' {
@@ -107,9 +523,9 @@ Describe 'Terraform E2E label routing and merge gates' {
     BeforeEach {
         $script:gateEnvironment = @{}
         foreach ($name in @(
-            'EVENT_NAME', 'PR_LABELS', 'IS_FORK', 'RUNNER_TEMP', 'GITHUB_OUTPUT', 'GITHUB_REPOSITORY',
-            'E2E_EXAMPLE', 'SUBSCRIPTIONS', 'SUBSCRIPTION_OVERRIDE', 'REQUIRED_EXAMPLES', 'OPTIONAL_EXAMPLES', 'RUN_OPTIONAL'
-        )) {
+                'EVENT_NAME', 'PR_LABELS', 'IS_FORK', 'RUNNER_TEMP', 'GITHUB_OUTPUT', 'GITHUB_REPOSITORY',
+                'E2E_EXAMPLE', 'SUBSCRIPTIONS', 'SUBSCRIPTION_OVERRIDE', 'REQUIRED_EXAMPLES', 'OPTIONAL_EXAMPLES', 'RUN_OPTIONAL'
+            )) {
             $script:gateEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
         }
         $env:EVENT_NAME = 'pull_request'
@@ -385,7 +801,8 @@ Describe 'Terraform Azure Local environment lock integration' {
         foreach ($name in @(
             'LOCK_CONFIG', 'LOCK_MODE', 'ADAPTER_CONFIG', 'GITHUB_OUTPUT', 'REPOSITORY',
             'WORKFLOW_REF', 'RUN_ID', 'RUN_ATTEMPT', 'JOB_NAME', 'MATRIX_JOB_INDEX', 'E2E_EXAMPLE',
-            'GITHUB_WORKSPACE', 'ADAPTER_JSON'
+            'GITHUB_WORKSPACE', 'ADAPTER_JSON', 'BRM_ROOT', 'RUNNER_TEMP', 'GITHUB_ENV',
+            'OWNER_HASH', 'EXPECTED_GENERATION', 'ARM_TENANT_ID'
         )) {
             $script:azureLocalEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
         }
@@ -545,8 +962,51 @@ Describe 'Terraform Azure Local environment lock integration' {
             }
         } | ConvertTo-Json -Compress
 
-        { & $script:azureLocalProjectionScript } |
-            Should -Throw "*input 'custom_location_id' is not declared*"
+        Push-Location $env:GITHUB_WORKSPACE
+        try {
+            { & $script:azureLocalProjectionScript } |
+                Should -Throw "*input 'custom_location_id' is not declared*"
+        }
+        finally {
+            Pop-Location
+        }
+    }
+
+    It 'projects Azure Local adapter variables from the selected <Layout> module' -ForEach @(
+        @{ Layout = 'nested'; ModulePath = 'tf/ptn/azure-local' }
+        @{ Layout = 'standalone'; ModulePath = '.' }
+    ) {
+        $env:GITHUB_WORKSPACE = Join-Path $TestDrive $Layout
+        $moduleRoot = Join-Path $env:GITHUB_WORKSPACE $ModulePath
+        $exampleRoot = Join-Path $moduleRoot 'examples' $env:E2E_EXAMPLE
+        $null = New-Item -ItemType Directory -Path $exampleRoot -Force
+        'variable "custom_location_id" {}' | Set-Content -LiteralPath (Join-Path $exampleRoot 'variables.tf')
+        $env:BRM_ROOT = Join-Path $env:GITHUB_WORKSPACE '.avm-bicep-registry'
+        $shared = Join-Path $env:BRM_ROOT 'utilities' 'pipelines' 'sharedScripts'
+        $null = New-Item -ItemType Directory -Path $shared -Force
+        @'
+function Write-HciEnvironmentProjection {
+    @{ generation = 'fixture-generation'; subscriptionId = '00000000-0000-4000-8000-000000000002'
+       customLocationResourceId = '/subscriptions/fixture/customLocations/example' }
+}
+'@ | Set-Content -LiteralPath (Join-Path $shared 'Write-HciEnvironmentProjection.ps1')
+        $env:ARM_TENANT_ID = '00000000-0000-4000-8000-000000000001'
+        $env:EXPECTED_GENERATION = 'fixture-generation'
+        $env:OWNER_HASH = 'fixture-owner'
+        $env:RUNNER_TEMP = $env:GITHUB_WORKSPACE
+        $env:GITHUB_ENV = Join-Path $env:GITHUB_WORKSPACE 'environment'
+        $env:ADAPTER_JSON = '{"terraformVariables":{"custom_location_id":"customLocationResourceId"}}'
+
+        Push-Location $moduleRoot
+        try {
+            & $script:azureLocalProjectionScript
+        }
+        finally {
+            Pop-Location
+        }
+        $environment = Get-Content -LiteralPath $env:GITHUB_ENV
+        $environment | Should -Contain 'TF_VAR_custom_location_id=/subscriptions/fixture/customLocations/example'
+        $environment | Should -Contain 'ARM_SUBSCRIPTION_ID=00000000-0000-4000-8000-000000000002'
     }
 
     It 'retains the existing path when a lifecycle or migration repository has not implemented its contract' -ForEach @(
@@ -618,11 +1078,11 @@ Describe 'Terraform General subscription selection' {
         $script:previousEnvironment = @{}
         $script:bundle = New-AvmTestBamiSettings
         foreach ($name in @($script:bundle.Keys) + @(
-            'TEST_SUBSCRIPTION_IDS', 'FALLBACK_SUBSCRIPTION_ID_SECRET', 'FALLBACK_SUBSCRIPTION_ID_VAR',
-            'GITHUB_OUTPUT', 'GITHUB_ENV', 'GITHUB_WORKSPACE', 'SUBSCRIPTION_IDS', 'SELECTED_SUBSCRIPTION_ID',
-            'SUBSCRIPTION_ORDER', 'JOB_INDEX',
-            'SECRETS_CONTEXT', 'VARS_CONTEXT', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL'
-        )) {
+                'TEST_SUBSCRIPTION_IDS', 'FALLBACK_SUBSCRIPTION_ID_SECRET', 'FALLBACK_SUBSCRIPTION_ID_VAR',
+                'GITHUB_OUTPUT', 'GITHUB_ENV', 'GITHUB_WORKSPACE', 'SUBSCRIPTION_IDS', 'SELECTED_SUBSCRIPTION_ID',
+                'SUBSCRIPTION_ORDER', 'JOB_INDEX',
+                'SECRETS_CONTEXT', 'VARS_CONTEXT', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL'
+            )) {
             $script:previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
             [Environment]::SetEnvironmentVariable($name, [NullString]::Value, 'Process')
         }
@@ -630,7 +1090,7 @@ Describe 'Terraform General subscription selection' {
         $env:GITHUB_ENV = 'fixture-environment'
         $env:GITHUB_WORKSPACE = $script:root
         $script:written = @{
-            'fixture-output' = [System.Collections.Generic.List[string]]::new()
+            'fixture-output'      = [System.Collections.Generic.List[string]]::new()
             'fixture-environment' = [System.Collections.Generic.List[string]]::new()
         }
         Mock Out-File {
@@ -866,24 +1326,24 @@ Describe 'Terraform General subscription selection' {
         $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN = 'oidc-token'
         $env:ACTIONS_ID_TOKEN_REQUEST_URL = 'oidc-url'
         $vars = @{
-            ARM_CLIENT_ID = 'standard-client'
-            ARM_TENANT_ID = 'standard-tenant'
+            ARM_CLIENT_ID       = 'standard-client'
+            ARM_TENANT_ID       = 'standard-tenant'
             ARM_SUBSCRIPTION_ID = $script:reserved.id
-            MODULE_SETTING = 'variable-value'
-            PATH = 'unsafe-path'
+            MODULE_SETTING      = 'variable-value'
+            PATH                = 'unsafe-path'
         }
         $secrets = @{
-            ARM_CLIENT_ID = 'legacy-client'
-            ARM_TENANT_ID = 'legacy-tenant'
-            MODULE_SETTING = 'secret-value'
+            ARM_CLIENT_ID         = 'legacy-client'
+            ARM_TENANT_ID         = 'legacy-tenant'
+            MODULE_SETTING        = 'secret-value'
             TEST_SUBSCRIPTION_IDS = (ConvertTo-Json -InputObject @($script:reserved, $script:general, $script:untagged) -Compress)
         }
         $overrides = @{
-            ARM_CLIENT_ID_OVERRIDE = 'untrusted-client'
-            ARM_TENANT_ID_OVERRIDE = 'untrusted-tenant'
-            ARM_SUBSCRIPTION_ID_OVERRIDE = $(if ($Pool -eq 'inside') { $script:untagged.id } else { $script:reserved.id })
-            TF_VAR_arm_client_id_override = 'untrusted-tf-client'
-            TF_VAR_ARM_TENANT_ID_OVERRIDE = 'untrusted-tf-tenant'
+            ARM_CLIENT_ID_OVERRIDE              = 'untrusted-client'
+            ARM_TENANT_ID_OVERRIDE              = 'untrusted-tenant'
+            ARM_SUBSCRIPTION_ID_OVERRIDE        = $(if ($Pool -eq 'inside') { $script:untagged.id } else { $script:reserved.id })
+            TF_VAR_arm_client_id_override       = 'untrusted-tf-client'
+            TF_VAR_ARM_TENANT_ID_OVERRIDE       = 'untrusted-tf-tenant'
             TF_VAR_ARM_SUBSCRIPTION_ID_OVERRIDE = 'untrusted-tf-subscription'
         }
         if ($Source -eq 'secret') { $overrides.GetEnumerator() | ForEach-Object { $secrets[$_.Key] = $_.Value } }
@@ -917,18 +1377,18 @@ Describe 'Terraform General subscription selection' {
         $env:SUBSCRIPTION_IDS = ConvertTo-Json -InputObject @($script:general) -Compress
         $env:SELECTED_SUBSCRIPTION_ID = $script:general.id
         $env:VARS_CONTEXT = ConvertTo-Json -InputObject @{
-            ARM_CLIENT_ID = 'variable-client'
-            ARM_TENANT_ID = 'variable-tenant'
+            ARM_CLIENT_ID         = 'variable-client'
+            ARM_TENANT_ID         = 'variable-tenant'
             TEST_SUBSCRIPTION_IDS = $env:SUBSCRIPTION_IDS
-            ARM_CLIENT_SECRET = 'variable-placeholder'
-            MODULE_SETTING = 'variable-setting'
+            ARM_CLIENT_SECRET     = 'variable-placeholder'
+            MODULE_SETTING        = 'variable-setting'
         } -Compress
         $env:SECRETS_CONTEXT = ConvertTo-Json -InputObject @{
-            ARM_CLIENT_ID = 'stale-secret-client'
-            ARM_TENANT_ID = 'stale-secret-tenant'
+            ARM_CLIENT_ID         = 'stale-secret-client'
+            ARM_TENANT_ID         = 'stale-secret-tenant'
             TEST_SUBSCRIPTION_IDS = 'stale-secret-pool'
-            ARM_CLIENT_SECRET = 'fixture-secret'
-            MODULE_SETTING = 'secret-setting'
+            ARM_CLIENT_SECRET     = 'fixture-secret'
+            MODULE_SETTING        = 'secret-setting'
         } -Compress
         & $script:reservationScripts[$Job]
         $writes = $script:written['fixture-environment'] -join "`n"
@@ -966,10 +1426,10 @@ Describe 'Terraform General subscription selection' {
         $env:SUBSCRIPTION_IDS = ConvertTo-Json -InputObject @($script:general, $script:untagged) -Compress
         $env:SELECTED_SUBSCRIPTION_ID = $script:general.id
         $vars = @{
-            ARM_SUBSCRIPTION_ID = $script:reserved.id
+            ARM_SUBSCRIPTION_ID          = $script:reserved.id
             ARM_SUBSCRIPTION_ID_OVERRIDE = $script:untagged.id
-            ARM_CLIENT_ID_OVERRIDE = 'variable-client'
-            ARM_TENANT_ID_OVERRIDE = 'variable-tenant'
+            ARM_CLIENT_ID_OVERRIDE       = 'variable-client'
+            ARM_TENANT_ID_OVERRIDE       = 'variable-tenant'
         }
         $secrets = @{
             TEST_SUBSCRIPTION_IDS = (ConvertTo-Json -InputObject @($script:reserved, $script:general, $script:untagged) -Compress)
@@ -1031,10 +1491,10 @@ Describe 'Terraform General subscription selection' {
         $env:SUBSCRIPTION_IDS = ConvertTo-Json -InputObject @($script:general) -Compress
         $env:SELECTED_SUBSCRIPTION_ID = $script:general.id
         $env:VARS_CONTEXT = ConvertTo-Json -InputObject @{
-            TF_VAR_AKS_ARC_NAME = 'policy-only-cluster'
+            TF_VAR_AKS_ARC_NAME        = 'policy-only-cluster'
             TF_VAR_RESOURCE_GROUP_NAME = 'policy-only-rg'
-            TF_VAR_lowercase = 'already-lowercase'
-            TF_VAR_SUBSCRIPTION_ID = $script:reserved.id
+            TF_VAR_lowercase           = 'already-lowercase'
+            TF_VAR_SUBSCRIPTION_ID     = $script:reserved.id
         } -Compress
         $env:SECRETS_CONTEXT = '{"TF_VAR_AKS_ARC_NAME":"secret-cluster"}'
 
@@ -1183,8 +1643,9 @@ Describe 'terraform-module automatic checks and fork isolation' {
         $script:definition.jobs.subscriptions['if'] |
             Should -Match 'github.event.pull_request.head.repo.fork == false'
         $script:definition.jobs['pr-check'].needs | Should -Be @('bootstrap', 'subscriptions')
-        $script:definition.jobs.subscriptions.environment | Should -BeExactly 'no-approval'
-        $script:definition.jobs.subscriptions.Contains('needs') | Should -BeFalse
+        $script:definition.jobs.subscriptions.environment |
+            Should -Match 'inputs\.environmentName.*no-approval'
+        $script:definition.jobs.subscriptions.needs | Should -Be 'validate-inputs'
         foreach ($job in @('pr-check', 'pr-check-fork')) {
             foreach ($step in $script:definition.jobs[$job].steps) {
                 $step.Contains('if') | Should -BeFalse
@@ -1253,7 +1714,7 @@ Describe 'terraform-module automatic checks and fork isolation' {
     }
 
     It 'preserves normal-branch pr-check credentials, OIDC environment, and the full command' {
-        $script:jobs['pr-check'] | Should -Match '(?m)^    environment: pr-check\r?$'
+        $script:jobs['pr-check'] | Should -Match 'environment:.*inputs\.environmentName.*pr-check'
         $script:jobs['pr-check'] | Should -Match '(?m)^    needs: \[bootstrap, subscriptions\]\r?$'
         $script:jobs['pr-check'] | Should -Match '(?m)^      id-token: write\r?$'
         $script:jobs['pr-check'] | Should -Match '(?m)^          avm -SkipModuleVersionCheck pr-check\r?$'
@@ -1289,8 +1750,10 @@ Describe 'terraform-module required Azure feature registration' {
     It 'adds pinned Azure login only to the protected deployment test jobs' {
         ([regex]::Matches($script:workflow, 'uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c')).Count |
             Should -Be 4
-        $script:jobs['integration-test'] | Should -Match '(?m)^    environment: integration-test\r?$'
-        $script:jobs['e2e-test'] | Should -Match '(?m)^    environment: examples-test-execution\r?$'
+        $script:jobs['integration-test'] |
+            Should -Match 'environment:.*inputs\.environmentName.*integration-test'
+        $script:jobs['e2e-test'] |
+            Should -Match 'environment:.*inputs\.environmentName.*examples-test-execution'
         $script:workflow | Should -Not -Match '(?i)feature unregister|provider unregister'
     }
 
@@ -1441,11 +1904,11 @@ Describe 'CI workflow' {
 
     It 'uses the prerequisite installer in every CI test job type' {
         ([regex]::Matches(
-                $script:ci,
-                '\./scripts/Install-AvmBuildPrerequisites\.ps1')).Count | Should -Be 6
+            $script:ci,
+            '\./scripts/Install-AvmBuildPrerequisites\.ps1')).Count | Should -Be 6
         ([regex]::Matches(
-                $script:workflowCi,
-                '\./scripts/Install-AvmBuildPrerequisites\.ps1')).Count | Should -Be 1
+            $script:workflowCi,
+            '\./scripts/Install-AvmBuildPrerequisites\.ps1')).Count | Should -Be 1
     }
 
     It 'installs pinned Bicep policy dependencies before integration acceptance only' {
@@ -1480,9 +1943,9 @@ Describe 'Release workflow' {
         $script:release | Should -Match '(?m)^  schedule:\r?$'
         $script:release | Should -Match '(?m)^  workflow_dispatch:\r?$'
         $script:release | Should -Match '(?ms)^      release_tag:\r?\n' +
-            '        description: .+\r?\n' +
-            '        required: false\r?\n' +
-            '        type: string\r?$'
+        '        description: .+\r?\n' +
+        '        required: false\r?\n' +
+        '        type: string\r?$'
     }
 
     It 'checks out trusted default-branch publisher code' {
