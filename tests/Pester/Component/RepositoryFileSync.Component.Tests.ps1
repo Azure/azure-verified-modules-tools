@@ -42,7 +42,7 @@ Describe 'Direct publishing policy against a real Git tree' -Tag Component {
             [IO.File]::WriteAllText($currentPolicyFile, 'reviewed policy')
             $allowed = @(& git hash-object $previousPolicyFile $currentPolicyFile)
 
-            $script:policyFixtureUri = ([uri]$root).AbsoluteUri
+            $script:policyFixtureUri = [UriBuilder]::new('file', '', -1, $root).Uri.AbsoluteUri
             Mock Invoke-RepositoryGit {
                 if ($Arguments[0] -ceq 'clone') {
                     $Arguments[-2] = $script:policyFixtureUri
