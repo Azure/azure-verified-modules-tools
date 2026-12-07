@@ -137,7 +137,7 @@ function Get-AvmPrReviewerRoutingImportOwners {
     )
 
     $path = "$ModulePath/metadata.json"
-    $file = Get-AvmRepositoryFileAtRef -Repository $Repository -Path $path -Ref $Ref -AllowMissing
+    $file = Get-AvmRepositoryFileAtRef -Repository $Repository -Path $path -Ref $Ref -AllowMissing -AllowDirectory
     if ($null -eq $file) { return }
 
     $metadata = & (Get-Module Avm.Authoring) {

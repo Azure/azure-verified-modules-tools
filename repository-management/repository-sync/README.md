@@ -120,6 +120,8 @@ its `tf-<moduleId>` credentialed test environment. It is not used for cutover,
 release identity, or routing.
 
 Reviewer routing can request owners from validated import PR-head metadata.
+A directory in place of import `metadata.json` routes that root to the core
+team without blocking routing for other modules on the same PR.
 Repository sync, catalog cutover, and publication still use protected `main`.
 
 ### One-off import procedure

@@ -390,6 +390,67 @@ Describe 'Terraform reviewer routing decisions' {
     }
 }
 
+Describe 'Terraform reviewer routing import file boundary' {
+    BeforeEach {
+        $script:importResponse = @{
+            success = $true
+            output = ConvertTo-Json -Compress -InputObject @(
+                @{ type = 'file'; path = 'tf/res/edge/site/metadata.json/README.md'; sha = 'a' * 40 }
+            )
+        }
+        Mock Invoke-GitHubCliWithRetry { $script:importResponse }
+        Mock Get-AvmPrReviewerRoutingEligibility { @{ Eligible = $true; Reason = $null } }
+        $script:importRouting = @{
+            PullRequest = New-TerraformRoutingPullRequest
+            Repository = 'Azure/avm'
+            CatalogIndex = @{ 'tf/ptn/shared' = @{ owners = @(@{ handle = 'shared-owner'; type = 'user' }) } }
+            ChangedFilePaths = @('tf/res/edge/site/metadata.json/README.md', 'tf/ptn/shared/main.tf')
+            Ecosystem = 'terraform'
+            TerraformMonorepoModulePath = @('tf/ptn/shared')
+        }
+    }
+
+    It 'routes a valid module even when an import metadata path is a directory' {
+        $routing = Resolve-AvmPrReviewerRouting @script:importRouting
+
+        $routing.NewReviewers | Should -Be @('shared-owner')
+        $routing.Modules.ModulePath | Should -Be @('tf/ptn/shared')
+        $routing.CoreTeamPaths | Should -Be @('tf/res/edge/site/metadata.json/README.md')
+        Should -Invoke Invoke-GitHubCliWithRetry -Exactly 1 -ParameterFilter {
+            $commands[0].Arguments[-1] -ceq "repos/Azure/avm/contents/tf/res/edge/site/metadata.json?ref=$($script:importRouting.PullRequest.headRefOid)"
+        }
+    }
+
+    It 'fails routing on <Failure> instead of treating the import metadata as missing' -ForEach @(
+        @{ Failure = 'transport error'; Expected = '*HTTP 503*' }
+        @{ Failure = 'blob integrity error'; Expected = '*blob SHA mismatch*' }
+        @{ Failure = 'malformed response'; Expected = '*complete regular file*' }
+        @{ Failure = 'unrelated listing'; Expected = '*complete regular file*' }
+    ) {
+        $script:importResponse = switch ($Failure) {
+            'transport error' { @{ success = $false; error = 'service unavailable (HTTP 503)' } }
+            'malformed response' { @{ success = $true; output = '[42]' } }
+            'unrelated listing' {
+                @{ success = $true; output = '[{"type":"file","path":"tf/ptn/shared/main.tf","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]' }
+            }
+            default {
+                @{
+                    success = $true
+                    output = @{
+                        type = 'file'
+                        path = 'tf/res/edge/site/metadata.json'
+                        sha = 'a' * 40
+                        size = 2
+                        encoding = 'base64'
+                        content = 'e30='
+                    } | ConvertTo-Json -Compress
+                }
+            }
+        }
+        { Resolve-AvmPrReviewerRouting @script:importRouting } | Should -Throw $Expected
+    }
+}
+
 Describe 'Terraform reviewer routing installed targets' {
     BeforeEach {
         $script:terraformRoutingInstalled = @(
