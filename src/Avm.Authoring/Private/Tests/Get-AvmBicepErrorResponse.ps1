@@ -18,15 +18,19 @@ function Get-AvmBicepErrorResponse {
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
 
-    if ($ErrorRecord.FullyQualifiedErrorId -like 'AvmBicepTemplateValidationFailed*') {
-        return , $ErrorRecord.TargetObject
+    $seen = [System.Collections.Generic.HashSet[System.Management.Automation.ErrorRecord]]::new()
+    for ($record = $ErrorRecord; $null -ne $record -and $seen.Add($record); ) {
+        if ($record.FullyQualifiedErrorId -like 'AvmBicepTemplateValidationFailed*') {
+            return , $record.TargetObject
+        }
+        $message = Get-AvmPropertyValue -InputObject $record.ErrorDetails -Name 'Message'
+        if ($message -is [string]) {
+            try {
+                return , (ConvertFrom-AvmStrictJson -Json $message -RejectCaseInsensitiveDuplicates -AllowArray)
+            }
+            catch [System.ArgumentException] { $message = $null }
+        }
+        $record = Get-AvmPropertyValue -InputObject $record.Exception -Name 'ErrorRecord' -NoEnumerate
     }
-    $message = Get-AvmPropertyValue -InputObject $ErrorRecord.ErrorDetails -Name 'Message'
-    if ($message -isnot [string]) { return $null }
-    try {
-        return , (ConvertFrom-AvmStrictJson -Json $message -RejectCaseInsensitiveDuplicates -AllowArray)
-    }
-    catch [System.ArgumentException] {
-        return $null
-    }
+    return $null
 }
