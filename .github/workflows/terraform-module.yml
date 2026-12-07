@@ -1192,7 +1192,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $adapter = ConvertFrom-Json -InputObject $env:ADAPTER_JSON -AsHashtable -NoEnumerate -ErrorAction Stop
-          $exampleRoot = Join-Path $env:GITHUB_WORKSPACE 'examples' $env:E2E_EXAMPLE
+          $exampleRoot = Join-Path $PWD.Path 'examples' $env:E2E_EXAMPLE
           $terraformFiles = @(Get-ChildItem -LiteralPath $exampleRoot -Filter '*.tf' -File -ErrorAction Stop)
           $declaredVariables = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
           foreach ($file in $terraformFiles) {

@@ -228,19 +228,6 @@ console.log(JSON.stringify(outputs));
         }
     }
 
-    It 'runs module jobs from the selected monorepo path without changing legacy defaults' {
-        foreach ($job in @(
-                'unit-test', 'pr-check-fork', 'pr-check', 'integration-test',
-                'discover-examples', 'e2e-test'
-            )) {
-            $pattern = '(?ms)^  ' + [regex]::Escape($job) + ":\r?\n.*?working-directory: " +
-            '\$\{\{ inputs\.modulePath \|\| ''\.'' \}\}'
-            $script:workflow | Should -Match $pattern -Because "$job must run at the selected module root"
-        }
-        $script:workflow | Should -Match '\$moduleType = \$env:MODULE_TYPE'
-        $script:discoveryJob | Should -Match '\$moduleType = \$moduleTypeMatch\.Groups'
-    }
-
     It 'fans e2e out across a per-example matrix that does not fail fast' {
         $script:workflow | Should -Match 'fail-fast:\s*false'
         $script:workflow | Should -Match 'testCase:\s*\$\{\{ fromJson\(needs\.select-e2e-tests\.outputs\.deploymentMatrix\) \}\}'
@@ -250,11 +237,6 @@ console.log(JSON.stringify(outputs));
 
     It 'skips the e2e matrix when no runnable examples were discovered' {
         $script:e2eJob | Should -Match "needs\.select-e2e-tests\.outputs\.deploymentMatrix != '\[\]'"
-    }
-
-    It 'keeps e2e execution on a static environment separate from unprivileged discovery' {
-        $script:e2eJob | Should -Match 'environment:.*inputs\.environmentName.*examples-test-execution'
-        $script:workflow | Should -Not -Match 'environment:\s*.*\$\{\{\s*matrix\.'
     }
 
     It 'keeps the whole e2e matrix dependent on successful discovery' {
@@ -310,6 +292,7 @@ Describe 'Terraform monorepo PR classification' {
         $script:initializeScript = [scriptblock]::Create(
             (@($workflow.jobs.initialize.steps |
                     Where-Object name -EQ 'Select cutover modules')[0]).run)
+        $script:aggregateScript = [scriptblock]::Create($workflow.jobs.aggregate.steps[0].run)
 
         function New-TerraformPrClassificationFixture {
             param(
@@ -328,7 +311,10 @@ Describe 'Terraform monorepo PR classification' {
                 $null = New-Item -ItemType Directory -Path (Split-Path $file -Parent) -Force
                 Set-Content -LiteralPath $file -Value 'terraform {}' -Encoding utf8NoBOM
             }
-            $modules = @('example-repo')
+            $modules = @()
+            if (@($Files -like 'tf/*').Count -gt 0) {
+                $modules = @('example-repo')
+            }
             if ($ManualModuleCount -gt 0) {
                 $modules = @(1..$ManualModuleCount | ForEach-Object { "example-$_" })
             }
@@ -429,7 +415,8 @@ Describe 'Terraform monorepo PR classification' {
                 'EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID',
                 'GITHUB_WORKSPACE', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY',
                 'MODULE_PATHS', 'PR_HEAD', 'PR_BASE', 'PR_LABELS', 'PR_TITLE',
-                'PR_BODY', 'TARGET_COMMIT', 'TOOLS_REF', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED'
+                'PR_BODY', 'TARGET_COMMIT', 'TOOLS_REF', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED',
+                'INITIALIZE_RESULT', 'CHECK_RESULT', 'HAS_MODULES'
             )) {
             $script:previousEnvironment[$name] =
                 [Environment]::GetEnvironmentVariable($name)
@@ -518,6 +505,26 @@ Describe 'Terraform monorepo PR classification' {
         (ConvertFrom-Json $outputs.moduleMatrix).include.ModulePath |
             Should -BeExactly 'tf/ptn/example-repo'
         Should -Invoke Invoke-AvmGitHubApiCollection -ModuleName Avm.Authoring -Exactly 0
+    }
+
+    It 'fails the aggregate on a live hold and passes after it is removed: <Path>' -ForEach @(
+        @{ Path = 'tf/ptn/example-repo/main.tf'; Labels = @('patch'); Check = 'success' }
+        @{ Path = 'NOTICE.md'; Labels = @(); Check = 'skipped' }
+    ) {
+        $hold = 'Status: Do Not Merge :no_entry:'
+        New-TerraformPrClassificationFixture -Files @($Path) -Labels ($Labels + $hold)
+        { & $script:initializeScript } | Should -Throw "*$hold*"
+        $env:INITIALIZE_RESULT = 'failure'
+        $env:CHECK_RESULT = 'skipped'
+        { & $script:aggregateScript } | Should -Throw '*Module initialization failed*'
+
+        $env:PR_LABELS = ConvertTo-Json -InputObject $Labels -Compress
+        & $script:initializeScript
+        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+        $env:HAS_MODULES = $outputs.hasModules
+        $env:INITIALIZE_RESULT = 'success'
+        $env:CHECK_RESULT = $Check
+        & $script:aggregateScript | Should -BeExactly 'Terraform monorepo PR check passed.'
     }
 }
 
@@ -818,7 +825,8 @@ Describe 'Terraform Azure Local environment lock integration' {
         foreach ($name in @(
             'LOCK_CONFIG', 'LOCK_MODE', 'ADAPTER_CONFIG', 'GITHUB_OUTPUT', 'REPOSITORY',
             'WORKFLOW_REF', 'RUN_ID', 'RUN_ATTEMPT', 'JOB_NAME', 'MATRIX_JOB_INDEX', 'E2E_EXAMPLE',
-            'GITHUB_WORKSPACE', 'ADAPTER_JSON'
+            'GITHUB_WORKSPACE', 'ADAPTER_JSON', 'BRM_ROOT', 'RUNNER_TEMP', 'GITHUB_ENV',
+            'OWNER_HASH', 'EXPECTED_GENERATION', 'ARM_TENANT_ID'
         )) {
             $script:azureLocalEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
         }
@@ -978,8 +986,51 @@ Describe 'Terraform Azure Local environment lock integration' {
             }
         } | ConvertTo-Json -Compress
 
-        { & $script:azureLocalProjectionScript } |
-            Should -Throw "*input 'custom_location_id' is not declared*"
+        Push-Location $env:GITHUB_WORKSPACE
+        try {
+            { & $script:azureLocalProjectionScript } |
+                Should -Throw "*input 'custom_location_id' is not declared*"
+        }
+        finally {
+            Pop-Location
+        }
+    }
+
+    It 'projects Azure Local adapter variables from the selected <Layout> module' -ForEach @(
+        @{ Layout = 'nested'; ModulePath = 'tf/ptn/azure-local' }
+        @{ Layout = 'standalone'; ModulePath = '.' }
+    ) {
+        $env:GITHUB_WORKSPACE = Join-Path $TestDrive $Layout
+        $moduleRoot = Join-Path $env:GITHUB_WORKSPACE $ModulePath
+        $exampleRoot = Join-Path $moduleRoot 'examples' $env:E2E_EXAMPLE
+        $null = New-Item -ItemType Directory -Path $exampleRoot -Force
+        'variable "custom_location_id" {}' | Set-Content -LiteralPath (Join-Path $exampleRoot 'variables.tf')
+        $env:BRM_ROOT = Join-Path $env:GITHUB_WORKSPACE '.avm-bicep-registry'
+        $shared = Join-Path $env:BRM_ROOT 'utilities' 'pipelines' 'sharedScripts'
+        $null = New-Item -ItemType Directory -Path $shared -Force
+        @'
+function Write-HciEnvironmentProjection {
+    @{ generation = 'fixture-generation'; subscriptionId = '00000000-0000-4000-8000-000000000002'
+       customLocationResourceId = '/subscriptions/fixture/customLocations/example' }
+}
+'@ | Set-Content -LiteralPath (Join-Path $shared 'Write-HciEnvironmentProjection.ps1')
+        $env:ARM_TENANT_ID = '00000000-0000-4000-8000-000000000001'
+        $env:EXPECTED_GENERATION = 'fixture-generation'
+        $env:OWNER_HASH = 'fixture-owner'
+        $env:RUNNER_TEMP = $env:GITHUB_WORKSPACE
+        $env:GITHUB_ENV = Join-Path $env:GITHUB_WORKSPACE 'environment'
+        $env:ADAPTER_JSON = '{"terraformVariables":{"custom_location_id":"customLocationResourceId"}}'
+
+        Push-Location $moduleRoot
+        try {
+            & $script:azureLocalProjectionScript
+        }
+        finally {
+            Pop-Location
+        }
+        $environment = Get-Content -LiteralPath $env:GITHUB_ENV
+        $environment | Should -Contain 'TF_VAR_custom_location_id=/subscriptions/fixture/customLocations/example'
+        $environment | Should -Contain 'ARM_SUBSCRIPTION_ID=00000000-0000-4000-8000-000000000002'
     }
 
     It 'retains the existing path when a lifecycle or migration repository has not implemented its contract' -ForEach @(

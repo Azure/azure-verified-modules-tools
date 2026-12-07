@@ -94,6 +94,10 @@ The `Azure/avm` repository's
 [v1+ tag ruleset](../../CONTRIBUTING.md#approve-terraform-monorepo-releases)
 is separate from standalone repo sync. The publishing workflow is deferred.
 
+The monorepo PR check fails while `Status: Do Not Merge :no_entry:` is present.
+Wire the label observer and rerun callers so adding or removing the label
+refreshes the check on same-repository PRs.
+
 ### One-off import procedure
 
 Run the following as a bounded, approved agent batch for selected repositories.
