@@ -264,7 +264,27 @@ Note that `build` produces an **unsigned** staged module. Only the ADO pipeline 
 
 ### Approve Terraform monorepo releases
 
-Before enabling write runs in `Azure/avm`, configure the Bicep-style
+Before enabling write runs, configure `Restrict v1+ release tags` in
+`Azure/avm` under **Settings > Rules > Rulesets**. Tools repository sync
+manages standalone module rulesets, not the monorepo's settings.
+
+| Setting | Value |
+|---|---|
+| Target and enforcement | Tags; Active |
+| Include ref | `refs/tags/tf/**/[1-9]*.[0-9]*.[0-9]*` |
+| Rule | Restrict creations |
+| Only bypass actor | `@Azure/azure-verified-modules-engineering-owners`; Always |
+
+The pattern matches nested module tags such as `tf/res/network/foo/1.2.3`
+but not `tf/res/network/foo/0.2.3`. Verify effective protection before the
+canary, including a separate no-bypass rule for tag updates/deletions.
+
+For now, a `major` label increments the minor version. The workflow rejects
+the entire plan before writing if it contains a v1+ proposal. Dispatch a
+specific eligible 0.x module if a mixed plan is blocked. This is enforced at
+release time, not by an extra PR approval.
+
+Also configure the existing Bicep-style
 `publish-approval` environment with required reviewers, no self-review or
 administrator bypass, and deployments from `main` only. Review the complete
 proposal in the workflow summary before approving. If a tag was created but its

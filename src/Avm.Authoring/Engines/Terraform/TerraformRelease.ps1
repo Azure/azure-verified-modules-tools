@@ -218,13 +218,8 @@ function Get-AvmTerraformNextVersion {
         [Parameter(Mandatory)] [string] $Bump
     )
 
-    if ($Bump -ceq 'major') {
-        if ($BaseVersion.Major -eq 0) {
-            return [version]::new(0, $BaseVersion.Minor + 1, 0)
-        }
-        return [version]::new($BaseVersion.Major + 1, 0, 0)
-    }
-    if ($Bump -ceq 'minor') {
+    # shortcut: map major to minor until automated v1+ releases are re-enabled.
+    if ($Bump -cin @('major', 'minor')) {
         return [version]::new(
             $BaseVersion.Major, $BaseVersion.Minor + 1, 0)
     }
@@ -320,6 +315,10 @@ function Get-AvmTerraformReleasePlanInternal {
         $version = Get-AvmTerraformNextVersion `
             -BaseVersion $state.BaseVersion -Bump $bump
         $tag = "$($entry.ModulePath)/$version"
+        if ($version.Major -ge 1) {
+            throw [InvalidOperationException]::new(
+                "Terraform release '$tag' is blocked: automated releases are limited to 0.x. The v1+ tag ruleset reserves creation for engineering owners. Use a module-specific dispatch for eligible 0.x releases.")
+        }
         if ($state.ReusedTag -and $state.ReusedTag -cne $tag) {
             throw [InvalidOperationException]::new(
                 "Existing release tag '$($state.ReusedTag)' does not match the derived proposal '$tag'.")

@@ -67,7 +67,7 @@
             PowerShellModuleArchiveRecovery = 1
             BicepWorkflowOrchestration      = 1
             BicepReleaseSelection           = 1
-            TerraformMonorepoRelease        = 2
+            TerraformMonorepoRelease        = 3
             BicepAzureDependencyInventory   = 1
         }
         PSData          = @{
