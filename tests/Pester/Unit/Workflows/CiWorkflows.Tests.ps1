@@ -90,7 +90,7 @@ Describe 'Independent CI workflows' {
             'src/Avm.Authoring/Private/Output/**'
         ) }
         @{ File = 'repository-management-config-test.yml'; Required = @(
-            'repository-management/**', 'infra/**', 'src/Avm.Authoring/**', 'build/**', 'build.ps1',
+            'repository-management/**', 'src/Avm.Authoring/**', 'build/**', 'build.ps1',
             'scripts/Install-AvmBuildPrerequisites.ps1', 'scripts/Import-AvmNetworkRetry.ps1',
             'tests/Pester/Unit/RepositoryManagement/**', 'tests/Pester/Unit/Module/TerraformInitUpgrade.Tests.ps1',
             'tests/Pester/Component/BicepModuleIdentities*.Tests.ps1', 'tests/Pester/Component/BicepTestTenantSync*.Tests.ps1',
@@ -184,11 +184,11 @@ Describe 'Independent CI workflows' {
             }
         }
         $jobs = $script:definitions['repository-management-config-test.yml'].jobs
-        @($jobs.Keys | Sort-Object) | Should -Be @('infra', 'pester', 'report', 'test')
+        @($jobs.Keys | Sort-Object) | Should -Be @('pester', 'report', 'terraform', 'test')
         @($jobs.pester.steps | Where-Object { $_.Contains('run') } | ForEach-Object { $_.run }) |
             Should -Contain './build.ps1 test,component -TestGroup RepositoryManagement'
-        @($jobs.infra.steps | Where-Object { $_.Contains('run') } | ForEach-Object { $_.run }) |
-            Should -Contain './build.ps1 infra,test-tenant-terraform'
+        @($jobs.terraform.steps | Where-Object { $_.Contains('run') } | ForEach-Object { $_.run }) |
+            Should -Contain './build.ps1 test-tenant-terraform'
         $scripts = ($jobs.test.steps | Where-Object { $_.Contains('run') } | ForEach-Object { $_.run }) -join "`n"
         foreach ($name in @('Test-RepositoryConfig', 'Test-AvmPreCommit', 'Test-ManagedFilesUpgrade', 'Test-RepositorySyncInputs')) {
             $scripts | Should -Match ([regex]::Escape("$name.ps1"))
