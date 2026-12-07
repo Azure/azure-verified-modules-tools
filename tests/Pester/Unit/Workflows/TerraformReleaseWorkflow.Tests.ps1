@@ -11,6 +11,38 @@ Describe 'Terraform release reusable workflows' {
         $script:initializeScript = [scriptblock]::Create(
             [string]($script:releaseDefinition.jobs.initialize.steps |
                 Where-Object { $_['id'] -eq 'initialize' }).run)
+        $script:approvalScript = [string]($script:releaseDefinition.jobs.initialize.steps |
+            Where-Object name -EQ 'Verify publish approval is configured').with.script
+    }
+
+    It 'checks the publish approval preflight with <State>' -ForEach @(
+        @{ State = 'missing environment'; Accepted = $false }
+        @{ State = 'no reviewers'; Accepted = $false }
+        @{ State = 'configured reviewers'; Accepted = $true }
+    ) {
+        $runtime = Join-Path $TestDrive 'approval.js'
+        @'
+const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
+const script = require('node:fs').readFileSync(process.argv[2], 'utf8');
+const state = process.argv[3];
+const github = { rest: { repos: { getEnvironment: async ({environment_name}) => {
+    if (environment_name !== 'publish-approval') throw new Error('Wrong environment');
+    if (state === 'missing environment') throw Object.assign(new Error('missing'), {status: 404});
+    const reviewers = state === 'configured reviewers' ? [{id: 42}] : [];
+    return {data: {protection_rules: [{type: 'required_reviewers', reviewers}]}};
+}}}};
+new AsyncFunction('github', 'context', script)(github, {repo: {owner: 'Azure', repo: 'avm'}})
+    .then(() => console.log('accepted'), error => console.log(error.message));
+'@ | Set-Content -LiteralPath $runtime -Encoding utf8NoBOM
+        $step = Join-Path $TestDrive 'approval-step.txt'
+        Set-Content -LiteralPath $step -Value $script:approvalScript -Encoding utf8NoBOM
+        $result = & node $runtime $step $State
+        $LASTEXITCODE | Should -Be 0
+        if ($Accepted) {
+            $result | Should -BeExactly 'accepted'
+        } else {
+            $result | Should -Match '^Configure required reviewers on the publish-approval environment'
+        }
     }
 
     It 'requires an explicit compatible Authoring runtime selection' {
@@ -39,7 +71,10 @@ Describe 'Terraform release reusable workflows' {
         }
         $script:testReleasePlan = $plan
         Mock Import-Module
-        Mock Initialize-AvmTerraformReleaseMatrix { @($script:testReleasePlan) }
+        Mock Initialize-AvmTerraformReleaseMatrix {
+            Write-Warning 'Terraform release tf/res/network/foo/1.2.3 is blocked.'
+            @($script:testReleasePlan)
+        }
         $env:GITHUB_WORKSPACE = $script:root
         $env:RUNNER_TEMP = $TestDrive
         $env:GITHUB_STEP_SUMMARY = Join-Path $TestDrive 'summary.md'
@@ -53,6 +88,7 @@ Describe 'Terraform release reusable workflows' {
             $summary | Should -Match ([regex]::Escape($env:TARGET_COMMIT))
             $summary | Should -Match ([regex]::Escape($plan.ProposalId))
             $summary | Should -Match ([regex]::Escape($plan.Annotation))
+            $summary | Should -Match '(?s)### Skipped releases.*tf/res/network/foo/1\.2\.3'
             $matrix = (Get-Content -LiteralPath $env:GITHUB_OUTPUT |
                     Where-Object { $_.StartsWith('moduleMatrix=') }).Substring('moduleMatrix='.Length) |
                 ConvertFrom-Json

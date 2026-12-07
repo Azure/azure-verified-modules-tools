@@ -141,9 +141,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
           $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
-          if ($capabilities.TerraformMonorepoRelease -ne 3) {
-              throw 'Avm.Authoring does not provide TerraformMonorepoRelease = 3.'
+          if ($capabilities.TerraformMonorepoRelease -ne 4) {
+              throw 'Avm.Authoring does not provide TerraformMonorepoRelease = 4.'
           }
+          $skipped = @()
           $plan = @(
               if ($env:REPAIR_TAG) {
                   & (Get-Module Avm.Authoring) {
@@ -154,7 +155,7 @@ jobs:
               else {
                   Initialize-AvmTerraformReleaseMatrix -Root $env:GITHUB_WORKSPACE `
                       -ModulePath $env:MODULE_PATH -TargetCommit $env:TARGET_COMMIT `
-                      -SkipModuleVersionCheck
+                      -SkipModuleVersionCheck -WarningVariable skipped
               }
           )
           $matrix = @{ include = @($plan | ForEach-Object {
@@ -165,7 +166,7 @@ jobs:
               }
           }) }
           $summary = @(
-              if ($plan.Count -eq 0) { 'No new Terraform release requests were found.' }
+              if ($plan.Count -eq 0) { 'No eligible Terraform release requests were found.' }
               else {
                   if ($env:REPAIR_TAG) { 'Repair only: no Git refs will be written.' }
                   "Target commit: ``$($env:TARGET_COMMIT)``"
@@ -179,6 +180,11 @@ jobs:
                       "- Proposal digest: ``$($_.ProposalId)``"
                       '- Proposed annotation:'
                       "<pre>$([Net.WebUtility]::HtmlEncode([string]$_.Annotation))</pre>"
+                  }
+                  if ($skipped.Count -gt 0) {
+                      ''
+                      '### Skipped releases'
+                      $skipped | ForEach-Object { "- $([Net.WebUtility]::HtmlEncode([string]$_))" }
                   }
               }
           )
