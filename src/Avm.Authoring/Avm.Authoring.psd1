@@ -47,6 +47,7 @@
         'Invoke-AvmTransform',
         'Get-AvmModuleMetadata',
         'Register-AvmFeature',
+        'Register-AvmProvider',
         'Select-AvmTestSubscription',
         'Set-AvmBicepReleaseTags',
         'Test-AvmModuleMetadata',
@@ -65,6 +66,7 @@
             BicepWorkflowOrchestration      = 1
             BicepReleaseSelection           = 1
             BicepAzureDependencyInventory   = 1
+            PublicProviderRegistration      = 1
         }
         PSData          = @{
             Tags         = @('Azure', 'AVM', 'AzureVerifiedModules', 'Bicep', 'Terraform', 'Authoring', 'CLI', 'PSEdition_Core')
