@@ -130,6 +130,11 @@ function Get-AvmVerbRegistry {
             Summary = 'Ensure required Azure features are registered in a selected test subscription.'
         }
         [pscustomobject]@{
+            Path    = [string[]]@('register-providers')
+            Cmdlet  = 'Register-AvmProvider'
+            Summary = 'Ensure required Azure resource providers are registered in a selected test subscription.'
+        }
+        [pscustomobject]@{
             Path    = [string[]]@('docs')
             Cmdlet  = 'Invoke-AvmDocs'
             Summary = 'Generate or refresh README docs via the resolved engine.'

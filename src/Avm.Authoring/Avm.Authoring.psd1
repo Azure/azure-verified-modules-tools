@@ -47,6 +47,7 @@
         'Invoke-AvmTransform',
         'Get-AvmModuleMetadata',
         'Register-AvmFeature',
+        'Register-AvmProvider',
         'Select-AvmTestSubscription',
         'Set-AvmBicepReleaseTags',
         'Test-AvmModuleMetadata',
