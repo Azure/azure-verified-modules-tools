@@ -7,7 +7,8 @@ function Set-AvmTerraformReleaseTags {
         Revalidates the selected pull requests, release notes, module metadata,
         exact expected tag, and proposal
         identifier immediately before creating the annotated tag. Existing
-        matching remote tags are reused without another mutation.
+        matching remote tags are reused without another mutation. Automated
+        creation is limited to 0.x tags.
 
     .PARAMETER Root
         Existing Azure/avm repository root checked out at TargetCommit.

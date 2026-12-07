@@ -29,13 +29,13 @@ Describe 'Terraform release reusable workflows' {
             ModulePath = 'tf/ptn/example-repo'
             Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
             RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
-            Version = '1.2.3'
-            Tag = 'tf/ptn/example-repo/1.2.3'
+            Version = '0.2.3'
+            Tag = 'tf/ptn/example-repo/0.2.3'
             Bump = 'patch'
             PullRequests = @(42)
             ProposalId = 'a' * 64
             Notes = '## Pull requests\n- #42 fix'
-            Annotation = "AVM Terraform release tf/ptn/example-repo/1.2.3`n`n## Pull requests`n- #42 fix"
+            Annotation = "AVM Terraform release tf/ptn/example-repo/0.2.3`n`n## Pull requests`n- #42 fix"
         }
         $script:testReleasePlan = $plan
         Mock Import-Module
