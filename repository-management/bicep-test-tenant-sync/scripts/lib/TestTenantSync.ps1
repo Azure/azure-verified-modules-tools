@@ -48,7 +48,7 @@ function Set-AvmBicepTestTenantVariable {
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
     if ($Name -cnotin @(Get-AvmBicepTestTenantVariableNames)) {
-        throw [System.ArgumentException]::new('Only the five Bicep execution variables and the module client-ID mapping may be written.')
+        throw [System.ArgumentException]::new('Only managed Bicep execution and module mapping variables may be written.')
     }
     if (-not $PSCmdlet.ShouldProcess("Azure/bicep-registry-modules/$Name", 'Publish a nonsecret Actions variable')) {
         throw [System.OperationCanceledException]::new('The nonsecret variable write was not approved.')
@@ -110,6 +110,34 @@ function Set-AvmBicepTestTenantVariable {
     }
 }
 
+function Get-AvmHciImageReceiptStorageAccount {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [System.Collections.IDictionary] $Settings)
+
+    $bundle = Get-AvmBamiSettings -Values $Settings
+    $subscriptions = ConvertFrom-AvmTestTenantJson -Json $bundle.TEST_BAMI_SUBSCRIPTION_IDS
+    $azureLocal = @(
+        $subscriptions | Where-Object {
+            $_.Contains('tag') -and $_['tag'] -ceq 'Azure Local'
+        }
+    )
+    if ($azureLocal.Count -ne 1) {
+        throw [System.ArgumentException]::new(
+            'TEST_BAMI_SUBSCRIPTION_IDS must contain exactly one subscription tagged Azure Local for HCI receipt storage.'
+        )
+    }
+
+    $tenant = ([guid]$bundle.TEST_BAMI_TENANT_ID).ToString('D')
+    $subscription = ([guid]$azureLocal[0]['id']).ToString('D')
+    $digest = [Convert]::ToHexString(
+        [Security.Cryptography.SHA256]::HashData(
+            [Text.Encoding]::UTF8.GetBytes("$tenant|$subscription")
+        )
+    ).ToLowerInvariant()
+    return 'sthcircp' + $digest.Substring(0, 13)
+}
+
 function Resolve-AvmBicepSubscriptionPoolPublication {
     [CmdletBinding()]
     [OutputType([string])]
@@ -164,6 +192,11 @@ function Invoke-AvmBicepTestTenantSync {
     if ($PSCmdlet.ParameterSetName -ceq 'Plan' -and -not $PlanOnly) {
         throw [System.ArgumentException]::new('Use -Apply explicitly to publish; -PlanOnly:$false is not an apply flag.')
     }
+    if ($Values.Contains('HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT')) {
+        throw [System.ArgumentException]::new(
+            'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT is derived from the BAMI bundle and must not be supplied as a source value.'
+        )
+    }
     $bundle = Get-AvmBamiSettings -Values $Values
     $execution = Get-AvmBamiSettings -Values $bundle -BicepOnly
     $projection = [ordered]@{
@@ -172,6 +205,7 @@ function Invoke-AvmBicepTestTenantSync {
         VALIDATE_PERSISTENT_SUBSCRIPTION_ID = $execution.TEST_BAMI_PERSISTENT_SUBSCRIPTION_ID
         VALIDATE_MANAGEMENT_GROUP_ID = $execution.TEST_BAMI_MANAGEMENT_GROUP_ID
         VALIDATE_SUBSCRIPTION_IDS = $execution.TEST_BAMI_SUBSCRIPTION_IDS
+        HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT = Get-AvmHciImageReceiptStorageAccount -Settings $bundle
     }
     $moduleJson = $null
     $forbidden = @($bundle.TEST_BAMI_CONTROLLER_CLIENT_ID, $bundle.TEST_BAMI_BICEP_CLIENT_ID)
@@ -198,7 +232,10 @@ function Invoke-AvmBicepTestTenantSync {
         }
     )
     if (@($retargetedNames | Where-Object {
-                $_ -cnotin @('VALIDATE_SUBSCRIPTION_IDS', 'VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS', 'VALIDATE_MODULE_BILLING_SCOPES')
+                $_ -cnotin @(
+                    'VALIDATE_SUBSCRIPTION_IDS', 'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT',
+                    'VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS', 'VALIDATE_MODULE_BILLING_SCOPES'
+                )
             }).Count -gt 0) {
         throw [System.InvalidOperationException]::new(
             "Existing BAMI execution values cannot change: $($retargetedNames -join ', '). Retargeting requires coordinated maintenance; routine publication cannot overwrite present values."
@@ -236,6 +273,8 @@ function Invoke-AvmBicepTestTenantSync {
         foreach ($name in $projection.Keys) {
             if ($null -eq $snapshot[$name] -or
                 ($name -cin @('VALIDATE_MODULE_CLIENT_IDS', 'VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS', 'VALIDATE_SUBSCRIPTION_IDS', 'VALIDATE_MODULE_BILLING_SCOPES') -and
+                    $snapshot[$name].Value -cne $projection[$name]) -or
+                ($name -ceq 'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT' -and
                     $snapshot[$name].Value -cne $projection[$name])) { $name }
         }
     )

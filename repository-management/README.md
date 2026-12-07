@@ -319,8 +319,8 @@ environment-specific subscription overrides. An override outside that pool is
 displayed as `subscription override`; a fallback without a name is displayed as
 `subscription`, without exposing a subscription ID in the matrix.
 
-Bicep variable sync retains its existing eight-field source and five-field
-execution projection. It also publishes a separate, generated module client-ID
+Bicep variable sync retains its existing eight-field source and publishes six
+execution values. It also publishes a separate, generated module client-ID
 mapping after identity provisioning. Configured Entra names are not Bicep target Variables.
 See [Bicep test identities](bicep-test-tenant-sync/README.md) for module inventory,
 group exceptions and rollout boundaries.
@@ -332,12 +332,21 @@ group exceptions and rollout boundaries.
 | `TEST_BAMI_SUBSCRIPTION_IDS` | `VALIDATE_SUBSCRIPTION_IDS` |
 | `TEST_BAMI_MANAGEMENT_GROUP_ID` | `VALIDATE_MANAGEMENT_GROUP_ID` |
 | `TEST_BAMI_PERSISTENT_SUBSCRIPTION_ID` | `VALIDATE_PERSISTENT_SUBSCRIPTION_ID` |
+| Derived from `TEST_BAMI_TENANT_ID` and the sole `Azure Local` subscription | `HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT` |
 
-These five generic Variables and `VALIDATE_MODULE_CLIENT_IDS` are managed. Old `TEST_BAMI_*` aliases,
+These six generic Variables and `VALIDATE_MODULE_CLIENT_IDS` are managed. Old `TEST_BAMI_*` aliases,
 the retired `TEST_BAMI_MODULE_PATHS` selector, and legacy customer keys are
 outside the managed snapshot and write allowlist. The publisher neither
-writes nor deletes them and never reads or writes Secrets. The five execution
+writes nor deletes them and never reads or writes Secrets. The six execution
 values remain strings, including the compact subscription-pool JSON.
+
+`HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT` is deterministic: `sthcircp` followed by
+the first 13 lowercase hexadecimal characters of SHA-256 over
+`"<canonical tenant D GUID>|<canonical Azure Local subscription D GUID>"`.
+The source bundle must contain exactly one `tag: "Azure Local"` entry. Routine
+sync may replace a present HCI receipt binding only with this derived value;
+an old or ad hoc name is never adopted, and sync neither inspects, deletes nor
+migrates storage at either the old or new account name.
 
 Tools rejects incomplete or malformed source bundles before publication.
 Reserved-subscription and identity separation checks are unchanged.
@@ -356,7 +365,7 @@ the Tools-controller credential as the Bicep execution identity.
 Both jobs in Bicep Sync require trusted Tools `main`. Scheduled runs use
 `33 2-23/4 * * *` (02:33, 06:33, 10:33, 14:33, 18:33 and 22:33 UTC)
 and apply changes. Manual dispatch defaults `plan_only` to `true`; clear it
-only for an approved apply. The first job reconciles the existing five
+only for an approved apply. The first job reconciles the six
 execution Variables. The second provisions module identities and, only after
 a successful apply, publishes their mapping. No consumer cutover is performed.
 The App must separately be approved for Actions Variables (`actions_variables: write`) on

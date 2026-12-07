@@ -8,7 +8,8 @@ BeforeAll {
     . (Join-Path $script:syncScripts 'lib' 'TestTenantSync.ps1')
     $script:executionNames = @(
         'VALIDATE_TENANT_ID', 'VALIDATE_CLIENT_ID', 'VALIDATE_SUBSCRIPTION_IDS',
-        'VALIDATE_MANAGEMENT_GROUP_ID', 'VALIDATE_PERSISTENT_SUBSCRIPTION_ID'
+        'VALIDATE_MANAGEMENT_GROUP_ID', 'VALIDATE_PERSISTENT_SUBSCRIPTION_ID',
+        'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT'
     )
 
     function New-BicepSyncTestBundle {
@@ -81,6 +82,32 @@ BeforeAll {
     }
 }
 
+Describe 'HCI receipt storage binding' {
+    It 'derives the deterministic account from canonical tenant and one Azure Local subscription' {
+        $values = New-BicepSyncTestBundle
+        $values.TEST_BAMI_TENANT_ID = '84f851fb-fdde-4254-b2a1-3b08f13a61be'
+        $values.TEST_BAMI_SUBSCRIPTION_IDS[0]['id'] = '8e73bb84-b83b-4310-a3aa-e46f5fe96c4b'
+        $values.TEST_BAMI_SUBSCRIPTION_IDS[0]['tag'] = 'Azure Local'
+
+        Get-AvmHciImageReceiptStorageAccount -Settings $values |
+            Should -BeExactly 'sthcircp6a162a459b310'
+    }
+
+    It 'requires exactly one Azure Local subscription' -ForEach @(
+        @{ Case = 'missing'; Count = 0 }
+        @{ Case = 'duplicate'; Count = 2 }
+    ) {
+        $values = New-BicepSyncTestBundle
+        if ($Count -eq 2) {
+            $values.TEST_BAMI_SUBSCRIPTION_IDS[0]['tag'] = 'Azure Local'
+            $values.TEST_BAMI_SUBSCRIPTION_IDS[1]['tag'] = 'Azure Local'
+        }
+
+        { Get-AvmHciImageReceiptStorageAccount -Settings $values } |
+            Should -Throw '*exactly one subscription tagged Azure Local*'
+    }
+}
+
 Describe 'Guarded nonsecret Bicep variable publication' {
     BeforeEach {
         $script:values = New-BicepSyncTestBundle
@@ -91,6 +118,7 @@ Describe 'Guarded nonsecret Bicep variable publication' {
             VALIDATE_PERSISTENT_SUBSCRIPTION_ID = $execution.TEST_BAMI_PERSISTENT_SUBSCRIPTION_ID
             VALIDATE_MANAGEMENT_GROUP_ID = $execution.TEST_BAMI_MANAGEMENT_GROUP_ID
             VALIDATE_SUBSCRIPTION_IDS = $execution.TEST_BAMI_SUBSCRIPTION_IDS
+            HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT = 'sthcircpfixture123'
         }
         $script:consumer = [ordered]@{}
         foreach ($variableName in $script:executionNames) { $script:consumer[$variableName] = $null }
@@ -103,6 +131,7 @@ Describe 'Guarded nonsecret Bicep variable publication' {
         $script:waits = [System.Collections.Generic.List[int]]::new()
         Mock Start-Sleep { param($Seconds) $script:waits.Add($Seconds) }
         Mock Write-Information {}
+        Mock Get-AvmHciImageReceiptStorageAccount { 'sthcircpfixture123' }
         Mock Get-AvmBicepTestTenantSnapshot {
             $script:reads++
             $script:events.Add("read:$script:reads")
@@ -121,7 +150,7 @@ Describe 'Guarded nonsecret Bicep variable publication' {
         Mock Invoke-RepositorySyncProcess { throw 'Publication tests must not launch processes.' }
     }
 
-    It 'defaults to a read-only plan containing only five execution names' {
+    It 'defaults to a read-only plan containing only managed execution names' {
         $result = Invoke-AvmBicepTestTenantSync -Values $script:values
         $result.Status | Should -BeExactly 'Planned'
         $result.PlanOnly | Should -BeTrue
@@ -143,7 +172,7 @@ Describe 'Guarded nonsecret Bicep variable publication' {
         Should -Invoke Invoke-AvmBicepTestTenantVariableApi -Exactly 0
     }
 
-    It 'maps only the five validated source fields without renaming or mutating the source bundle' {
+    It 'maps the five validated source fields and derived HCI binding without mutating the source bundle' {
         $before = $script:values | ConvertTo-Json -Depth 8 -Compress
         $bundle = Get-AvmBamiSettings -Values $script:values
         $result = Invoke-AvmBicepTestTenantSync -Values $script:values -Apply
@@ -158,6 +187,8 @@ Describe 'Guarded nonsecret Bicep variable publication' {
         for ($i = 0; $i -lt $sourceNames.Count; $i++) {
             $script:consumer[$script:executionNames[$i]].Value | Should -BeExactly $bundle[$sourceNames[$i]]
         }
+        $script:consumer.HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT.Value |
+            Should -BeExactly 'sthcircpfixture123'
         @($result.ChangedNames | Sort-Object) | Should -Be @($script:executionNames | Sort-Object)
     }
 
@@ -212,6 +243,38 @@ Describe 'Guarded nonsecret Bicep variable publication' {
         foreach ($name in $script:executionNames | Where-Object { $_ -cne 'VALIDATE_SUBSCRIPTION_IDS' }) {
             $script:consumer[$name].Value | Should -BeExactly $script:projection[$name]
         }
+    }
+
+    It 'plans and applies only the deterministic HCI receipt binding retarget' {
+        Initialize-BicepSyncTestCandidate
+        Set-BicepSyncTestValue -Name 'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT' `
+            -Value 'sthcircpoldtenant12'
+
+        $planned = Invoke-AvmBicepTestTenantSync -Values $script:values
+        $planned.Status | Should -BeExactly 'Planned'
+        $planned.ChangedNames | Should -Be @('HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT')
+
+        $applied = Invoke-AvmBicepTestTenantSync -Values $script:values -Apply
+        $applied.Status | Should -BeExactly 'Published'
+        $applied.ChangedNames | Should -Be @('HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT')
+        $script:attempts.Count | Should -Be 1
+        $script:attempts[0].Method | Should -BeExactly 'PATCH'
+        $script:attempts[0].Name | Should -BeExactly 'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT'
+        $script:consumer.HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT.Value |
+            Should -BeExactly 'sthcircpfixture123'
+    }
+
+    It 'refuses an ad hoc HCI binding source instead of adopting its value' {
+        Initialize-BicepSyncTestCandidate
+        Set-BicepSyncTestValue -Name 'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT' `
+            -Value 'sthcircpwynbndpgxvc6c'
+        $script:values.HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT = 'sthcircpwynbndpgxvc6c'
+
+        { Invoke-AvmBicepTestTenantSync -Values $script:values -Apply } |
+            Should -Throw '*derived from the BAMI bundle*must not be supplied*'
+        Should -Invoke Invoke-AvmBicepTestTenantVariableApi -Exactly 0
+        $script:consumer.HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT.Value |
+            Should -BeExactly 'sthcircpwynbndpgxvc6c'
     }
 
     It 'does not rewrite an untagged or differently formatted pool when the effective tags are unchanged' {
@@ -357,12 +420,12 @@ Describe 'Guarded nonsecret Bicep variable publication' {
         Should -Invoke Invoke-RepositorySyncProcess -Exactly 0
     }
 
-    It 'normalizes JSON or native subscription arrays and verifies all five published values' -ForEach @($false, $true) {
+    It 'normalizes JSON or native subscription arrays and verifies all managed execution values' -ForEach @($false, $true) {
         if ($_) { $script:values.TEST_BAMI_SUBSCRIPTION_IDS = $script:values.TEST_BAMI_SUBSCRIPTION_IDS | ConvertTo-Json -Depth 5 }
         $result = Invoke-AvmBicepTestTenantSync -Values $script:values -Apply
         $result.Status | Should -BeExactly 'Published'
         $result.PlanOnly | Should -BeFalse
-        $script:attempts | Should -HaveCount 5
+        $script:attempts | Should -HaveCount 6
         @($script:attempts.Name | Sort-Object) | Should -Be @($script:executionNames | Sort-Object)
         @($script:attempts.Name) | Should -Not -Contain 'TEST_BAMI_CONTROLLER_CLIENT_ID'
         @($script:attempts.Name) | Should -Not -Contain 'TEST_BAMI_ADMIN_SUBSCRIPTION_ID'
@@ -375,7 +438,7 @@ Describe 'Guarded nonsecret Bicep variable publication' {
         $subscriptions | Should -Not -Match '\r|\n'
         $lastWrite = $script:events.IndexOf("write:$($script:attempts[-1].Name)")
         @($script:events[($lastWrite + 1)..($script:events.Count - 1)] | Where-Object { $_ -like 'read:*' }) | Should -HaveCount 3
-        Should -Invoke Get-AvmBicepTestTenantSnapshot -Exactly 13
+        Should -Invoke Get-AvmBicepTestTenantSnapshot -Exactly 15
         @($script:attempts.Method | Select-Object -Unique) | Should -Be @('POST')
     }
 
@@ -395,7 +458,7 @@ Describe 'Guarded nonsecret Bicep variable publication' {
         $second = Invoke-AvmBicepTestTenantSync -Values $script:values -Apply
         $first.Status | Should -BeExactly 'Published'
         $second.Status | Should -BeExactly 'NoChange'
-        $script:attempts | Should -HaveCount 5
+        $script:attempts | Should -HaveCount 6
     }
 
     Context 'Acknowledged write readback visibility' {
@@ -613,7 +676,7 @@ Describe 'Guarded nonsecret Bicep variable publication' {
         'TEST_SUBSCRIPTION_IDS', 'VALIDATE_SUBSCRIPTION_ID', 'ARM_MGMTGROUP_ID'
     ) {
         { Set-AvmBicepTestTenantVariable -Expected $script:consumer -Name $_ -Value 'value' } |
-            Should -Throw '*Only the five Bicep execution variables*'
+            Should -Throw '*Only managed Bicep execution and module mapping variables*'
         Should -Invoke Get-AvmBicepTestTenantSnapshot -Exactly 0
         Should -Invoke Invoke-AvmBicepTestTenantVariableApi -Exactly 0
     }
@@ -743,7 +806,7 @@ Describe 'Guarded nonsecret Bicep variable publication' {
         $script:consumer.VALIDATE_CLIENT_ID.Value | Should -BeExactly 'outside-value'
     }
 
-    It 'fails honestly if complete or final readback is unavailable after initialization' -ForEach @(12, 13) {
+    It 'fails honestly if complete or final readback is unavailable after initialization' -ForEach @(14, 15) {
         $script:failedRead = $_
         $script:onRead = {
             param($Read)
@@ -751,7 +814,7 @@ Describe 'Guarded nonsecret Bicep variable publication' {
         }
         { Invoke-AvmBicepTestTenantSync -Values $script:values -Apply } |
             Should -Throw '*publication is unverified*No automatic rollback or write retry*Readback unavailable*'
-        $script:attempts | Should -HaveCount 5
+        $script:attempts | Should -HaveCount 6
         foreach ($name in $script:executionNames) {
             $script:consumer[$name].Value | Should -BeExactly $script:projection[$name]
         }
@@ -805,7 +868,7 @@ Describe 'Guarded nonsecret Bicep variable publication' {
             }
         }
 
-        It 'publishes and extends the compact mapping without changing the five existing values' {
+        It 'publishes and extends the compact mapping without changing the six existing execution values' {
             $result = Invoke-AvmBicepTestTenantSync -Values $script:values -ModuleClientIds $script:clientIds -Apply
             $result.ChangedNames | Should -Be @('VALIDATE_MODULE_CLIENT_IDS')
             $script:attempts | Should -HaveCount 1
@@ -1046,7 +1109,7 @@ Describe 'Narrow GitHub nonsecret variable adapter' {
         Should -Invoke Invoke-RepositorySyncProcess -Exactly 0
     }
 
-    It 'snapshots the five execution variables and module mappings while ignoring old aliases and legacy values' {
+    It 'snapshots the six execution variables and module mappings while ignoring old aliases and legacy values' {
         $unmanaged = @(
             'ARM_TENANT_ID', 'TEST_BAMI_CONTROLLER_CLIENT_ID', 'TEST_BAMI_MODULE_PATHS',
             'TEST_BAMI_TENANT_ID', 'TEST_BAMI_BICEP_CLIENT_ID', 'TEST_BAMI_SUBSCRIPTION_IDS',
@@ -1061,7 +1124,7 @@ Describe 'Narrow GitHub nonsecret variable adapter' {
             )
         }
         $snapshot = Get-AvmBicepTestTenantSnapshot
-        $snapshot.Count | Should -Be 8
+        $snapshot.Count | Should -Be 9
         @($snapshot.Keys | Sort-Object) | Should -Be @((@($script:executionNames) + @(
                     'VALIDATE_MODULE_CLIENT_IDS', 'VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS',
                     'VALIDATE_MODULE_BILLING_SCOPES'
@@ -1074,7 +1137,7 @@ Describe 'Narrow GitHub nonsecret variable adapter' {
 
     It 'distinguishes genuinely absent variables from unreadable collection responses' {
         $snapshot = Get-AvmBicepTestTenantSnapshot
-        $snapshot.Count | Should -Be 8
+        $snapshot.Count | Should -Be 9
         @($snapshot.Values | Where-Object { $null -ne $_ }) | Should -HaveCount 0
         $script:response.StdOut = ''
         { Get-AvmBicepTestTenantSnapshot } | Should -Throw '*empty variable collection*'
