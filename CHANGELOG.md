@@ -462,6 +462,10 @@ section when cutting a release.
 
 ### Fixed
 
+- Bicep E2E deployment submissions rejected synchronously for region-ineligible
+  errors now confirm that no deployment exists, classify nested structured
+  details through the retry policy, and retry fresh in another region without
+  polling a never-submitted deployment during cleanup.
 - Local Terraform calls forward the parent's telemetry decision even when the
   child exposes `enable_telemetry` without a location input. Freshly instrumented
   direct and nested children explicitly inherit the root opt-out on the first
