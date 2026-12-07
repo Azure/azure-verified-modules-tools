@@ -136,6 +136,7 @@ Describe 'Terraform monorepo release planning' {
             Mock Get-AvmTerraformReleasePullRequest { @($Request) }
             {
                 Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
+                    -ModulePath 'tf/ptn/example-repo' `
                     -TargetCommit $F.Target -SkipModuleVersionCheck
             } | Should -Throw '*tf/ptn/example-repo/1.3.0*automated releases are limited to 0.x*'
             Mock Set-AvmReleaseTagProposalsInternal { throw 'Unexpected tag write' }
@@ -145,6 +146,43 @@ Describe 'Terraform monorepo release planning' {
                     -ExpectedProposalId ('a' * 64) -SkipModuleVersionCheck -Confirm:$false
             } | Should -Throw '*tf/ptn/example-repo/1.3.0*automated releases are limited to 0.x*'
             Should -Invoke Set-AvmReleaseTagProposalsInternal -Exactly 0
+        }
+    }
+
+    It 'skips a v1+ proposal without losing 0.x releases when encountered <Order>' -ForEach @(
+        @{ Order = 'first'; Names = @('advanced', 'example-repo') }
+        @{ Order = 'last'; Names = @('example-repo', 'advanced') }
+    ) {
+        InModuleScope Avm.Authoring -Parameters @{ Names = $Names } {
+            param($Names)
+            Mock Assert-AvmTerraformReleaseContext {}
+            Mock Get-AvmTerraformMonorepoIndex {
+                foreach ($name in $Names) {
+                    @{
+                        ModuleId = "avm-ptn-$name"
+                        ModulePath = "tf/ptn/$name"
+                        Repository = "Azure/terraform-azurerm-avm-ptn-$name"
+                        RegistryAddress = "Azure/avm-ptn-$name/azurerm"
+                    }
+                }
+            }
+            Mock Get-AvmReleaseRemoteTags { @{} }
+            Mock Get-AvmTerraformReleaseTagState {
+                @{
+                    BaseVersion = if ($ModulePath -ceq 'tf/ptn/advanced') { [version]'1.0.0' } else { [version]'0.1.3' }
+                    BaseCommit = 'c' * 40
+                    ReusedTag = ''
+                }
+            }
+            Mock Test-AvmTerraformReleaseTreeChanged { $true }
+            Mock Get-AvmTerraformReleasePullRequest {
+                @{ Number = 42; Title = 'fix: test'; Bump = 'patch'; AdditionalNote = '' }
+            }
+            $plan = @(Initialize-AvmTerraformReleaseMatrix -Root $TestDrive -TargetCommit ('d' * 40) `
+                    -SkipModuleVersionCheck -WarningVariable skipped)
+            $plan.Tag | Should -BeExactly 'tf/ptn/example-repo/0.1.4'
+            $skipped | Should -HaveCount 1
+            [string]$skipped[0] | Should -Match 'tf/ptn/advanced/1\.0\.1'
         }
     }
 

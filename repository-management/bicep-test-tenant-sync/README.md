@@ -94,6 +94,12 @@ putting the mapping on the command line. Existing variables are protected by
 the shared pre-write and readback checks; unacknowledged writes are never
 retried or rolled back automatically.
 
+A full BAMI tenant rotation may retarget an unchanged module only when a
+BAMI-controller Graph batch proves every old client ID is absent from the
+current tenant and every applied replacement client is present. Mixed evidence,
+removal, or any old client still present fails before publication. The exception
+does not permit routine retargets to unverified IDs.
+
 ### Subscription-vending billing scope handoff
 
 When the exact `avm/ptn/lz/sub-vending` selector remains configured and the
@@ -114,6 +120,20 @@ group/provider evidence. Removing a configured membership is allowed only for
 that module's verified principal. Removed modules require a complete checkout
 and verified identity and federation evidence. The bootstrap-owned subscription-vending
 identity is not deleted; its module removal currently requires manual intervention.
+
+After initialization and before plan, Bicep identity sync reads state without
+refreshing it and compares BAMI identity tenant/subscription evidence with the
+configured `TEST_BAMI_*` values. Matching or empty state is unchanged. When all
+managed identities belong to one previous tenant, sync saves `terraform state pull`
+to a timestamped `bicep-module-identities.tfstate.bami-rotation-*` blob in the
+same TME container, then forgets each `module.bicep["<path>"]` address under
+the backend lock. No provider is called and no Azure identity is deleted.
+
+The normal plan guard then permits the resulting pure BAMI creates, and apply
+publishes the new `VALIDATE_MODULE_CLIENT_IDS` mapping. Mixed current/previous
+or multiple-previous-tenant evidence fails closed. The backup and old variables
+remain the rollback evidence while old-tenant resources await separate cleanup.
+
 After verification, `terraform show -no-color`
 displays the saved plan's resource actions and attribute differences in the
 job log, including plan-only runs. Apply streams resource progress as it
@@ -125,8 +145,8 @@ checks the exact state blob. A held lease is broken once, conditional on its
 observed ETag, and must be verified released before Terraform starts. The
 preflight requires the configured state backend identity and exact Bicep Sync
 workflow. Failures or uncertainty stop the operation; Terraform lock metadata
-and state contents are never downloaded or rewritten, and native operations
-are not retried.
+and state contents are never downloaded or rewritten by the lock preflight,
+and native operations are not retried.
 
 Workflow concurrency does not exclude external Terraform writers. This
 recovery accepts that unknown-owner risk and requires recorded SFI sign-off

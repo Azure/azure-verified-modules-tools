@@ -111,6 +111,139 @@ Describe 'Invoke-TerraformInit' {
     }
 }
 
+Describe 'Invoke-RepositorySyncBamiStateRotation' {
+    BeforeAll {
+        function New-RotationState {
+            param(
+                [string] $TenantId,
+                [string] $SubscriptionId,
+                [string[]] $Addresses
+            )
+
+            @{
+                values = @{
+                    root_module = @{
+                        child_modules = @($Addresses | ForEach-Object {
+                            $address = $_
+                            @{
+                                address = $address
+                                resources = @(@{
+                                    address = "$address.azapi_resource.identity[0]"
+                                    mode = 'managed'
+                                    type = 'azapi_resource'
+                                    values = @{
+                                        parent_id = "/subscriptions/$SubscriptionId/resourceGroups/rg-avm-test"
+                                        output = @{ properties = @{ tenantId = $TenantId } }
+                                    }
+                                })
+                            }
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    BeforeEach {
+        $script:rotationRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $script:rotationRoot
+        $script:settings = @{
+            TEST_BAMI_TENANT_ID = '10000000-0000-4000-8000-000000000001'
+            TEST_BAMI_ADMIN_SUBSCRIPTION_ID = '10000000-0000-4000-8000-000000000003'
+        }
+        $script:backend = [pscustomobject]@{
+            StorageAccountName = 'tmestorage'
+            ContainerName = 'tfstate'
+            SubscriptionId = '20000000-0000-4000-8000-000000000002'
+        }
+        $script:commands = [System.Collections.Generic.List[object]]::new()
+        $script:uploaded = $null
+        $script:rawState = ConvertTo-Json -Compress -InputObject @{
+            version = 4
+            terraform_version = '1.13.0'
+            serial = 12
+            lineage = 'lineage'
+            outputs = @{}
+            resources = @()
+        }
+    }
+
+    It 'backs up and forgets the previous-tenant <Kind> state without plan or destroy' -ForEach @(
+        @{ Kind = 'Repository'; Addresses = @('module.bami[0]') }
+        @{ Kind = 'Bicep'; Addresses = @('module.bicep["avm/res/fabric/capacity"]', 'module.bicep["avm/res/storage/storage-account"]') }
+    ) {
+        $state = New-RotationState `
+            -TenantId '30000000-0000-4000-8000-000000000001' `
+            -SubscriptionId '30000000-0000-4000-8000-000000000002' `
+            -Addresses $Addresses
+        Mock Invoke-RepositorySyncTerraform {
+            param($Arguments, $Capture, $Json)
+            $script:commands.Add(@{ Arguments = @($Arguments); Capture = [bool]$Capture; Json = [bool]$Json })
+            if (($Arguments -join ' ') -ceq 'show -json') { return $state }
+            if (($Arguments -join ' ') -ceq 'state pull') { return $script:rawState }
+            if ($Arguments[0] -ceq 'state' -and $Arguments[1] -ceq 'rm') { return }
+            throw "Unexpected Terraform arguments: $($Arguments -join ' ')"
+        }
+        Mock Invoke-RepositorySyncProcess {
+            param($Command, $Arguments)
+            $Command | Should -BeExactly 'az'
+            $fileIndex = [array]::IndexOf($Arguments, '--file') + 1
+            $nameIndex = [array]::IndexOf($Arguments, '--name') + 1
+            $script:uploaded = [pscustomobject]@{
+                Name = $Arguments[$nameIndex]
+                Content = [IO.File]::ReadAllText($Arguments[$fileIndex])
+            }
+            [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        $result = Invoke-RepositorySyncBamiStateRotation `
+            -Root $script:rotationRoot -Settings $script:settings -Backend $script:backend `
+            -BlobName 'example.tfstate' -Kind $Kind -Environment @{}
+
+        $result | Should -BeTrue
+        $script:uploaded.Name |
+            Should -Match '^example\.tfstate\.bami-rotation-\d{8}T\d{13}Z$'
+        $script:uploaded.Content | Should -BeExactly $script:rawState
+        @($script:commands | ForEach-Object { $_.Arguments -join ' ' } |
+            Where-Object { $_ -match '^(show -json|state pull|state rm )' }) |
+            Should -Be (@('show -json', 'state pull') + @($Addresses | ForEach-Object { "state rm $_" }))
+        @($script:commands | ForEach-Object { $_.Arguments[0] }) |
+            Should -Not -Contain 'plan'
+        @($script:commands | ForEach-Object { $_.Arguments[0] }) |
+            Should -Not -Contain 'apply'
+        @($script:commands | ForEach-Object { $_.Arguments -join ' ' }) |
+            Should -Not -Match 'refresh|destroy'
+        @(Get-ChildItem -LiteralPath $script:rotationRoot -File -Filter '.bami-state-*') |
+            Should -HaveCount 0
+        Should -Invoke Invoke-RepositorySyncProcess -Exactly 1
+    }
+
+    It 'does nothing when the <Kind> state already matches the configured tenant' -ForEach @(
+        @{ Kind = 'Repository'; Addresses = @('module.bami[0]') }
+        @{ Kind = 'Bicep'; Addresses = @('module.bicep["avm/res/storage/storage-account"]') }
+    ) {
+        $state = New-RotationState `
+            -TenantId $script:settings.TEST_BAMI_TENANT_ID `
+            -SubscriptionId $script:settings.TEST_BAMI_ADMIN_SUBSCRIPTION_ID `
+            -Addresses $Addresses
+        Mock Invoke-RepositorySyncTerraform {
+            param($Arguments)
+            $script:commands.Add(@{ Arguments = @($Arguments) })
+            ($Arguments -join ' ') | Should -BeExactly 'show -json'
+            return $state
+        }
+        Mock Invoke-RepositorySyncProcess { throw 'Matching state must not upload a backup.' }
+
+        $result = Invoke-RepositorySyncBamiStateRotation `
+            -Root $script:rotationRoot -Settings $script:settings -Backend $script:backend `
+            -BlobName 'example.tfstate' -Kind $Kind -Environment @{}
+
+        $result | Should -BeFalse
+        $script:commands | Should -HaveCount 1
+        Should -Invoke Invoke-RepositorySyncProcess -Exactly 0
+    }
+}
+
 Describe 'State identity wiring' {
     It 'starts ordinary previews and applies directly after matrix generation' {
         $workflow = Get-Content -LiteralPath (Join-Path $script:repoRoot (
@@ -174,6 +307,9 @@ Describe 'State identity wiring' {
         }
         $function.Extent.Text | Should -Match 'Assert-AvmRepositorySyncPlan'
         $function.Extent.Text | Should -Not -Match 'Invoke-TerraformWithRetry|force-unlock|state (rm|mv|push)|Start-Process'
+        $rotationIndex = $function.Extent.Text.IndexOf('Invoke-RepositorySyncBamiStateRotation')
+        $rotationIndex | Should -BeGreaterThan 0
+        $rotationIndex | Should -BeLessThan $function.Extent.Text.IndexOf("Invoke-RepositorySyncTerraform -Root")
     }
 
     It 'requires complete state configuration before any repository mutations' {

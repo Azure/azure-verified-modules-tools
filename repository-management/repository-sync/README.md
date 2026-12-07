@@ -5,10 +5,12 @@ one Terraform root, one `<repoId>.tfstate`, and one saved plan/apply per
 repository. The GitHub and Azure child modules remain separate for organization.
 The backend in TME uses its own state-only identity; AzAPI/AzureAD use BAMI.
 
-[State infrastructure](../../../infra/README.md) provisions the TME resource
-group, storage account, container, and federated state-only managed identity.
-Terraform AVM creates the infrastructure once using disposable local bootstrap
-state. That bootstrap state is separate from the live repo-sync state blobs.
+The [one-time TME state bootstrap record](https://msft.ghe.com/azure-cloud-native/Azure-Verified-Modules-Tooling-BAMI/blob/main/bootstrap/terraform/repository-sync-state/README.md)
+documents the already-deployed resource group, storage account, container, and
+federated state-only managed identity. It is retained in the private BAMI
+tooling repository and is not the live repo-sync identity implementation or a
+routine deployment path. Its local bootstrap state was discarded; live
+repo-sync state remains in the TME container.
 
 ## Authentication and configuration
 
@@ -70,7 +72,12 @@ disappears.
 Publishing-only sync skips module authoring and copies only the configured
 allowlist under `repository-sync/publishing-files/`. It adds missing files
 and updates only regular files whose Git blobs match current or previous
-reviewed Tools policy. Resolve any other collision explicitly before retrying.
+reviewed Tools policy. At first cutover, a `legacyBlob` on that repository's
+policy mapping may approve the exact existing blob after matching it to the
+same path in the pinned legacy managed-files source. Do not approve a
+module-owned notice as managed content. Resolve any other collision explicitly
+before retrying. Publishing-only sync reduces existing team write, maintain,
+and admin grants to triage without raising read grants.
 It also writes the monorepo
 environment's OIDC subjects and the persistent migration marker through
 repository Terraform. Settings and policy work keep `repository-sync-state-<moduleId>`.
@@ -187,11 +194,29 @@ plan, even when a new identity's client ID is unknown. Apply validates that save
 plan and applies it once. Foreign GitHub ownership, unexpected addresses/providers,
 and unrelated identity deletions or replacements are rejected. Only the exact
 naming transition and permission retirement below are allowed. Failed or uncertain
-operations stop without a second plan/apply, automatic import, or state rewrite.
+operations stop without a second plan/apply or automatic import.
 The sole retry exception is a verified lock-acquisition failure before the native
 operation starts, as described below. `-WhatIf` returns before external discovery
 or file writes.
 Sync does not run module deployment tests.
+
+### BAMI tenant rotation
+
+After initialization and before plan, sync reads current state without
+refreshing it and compares its BAMI identity tenant and administration
+subscription with the configured `TEST_BAMI_*` values. Matching or empty BAMI
+state is a no-op. A state owned by one consistent previous tenant is first
+copied with `terraform state pull` to a timestamped
+`<repoId>.tfstate.bami-rotation-*` blob in the same TME container. Sync then
+runs `terraform state rm module.bami[0]` under the backend lock. This removes
+only Terraform's BAMI ownership records; it does not call providers, refresh,
+delete Azure objects, or touch `module.github`.
+
+The normal guarded plan then creates the BAMI identity resources in the new
+tenant and updates repository settings. Mixed current/previous or
+multiple-previous-tenant evidence fails closed. The timestamped state backup
+and the old tenant variables remain the rollback evidence; old-tenant objects
+are left for separate cleanup.
 
 ### Automatic state-lock recovery
 
@@ -512,12 +537,12 @@ performing the copy needs Blob Data Reader on the old container and Blob Data
 Contributor on the new container. Provision access separately; do not grant the
 runtime state identity cross-tenant or provider-management permissions.
 
-1. Deploy the [Terraform AVM bootstrap](../../../infra/README.md). Save its
-   `workflowVariables` output to `infra/tme.outputs.json` before discarding the
-   local bootstrap state. This non-secret file contains the five backend environment
-   values and is ignored by Git. For an already-deployed bootstrap with no local
-   file, use the infrastructure README's read-only output recovery commands.
-   Leave provider and test-tenant variables unchanged.
+1. Use the already-deployed bootstrap only as an audit record; do not apply it
+   again. Its source and read-only output recovery commands are in the private
+   [BAMI archive](https://msft.ghe.com/azure-cloud-native/Azure-Verified-Modules-Tooling-BAMI/blob/main/bootstrap/terraform/repository-sync-state/README.md).
+   If the non-secret `workflowVariables` output is not already saved locally,
+   reconstruct it with those read-only commands and save it to
+   `infra/tme.outputs.json`. Leave provider and test-tenant variables unchanged.
 1. Before merging the tools change, disable the workflow
    and agree that no other
    operators will run manual sync or Terraform during the copy:

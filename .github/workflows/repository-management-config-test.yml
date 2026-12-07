@@ -6,7 +6,6 @@ on:
     branches: [main]
     paths:
       - 'repository-management/**'
-      - 'infra/**'
       - 'src/Avm.Authoring/**'
       - 'build/**'
       - 'build.ps1'
@@ -33,7 +32,6 @@ on:
     branches: [main]
     paths:
       - 'repository-management/**'
-      - 'infra/**'
       - 'src/Avm.Authoring/**'
       - 'build/**'
       - 'build.ps1'
@@ -96,8 +94,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  infra:
-    name: Validate state infrastructure
+  terraform:
+    name: Validate repository-management Terraform
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -112,9 +110,9 @@ jobs:
         with:
           terraform_version: latest
           terraform_wrapper: false
-      - name: Validate Terraform without deploying
+      - name: Test repository-management Terraform
         shell: pwsh
-        run: ./build.ps1 infra,test-tenant-terraform
+        run: ./build.ps1 test-tenant-terraform
 
   test:
     name: Test configuration

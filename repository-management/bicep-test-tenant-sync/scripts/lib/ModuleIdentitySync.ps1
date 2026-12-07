@@ -561,6 +561,9 @@ function Invoke-AvmBicepModuleIdentitySync {
             -repoId 'bicep-module-identities' -stateStorageAccountName $state.StorageAccountName `
             -stateContainerName $state.ContainerName -stateTenantId $state.TenantId `
             -stateSubscriptionId $state.SubscriptionId -stateClientId $state.ClientId -environment $environment
+        $null = Invoke-RepositorySyncBamiStateRotation -Root $TerraformRoot -Settings $settings `
+            -Backend $state -BlobName 'bicep-module-identities.tfstate' -Kind Bicep `
+            -Environment $environment -LockRecovery $lockRecovery
         Invoke-RepositorySyncTerraform -Root $TerraformRoot -Environment $environment -LockRecovery $lockRecovery -Quiet -Arguments @(
             'plan', '-input=false', '-no-color', '-lock-timeout=5m', "-var-file=$inputPath", "-out=$planPath"
         )
