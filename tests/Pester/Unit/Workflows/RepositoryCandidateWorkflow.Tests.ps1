@@ -73,14 +73,16 @@ Describe 'Repository sync candidate workflow' {
         }
     }
 
-    It 'uses one selected runtime to validate and load the index for <Scenario>' -TestCases @(
-        @{ Scenario = 'schedule'; Event = 'schedule'; Runtime = 'gallery'; Compatible = $true }
-        @{ Scenario = 'repository dispatch'; Event = 'repository_dispatch'; Runtime = 'gallery'; Compatible = $true }
-        @{ Scenario = 'manual checkout'; Event = 'workflow_dispatch'; Runtime = 'checkout'; Compatible = $true }
+    It 'uses one selected runtime and keeps forced file updates dispatch-only for <Scenario>' -TestCases @(
+        @{ Scenario = 'schedule'; Event = 'schedule'; Runtime = 'gallery'; Compatible = $true; ForceInput = 'true'; ExpectedForce = $false }
+        @{ Scenario = 'repository dispatch'; Event = 'repository_dispatch'; Runtime = 'gallery'; Compatible = $true; ForceInput = 'true'; ExpectedForce = $false }
+        @{ Scenario = 'manual checkout with force'; Event = 'workflow_dispatch'; Runtime = 'checkout'; Compatible = $true; ForceInput = 'true'; ExpectedForce = $true }
+        @{ Scenario = 'manual checkout without force'; Event = 'workflow_dispatch'; Runtime = 'checkout'; Compatible = $true; ForceInput = 'false'; ExpectedForce = $false }
         @{ Scenario = 'old Gallery package'; Event = 'schedule'; Runtime = 'gallery'; Compatible = $false }
     ) {
-        param($Event, $Runtime, $Compatible)
+        param($Event, $Runtime, $Compatible, $ForceInput, $ExpectedForce)
 
+        $script:prepare | Should -Match '(?m)^          SYNC_FORCE_FILE_UPDATE: \$\{\{ inputs\.force_file_update \}\}\r?$'
         $body = [regex]::Match($script:prepare,
             '(?ms)^      - name: Run Terraform, reconcile repository settings and prepare file updates\r?\n        run: \|\r?\n(?<body>.*?)^        shell: pwsh').Groups['body'].Value
         $run = [scriptblock]::Create($body)
@@ -104,13 +106,14 @@ function Get-AvmTerraformMonorepoModuleIndex {
         }
         $scripts = New-Item -ItemType Directory -Path (Join-Path $fixture 'scripts')
         @'
-param($terraformMonorepoModule, $authoringModulePath)
-[pscustomobject]@{ Index = $terraformMonorepoModule; AuthoringPath = $authoringModulePath }
+param($terraformMonorepoModule, $authoringModulePath, [switch] $forceFileUpdate)
+[pscustomobject]@{ Index = $terraformMonorepoModule; AuthoringPath = $authoringModulePath; ForceFileUpdate = $forceFileUpdate.IsPresent }
 '@ | Set-Content -LiteralPath (Join-Path $scripts.FullName 'Invoke-RepositorySync.ps1')
         $workspace = @{
             GITHUB_WORKSPACE = $fixture
             RUNNER_TEMP = $fixture
             SYNC_EVENT = $Event
+            SYNC_FORCE_FILE_UPDATE = [string] $ForceInput
             SYNC_REPO_NAME = 'fixture'
             USE_WORKFLOW_AUTHORING_SOURCE = ($Runtime -eq 'checkout').ToString().ToLowerInvariant()
             PSModulePath = (Join-Path $fixture 'gallery') + [IO.Path]::PathSeparator + (Join-Path $PSHOME 'Modules')
@@ -128,6 +131,7 @@ param($terraformMonorepoModule, $authoringModulePath)
                 $result = @(& $run)[-1]
                 $result.Index.ModuleId | Should -BeExactly $Runtime
                 $result.Index.Root | Should -BeExactly (Join-Path $fixture '.avm-monorepo')
+                $result.ForceFileUpdate | Should -Be $ExpectedForce
                 if ($Runtime -eq 'checkout') {
                     $result.AuthoringPath | Should -BeExactly (Join-Path $fixture 'src' 'Avm.Authoring' 'Avm.Authoring.psd1')
                 }
