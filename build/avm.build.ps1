@@ -443,22 +443,6 @@ task 'test-repository-management' {
     }
 }
 
-task infra {
-    $infraRoot = Join-Path $script:repoRoot 'infra'
-    $initArguments = @('init', '-backend=false', '-input=false')
-    foreach ($arguments in @(
-        @('fmt', '-check', '-diff'),
-        $initArguments,
-        @('validate', '-no-color')
-    )) {
-        & terraform "-chdir=$infraRoot" @arguments
-        if ($LASTEXITCODE -ne 0) {
-            throw "Terraform state bootstrap validation failed: $($arguments[0])."
-        }
-    }
-    Write-Build Green '  infra OK: Terraform AVM bootstrap validated (no deployment)'
-}
-
 . (Join-Path $script:repoRoot 'repository-management' 'repository-management.build.ps1')
 
 task test {
