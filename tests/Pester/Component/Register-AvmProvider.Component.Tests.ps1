@@ -74,6 +74,8 @@ Describe 'Register-AvmProvider with a Bicep registry manifest' -Tag Component {
 
     It 'exports the cmdlet and routes avm register-providers to it' {
         Get-Command Register-AvmProvider -Module Avm.Authoring | Should -Not -BeNullOrEmpty
+        (Get-Module Avm.Authoring).PrivateData.AvmCapabilities.PublicProviderRegistration |
+            Should -Be 1
         $entry = InModuleScope Avm.Authoring {
             Get-AvmVerbRegistry | Where-Object { ($_.Path -join ' ') -ceq 'register-providers' }
         }
