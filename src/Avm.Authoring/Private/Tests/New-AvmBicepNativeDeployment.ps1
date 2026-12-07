@@ -50,8 +50,20 @@ function New-AvmBicepNativeDeployment {
     elseif ($entries.Count -ne 0) {
         throw [AvmConfigurationException]::new('A fresh deployment identity was already recorded.')
     }
+    $regionalWhatIfFailure = $null
     if ($ShowProgress) {
-        Write-AvmBicepWhatIf -DeploymentInput $inputOptions -SensitiveValues $SensitiveValues
+        $whatIfFailure = Write-AvmBicepWhatIf -DeploymentInput $inputOptions -SensitiveValues $SensitiveValues
+        if ($whatIfFailure -is [System.Management.Automation.ErrorRecord] -and $ClassifyRetry) {
+            $whatIfResponse = Get-AvmBicepErrorResponse -ErrorRecord $whatIfFailure
+            if ((Get-AvmBicepDeploymentErrorKind -ErrorRecord $whatIfFailure) -eq 'Other' -and
+                $null -ne $whatIfResponse -and
+                $DeploymentInput.MetadataLocation -is [string] -and
+                -not [string]::IsNullOrWhiteSpace($DeploymentInput.MetadataLocation) -and
+                (Test-AvmBicepRetryErrorNode -Node $whatIfResponse -RetryKind Regional `
+                    -SubscriptionId $State['subscriptionId'] -ResourceLocation $DeploymentInput.MetadataLocation)) {
+                $regionalWhatIfFailure = $whatIfFailure
+            }
+        }
     }
     if ($Mode -eq 'InPlace') {
         $entry = $entries[0]
@@ -79,10 +91,24 @@ function New-AvmBicepNativeDeployment {
     $recoveredFailure = $false
     $notSubmitted = $false
     $rejectedRetryKind = 'None'
+    $rejectedRegion = $null
     $submissionState = [hashtable]::Synchronized(@{ Invoked = $false })
     $observed = @{}
     $progressOptions = @{ DeploymentId = $id; Observed = $observed; SensitiveValues = $SensitiveValues }
     if ($inputOptions.ContainsKey('DefaultProfile')) { $progressOptions.DefaultProfile = $inputOptions.DefaultProfile }
+    if ($null -ne $regionalWhatIfFailure) {
+        $entry['status'] = if ($Mode -eq 'InPlace') { 'Failed' } else { 'NotSubmitted' }
+        $notSubmitted = $true
+        $rejectedRetryKind = 'Regional'
+        $rejectedRegion = $DeploymentInput.MetadataLocation
+        Save-AvmBicepCleanupState -State $State -Path $StatePath -Confirm:$false
+        return [pscustomobject]@{
+            Status = 'fail'; DeploymentName = $name; DeploymentId = $id; Outputs = @{}; Attempt = $Attempt
+            RetryMode = 'Fresh'; ErrorKind = 'Other'; Outcome = 'NotSubmitted'
+            RejectedRegion = $rejectedRegion
+            ErrorRecord = $regionalWhatIfFailure; RecoveryErrorRecord = $null
+        }
+    }
     try {
         if ($ShowProgress) {
             $command = switch ($DeploymentInput.Scope) {
@@ -164,7 +190,7 @@ function New-AvmBicepNativeDeployment {
             try {
                 $rejectionOptions = @{
                     DeploymentId = $id; Failure = $_; SubscriptionId = $State['subscriptionId']
-                    ResourceLocation = $ResourceLocation
+                    ResourceLocation = $DeploymentInput.MetadataLocation
                 }
                 if ($inputOptions.ContainsKey('DefaultProfile')) {
                     $rejectionOptions.DefaultProfile = $inputOptions.DefaultProfile
@@ -174,6 +200,7 @@ function New-AvmBicepNativeDeployment {
                     $notSubmitted = $true
                     $entry['status'] = 'NotSubmitted'
                     $rejectedRetryKind = $rejection.RetryKind
+                    $rejectedRegion = $DeploymentInput.MetadataLocation
                     Write-AvmLog -Level Warning -Message (
                         "Deployment attempt '$name' was not submitted; Azure rejected it and the deployment is confirmed absent."
                     )
@@ -279,9 +306,16 @@ function New-AvmBicepNativeDeployment {
     Save-AvmBicepCleanupState -State $State -Path $StatePath -Confirm:$false
     if ($null -eq $outputs) { $outputs = @{} }
     return [pscustomobject]@{
-        Status = if ($entry['status'] -eq 'Succeeded') { 'pass' } else { 'fail' }
-        DeploymentName = $name; DeploymentId = $id; Outputs = $outputs; Attempt = $Attempt
-        RetryMode = $retryMode; ErrorKind = $kind; Outcome = $entry['status']
-        ErrorRecord = $failure; RecoveryErrorRecord = $recoveryFailure
+        Status              = if ($entry['status'] -eq 'Succeeded') { 'pass' } else { 'fail' }
+        DeploymentName      = $name
+        DeploymentId        = $id
+        Outputs             = $outputs
+        Attempt             = $Attempt
+        RetryMode           = $retryMode
+        ErrorKind           = $kind
+        Outcome             = $entry['status']
+        RejectedRegion      = $rejectedRegion
+        ErrorRecord         = $failure
+        RecoveryErrorRecord = $recoveryFailure
     }
 }
