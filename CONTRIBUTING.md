@@ -279,10 +279,10 @@ The pattern matches nested module tags such as `tf/res/network/foo/1.2.3`
 but not `tf/res/network/foo/0.2.3`. Verify effective protection before the
 canary, including a separate no-bypass rule for tag updates/deletions.
 
-For now, a `major` label increments the minor version. The workflow rejects
-the entire plan before writing if it contains a v1+ proposal. Dispatch a
-specific eligible 0.x module if a mixed plan is blocked. This is enforced at
-release time, not by an extra PR approval.
+For now, a `major` label increments the minor version. Fleet release runs
+report skipped v1+ proposals in the summary and continue with eligible 0.x
+modules. Explicit v1+ requests fail. This is enforced at release time, not
+by an extra PR approval.
 
 Also configure the existing Bicep-style
 `publish-approval` environment with required reviewers, no self-review or

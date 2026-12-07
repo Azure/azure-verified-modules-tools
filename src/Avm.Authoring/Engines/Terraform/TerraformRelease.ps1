@@ -316,8 +316,12 @@ function Get-AvmTerraformReleasePlanInternal {
             -BaseVersion $state.BaseVersion -Bump $bump
         $tag = "$($entry.ModulePath)/$version"
         if ($version.Major -ge 1) {
-            throw [InvalidOperationException]::new(
-                "Terraform release '$tag' is blocked: automated releases are limited to 0.x. The v1+ tag ruleset reserves creation for engineering owners. Use a module-specific dispatch for eligible 0.x releases.")
+            $message = "Terraform release '$tag' is blocked: automated releases are limited to 0.x. The v1+ tag ruleset reserves creation for engineering owners."
+            if ($ModulePath) {
+                throw [InvalidOperationException]::new($message)
+            }
+            Write-Warning $message
+            continue
         }
         if ($state.ReusedTag -and $state.ReusedTag -cne $tag) {
             throw [InvalidOperationException]::new(

@@ -156,6 +156,14 @@ jobs:
             -IdentityMigrationPath (Join-Path $env:RUNNER_TEMP 'bicep-module-identity-renames.json') `
             -MappingPath (Join-Path $env:RUNNER_TEMP 'bicep-module-client-ids.json') @options
 
+      - name: Sign in with the BAMI controller for mapping validation
+        if: github.event_name != 'workflow_dispatch' || !inputs.plan_only
+        uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c # v3.0.2
+        with:
+          tenant-id: ${{ vars.TEST_BAMI_TENANT_ID }}
+          subscription-id: ${{ vars.TEST_BAMI_ADMIN_SUBSCRIPTION_ID }}
+          client-id: ${{ vars.TEST_BAMI_CONTROLLER_CLIENT_ID }}
+
       - name: Create target-scoped Variables token
         if: github.event_name != 'workflow_dispatch' || !inputs.plan_only
         id: variables-token

@@ -55,6 +55,7 @@ Describe 'Repository Terraform saved-plan execution' -Tag Component {
             $script:fixture.Events.Add('state-preflight')
             $true
         }
+        Mock Invoke-RepositorySyncBamiStateRotation {}
         $script:parameters = @{
             terraformModulePath = $TestDrive
             repoId = 'avm-ptn-example-repo'
