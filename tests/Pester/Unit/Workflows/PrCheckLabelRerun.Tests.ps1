@@ -203,19 +203,46 @@ AfterAll {
 }
 
 Describe 'PR-check label observer reusable workflow' {
-    It 'keeps the observer read-only and limited to same-repository E2E signals' {
+    It 'keeps the observer read-only without checking out PR files' {
         @($script:observerWorkflow.on.Keys) | Should -Be @('workflow_call')
         $script:observerWorkflow.permissions.Keys | Should -BeNullOrEmpty
         $job = $script:observerWorkflow.jobs.observe
         $job.name | Should -BeExactly 'Observe E2E label event'
-        $job.if | Should -Match "github\.event_name == 'pull_request'"
-        $job.if | Should -Match 'head\.repo\.id == github\.event\.pull_request\.base\.repo\.id'
-        $job.if | Should -Match '"labeled","unlabeled"'
-        $job.if | Should -Match "'PR: Run Required E2E Tests'"
-        $job.if | Should -Match "'PR: Run All E2E Tests'"
         $job.permissions.Keys | Should -BeNullOrEmpty
         $job.steps | Should -HaveCount 1
         $job.steps[0].ContainsKey('uses') | Should -BeFalse
+    }
+
+    It 'observes Azure/avm bump label changes without authorizing fork reruns' {
+        $runner = @'
+const admits = Function('github', 'fromJSON', 'contains', `return (${process.env.AVM_OBSERVER_IF})`);
+const event = {
+  action: 'labeled', label: { name: 'patch' },
+  pull_request: { head: { repo: { id: 1 } }, base: { repo: { id: 1 } } }
+};
+const github = { event, event_name: 'pull_request', repository: 'Azure/avm' };
+const observe = () => admits(github, JSON.parse, (list, value) => list.includes(value));
+const added = observe();
+event.action = 'unlabeled';
+const removed = observe();
+github.repository = 'Azure/bicep-registry-modules';
+const otherRepo = observe();
+github.repository = 'Azure/avm';
+event.pull_request.head.repo.id = 2;
+const fork = observe();
+console.log(JSON.stringify({ added, removed, otherRepo, fork }));
+'@
+        $result = & $script:module {
+            param($Node, $Runner, $Condition)
+            Invoke-AvmProcess -FilePath $Node -ArgumentList @('-e', $Runner) `
+                -EnvVars @{ AVM_OBSERVER_IF = $Condition } -Label 'Evaluate label observer gate' -IgnoreExitCode
+        } $script:node $runner $script:observerWorkflow.jobs.observe.if
+        $result.ExitCode | Should -Be 0 -Because $result.StdErr
+        $output = $result.StdOut | ConvertFrom-Json
+        $output.added | Should -BeTrue
+        $output.removed | Should -BeTrue
+        $output.otherRepo | Should -BeFalse
+        $output.fork | Should -BeFalse
     }
 }
 
@@ -397,10 +424,14 @@ Describe 'PR-check label rerun action' {
         @($output.calls | Where-Object kind -EQ 'sleep') | Should -HaveCount 0
     }
 
-    It 'reruns Azure/avm when an unscoped E2E label was not observed by the monorepo initializer' {
+    It 'refreshes the same Azure/avm run once when an E2E label is <Change>' -ForEach @(
+        @{ Change = 'added'; Labels = @(@{ name = 'PR: Run Required E2E Tests' }) }
+        @{ Change = 'removed'; Labels = @() }
+    ) {
         $fixture = New-PrCheckRerunFixture
         $fixture.repository = 'avm'
         $fixture.observer.head_repository.full_name = 'Azure/avm'
+        $fixture.labels = $Labels
         $fixture.runJobs = @([pscustomobject]@{
                 name = 'Initialize module checks'
                 steps = @([pscustomobject]@{
@@ -412,7 +443,16 @@ Describe 'PR-check label rerun action' {
         $result = Invoke-PrCheckRerunScript -Fixture $fixture
 
         $result.ExitCode | Should -Be 0
-        ($result.StdOut | ConvertFrom-Json).outputs.outcome | Should -BeExactly 'rerun-requested'
+        $output = $result.StdOut | ConvertFrom-Json
+        $output.outputs.outcome | Should -BeExactly 'rerun-requested'
+        @($output.calls | Where-Object kind -EQ 'rerun').options.run_id | Should -Be @($fixture.runs[0].id)
+
+        $fixture.runJobs[0].steps[0].started_at = '2026-11-26T10:00:01Z'
+        $result = Invoke-PrCheckRerunScript -Fixture $fixture
+        $result.ExitCode | Should -Be 0
+        $output = $result.StdOut | ConvertFrom-Json
+        $output.outputs.outcome | Should -BeExactly 'already-observed'
+        @($output.calls | Where-Object kind -EQ 'rerun') | Should -BeNullOrEmpty
     }
 
     It 'reruns when the Bicep initializer cannot prove it read labels after the observer started' -ForEach @(

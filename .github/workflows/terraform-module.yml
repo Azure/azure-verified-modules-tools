@@ -85,6 +85,10 @@ on:
         description: 'Protected deployment environment for Azure/avm credentialed checks.'
         type: string
         default: ''
+      authoringArtifact:
+        description: Trusted same-run authoring artifact prepared by the Azure/avm initializer.
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -128,6 +132,7 @@ jobs:
           REPOSITORY_ID: ${{ github.repository_id }}
           TOOLS_REF: ${{ inputs.toolsRef }}
           ENVIRONMENT_NAME: ${{ inputs.environmentName }}
+          AUTHORING_ARTIFACT: ${{ inputs.authoringArtifact }}
           CREDENTIALS_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false) }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -135,12 +140,15 @@ jobs:
           if ($env:GITHUB_REPOSITORY -cne 'Azure/avm') {
               if (@($values + @(
                           $env:APPROVED_MODULE_SHA, $env:TOOLS_REF,
-                          $env:ENVIRONMENT_NAME
+                          $env:ENVIRONMENT_NAME, $env:AUTHORING_ARTIFACT
                       ) |
                     Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count -ne 0) {
                   throw 'Monorepo identity, SHA, Tools, and environment inputs are supported only for Azure/avm.'
               }
               exit 0
+          }
+          if ($env:AUTHORING_ARTIFACT -cnotmatch '^avm-authoring-[0-9a-f]{32}$') {
+              throw 'Azure/avm checks require the initializer authoring artifact.'
           }
           if (@($values | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -ne 0) {
               throw 'Azure/avm calls must provide moduleId, modulePath, and moduleType.'
@@ -195,6 +203,7 @@ jobs:
   bootstrap:
     name: Prepare authoring runtime
     needs: validate-inputs
+    if: github.repository != 'Azure/avm'
     permissions:
       contents: read
     uses: ./.github/workflows/authoring-bootstrap.yml
@@ -331,7 +340,11 @@ jobs:
 
   unit-test:
     name: Unit tests
-    needs: bootstrap
+    needs: [validate-inputs, bootstrap]
+    if: >-
+      !failure() && !cancelled() &&
+      needs.validate-inputs.result == 'success' &&
+      (needs.bootstrap.result == 'success' || (github.repository == 'Azure/avm' && needs.bootstrap.result == 'skipped'))
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -362,7 +375,7 @@ jobs:
       - name: Download prepared authoring runtime
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: ${{ needs.bootstrap.outputs.artifact }}
+          name: ${{ inputs.authoringArtifact || needs.bootstrap.outputs.artifact }}
           path: ${{ runner.temp }}/avm-authoring
 
       - name: Unit tests
@@ -375,8 +388,11 @@ jobs:
 
   pr-check-fork:
     name: PR check (fork)
-    if: github.event.pull_request.head.repo.fork == true
-    needs: bootstrap
+    if: >-
+      !failure() && !cancelled() && needs.validate-inputs.result == 'success' &&
+      (needs.bootstrap.result == 'success' || (github.repository == 'Azure/avm' && needs.bootstrap.result == 'skipped')) &&
+      github.event.pull_request.head.repo.fork == true
+    needs: [validate-inputs, bootstrap]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -398,7 +414,7 @@ jobs:
       - name: Download prepared authoring runtime
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: ${{ needs.bootstrap.outputs.artifact }}
+          name: ${{ inputs.authoringArtifact || needs.bootstrap.outputs.artifact }}
           path: ${{ runner.temp }}/avm-authoring
 
       - name: Run PR check without policy
@@ -413,8 +429,11 @@ jobs:
 
   pr-check:
     name: PR check
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false)
-    needs: [bootstrap, subscriptions]
+    if: &credentialed-runtime-ready >-
+      !failure() && !cancelled() && needs.validate-inputs.result == 'success' && needs.subscriptions.result == 'success' &&
+      (needs.bootstrap.result == 'success' || (github.repository == 'Azure/avm' && needs.bootstrap.result == 'skipped')) &&
+      (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false))
+    needs: [validate-inputs, bootstrap, subscriptions]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -533,7 +552,7 @@ jobs:
       - name: Download prepared authoring runtime
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: ${{ needs.bootstrap.outputs.artifact }}
+          name: ${{ inputs.authoringArtifact || needs.bootstrap.outputs.artifact }}
           path: ${{ runner.temp }}/avm-authoring
 
       - name: PR check
@@ -545,8 +564,8 @@ jobs:
 
   integration-test:
     name: Integration tests
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false)
-    needs: [bootstrap, subscriptions]
+    if: *credentialed-runtime-ready
+    needs: [validate-inputs, bootstrap, subscriptions]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -596,7 +615,7 @@ jobs:
       - name: Download prepared authoring runtime
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: ${{ needs.bootstrap.outputs.artifact }}
+          name: ${{ inputs.authoringArtifact || needs.bootstrap.outputs.artifact }}
           path: ${{ runner.temp }}/avm-authoring
 
       - name: Validate required features offline
@@ -665,8 +684,11 @@ jobs:
 
   discover-examples:
     name: Discover E2E tests
-    if: github.event.repository.name != 'terraform-azurerm-avm-template'
-    needs: bootstrap
+    if: >-
+      !failure() && !cancelled() && needs.validate-inputs.result == 'success' &&
+      (needs.bootstrap.result == 'success' || (github.repository == 'Azure/avm' && needs.bootstrap.result == 'skipped')) &&
+      github.event.repository.name != 'terraform-azurerm-avm-template'
+    needs: [validate-inputs, bootstrap]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -697,7 +719,7 @@ jobs:
       - name: Download prepared authoring runtime
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: ${{ needs.bootstrap.outputs.artifact }}
+          name: ${{ inputs.authoringArtifact || needs.bootstrap.outputs.artifact }}
           path: ${{ runner.temp }}/avm-authoring
 
       - name: List runnable examples
@@ -839,12 +861,15 @@ jobs:
           "deploymentMatrix=$(ConvertTo-Json -InputObject $matrix -Compress)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
   e2e-test:
-    name: "E2E test (${{ matrix.testCase.IsRequired && 'required' || 'optional' }}): ${{ matrix.testCase.Name }} - ${{ matrix.testCase.SubscriptionName }}"
+    name: "${{ github.repository == 'Azure/avm' && format('Run {0} E2E test: {1} / ', matrix.testCase.IsRequired && 'Required' || 'Optional', matrix.testCase.Name) || '' }}E2E test (${{ matrix.testCase.IsRequired && 'required' || 'optional' }}): ${{ matrix.testCase.Name }} - ${{ matrix.testCase.SubscriptionName }}"
     if: >-
+      !failure() && !cancelled() && needs.validate-inputs.result == 'success' &&
+      (needs.bootstrap.result == 'success' || (github.repository == 'Azure/avm' && needs.bootstrap.result == 'skipped')) &&
+      needs.select-e2e-tests.result == 'success' &&
       github.event.repository.name != 'terraform-azurerm-avm-template' &&
       needs.discover-examples.outputs.runRequired == 'true' &&
       needs.select-e2e-tests.outputs.deploymentMatrix != '[]'
-    needs: [bootstrap, subscriptions, discover-examples, select-e2e-tests]
+    needs: [validate-inputs, bootstrap, subscriptions, discover-examples, select-e2e-tests]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1242,7 +1267,7 @@ jobs:
       - name: Download prepared authoring runtime
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: ${{ needs.bootstrap.outputs.artifact }}
+          name: ${{ inputs.authoringArtifact || needs.bootstrap.outputs.artifact }}
           path: ${{ runner.temp }}/avm-authoring
 
       - name: Validate required features offline
@@ -1324,15 +1349,32 @@ jobs:
           cleanupConfirmed: 'true'
 
   module-gate:
-    name: Report check status
+    name: ${{ github.repository == 'Azure/avm' && 'Enforce module checks' || 'Report check status' }}
     if: always()
     needs: [validate-inputs, bootstrap, subscriptions, unit-test, pr-check, pr-check-fork, integration-test, discover-examples, select-e2e-tests, e2e-test]
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pull-requests: write
     steps:
       - name: Evaluate and report check status
+        if: github.repository != 'Azure/avm'
         uses: Azure/azure-verified-modules-tools/.github/actions/report-check-status@632770bf8e682fd70e01891deb36b78320a94436
         with:
           ecosystem: terraform
           results: ${{ toJSON(needs) }}
+      - name: Check out trusted Tools source
+        if: github.repository == 'Azure/avm'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .avm-tools
+          persist-credentials: false
+      - name: Enforce module checks
+        if: github.repository == 'Azure/avm'
+        uses: ./.avm-tools/.github/actions/report-check-status
+        with:
+          ecosystem: terraform
+          results: ${{ toJSON(needs) }}
+          job-local: 'true'

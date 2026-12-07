@@ -8,6 +8,12 @@ inputs:
     description: Comma-separated module paths for a manual replay.
     required: false
     default: ''
+  authoringSource:
+    description: Gallery package or reviewed Tools repository source.
+    default: gallery
+  authoringRef:
+    description: Gallery version or Tools repository reference.
+    default: ''
 outputs:
   moduleMatrix:
     description: JSON matrix of selected module identities and environments.
@@ -18,6 +24,15 @@ outputs:
   targetCommit:
     description: Exact checkout SHA for the selected checks.
     value: ${{ steps.initialize.outputs.targetCommit }}
+  authoringArtifact:
+    description: Prepared Avm.Authoring runtime for all selected modules.
+    value: ${{ steps.authoring.outputs.artifact }}
+  requiredRequested:
+    description: Whether a live pull request label requests required E2E tests.
+    value: ${{ steps.initialize.outputs.requiredRequested }}
+  optionalRequested:
+    description: Whether a live pull request label requests optional E2E tests.
+    value: ${{ steps.initialize.outputs.optionalRequested }}
 runs:
   using: composite
   steps:
@@ -167,6 +182,7 @@ runs:
             }
         )
         $changedTerraform = $env:EVENT_NAME -ceq 'pull_request' -and $selected.Count -gt 0
+        $labels = @()
         if ($env:EVENT_NAME -ceq 'pull_request') {
             if ([string]$env:PR_TITLE -cnotmatch
                 '^(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^)]+\))?!?: \S.*$') {
@@ -215,3 +231,14 @@ runs:
             Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         "targetCommit=$env:TARGET_COMMIT" |
             Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        $optional = $labels -ccontains 'PR: Run All E2E Tests'
+        $required = $optional -or $labels -ccontains 'PR: Run Required E2E Tests'
+        "requiredRequested=$($required.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+        "optionalRequested=$($optional.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+    - name: Prepare authoring runtime
+      id: authoring
+      if: steps.initialize.outputs.hasModules == 'true'
+      uses: ./.avm-tools/.github/actions/prepare-authoring
+      with:
+        authoringSource: ${{ inputs.authoringSource }}
+        authoringRef: ${{ inputs.authoringRef }}

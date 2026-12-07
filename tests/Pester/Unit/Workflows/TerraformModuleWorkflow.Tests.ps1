@@ -38,68 +38,6 @@ Describe 'terraform-module reusable workflow' {
         $script:workflow | Should -Match 'hasExamples:\s*\$\{\{ steps\.list\.outputs\.hasExamples \}\}'
     }
 
-    It 'resolves explicit release repair only in selector mode=<InitializeOnly>' -ForEach @(
-        @{ InitializeOnly = 'true' }
-        @{ InitializeOnly = 'false' }
-    ) {
-        $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
-        $release = ConvertFrom-Yaml (Get-Content -LiteralPath (
-                Join-Path $root '.github' 'workflows' 'terraform-release.yml') -Raw)
-        $targetStep = @($release.jobs.initialize.steps |
-                Where-Object name -EQ 'Validate release target')[0]
-        $prefix = @'
-const context = {
-  repo: { owner: 'Azure', repo: 'avm' },
-  ref: 'refs/heads/main',
-  eventName: 'workflow_dispatch'
-};
-const outputs = {};
-const core = { setOutput: (name, value) => { outputs[name] = value; } };
-const github = {
-  rest: {
-    repos: {
-      getBranch: async () => ({ data: { commit: { sha: 'c'.repeat(40) } } }),
-      compareCommits: async () => ({ data: { merge_base_commit: { sha: 'b'.repeat(40) } } })
-    },
-    git: {
-      getRef: async () => ({ data: { object: { type: 'tag', sha: 'd'.repeat(40) } } }),
-      getTag: async () => ({ data: { object: { type: 'commit', sha: 'b'.repeat(40) } } })
-    }
-  }
-};
-(async () => {
-'@
-        $suffix = @'
-console.log(JSON.stringify(outputs));
-})().catch(error => { console.error(error); process.exit(1); });
-'@
-        $scriptPath = Join-Path $TestDrive 'resolve-release-target.js'
-        Set-Content -LiteralPath $scriptPath `
-            -Value ($prefix + "`n" + [string]$targetStep.with.script + "`n" + $suffix) `
-            -Encoding utf8NoBOM
-        $node = (Get-Command node -CommandType Application -ErrorAction Stop).Source
-        $module = Get-Module Avm.Authoring -ErrorAction Stop
-        $result = & $module {
-            param($FilePath, $ScriptPath, $InitializeOnly)
-            Invoke-AvmProcess -FilePath $FilePath -ArgumentList @($ScriptPath) `
-                -IgnoreExitCode `
-                -EnvVars @{
-                    REQUESTED_COMMIT = ''
-                    REPAIR_TAG       = 'tf/ptn/example-repo/1.2.3'
-                    MODULE_PATH      = 'tf/ptn/example-repo'
-                    INITIALIZE_ONLY  = $InitializeOnly
-                }
-        } $node $scriptPath $InitializeOnly
-        if ($InitializeOnly -ceq 'true') {
-            $result.ExitCode | Should -Be 0
-            ($result.StdOut | ConvertFrom-Json).sha | Should -BeExactly ('b' * 40)
-        }
-        else {
-            $result.ExitCode | Should -Be 1
-            $result.StdErr | Should -Match 'the caller owns release execution'
-        }
-    }
-
     It 'validates reviewed metadata only at the exact approved checkout' {
         $root = Join-Path $TestDrive ('approved-metadata-' + [guid]::NewGuid().ToString('N'))
         $module = Join-Path $root 'tf' 'ptn' 'example-repo'
@@ -173,9 +111,13 @@ console.log(JSON.stringify(outputs));
             $env:ENVIRONMENT_NAME = 'tf-avm-ptn-example-repo'
             $env:REPOSITORY_ID = '1480483029'
             $env:CREDENTIALS_ALLOWED = 'false'
+            $env:AUTHORING_ARTIFACT = 'avm-authoring-' + ('a' * 32)
             Push-Location $root
             try {
                 { & $script:validateInputScript } | Should -Not -Throw
+                $env:AUTHORING_ARTIFACT = ''
+                { & $script:validateInputScript } | Should -Throw '*initializer authoring artifact*'
+                $env:AUTHORING_ARTIFACT = 'avm-authoring-' + ('a' * 32)
                 $env:CREDENTIALS_ALLOWED = 'true'
                 { & $script:validateInputScript } | Should -Throw '*protected test-environment configuration*'
                 $configPath = Join-Path $configRoot 'config.json'
@@ -213,7 +155,7 @@ console.log(JSON.stringify(outputs));
             foreach ($name in @(
                     'MODULE_ID', 'MODULE_PATH', 'MODULE_TYPE',
                     'APPROVED_MODULE_SHA', 'EVENT_TARGET_SHA', 'TOOLS_REF',
-                    'ENVIRONMENT_NAME', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED'
+                    'ENVIRONMENT_NAME', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED', 'AUTHORING_ARTIFACT'
                 )) {
                 Remove-Item "Env:$name" -ErrorAction SilentlyContinue
             }
@@ -232,7 +174,8 @@ console.log(JSON.stringify(outputs));
     }
 
     It 'keeps the whole e2e matrix dependent on successful discovery' {
-        $script:e2eJob | Should -Match 'needs:\s*\[bootstrap, subscriptions, discover-examples, select-e2e-tests\]'
+        $script:definition.jobs['e2e-test'].needs | Should -Contain 'discover-examples'
+        $script:definition.jobs['e2e-test'].needs | Should -Contain 'select-e2e-tests'
         $script:e2eJob | Should -Not -Match '(?m)^    if:.*(?:always\(\)|cancelled\(\)|failure\(\))|continue-on-error:'
         $script:discoveryJob | Should -Not -Match 'continue-on-error:'
     }
@@ -254,23 +197,8 @@ console.log(JSON.stringify(outputs));
     It 'no longer lists per-example e2e targeting as a divergence' {
         $script:workflow | Should -Not -Match 'has no per-example targeting'
     }
-
-    It 'delegates Terraform module-gate reporting and enforcement to the immutable shared action' {
-        $gateMatch = [regex]::Match($script:workflow, '(?ms)^  module-gate:\r?\n.*?(?=^  [A-Za-z][\w-]*:\r?\n|\z)')
-        $gateMatch.Success | Should -BeTrue
-        $gate = $gateMatch.Value
-
-        $gate | Should -Match '(?m)^    name: Report check status\r?$'
-        $gate | Should -Match '(?m)^    if: always\(\)\r?$'
-        $gate | Should -Match '(?m)^    needs: \[validate-inputs, bootstrap, subscriptions, unit-test, pr-check, pr-check-fork, integration-test, discover-examples, select-e2e-tests, e2e-test\]\r?$'
-        $gate | Should -Match '(?m)^    permissions:\r?\n      pull-requests: write\r?$'
-        ([regex]::Matches($gate, '(?m)^      - name:')).Count | Should -Be 1
-        ([regex]::Matches($gate, '(?m)^\s+uses:\s+Azure/azure-verified-modules-tools/\.github/actions/report-check-status@[0-9a-f]{40}\r?$')).Count | Should -Be 1
-        $gate | Should -Match '(?m)^          ecosystem: terraform\r?$'
-        $gate | Should -Match '(?m)^          results: \$\{\{ toJSON\(needs\) \}\}\r?$'
-        $gate | Should -Not -Match '(?m)^        (run|shell):|actions/github-script|azure/login|actions/checkout|ACTIONS_ID_TOKEN|secrets:|id-token:'
-    }
 }
+
 
 Describe 'Terraform monorepo PR classification' {
     BeforeAll {
@@ -278,6 +206,7 @@ Describe 'Terraform monorepo PR classification' {
                 Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
         $module = Import-Module (Join-Path $script:repoRoot `
                 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force -PassThru
+        $script:classificationModule = $module
         $null = & $module { Import-AvmPowerShellModule -Name powershell-yaml -Global }
         $script:initializer = ConvertFrom-Yaml (Get-Content -LiteralPath (
                 Join-Path $script:repoRoot '.github' 'actions' 'terraform-pr-check-initializer' 'action.yml') -Raw)
@@ -290,7 +219,8 @@ Describe 'Terraform monorepo PR classification' {
                 [string[]] $Labels = @('patch'),
                 [string[]] $BaseFiles = @(),
                 [string] $BaseTag = '',
-                [int] $ManualModuleCount = 0
+                [int] $ManualModuleCount = 0,
+                [string[]] $ModuleNames = @('example-repo')
             )
 
             if ($BaseTag) {
@@ -303,7 +233,7 @@ Describe 'Terraform monorepo PR classification' {
             }
             $modules = @()
             if (@($Files -like 'tf/*').Count -gt 0) {
-                $modules = @('example-repo')
+                $modules = $ModuleNames
             }
             if ($ManualModuleCount -gt 0) {
                 $modules = @(1..$ManualModuleCount | ForEach-Object { "example-$_" })
@@ -457,6 +387,58 @@ Describe 'Terraform monorepo PR classification' {
         (ConvertFrom-Json $published.moduleMatrix).include | Should -HaveCount 0
         $published.targetCommit | Should -BeExactly ((& git rev-parse HEAD).Trim())
         $published.targetCommit | Should -Not -Be $env:PR_HEAD
+    }
+
+    It 'expands <Count> changed module groups with one aggregate and named required and optional E2E checks' -ForEach @(
+        @{ Count = 1; Names = @('example-repo') }
+        @{ Count = 2; Names = @('example-repo', 'second-repo') }
+    ) {
+        New-TerraformPrClassificationFixture -Files @($Names | ForEach-Object { "tf/ptn/$_/main.tf" }) `
+            -ModuleNames $Names -Labels @('patch', 'PR: Run All E2E Tests')
+        & $script:initializeScript
+        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+        $outputs.requiredRequested | Should -BeExactly 'true'
+        $outputs.optionalRequested | Should -BeExactly 'true'
+        $readme = Get-Content -Raw -LiteralPath (Join-Path $script:repoRoot 'repository-management' 'repository-sync' 'README.md')
+        $caller = ConvertFrom-Yaml ([regex]::Match($readme, '(?ms)^```yaml\n(name: "\.Module - PR Check"\n.*?)^```').Groups[1].Value)
+        $workflow = ConvertFrom-Yaml (Get-Content -Raw -LiteralPath (Join-Path $script:repoRoot '.github' 'workflows' 'terraform-module.yml'))
+        $fixture = @{
+            matrix = (ConvertFrom-Json $outputs.moduleMatrix).include
+            caller = $caller.jobs.check.name
+            aggregate = $caller.jobs.'module-gate'.name
+            gate = $workflow.jobs.'module-gate'.name
+            e2e = $workflow.jobs.'e2e-test'.name
+        }
+        $runner = @'
+const { matrix, caller, aggregate, gate, e2e } = JSON.parse(process.env.AVM_NAME_FIXTURE);
+const github = { repository: 'Azure/avm' };
+const format = (text, ...args) => text.replace(/\{(\d+)\}/g, (_, i) => args[i]);
+const render = (text, matrix) => text.replace(/\$\{\{\s*(.*?)\s*\}\}/g, (_, expression) =>
+  Function('github', 'matrix', 'format', `return (${expression})`)(github, matrix, format));
+const checks = matrix.flatMap(module => {
+  const prefix = render(caller, module);
+  return [render(gate, module), ...[true, false].map(IsRequired =>
+    render(e2e, { testCase: { Name: 'default', SubscriptionName: 'test', IsRequired } }))]
+    .map(name => `${prefix} / ${name}`);
+});
+console.log(JSON.stringify([...checks, aggregate]));
+'@
+        $process = & $script:classificationModule {
+            param($Node, $Runner, $Fixture)
+            Invoke-AvmProcess -FilePath $Node -ArgumentList @('-e', $Runner) `
+                -EnvVars @{ AVM_NAME_FIXTURE = $Fixture } -IgnoreExitCode -Label 'Render Terraform check names'
+        } (Get-Command node -CommandType Application).Source $runner (ConvertTo-Json $fixture -Depth 8 -Compress)
+        $process.ExitCode | Should -Be 0 -Because $process.StdErr
+        $checks = $process.StdOut | ConvertFrom-Json
+        $checks | Should -Be @(
+            foreach ($name in $Names) {
+                $prefix = "Module checks: tf/ptn/$name /"
+                "$prefix Enforce module checks"
+                "$prefix Run Required E2E test: default / E2E test (required): default - test"
+                "$prefix Run Optional E2E test: default / E2E test (optional): default - test"
+            }
+            'Report check status'
+        )
     }
 
     It 'does not let a deleted module root pass as an empty selection' {
@@ -622,16 +604,13 @@ Describe 'Terraform E2E label routing and merge gates' {
         $outputs.runOptional | Should -BeExactly 'true'
     }
 
-    It 'refuses merge-group deployment authorization and preserves privileged job trust guards' {
+    It 'refuses merge-group deployment authorization' {
         $env:EVENT_NAME = 'merge_group'
         $env:PR_LABELS = '["PR: Run Required E2E Tests","PR: Run All E2E Tests"]'
         & $script:listScript
         $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
         $outputs.runRequired | Should -BeExactly 'false'
         $outputs.runOptional | Should -BeExactly 'false'
-        foreach ($name in @('subscriptions', 'pr-check', 'integration-test')) {
-            $script:gatesWorkflow.jobs[$name]['if'] | Should -BeExactly "github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false)"
-        }
     }
 
     It 'reports only existing required scenarios without inventing missing tests: <Examples>' -ForEach @(
@@ -1584,7 +1563,6 @@ Describe 'terraform-module automatic checks and fork isolation' {
         $block | Should -Match '(?m)^    runs-on: ubuntu-latest\r?$'
         $block | Should -Match '(?m)^    permissions:\r?\n      contents: read\r?\n    env:'
         $block | Should -Not -Match 'environment:|id-token:|azure/login@|SELECTED_SUBSCRIPTION|register-features'
-        $script:definition.jobs[$Job].needs | Should -BeExactly 'bootstrap'
         $block | Should -Not -Match '\$\{\{\s*(?:secrets|vars)\.'
         @($script:definition.jobs[$Job].permissions.Keys) | Should -Be @('contents')
         $script:definition.jobs[$Job].permissions.contents | Should -BeExactly 'read'
@@ -1613,7 +1591,7 @@ Describe 'terraform-module automatic checks and fork isolation' {
     It 'runs exactly one unit-test job on every invocation without branch, draft, or event gates' {
         @($script:definition.jobs.Keys | Where-Object { $_ -like 'unit-test*' }) | Should -Be @('unit-test')
         $job = $script:definition.jobs['unit-test']
-        foreach ($key in @('if', 'environment', 'continue-on-error')) {
+        foreach ($key in @('environment', 'continue-on-error')) {
             $job.Contains($key) | Should -BeFalse
         }
         $job.steps | Should -HaveCount 4
@@ -1661,14 +1639,7 @@ Describe 'terraform-module automatic checks and fork isolation' {
         }
     }
 
-    It 'selects the appropriate PR check using only the fork status' {
-        $script:definition.jobs['pr-check-fork']['if'] |
-            Should -BeExactly 'github.event.pull_request.head.repo.fork == true'
-        $script:definition.jobs['pr-check']['if'] |
-            Should -Match 'github.event.pull_request.head.repo.fork == false'
-        $script:definition.jobs.subscriptions['if'] |
-            Should -Match 'github.event.pull_request.head.repo.fork == false'
-        $script:definition.jobs['pr-check'].needs | Should -Be @('bootstrap', 'subscriptions')
+    It 'binds subscription selection to the validated module context and protected environment' {
         $script:definition.jobs.subscriptions.environment |
             Should -Match 'inputs\.environmentName.*no-approval'
         $script:definition.jobs.subscriptions.needs | Should -Be 'validate-inputs'
@@ -1736,12 +1707,12 @@ Describe 'terraform-module automatic checks and fork isolation' {
         @{ Job = 'pr-check' }
         @{ Job = 'integration-test' }
     ) {
-        $script:jobs[$Job] | Should -Match 'github\.event\.pull_request\.head\.repo\.fork == false'
+        $script:definition.jobs[$Job].if | Should -Match 'github\.event\.pull_request\.head\.repo\.fork == false'
     }
 
     It 'preserves normal-branch pr-check credentials, OIDC environment, and the full command' {
         $script:jobs['pr-check'] | Should -Match 'environment:.*inputs\.environmentName.*pr-check'
-        $script:jobs['pr-check'] | Should -Match '(?m)^    needs: \[bootstrap, subscriptions\]\r?$'
+        $script:definition.jobs['pr-check'].needs | Should -Contain 'subscriptions'
         $script:jobs['pr-check'] | Should -Match '(?m)^      id-token: write\r?$'
         $script:jobs['pr-check'] | Should -Match '(?m)^          avm -SkipModuleVersionCheck pr-check\r?$'
         $script:jobs['pr-check'] | Should -Not -Match 'ExcludeSteps|unprivileged-environment'

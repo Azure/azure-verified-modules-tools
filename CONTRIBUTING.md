@@ -265,7 +265,8 @@ Note that `build` produces an **unsigned** staged module. Only the ADO pipeline 
 ### Approve Terraform monorepo releases
 
 Use the [Azure/avm caller YAML](repository-management/repository-sync/README.md#azureavm-workflow-callers)
-for the Bicep-style PR check, manual release, and Do Not Merge workflows.
+for the Bicep-style PR check, label rerun, manual release, and Do Not Merge
+workflows.
 
 Before enabling write runs, configure `Restrict v1+ release tags` in
 `Azure/avm` under **Settings > Rules > Rulesets**. Tools repository sync
@@ -290,9 +291,10 @@ by an extra PR approval.
 Also configure the existing Bicep-style
 `publish-approval` environment with required reviewers, no self-review or
 administrator bypass, and deployments from `main` only. Review the complete
-proposal in the workflow summary before approving. If a tag was created but its
-GitHub Release failed, dispatch with the exact `repairTag`; the workflow uses
-the tag's frozen annotation and never pushes a ref.
+proposal in the workflow summary before approving. A blank target uses the
+dispatched commit and fails if main has moved. Approval creates only the
+annotated monorepo tag; the future publisher creates the publishing
+repository's GitHub Release from that annotation.
 
 ---
 

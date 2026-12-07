@@ -10,6 +10,9 @@ inputs:
   require-e2e:
     description: Whether Bicep must enforce E2E selection; manual static-only runs use false.
     default: 'true'
+  job-local:
+    description: Enforce checks and write a job summary without publishing a PR comment.
+    default: 'false'
   token:
     description: GitHub token with pull-requests write permission; forks never attempt comment API calls.
     default: ${{ github.token }}
@@ -22,6 +25,7 @@ runs:
         REPORT_ECOSYSTEM: ${{ inputs.ecosystem }}
         REPORT_RESULTS: ${{ inputs.results }}
         REPORT_REQUIRE_E2E: ${{ inputs.require-e2e }}
+        REPORT_JOB_LOCAL: ${{ inputs.job-local }}
         GH_TOKEN: ${{ inputs.token }}
       run: |
         $ErrorActionPreference = 'Stop'
@@ -30,6 +34,6 @@ runs:
         $report = & $module {
           param($Root)
           . (Join-Path $Root 'scripts' 'workflow-reporting' 'Invoke-AvmWorkflowReport.ps1')
-          Invoke-AvmWorkflowReport -Ecosystem $env:REPORT_ECOSYSTEM -ResultsJson $env:REPORT_RESULTS -RequireE2e $env:REPORT_REQUIRE_E2E
+          Invoke-AvmWorkflowReport -Ecosystem $env:REPORT_ECOSYSTEM -ResultsJson $env:REPORT_RESULTS -RequireE2e $env:REPORT_REQUIRE_E2E -JobLocal:($env:REPORT_JOB_LOCAL -ceq 'true')
         } $root
         if (-not $report.Passed) { exit 1 }

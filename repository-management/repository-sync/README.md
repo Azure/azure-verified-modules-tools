@@ -102,6 +102,10 @@ Actions. No path filters: the aggregate must report even for an empty matrix.
 The label workflow must run for fork PRs and reevaluate the same commit when
 the label changes. Inbound fork PRs run through `check`; GitHub withholds
 secrets and the Terraform runtime does not admit Azure-backed tests.
+The initializer prepares one runtime for all modules. The caller posts the
+only PR check comment; each shard still enforces its own jobs. Terraform E2E
+check names use the Bicep prefixes, but the jobs stay in `terraform-module.yml`
+to preserve the test identity's federated workflow binding.
 
 #### `.github/workflows/pr-check.yml`
 
@@ -133,8 +137,6 @@ on:
       - reopened
       - synchronize
       - edited
-      - labeled
-      - unlabeled
 
 permissions: {}
 
@@ -149,6 +151,9 @@ jobs:
       hasModules: ${{ steps.initialize.outputs.hasModules }}
       moduleMatrix: ${{ steps.initialize.outputs.moduleMatrix }}
       targetCommit: ${{ steps.initialize.outputs.targetCommit }}
+      authoringArtifact: ${{ steps.initialize.outputs.authoringArtifact }}
+      requiredRequested: ${{ steps.initialize.outputs.requiredRequested }}
+      optionalRequested: ${{ steps.initialize.outputs.optionalRequested }}
     steps:
       - name: "Prepare module checks"
         id: initialize
@@ -156,6 +161,8 @@ jobs:
         with:
           tools-ref: REVIEWED_TOOLS_SHA
           modulePaths: ${{ inputs.modulePaths || '' }}
+          authoringSource: ${{ inputs.authoringSource || 'gallery' }}
+          authoringRef: ${{ inputs.authoringRef || '' }}
 
   check:
     name: "Module checks: ${{ matrix.modulePath }}"
@@ -163,7 +170,6 @@ jobs:
     if: needs.initialize.outputs.hasModules == 'true' && !(github.event_name == 'workflow_dispatch' && github.event.repository.fork)
     permissions:
       contents: read
-      actions: read
       id-token: write
       issues: read
       pull-requests: write
@@ -173,8 +179,7 @@ jobs:
     uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml@REVIEWED_TOOLS_SHA
     with:
       toolsRef: REVIEWED_TOOLS_SHA
-      authoringSource: ${{ inputs.authoringSource || 'gallery' }}
-      authoringRef: ${{ inputs.authoringRef || '' }}
+      authoringArtifact: ${{ needs.initialize.outputs.authoringArtifact }}
       moduleId: ${{ matrix.moduleId }}
       modulePath: ${{ matrix.modulePath }}
       moduleType: ${{ matrix.moduleType }}
@@ -188,7 +193,6 @@ jobs:
     if: needs.initialize.outputs.hasModules == 'true' && github.event_name == 'workflow_dispatch' && github.event.repository.fork
     permissions:
       contents: read
-      actions: read
       id-token: write
       issues: read
       pull-requests: write
@@ -198,8 +202,7 @@ jobs:
     uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml@REVIEWED_TOOLS_SHA
     with:
       toolsRef: REVIEWED_TOOLS_SHA
-      authoringSource: ${{ inputs.authoringSource || 'gallery' }}
-      authoringRef: ${{ inputs.authoringRef || '' }}
+      authoringArtifact: ${{ needs.initialize.outputs.authoringArtifact }}
       moduleId: ${{ matrix.moduleId }}
       modulePath: ${{ matrix.modulePath }}
       moduleType: ${{ matrix.moduleType }}
@@ -219,6 +222,58 @@ jobs:
         with:
           ecosystem: terraform
           results: ${{ toJSON(needs) }}
+```
+
+#### `.github/workflows/pr-check-label-observer.yml`
+
+The same-repository observer refreshes E2E and Terraform bump labels without
+starting a second full PR workflow. PR edits still refresh title and notes.
+Forks never get a privileged rerun; the next fork commit or authorized
+same-repository handoff refreshes bump-label validation. The separate merge
+hold still runs on fork label changes.
+
+```yaml
+name: ".Module - PR Check Label Observer"
+
+on:
+  pull_request:
+    types:
+      - labeled
+      - unlabeled
+
+permissions: {}
+
+jobs:
+  observe-labels:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    uses: Azure/azure-verified-modules-tools/.github/workflows/pr-check-label-observer.yml@REVIEWED_TOOLS_SHA
+```
+
+#### `.github/workflows/pr-check-label-rerun.yml`
+
+```yaml
+name: ".Module - PR Check Label Rerun"
+
+on:
+  workflow_run:
+    workflows:
+      - ".Module - PR Check Label Observer"
+    types:
+      - completed
+
+permissions: {}
+
+jobs:
+  rerun-pr-check:
+    permissions:
+      actions: write
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: Azure/azure-verified-modules-tools/.github/workflows/pr-check-label-rerun.yml@REVIEWED_TOOLS_SHA
+    with:
+      tools-ref: REVIEWED_TOOLS_SHA
+      observer-workflow-path: ".github/workflows/pr-check-label-observer.yml"
 ```
 
 #### `.github/workflows/release.yml`
@@ -243,27 +298,18 @@ on:
         required: false
       targetCommit:
         type: string
-        description: "Full lowercase target SHA on Azure/avm main (blank selects current main)."
+        description: "Full lowercase target SHA on Azure/avm main (blank selects the dispatched commit)."
         required: false
       modulePath:
         type: string
         description: "Exact Terraform module path (blank selects all modules)."
         required: false
-      repairTag:
-        type: string
-        description: "Exact annotated module tag whose missing GitHub Release should be repaired."
-        required: false
-      initializeOnly:
-        type: boolean
-        description: "Preview the release plan without creating tags or releases."
-        default: false
 
 permissions: {}
 
 jobs:
   initialize:
     name: "Select pending module releases"
-    if: github.repository == 'Azure/avm' && github.ref == 'refs/heads/main'
     permissions:
       actions: read
       contents: read
@@ -271,19 +317,16 @@ jobs:
     uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-release.yml@REVIEWED_TOOLS_SHA
     with:
       initializeOnly: true
-      requirePublishApproval: ${{ !inputs.initializeOnly }}
       authoringSource: ${{ inputs.authoringSource || 'gallery' }}
       authoringRef: ${{ inputs.authoringRef || '' }}
       targetCommit: ${{ inputs.targetCommit || '' }}
       modulePath: ${{ inputs.modulePath || '' }}
-      repairTag: ${{ inputs.repairTag || '' }}
 
   release:
     name: "${{ matrix.modulePath }}"
     needs: initialize
-    if: needs.initialize.outputs.hasModules == 'true' && !inputs.initializeOnly
+    if: needs.initialize.outputs.hasModules == 'true'
     permissions:
-      actions: read
       contents: write
       pull-requests: read
     strategy:
@@ -296,7 +339,6 @@ jobs:
       expectedProposalId: ${{ matrix.proposalId }}
       targetCommit: ${{ needs.initialize.outputs.targetCommit }}
       authoringArtifact: ${{ needs.initialize.outputs.authoringArtifact }}
-      repair: ${{ inputs.repairTag != '' }}
 ```
 
 #### `.github/workflows/platform.on-pull-request-check-labels.yml`

@@ -46,19 +46,6 @@ function Assert-AvmReleaseTagInternal {
     }
 }
 
-function Assert-AvmReleaseBodyInternal {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)] [AllowEmptyString()] [string] $Body,
-        [Parameter(Mandatory)] [AllowEmptyString()] [string] $Expected
-    )
-
-    if ($Body -cne $Expected) {
-        throw [InvalidOperationException]::new(
-            'The existing GitHub Release body differs from the approved tag annotation.')
-    }
-}
-
 function Get-AvmReleaseTagVerificationRef {
     return "refs/avm-release-verification/$([guid]::NewGuid().ToString('N'))"
 }

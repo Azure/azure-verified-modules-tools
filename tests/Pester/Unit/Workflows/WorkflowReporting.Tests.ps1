@@ -6,7 +6,7 @@ BeforeAll {
     $script:reportPath = Join-Path $script:reportRoot 'scripts' 'workflow-reporting' 'Invoke-AvmWorkflowReport.ps1'
 
     function Invoke-TestWorkflowReport {
-        param([string] $EventName = 'pull_request', [string] $RequireE2e = 'true', [switch] $Preview)
+        param([string] $EventName = 'pull_request', [string] $RequireE2e = 'true', [switch] $Preview, [switch] $JobLocal)
         $parameters = @{
             Ecosystem = $script:ecosystem
             ResultsJson = ConvertTo-Json -InputObject $script:results -Depth 20
@@ -18,6 +18,7 @@ BeforeAll {
             ServerUrl = 'https://github.com'
             RunId = '123'
             WhatIf = $Preview
+            JobLocal = $JobLocal
         }
         & $script:reportModule {
             param($Path, $Parameters)
@@ -378,6 +379,54 @@ Describe 'Shared AVM workflow reporting' {
 }
 
 Describe 'Terraform monorepo caller aggregate' {
+    It 'posts one blocking comment when the blocked shard finishes <Order>' -ForEach @(
+        @{ Order = 'first'; Discoveries = @('["default"]', '[]') }
+        @{ Order = 'last'; Discoveries = @('[]', '["default"]') }
+    ) {
+        $script:ecosystem = 'terraform'
+        $script:repository = 'Azure/avm'
+        $script:summaryPath = Join-Path $TestDrive "$([guid]::NewGuid()).md"
+        $script:event = @{ pull_request = @{
+                number = 42; head = @{ sha = 'current'; repo = @{ full_name = 'Azure/avm' } }; labels = @()
+            } }
+        $script:writes = [Collections.Generic.List[string]]::new()
+        Mock -ModuleName Avm.Authoring Invoke-AvmGitHubApi {
+            param($Endpoint, $Method = 'GET', $Body)
+            if ($Endpoint -like '*/pulls/*') { return @{ head = @{ sha = 'current' }; labels = @() } }
+            if ($Method -ceq 'GET') { return @() }
+            $script:writes.Add($Body.body)
+        }
+        foreach ($discovery in $Discoveries) {
+            $script:results = @{
+                bootstrap = @{ result = 'skipped' }
+                'validate-inputs' = @{ result = 'success' }
+                subscriptions = @{ result = 'success' }
+                'unit-test' = @{ result = 'success' }
+                'pr-check' = @{ result = 'success' }
+                'integration-test' = @{ result = 'success' }
+                'discover-examples' = @{ result = 'success'; outputs = @{
+                        requiredExamples = $discovery; optionalExamples = '[]'; runRequired = 'false'; runOptional = 'false'
+                    } }
+                'select-e2e-tests' = @{ result = 'skipped' }
+                'e2e-test' = @{ result = 'skipped' }
+            }
+            $report = Invoke-TestWorkflowReport -JobLocal
+            $report.Passed | Should -Be ($discovery -ceq '[]')
+            $report.CommentPublished | Should -BeFalse
+        }
+        $script:results = @{
+            initialize = @{ result = 'success'; outputs = @{
+                    hasModules = 'true'; requiredRequested = 'false'; optionalRequested = 'false'
+                } }
+            check = @{ result = 'failure' }
+            'check-fork' = @{ result = 'skipped' }
+        }
+        (Invoke-TestWorkflowReport).Passed | Should -BeFalse
+        $script:writes | Should -HaveCount 1
+        $script:writes[0] | Should -Match 'Merging is blocked'
+        $script:writes[0] | Should -Match 'PR: Run Required E2E Tests'
+    }
+
     It 'reports <Case> as passed=<Passed> without requiring shard E2E outputs' -ForEach @(
         @{ Case = 'a deliberate empty selection'; Init = 'success'; Modules = 'false'; Check = 'skipped'; Fork = 'skipped'; Passed = $true }
         @{ Case = 'a successful module matrix'; Init = 'success'; Modules = 'true'; Check = 'success'; Fork = 'skipped'; Passed = $true }
