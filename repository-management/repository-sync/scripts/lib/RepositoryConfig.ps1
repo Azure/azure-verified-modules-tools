@@ -55,156 +55,66 @@ function Resolve-AvmRepositoryMigration {
     param(
         [Parameter(Mandatory)] [object] $RepositoryConfig,
         [Parameter(Mandatory)] [string] $RepositoryId,
+        [string] $Repository,
         [AllowEmptyCollection()] [object[]] $TerraformModule = @(),
         [bool] $PreviouslyMigrated = $false
     )
 
-    $configured = @(
-        $RepositoryConfig.repositoryGroups |
-            Where-Object {
-                ($_.repositories -contains '*' -or $_.repositories -contains $RepositoryId) -and
-                $_.PSObject.Properties['migration']
-            }
-    )
-    if ($configured.Count -gt 1) {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' matches more than one Terraform migration group.")
-    }
     $metadataMatches = @(
         $TerraformModule | Where-Object {
-            $_.ModuleId -ceq $RepositoryId
+            $_.ModuleId -ceq $RepositoryId -or ($Repository -and $_.Repository -ceq $Repository)
         }
     )
     if ($metadataMatches.Count -gt 1) {
         throw [System.ArgumentException]::new(
             "Repository '$RepositoryId' matches more than one Terraform monorepo metadata entry.")
     }
-    if ($configured.Count -eq 0) {
-        if ($metadataMatches.Count -eq 1) {
-            throw [System.ArgumentException]::new(
-                "Repository '$RepositoryId' has trusted Terraform metadata but no trusted Terraform migration mapping.")
-        }
+    if ($metadataMatches.Count -eq 0) {
         if ($PreviouslyMigrated) {
             throw [System.ArgumentException]::new(
-                "Repository '$RepositoryId' is marked as migrated, but has no trusted Terraform migration mapping.")
+                "Repository '$RepositoryId' is marked as migrated, but no matching Terraform monorepo metadata entry exists.")
         }
         return @{ Mode = 'legacy' }
     }
 
-    $migration = $configured[0].migration
-    $required = @(
-        'moduleId', 'modulePath', 'repository', 'repositoryId',
-        'environment', 'policyFiles'
-    )
-    foreach ($name in $required) {
-        if (-not $migration.PSObject.Properties[$name]) {
+    $module = $metadataMatches[0]
+    if ($module.ModuleId -cne $RepositoryId -or -not $Repository -or $module.Repository -cne $Repository) {
+        throw [System.ArgumentException]::new(
+            "Terraform monorepo metadata for '$RepositoryId' does not match the selected repository '$Repository'.")
+    }
+    $paths = @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md')
+    $legacyBlobs = if ($RepositoryConfig.PSObject.Properties['legacyPolicyBlobs']) {
+        $override = $RepositoryConfig.legacyPolicyBlobs.PSObject.Properties[$Repository]
+        if ($override -and $override.Name -ceq $Repository) { $override.Value }
+    }
+    if ($null -ne $legacyBlobs) {
+        if ($legacyBlobs -isnot [pscustomobject]) {
             throw [System.ArgumentException]::new(
-                "Repository group '$($configured[0].name)' migration setting is missing '$name'.")
+                "Repository '$Repository' legacy policy blobs must be a path-to-blob object.")
+        }
+        foreach ($blob in $legacyBlobs.PSObject.Properties) {
+            if ($blob.Name -cnotin $paths -or $blob.Value -isnot [string] -or
+                $blob.Value -cnotmatch '^[0-9a-f]{40}$') {
+                throw [System.ArgumentException]::new(
+                    "Repository '$Repository' has an invalid legacy policy blob for '$($blob.Name)'.")
+            }
         }
     }
-    if ([string]$migration.moduleId -cne $RepositoryId) {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration moduleId must equal the repository ID.")
-    }
-    if ($migration.modulePath -isnot [string] -or $migration.modulePath -cnotmatch
-        '^tf/(res/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*|(ptn|utl)/[a-z0-9]+(?:-[a-z0-9]+)*)$') {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration modulePath is not a supported tf module path.")
-    }
-    $kind = $RepositoryId.Split('-')[1]
-    if ($kind -cnotin @('res', 'ptn', 'utl') -or
-        ($migration.modulePath -split '/')[1] -cne $kind) {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration modulePath has a different module kind.")
-    }
-    if ($migration.repository -isnot [string] -or
-        $migration.repository -cnotmatch ('^Azure/terraform-(azure|azapi|azurerm)-' + [regex]::Escape($RepositoryId) + '$')) {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration repository does not use the expected Terraform repository identity.")
-    }
-    $repositoryMatch = [regex]::Match(
-        [string]$migration.repository,
-        ('^Azure/terraform-(?<provider>azure|azapi|azurerm)-' +
-            [regex]::Escape($RepositoryId) + '$'))
-    if (-not $repositoryMatch.Success) {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration repository does not derive a valid Registry identity.")
-    }
-    $registryAddress = "Azure/$RepositoryId/$($repositoryMatch.Groups['provider'].Value)"
-    if ($migration.repositoryId -isnot [long] -and $migration.repositoryId -isnot [int]) {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration repositoryId must be an integer.")
-    }
-    if ([long]$migration.repositoryId -le 0) {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration repositoryId must be positive.")
-    }
-    $environmentName = [string]$migration.environment
-    if ($environmentName -cnotmatch '^[a-z][a-z0-9-]*$') {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration environment must be a lowercase deployment environment name.")
-    }
-    if ($migration.environment -cne "tf-$RepositoryId") {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration environment must match the protected module identity.")
-    }
-    $policyFiles = @($migration.policyFiles)
-    if ($policyFiles.Count -eq 0) {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' migration policyFiles must contain the reviewed shared-file allowlist.")
-    }
-    $allowed = @{
-        'LICENSE'        = 'LICENSE'
-        'SECURITY.md'    = 'SECURITY.md'
-        'CONTRIBUTING.md' = 'CONTRIBUTING.md'
-    }
-    $sources = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    $targets = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($entry in $policyFiles) {
-        if ($entry -isnot [pscustomobject] -or -not $entry.PSObject.Properties['source'] -or
-            -not $entry.PSObject.Properties['target'] -or
-            ($entry.PSObject.Properties['legacyBlob'] -and
-                [string]$entry.legacyBlob -cnotmatch '^[0-9a-f]{40}$') -or
-            -not $allowed.ContainsKey([string]$entry.target) -or
-            [string]$entry.source -cne $allowed[[string]$entry.target] -or
-            -not $sources.Add([string]$entry.source) -or -not $targets.Add([string]$entry.target)) {
-            throw [System.ArgumentException]::new(
-                "Repository '$RepositoryId' migration policyFiles contain an unsupported, inconsistent, or duplicate mapping.")
+    $policyFiles = foreach ($path in $paths) {
+        $entry = [pscustomobject]@{ source = $path; target = $path }
+        if ($legacyBlobs -and $legacyBlobs.PSObject.Properties[$path]) {
+            $entry | Add-Member -NotePropertyName legacyBlob -NotePropertyValue $legacyBlobs.$path
         }
-    }
-    $moduleMatches = @(
-        $TerraformModule | Where-Object {
-            $_.ModuleId -ceq $RepositoryId -or $_.ModulePath -ceq $migration.modulePath
-        }
-    )
-    if ($moduleMatches.Count -gt 1) {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' matches more than one Terraform monorepo metadata entry.")
-    }
-    if ($moduleMatches.Count -eq 0 -and $PreviouslyMigrated) {
-        throw [System.ArgumentException]::new(
-            "Repository '$RepositoryId' is marked as migrated, but no matching Terraform monorepo metadata entry exists.")
-    }
-    if ($moduleMatches.Count -eq 1) {
-        $module = $moduleMatches[0]
-        if ([string]$module.ModuleId -cne $migration.moduleId -or
-            [string]$module.ModulePath -cne $migration.modulePath -or
-            [string]$module.Repository -cne $migration.repository -or
-            [string]$module.RegistryAddress -cne $registryAddress) {
-            throw [System.ArgumentException]::new(
-                "Repository '$RepositoryId' trusted onboarding identity conflicts with Terraform monorepo metadata.")
-        }
+        $entry
     }
 
     return @{
-        Mode = if ($moduleMatches.Count -eq 1) { 'publishing-only' } else { 'legacy' }
-        ModuleId = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].ModuleId } else { [string]$migration.moduleId }
-        ModulePath = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].ModulePath } else { [string]$migration.modulePath }
-        Repository = if ($moduleMatches.Count -eq 1) { [string]$moduleMatches[0].Repository } else { [string]$migration.repository }
-        RepositoryId = [long]$migration.repositoryId
-        RegistryAddress = $registryAddress
-        Environment = [string]$migration.environment
-        IdentitySource = if ($moduleMatches.Count -eq 1) { 'metadata' } else { 'onboarding' }
+        Mode = 'publishing-only'
+        ModuleId = [string]$module.ModuleId
+        ModulePath = [string]$module.ModulePath
+        Repository = [string]$module.Repository
+        RegistryAddress = [string]$module.RegistryAddress
+        Environment = "tf-$($module.ModuleId)"
         PolicyFiles = @($policyFiles)
     }
 }
@@ -223,6 +133,7 @@ function Resolve-RepositorySettings {
     param(
         [object]$repositoryConfig,
         [string]$repoId,
+        [string]$Repository,
         [AllowEmptyCollection()] [object[]] $TerraformModule = @(),
         [bool] $PreviouslyMigrated = $false
     )
@@ -340,7 +251,7 @@ function Resolve-RepositorySettings {
         TestTenant                                      = Resolve-AvmGroupTestTenant -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
         EntraGroups                                     = Resolve-AvmRepositoryEntraGroups -Groups $repositoryConfig.repositoryGroups -RepositoryId $repoId
         ExistingIdentity                                = Resolve-AvmGroupExistingIdentity -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
-        Migration                                       = Resolve-AvmRepositoryMigration -RepositoryConfig $repositoryConfig -RepositoryId $repoId -TerraformModule $TerraformModule -PreviouslyMigrated $PreviouslyMigrated
+        Migration                                       = Resolve-AvmRepositoryMigration -RepositoryConfig $repositoryConfig -RepositoryId $repoId -Repository $Repository -TerraformModule $TerraformModule -PreviouslyMigrated $PreviouslyMigrated
         AzureLocalEnvironment                           = Resolve-AvmGroupAzureLocalEnvironment -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
     }
 }

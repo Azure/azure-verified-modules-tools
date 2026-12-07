@@ -97,6 +97,7 @@ $previouslyMigrated = -not $repositoryCreationModeEnabled -and
     (Get-RepositoryTerraformMonorepoMigrationState `
         -Repository $orgAndRepoName)
 $settings = Resolve-RepositorySettings -repositoryConfig $repositoryConfig -repoId $repoId `
+    -Repository $orgAndRepoName `
     -TerraformModule $terraformMonorepoModule `
     -PreviouslyMigrated $previouslyMigrated
 $migration = $settings.Migration
@@ -167,6 +168,13 @@ $discovery = Invoke-RepositorySyncLogGroup -Name 'GitHub repository and team dis
     }
 }
 $repositorySyncContext = $discovery.Context
+if ($migration.Mode -ceq 'publishing-only') {
+    $target = $repositorySyncContext.Repository
+    if ($null -eq $target -or $target.full_name -cne $migration.Repository -or $target.id -le 0) {
+        throw [System.InvalidOperationException]::new('Publishing-only sync requires a verified target GitHub repository ID.')
+    }
+    $migration.RepositoryId = [long]$target.id
+}
 $repoTree = $discovery.Tree
 $githubTeams = $discovery.Teams
 $issueLog = @($discovery.IssueLog)

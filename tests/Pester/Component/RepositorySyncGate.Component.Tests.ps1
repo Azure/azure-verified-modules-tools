@@ -434,46 +434,20 @@ Describe 'Repository sync unified driver' -Tag Component {
     }
 
     It 'derives publishing-only behavior from matching monorepo metadata' {
-        $script:config.repositoryGroups += @{
-            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
-            migration = @{
-                moduleId = 'avm-ptn-example-repo'
-                modulePath  = 'tf/ptn/example-repo'
-                repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-                repositoryId = 1234
-                environment = 'tf-avm-ptn-example-repo'
-                policyFiles = @(@{
-                        source = 'LICENSE'; target = 'LICENSE'
-                    })
-            }
-        }
-        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
         $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
         $script:arguments.planOnly = $true
 
         $null = & $script:driver @script:arguments
 
         Should -Invoke Invoke-AvmPreCommitForRepository -Exactly 0
-        Should -Invoke Invoke-AvmPolicySyncForRepository -Exactly 1
+        Should -Invoke Invoke-AvmPolicySyncForRepository -Exactly 1 -ParameterFilter {
+            $migration.RepositoryId -eq 1234
+        }
         $script:fixture.Events | Should -Not -Contain 'files'
         $script:fixture.Events | Should -Contain 'policy'
     }
 
     It 'preserves unmanaged freeze rulesets during a verified publishing-only apply' {
-        $script:config.repositoryGroups += @{
-            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
-            migration = @{
-                moduleId = 'avm-ptn-example-repo'
-                modulePath  = 'tf/ptn/example-repo'
-                repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-                repositoryId = 1234
-                environment = 'tf-avm-ptn-example-repo'
-                policyFiles = @(@{
-                        source = 'LICENSE'; target = 'LICENSE'
-                    })
-            }
-        }
-        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
         $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
         $script:arguments.planOnly = $false
 
@@ -485,20 +459,6 @@ Describe 'Repository sync unified driver' -Tag Component {
     }
 
     It 'writes a terminal skipped candidate manifest for a nonlegacy plan' {
-        $script:config.repositoryGroups += @{
-            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
-            migration = @{
-                moduleId = 'avm-ptn-example-repo'
-                modulePath  = 'tf/ptn/example-repo'
-                repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-                repositoryId = 1234
-                environment = 'tf-avm-ptn-example-repo'
-                policyFiles = @(@{
-                        source = 'LICENSE'; target = 'LICENSE'
-                    })
-            }
-        }
-        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
         $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
         $script:arguments.planOnly = $true
         $script:arguments.candidateOutputDirectory = Join-Path $script:terraformRoot 'candidate'
@@ -513,20 +473,6 @@ Describe 'Repository sync unified driver' -Tag Component {
     }
 
     It 'runs only policy sync in publishing-only mode' {
-        $script:config.repositoryGroups += @{
-            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
-            migration = @{
-                moduleId = 'avm-ptn-example-repo'
-                modulePath  = 'tf/ptn/example-repo'
-                repository  = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-                repositoryId = 1234
-                environment = 'tf-avm-ptn-example-repo'
-                policyFiles = @(@{
-                        source = 'LICENSE'; target = 'LICENSE'
-                    })
-            }
-        }
-        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
         $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
         $script:arguments.planOnly = $true
 
@@ -547,18 +493,6 @@ Describe 'Repository sync unified driver' -Tag Component {
     }
 
     It 'refuses publishing-only policy sync without a verified target tree' {
-        $script:config.repositoryGroups += @{
-            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
-            migration = @{
-                moduleId = 'avm-ptn-example-repo'
-                modulePath = 'tf/ptn/example-repo'
-                repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-                repositoryId = 1234
-                environment = 'tf-avm-ptn-example-repo'
-                policyFiles = @(@{ source = 'LICENSE'; target = 'LICENSE' })
-            }
-        }
-        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
         $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
         $fixture = $script:fixture
         Mock Get-RepositoryDefaultBranchTree ({
@@ -572,19 +506,6 @@ Describe 'Repository sync unified driver' -Tag Component {
     }
 
     It 'fails closed when migrated metadata is absent' {
-        $script:config.repositoryGroups += @{
-            name = 'terraform-monorepo-migration-example'; repositories = @('avm-ptn-example-repo')
-            migration = @{
-                moduleId = 'avm-ptn-example-repo'
-                modulePath = 'tf/ptn/example-repo'
-                repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-                repositoryId = 1234
-                environment = 'tf-avm-ptn-example-repo'
-                policyFiles = @(@{ source = 'LICENSE'; target = 'LICENSE' })
-            }
-        }
-        $script:config | ConvertTo-Json -Depth 10 |
-            Set-Content -LiteralPath $script:configPath
         $script:arguments.terraformMonorepoModule = @()
         Mock Get-RepositoryTerraformMonorepoMigrationState { $true }
 

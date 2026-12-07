@@ -47,23 +47,10 @@ Describe 'Central test tenant group resolution' {
             Should -BeExactly 'Terraform monorepo PR check'
     }
 
-    It 'keeps the example migration in legacy mode with a trusted onboarding record' {
+    It 'keeps the example in legacy mode with policy exceptions but no monorepo metadata' {
         $settings = Resolve-RepositorySettings -repositoryConfig $script:config -repoId 'avm-ptn-example-repo'
 
         $settings.Migration.Mode | Should -BeExactly 'legacy'
-        $settings.Migration.ModulePath | Should -BeExactly 'tf/ptn/example-repo'
-        $settings.Migration.Repository | Should -BeExactly 'Azure/terraform-azurerm-avm-ptn-example-repo'
-        $settings.Migration.RepositoryId | Should -Be 1015344414
-        $settings.Migration.RegistryAddress | Should -BeExactly 'Azure/avm-ptn-example-repo/azurerm'
-        $settings.Migration.Environment | Should -BeExactly 'tf-avm-ptn-example-repo'
-        $settings.TerraformMonorepo.Repository | Should -BeExactly 'Azure/avm'
-        $settings.TerraformMonorepo.RepositoryId | Should -Be 1480483029
-        $settings.TerraformMonorepo.RequiredCheck |
-            Should -BeExactly 'Terraform monorepo PR check'
-        $settings.Migration.IdentitySource | Should -BeExactly 'onboarding'
-        $settings.Migration.PolicyFiles.target | Should -Be @(
-            'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md'
-        )
     }
 
     It 'derives publishing identity as soon as valid monorepo metadata exists' {
@@ -75,78 +62,46 @@ Describe 'Central test tenant group resolution' {
         }
 
         $settings = Resolve-RepositorySettings -repositoryConfig $script:config `
-            -repoId 'avm-ptn-example-repo' -TerraformModule @($module)
+            -repoId $module.ModuleId -Repository $module.Repository -TerraformModule @($module)
 
         $settings.Migration.Mode | Should -BeExactly 'publishing-only'
-        $settings.Migration.IdentitySource | Should -BeExactly 'metadata'
         $settings.Migration.Environment |
             Should -BeExactly 'tf-avm-ptn-example-repo'
-    }
-
-    It 'blocks metadata-first cutover when operational configuration is missing' {
-        $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
-        $config.repositoryGroups = @(
-            $config.repositoryGroups | Where-Object {
-                -not $_.PSObject.Properties['migration'] -or
-                [string]$_.migration.moduleId -cne 'avm-ptn-example-repo'
-            }
-        )
-        $module = [pscustomobject]@{
-            ModuleId = 'avm-ptn-example-repo'
-            ModulePath = 'tf/ptn/example-repo'
-            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
-        }
-
-        {
-            Resolve-RepositorySettings -repositoryConfig $config `
-                -repoId 'avm-ptn-example-repo' -TerraformModule @($module)
-        } | Should -Throw '*no trusted Terraform migration mapping*'
-    }
-
-    It 'uses matching monorepo metadata as the publishing-only cutover' {
-        $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
-        $module = [pscustomobject]@{
-            ModuleId = 'avm-ptn-example-repo'
-            ModulePath = 'tf/ptn/example-repo'
-            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
-        }
-
-        $settings = Resolve-RepositorySettings -repositoryConfig $config `
-            -repoId 'avm-ptn-example-repo' -TerraformModule @($module)
-
-        $settings.Migration.IdentitySource | Should -BeExactly 'metadata'
         $settings.Migration.ModulePath | Should -BeExactly $module.ModulePath
+        $settings.Migration.RegistryAddress | Should -BeExactly $module.RegistryAddress
     }
 
-    It 'rejects onboarding identity that conflicts with monorepo metadata' {
-        $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+    It 'selects publishing-only for edge-site without a Tools migration or test environment row' {
+        $module = [pscustomobject]@{
+            ModuleId = 'avm-res-edge-site'
+            ModulePath = 'tf/res/edge/site'
+            Repository = 'Azure/terraform-azurerm-avm-res-edge-site'
+            RegistryAddress = 'Azure/avm-res-edge-site/azurerm'
+        }
+
+        $settings = Resolve-RepositorySettings -repositoryConfig $script:config `
+            -repoId $module.ModuleId -Repository $module.Repository -TerraformModule @($module)
+        $settings.Migration.Mode | Should -BeExactly 'publishing-only'
+        $settings.Migration.ModulePath | Should -BeExactly $module.ModulePath
+        $settings.Migration.Repository | Should -BeExactly $module.Repository
+        $settings.Migration.Environment | Should -BeExactly 'tf-avm-res-edge-site'
+        $settings.Migration.PolicyFiles.target | Should -Be @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md')
+        @($settings.Migration.PolicyFiles | Where-Object { $_.PSObject.Properties['legacyBlob'] }) |
+            Should -BeNullOrEmpty
+    }
+
+    It 'rejects a sync destination different from its monorepo metadata repository' {
         $module = [pscustomobject]@{
             ModuleId = 'avm-ptn-example-repo'
-            ModulePath = 'tf/ptn/example-repo-renamed'
+            ModulePath = 'tf/ptn/example-repo'
             Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
             RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
         }
 
-        { Resolve-RepositorySettings -repositoryConfig $config `
-                -repoId 'avm-ptn-example-repo' -TerraformModule @($module) } |
-            Should -Throw '*conflicts with Terraform monorepo metadata*'
-    }
-
-    It 'uses Tools-owned publishing files for publishing-only mode' {
-        $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
-
-        $settings = Resolve-RepositorySettings -repositoryConfig $config `
-            -repoId 'avm-ptn-example-repo' -TerraformModule @([pscustomobject]@{
-                    ModuleId = 'avm-ptn-example-repo'
-                    ModulePath = 'tf/ptn/example-repo'
-                    Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-                    RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
-                })
-
-        $settings.Migration.PolicyFiles.source |
-            Should -Be @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md')
+        { Resolve-RepositorySettings -repositoryConfig $script:config `
+                -repoId $module.ModuleId -Repository 'Azure/terraform-azapi-avm-ptn-example-repo' `
+                -TerraformModule @($module) } |
+            Should -Throw '*does not match the selected repository*'
     }
 
     It 'fails closed when a previously migrated module loses metadata' {
@@ -155,26 +110,6 @@ Describe 'Central test tenant group resolution' {
         { Resolve-RepositorySettings -repositoryConfig $config `
                 -repoId 'avm-ptn-example-repo' -PreviouslyMigrated $true } |
             Should -Throw '*marked as migrated*'
-    }
-
-    It 'fails closed when a previously migrated module loses its mapping' {
-        $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
-
-        { Resolve-RepositorySettings -repositoryConfig $config `
-                -repoId 'avm-ptn-unmapped' -PreviouslyMigrated $true } |
-            Should -Throw '*marked as migrated*'
-    }
-
-    It 'rejects overlapping Terraform migration records' {
-        $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
-        $duplicate = $config.repositoryGroups |
-            Where-Object name -EQ 'terraform-monorepo-migration-example' |
-            ConvertTo-Json -Depth 20 | ConvertFrom-Json
-        $duplicate.name = 'duplicate'
-        $config.repositoryGroups += $duplicate
-
-        { Resolve-RepositorySettings -repositoryConfig $config -repoId 'avm-ptn-example-repo' } |
-            Should -Throw '*more than one Terraform migration group*'
     }
 
     It 'inherits the BAMI default while allowing an explicit higher-order legacy exception' {
