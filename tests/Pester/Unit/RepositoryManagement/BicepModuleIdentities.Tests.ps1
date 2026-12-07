@@ -196,10 +196,12 @@ Describe 'Bicep module identity configuration' {
         $selected[$paths[3]] | Should -Not -Contain 'avm-test-subscription-persistent-readers'
     }
 
-    It 'selects the bootstrap subscription-vending identity only for its exact root' {
-        $identities = Resolve-AvmBicepModuleExistingIdentities -ModulePaths @(
-            'avm/ptn/lz/sub-vending', 'avm/res/storage/storage-account'
-        ) -Configuration $script:configuration
+    It 'grants placement vending group access without sharing the bootstrap identity' {
+        $placement = 'avm/ptn/mgmt-groups/subscription-placement'
+        $paths = @('avm/ptn/lz/sub-vending', $placement, 'avm/res/storage/storage-account')
+        (Resolve-AvmBicepModuleSettings -ModulePaths $paths -Configuration $script:configuration)[$placement] |
+            Should -Be @('avm-test-entra-readers', 'avm-test-management-group-owners', 'avm-test-subscription-vending-owners')
+        $identities = Resolve-AvmBicepModuleExistingIdentities -ModulePaths $paths -Configuration $script:configuration
         @($identities.Keys) | Should -Be @('avm/ptn/lz/sub-vending')
         $identities['avm/ptn/lz/sub-vending'].name | Should -BeExactly 'id-avm-subscription-vending'
         $identities['avm/ptn/lz/sub-vending'].resourceGroupName | Should -BeExactly 'rg-avm-managed-identities'
