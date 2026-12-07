@@ -291,18 +291,23 @@ Describe 'First publishing-only policy projection' -Tag Component {
     It 'accepts the canary legacy policy blobs at their exact paths and base' {
         $config = Get-Content -Raw -LiteralPath (Join-Path $script:repoRoot `
             'repository-management' 'repository-config' 'config.json') | ConvertFrom-Json
-        $migration = ($config.repositoryGroups | Where-Object name -EQ 'terraform-monorepo-migration-example').migration
+        . (Join-Path $script:repoRoot 'repository-management' 'repository-sync' 'scripts' 'lib' 'RepositoryConfig.ps1')
+        $repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+        $metadata = [pscustomobject]@{
+            ModuleId = 'avm-ptn-example-repo'
+            ModulePath = 'tf/ptn/example-repo'
+            Repository = $repository
+            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+        }
+        $migration = Resolve-AvmRepositoryMigration -RepositoryConfig $config `
+            -RepositoryId $metadata.ModuleId -Repository $repository -TerraformModule @($metadata)
+        $migration.RepositoryId = 1015344414
         $base = 'eff84fe32d733464cdcfeca0b15026bba44850cb'
         Mock Get-RepositoryBranchHead { 'eff84fe32d733464cdcfeca0b15026bba44850cb' }
         Mock Invoke-RepositoryFileSync { @{ Status = 'Planned' } }
 
-        $result = Invoke-AvmPolicySyncForRepository -orgAndRepoName $migration.repository `
-            -defaultBranch main -migration @{
-                Mode = 'publishing-only'
-                Repository = $migration.repository
-                RepositoryId = $migration.repositoryId
-                PolicyFiles = $migration.policyFiles
-            } -planOnly $true
+        $result = Invoke-AvmPolicySyncForRepository -orgAndRepoName $repository `
+            -defaultBranch main -migration $migration -planOnly $true
 
         $result.Status | Should -BeExactly 'Planned'
         Should -Invoke Invoke-RepositoryFileSync -Exactly 1 -ParameterFilter {

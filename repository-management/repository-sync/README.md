@@ -61,25 +61,24 @@ approval for that consequence before running manual canaries.
 
 ## Terraform monorepo cutover
 
-Dedicated repository mappings carry the reviewed module path, Registry and
-GitHub repository identity, protected environment names, and shared-file
-projection. They do not select cutover. A valid matching metadata file on
-`Azure/avm` `main` selects `publishing-only`; absence keeps an unmigrated
-repository in `legacy`. A repository that previously recorded
+A valid metadata file on `Azure/avm` `main` selects `publishing-only` when
+its module ID and repository match the sync destination. Sync binds policy
+writes to the destination's verified GitHub repository ID. Absence keeps an
+unmigrated repository in `legacy`. A repository that previously recorded
 `AVM_TERRAFORM_MONOREPO_MIGRATION=publishing-only` fails closed if that metadata
 disappears.
 
 Publishing-only sync skips module authoring and copies only the configured
 allowlist under `repository-sync/publishing-files/`. It adds missing files
 and updates only regular files whose Git blobs match current or previous
-reviewed Tools policy. At first cutover, a `legacyBlob` on that repository's
-policy mapping may approve the exact existing blob after matching it to the
+reviewed Tools policy. At first cutover, `legacyPolicyBlobs` may approve an
+exact existing blob for a repository and path after matching it to the
 same path in the pinned legacy managed-files source. Do not approve a
 module-owned notice as managed content. Resolve any other collision explicitly
 before retrying. Publishing-only sync reduces existing team write, maintain,
 and admin grants to triage without raising read grants.
-It also writes the monorepo
-environment's OIDC subjects and the persistent migration marker through
+It also writes the `tf-<moduleId>` monorepo environment's OIDC subjects and
+the persistent migration marker through
 repository Terraform. Settings and policy work keep `repository-sync-state-<moduleId>`.
 When a live publisher is introduced, drain queued and running jobs under the
 old key before switching either workflow to a shared key.

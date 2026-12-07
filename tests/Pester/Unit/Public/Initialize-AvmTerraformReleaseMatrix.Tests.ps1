@@ -123,39 +123,40 @@ Describe 'Terraform monorepo release planning' {
         $plan[0].Version | Should -BeExactly '0.4.0'
     }
 
-    It 'maps a major request to minor after v1 and rejects it before tagging' {
+    It 'rejects a v1 module before reading pull requests or writing tags' {
         $fixture = New-TerraformReleaseFixture
         InModuleScope Avm.Authoring -Parameters @{
             F = $fixture
-            Request = (Get-TestTerraformReleasePullRequest -Bump major)
         } {
-            param($F, $Request)
+            param($F)
             Mock Get-AvmReleaseRemoteTags {
                 @{ 'tf/ptn/example-repo/1.2.3' = $F.Base }
             }
-            Mock Get-AvmTerraformReleasePullRequest { @($Request) }
+            Mock Get-AvmTerraformReleasePullRequest { throw 'Unexpected PR lookup' }
             {
                 Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
                     -ModulePath 'tf/ptn/example-repo' `
                     -TargetCommit $F.Target -SkipModuleVersionCheck
-            } | Should -Throw '*tf/ptn/example-repo/1.3.0*automated releases are limited to 0.x*'
+            } | Should -Throw '*tf/ptn/example-repo/1.2.3*automated releases are limited to 0.x*'
+            Get-AvmTerraformNextVersion -BaseVersion ([version]'1.2.3') -Bump major |
+                Should -Be ([version]'1.3.0')
             Mock Set-AvmReleaseTagProposalsInternal { throw 'Unexpected tag write' }
             {
                 Set-AvmTerraformReleaseTags -Root $F.Root -ModulePath 'tf/ptn/example-repo' `
                     -TargetCommit $F.Target -ExpectedTag 'tf/ptn/example-repo/1.3.0' `
                     -ExpectedProposalId ('a' * 64) -SkipModuleVersionCheck -Confirm:$false
-            } | Should -Throw '*tf/ptn/example-repo/1.3.0*automated releases are limited to 0.x*'
+            } | Should -Throw '*tf/ptn/example-repo/1.2.3*automated releases are limited to 0.x*'
             Should -Invoke Set-AvmReleaseTagProposalsInternal -Exactly 0
         }
     }
 
-    It 'skips a v1+ proposal without losing 0.x releases when encountered <Order>' -ForEach @(
+    It 'skips a same-target v1 tag without losing 0.x releases when encountered <Order>' -ForEach @(
         @{ Order = 'first'; Names = @('advanced', 'example-repo') }
         @{ Order = 'last'; Names = @('example-repo', 'advanced') }
     ) {
-        InModuleScope Avm.Authoring -Parameters @{ Names = $Names } {
-            param($Names)
-            Mock Assert-AvmTerraformReleaseContext {}
+        $fixture = New-TerraformReleaseFixture
+        InModuleScope Avm.Authoring -Parameters @{ Names = $Names; F = $fixture } {
+            param($Names, $F)
             Mock Get-AvmTerraformMonorepoIndex {
                 foreach ($name in $Names) {
                     @{
@@ -166,23 +167,27 @@ Describe 'Terraform monorepo release planning' {
                     }
                 }
             }
-            Mock Get-AvmReleaseRemoteTags { @{} }
-            Mock Get-AvmTerraformReleaseTagState {
-                @{
-                    BaseVersion = if ($ModulePath -ceq 'tf/ptn/advanced') { [version]'1.0.0' } else { [version]'0.1.3' }
-                    BaseCommit = 'c' * 40
-                    ReusedTag = ''
+            Mock Get-AvmReleaseRemoteTags {
+                if ($Pattern -ceq 'tf/ptn/advanced/*') {
+                    @{ 'tf/ptn/advanced/0.9.0' = $F.Base; 'tf/ptn/advanced/1.0.0' = $F.Target }
+                }
+                else {
+                    @{ 'tf/ptn/example-repo/0.1.3' = $F.Base }
                 }
             }
             Mock Test-AvmTerraformReleaseTreeChanged { $true }
             Mock Get-AvmTerraformReleasePullRequest {
                 @{ Number = 42; Title = 'fix: test'; Bump = 'patch'; AdditionalNote = '' }
             }
-            $plan = @(Initialize-AvmTerraformReleaseMatrix -Root $TestDrive -TargetCommit ('d' * 40) `
+            $plan = @(Initialize-AvmTerraformReleaseMatrix -Root $F.Root -TargetCommit $F.Target `
                     -SkipModuleVersionCheck -WarningVariable skipped)
             $plan.Tag | Should -BeExactly 'tf/ptn/example-repo/0.1.4'
             $skipped | Should -HaveCount 1
-            [string]$skipped[0] | Should -Match 'tf/ptn/advanced/1\.0\.1'
+            [string]$skipped[0] | Should -Match 'tf/ptn/advanced/1\.0\.0'
+            {
+                Initialize-AvmTerraformReleaseMatrix -Root $F.Root -TargetCommit $F.Target `
+                    -ModulePath 'tf/ptn/advanced' -SkipModuleVersionCheck
+            } | Should -Throw '*tf/ptn/advanced/1.0.0*automated releases are limited to 0.x*'
         }
     }
 

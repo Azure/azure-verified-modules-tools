@@ -8,8 +8,8 @@ function Initialize-AvmTerraformReleaseMatrix {
         metadata, and derives releases from merged pull requests since each
         module's latest canonical monorepo tag. Exactly one major, minor, or
         patch label selects the bump. Temporarily, major increments the minor
-        version. Fleet planning skips v1+ proposals with a warning; an
-        explicitly requested v1+ proposal fails.
+        version. Fleet planning warns and skips changed modules with v1+ tags,
+        including tags on the target commit. Explicit v1+ requests fail.
         Conventional-commit titles and optional Additional Release Notes
         sections provide the release notes.
         Matching existing target tags are retained as resumable requests.
