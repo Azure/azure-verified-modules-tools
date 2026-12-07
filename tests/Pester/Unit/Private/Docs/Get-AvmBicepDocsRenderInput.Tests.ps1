@@ -79,8 +79,20 @@ Describe 'Bicep docs config-based render inputs' {
             [IO.File]::ReadAllText($source) | Should -BeExactly "param name string`r`n"
             [IO.File]::ReadAllBytes((Join-Path $stage 'asset.bin')) | Should -Be ([byte[]]@(0, 255, 13, 10))
             Test-Path -LiteralPath (Join-Path $stage '.git') | Should -BeFalse
-            $stagedConfig = [IO.File]::ReadAllText((Join-Path $stage 'bicepconfig.json')) | ConvertFrom-Json -AsHashtable
-            $stagedConfig.documentation.template.file | Should -BeExactly $configuration.TemplatePath
+            $stagedConfigPath = Join-Path $stage 'bicepconfig.json'
+            $stagedConfig = [IO.File]::ReadAllText($stagedConfigPath) | ConvertFrom-Json -AsHashtable
+            $stagedConfig.documentation.template.file | Should -Not -BeNullOrEmpty
+            $stagedConfig.documentation.template.includeRoot | Should -Not -BeNullOrEmpty
+            [IO.Path]::IsPathRooted($stagedConfig.documentation.template.file) | Should -BeFalse
+            [IO.Path]::IsPathRooted($stagedConfig.documentation.template.includeRoot) | Should -BeFalse
+            $stagedTemplatePath = [IO.Path]::GetFullPath((Join-Path (Split-Path -Path $stagedConfigPath -Parent) `
+                    $stagedConfig.documentation.template.file))
+            $stagedTemplateDirectory = [IO.Path]::GetFullPath((Join-Path (Split-Path -Path $stagedConfigPath -Parent) `
+                    $stagedConfig.documentation.template.includeRoot))
+            [IO.File]::Exists($stagedTemplatePath) | Should -BeTrue
+            [IO.Directory]::Exists($stagedTemplateDirectory) | Should -BeTrue
+            [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($stagedTemplatePath))) |
+                Should -BeExactly $configuration.Hash.ToUpperInvariant()
             if ($null -eq $Json) {
                 Test-Path -LiteralPath (Join-Path $Root 'bicepconfig.json') | Should -BeFalse
             }

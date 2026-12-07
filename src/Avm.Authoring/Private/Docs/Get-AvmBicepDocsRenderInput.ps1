@@ -116,9 +116,22 @@ function Get-AvmBicepDocsRenderInput {
     if (-not $config.ContainsKey('documentation')) {
         $config['documentation'] = [System.Text.Json.Nodes.JsonObject]::new()
     }
+    $templateDirectory = Join-Path (Split-Path -Path $configPath -Parent) (
+        '.avm-docs-template-' + [guid]::NewGuid().ToString('N'))
+    $null = [System.IO.Directory]::CreateDirectory($templateDirectory)
+    $stagedTemplatePath = Join-Path $templateDirectory ([System.IO.Path]::GetFileName($Configuration.TemplatePath))
+    [System.IO.File]::Copy($Configuration.TemplatePath, $stagedTemplatePath)
+    $configDirectory = Split-Path -Path $configPath -Parent
+    $relativeTemplatePath = [System.IO.Path]::GetRelativePath($configDirectory, $stagedTemplatePath)
+    $relativeTemplatePath = $relativeTemplatePath.Replace([System.IO.Path]::DirectorySeparatorChar, [char]'/')
+    $relativeTemplateDirectory = [System.IO.Path]::GetRelativePath($configDirectory, $templateDirectory)
+    $relativeTemplateDirectory = $relativeTemplateDirectory.Replace(
+        [System.IO.Path]::DirectorySeparatorChar, [char]'/')
     $config['documentation']['template'] = [System.Text.Json.Nodes.JsonObject]::new()
     $config['documentation']['template']['file'] = [System.Text.Json.Nodes.JsonValue]::Create(
-        [string]$Configuration.TemplatePath)
+        $relativeTemplatePath)
+    $config['documentation']['template']['includeRoot'] = [System.Text.Json.Nodes.JsonValue]::Create(
+        $relativeTemplateDirectory)
     [System.IO.File]::WriteAllText(
         $configPath, $config.ToJsonString(),
         [System.Text.UTF8Encoding]::new($false, $true))
