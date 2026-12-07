@@ -1,0 +1,173 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "Use the canonical HTTP identifier so Test-Json resolves its bundled draft-07 meta-schema without a download.",
+  "$id": "https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/terraform-upgrade-policy.schema.json",
+  "title": "AVM Terraform upgrade test policy v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema",
+    "moduleConfigurationPath",
+    "moduleOverrideDirectory",
+    "environmentVariable",
+    "telemetryEnabled",
+    "inputs",
+    "selection",
+    "selectionFallback",
+    "day2",
+    "parentIdRewritePattern",
+    "injection",
+    "telemetryAddressPatterns",
+    "nonAzureResourceTypes",
+    "updateOnlyResourceTypes",
+    "arm",
+    "timeouts",
+    "reportValueMaxLength",
+    "reportRedactions"
+  ],
+  "properties": {
+    "$schema": {
+      "const": "https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/terraform-upgrade-policy.schema.json"
+    },
+    "moduleConfigurationPath": { "$ref": "#/definitions/relativePath" },
+    "moduleOverrideDirectory": { "$ref": "#/definitions/relativePath" },
+    "environmentVariable": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+    "telemetryEnabled": { "type": "boolean" },
+    "selectionFallback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempts", "rules"],
+      "properties": {
+        "attempts": { "type": "integer", "minimum": 0, "maximum": 5 },
+        "rules": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9-]+$" } }
+      }
+    },
+    "day2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tagKey", "tagValue", "newPrincipalRoleAssignmentKey", "newPrincipalRole", "newPrincipalRetryError", "identityResourceName", "identityParentPattern", "identityType", "identityProperties", "ignoredProperties"],
+      "properties": {
+        "tagKey": { "$ref": "#/definitions/identifier" },
+        "tagValue": { "type": "string", "minLength": 1 },
+        "newPrincipalRoleAssignmentKey": { "$ref": "#/definitions/identifier" },
+        "newPrincipalRole": { "type": "string", "minLength": 1 },
+        "newPrincipalRetryError": { "type": "string", "pattern": "^[A-Za-z]+$" },
+        "identityResourceName": { "$ref": "#/definitions/identifier" },
+        "identityParentPattern": { "type": "string", "minLength": 1 },
+        "identityType": { "type": "string", "pattern": "^[A-Za-z0-9.]+/[A-Za-z0-9./]+@[0-9]{4}-[0-9]{2}-[0-9]{2}(-preview)?$" },
+        "identityProperties": { "type": "object" },
+        "ignoredProperties": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["telemetry", "migrationFlag", "parentId", "resourceGroupName", "lock", "roleAssignments"],
+      "properties": {
+        "telemetry": { "$ref": "#/definitions/identifier" },
+        "migrationFlag": { "$ref": "#/definitions/identifier" },
+        "parentId": { "$ref": "#/definitions/identifier" },
+        "resourceGroupName": { "$ref": "#/definitions/identifier" },
+        "lock": { "$ref": "#/definitions/identifier" },
+        "roleAssignments": { "$ref": "#/definitions/identifier" }
+      }
+    },
+    "selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["interfaces", "collectionTypePattern", "excludedInputs"],
+      "properties": {
+        "interfaces": { "$ref": "#/definitions/identifierList" },
+        "collectionTypePattern": { "type": "string", "minLength": 1 },
+        "excludedInputs": { "$ref": "#/definitions/identifierList" }
+      }
+    },
+    "parentIdRewritePattern": { "type": "string", "minLength": 1 },
+    "injection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["principalVariable", "lock", "roleAssignments"],
+      "properties": {
+        "principalVariable": { "$ref": "#/definitions/identifier" },
+        "lock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "enum": ["CanNotDelete"] }
+          }
+        },
+        "roleAssignments": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "roleDefinitionIdOrName"],
+            "properties": {
+              "key": { "$ref": "#/definitions/identifier" },
+              "roleDefinitionIdOrName": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "telemetryAddressPatterns": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "nonAzureResourceTypes": { "$ref": "#/definitions/identifierList" },
+    "updateOnlyResourceTypes": { "$ref": "#/definitions/identifierList" },
+    "arm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["endpoint", "providerApiVersion", "lockApiVersion", "apiVersionAttempts", "idPattern", "notFoundPattern", "volatileProperties"],
+      "properties": {
+        "endpoint": { "type": "string", "pattern": "^https://[A-Za-z0-9.-]+$" },
+        "providerApiVersion": { "$ref": "#/definitions/apiVersion" },
+        "lockApiVersion": { "$ref": "#/definitions/apiVersion" },
+        "apiVersionAttempts": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "idPattern": { "type": "string", "minLength": 1 },
+        "notFoundPattern": { "type": "string", "minLength": 1 },
+        "volatileProperties": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "timeouts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["armRequestSeconds", "resourceGroupDeleteSeconds"],
+      "properties": {
+        "armRequestSeconds": { "type": "integer", "minimum": 10, "maximum": 600 },
+        "resourceGroupDeleteSeconds": { "type": "integer", "minimum": 60, "maximum": 14400 }
+      }
+    },
+    "reportValueMaxLength": { "type": "integer", "minimum": 20, "maximum": 2000 },
+    "reportRedactions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pattern", "replacement"],
+        "properties": {
+          "pattern": { "type": "string", "minLength": 1 },
+          "replacement": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "identifier": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" },
+    "identifierList": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/definitions/identifier" }
+    },
+    "relativePath": { "type": "string", "pattern": "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$" },
+    "apiVersion": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }
+  }
+}

@@ -26,6 +26,7 @@ This reference is generated from the comment-based help on the public PowerShell
 | [Invoke-AvmLint](Invoke-AvmLint.md) | `avm lint` | Lint all source files in the resolved module under $Path. |
 | [Invoke-AvmTest](Invoke-AvmTest.md) | `avm test` | Build Bicep sources or validate Terraform examples under $Path. |
 | [Invoke-AvmTestCleanup](Invoke-AvmTestCleanup.md) | `avm test cleanup` | Resume Bicep test cleanup from its saved JSON state. |
+| [Invoke-AvmTestUpgrade](Invoke-AvmTestUpgrade.md) | `avm test upgrade` | Deploy a module's latest release, upgrade it to the working tree and<br>report anything the upgrade changes unexpectedly. |
 | [Register-AvmFeature](Register-AvmFeature.md) | `avm register-features` | Ensure features declared at a module root are registered in one Azure test subscription. |
 | [Invoke-AvmDocs](Invoke-AvmDocs.md) | `avm docs` | Generate or refresh module documentation under $Path. |
 | [Invoke-AvmSync](Invoke-AvmSync.md) | `avm sync` | Synchronise the current Terraform module repository's managed files<br>against the AVM governance source-of-truth (file sync only, no PR). |
