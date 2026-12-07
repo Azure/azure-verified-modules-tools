@@ -7,6 +7,9 @@ Describe 'Integration: Bicep docs scoped examples' -Tag Integration -Skip:($env:
         $script:moduleRoot = Join-Path $script:repoRoot 'src' 'Avm.Authoring'
         $script:fixtureRoot = Join-Path $script:repoRoot 'tests' 'fixtures' 'modules' 'bicep-docs'
         Import-Module (Join-Path $script:moduleRoot 'Avm.Authoring.psd1') -Force
+        . (Join-Path $PSScriptRoot 'Support' 'BicepDocsFixture.ps1')
+        $script:brmDocsFixture = Initialize-BrmDocsFixture -AssetsRoot (Join-Path $TestDrive 'brm-docs-assets')
+        $script:brmTemplateRelativePath = $script:brmDocsFixture.TemplateRelativePath
     }
 
     AfterAll {
@@ -576,24 +579,7 @@ output registrationToken string? = 'token'
             $compiledPath, (ConvertTo-Json -InputObject $compiled -Depth 99),
             [System.Text.UTF8Encoding]::new($false))
 
-        $template = Join-Path $root 'docs' 'templates' 'avm-readme-v1.scriban'
-        $null = New-Item -ItemType Directory -Path (Split-Path $template -Parent) -Force
-        Copy-Item -LiteralPath (Join-Path $script:moduleRoot 'Resources' 'bicep' 'avm-readme-v1.scriban') `
-            -Destination $template
-        $config = @'
-{
-  "documentation": {
-    "template": { "file": "docs/templates/avm-readme-v1.scriban" },
-    "examples": {
-      "reassignments": [
-        { "from": { "include": ["**/rg-scope.*/**"] }, "to": "rg-scope" }
-      ]
-    }
-  }
-}
-'@
-        [System.IO.File]::WriteAllText(
-            (Join-Path $root 'bicepconfig.json'), $config, [System.Text.UTF8Encoding]::new($false))
+        Copy-BrmDocsDefaults -Root $root -Fixture $script:brmDocsFixture
 
         $roleValues = InModuleScope 'Avm.Authoring' -Parameters @{ S = $scope; R = $root } {
             param($S, $R)
@@ -634,7 +620,7 @@ output registrationToken string? = 'token'
             })[0].Content
         $moduleScoped | Should -BeExactly $scoped
 
-        $defaultRoot = Join-Path $TestDrive 'package defaults with spaces'
+        $defaultRoot = Join-Path $TestDrive 'built-in defaults with spaces'
         Copy-Item -LiteralPath $root -Destination $defaultRoot -Recurse
         $defaultConfigPath = Join-Path $defaultRoot 'bicepconfig.json'
         $defaultConfig = [IO.File]::ReadAllText($defaultConfigPath) | ConvertFrom-Json -AsHashtable
@@ -643,7 +629,9 @@ output registrationToken string? = 'token'
         [IO.File]::WriteAllText(
             (Join-Path $defaultRoot 'compiler-settings.json'), '{"analyzers":{"core":{"enabled":false}}}')
         [IO.File]::WriteAllText($defaultConfigPath, (ConvertTo-Json -InputObject $defaultConfig -Depth 10))
-        Remove-Item -LiteralPath (Join-Path $defaultRoot 'docs' 'templates' 'avm-readme-v1.scriban')
+        $templatePath = $script:brmTemplateRelativePath.Replace(
+            '/', [System.IO.Path]::DirectorySeparatorChar)
+        Remove-Item -LiteralPath (Join-Path $defaultRoot $templatePath)
         $beforeDefault = @{}
         foreach ($file in Get-ChildItem -LiteralPath $defaultRoot -Recurse -File) {
             $beforeDefault[$file.FullName] = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file.FullName))
@@ -655,7 +643,7 @@ output registrationToken string? = 'token'
         foreach ($readme in $result.GeneratedReadmes) {
             $defaultReadme = @($defaultResult.GeneratedReadmes | Where-Object Path -EQ $readme.Path)
             $defaultReadme | Should -HaveCount 1
-            $defaultReadme[0].Content | Should -BeExactly $readme.Content
+            $defaultReadme[0].Content | Should -Not -BeExactly $readme.Content
         }
         $defaultModule = Join-Path $defaultRoot 'avm' 'res' 'storage' 'storage-account'
         $defaultModuleResult = Invoke-AvmDocs -Path $defaultModule -CheckDrift `
@@ -665,7 +653,7 @@ output registrationToken string? = 'token'
         foreach ($readme in $moduleResult.GeneratedReadmes) {
             $defaultReadme = @($defaultModuleResult.GeneratedReadmes | Where-Object Path -EQ $readme.Path)
             $defaultReadme | Should -HaveCount 1
-            $defaultReadme[0].Content | Should -BeExactly $readme.Content
+            $defaultReadme[0].Content | Should -Not -BeExactly $readme.Content
         }
         @(Get-ChildItem -LiteralPath $defaultRoot -Recurse -File).Count | Should -Be $beforeDefault.Count
         foreach ($path in $beforeDefault.Keys) {
@@ -1079,17 +1067,7 @@ param providerRules {
             $compiledPath, (ConvertTo-Json -InputObject $compiled -Depth 99),
             [System.Text.UTF8Encoding]::new($false))
 
-        $template = Join-Path $root 'docs' 'templates' 'avm-readme-v1.scriban'
-        $null = New-Item -ItemType Directory -Path (Split-Path $template -Parent) -Force
-        Copy-Item -LiteralPath (Join-Path $script:moduleRoot 'Resources' 'bicep' 'avm-readme-v1.scriban') `
-            -Destination $template
-        [System.IO.File]::WriteAllText((Join-Path $root 'bicepconfig.json'), @'
-{
-  "documentation": {
-    "template": { "file": "docs/templates/avm-readme-v1.scriban" }
-  }
-}
-'@, [System.Text.UTF8Encoding]::new($false))
+        Copy-BrmDocsDefaults -Root $root -Fixture $script:brmDocsFixture
 
         $result = Invoke-AvmDocs -Path $root -CheckDrift -IncludeRenderedContent -SkipModuleVersionCheck
         $errors = @($result.Issues | Where-Object Code -EQ 'avm.bicep.docs-render-failed')
@@ -1162,17 +1140,7 @@ param entries entryType[]?
 param authoredEntries entryType[]?
 '@, [System.Text.UTF8Encoding]::new($false))
 
-        $template = Join-Path $root 'docs' 'templates' 'avm-readme-v1.scriban'
-        $null = New-Item -ItemType Directory -Path (Split-Path -Path $template -Parent) -Force
-        Copy-Item -LiteralPath (Join-Path $script:moduleRoot 'Resources' 'bicep' 'avm-readme-v1.scriban') `
-            -Destination $template
-        [System.IO.File]::WriteAllText((Join-Path $root 'bicepconfig.json'), @'
-{
-  "documentation": {
-    "template": { "file": "docs/templates/avm-readme-v1.scriban" }
-  }
-}
-'@, [System.Text.UTF8Encoding]::new($false))
+        Copy-BrmDocsDefaults -Root $root -Fixture $script:brmDocsFixture
 
         $result = Invoke-AvmDocs -Path $root -CheckDrift -IncludeRenderedContent -SkipModuleVersionCheck
         $errors = @($result.Issues | Where-Object Code -EQ 'avm.bicep.docs-render-failed')
@@ -1376,17 +1344,7 @@ param zoneCipher string[] = ['TLS256', 'TLS128']
 @description('Optional. Empty zone array.')
 param zoneEmpty int[] = []
 '@)
-        $template = Join-Path $root 'docs' 'templates' 'avm-readme-v1.scriban'
-        $null = New-Item -ItemType Directory -Path (Split-Path $template -Parent) -Force
-        Copy-Item -LiteralPath (Join-Path $script:moduleRoot 'Resources' 'bicep' 'avm-readme-v1.scriban') `
-            -Destination $template
-        [System.IO.File]::WriteAllText((Join-Path $root 'bicepconfig.json'), @'
-{
-  "documentation": {
-    "template": { "file": "docs/templates/avm-readme-v1.scriban" }
-  }
-}
-'@, [System.Text.UTF8Encoding]::new($false))
+        Copy-BrmDocsDefaults -Root $root -Fixture $script:brmDocsFixture
 
         $result = Invoke-AvmDocs -Path $root -CheckDrift -IncludeRenderedContent -SkipModuleVersionCheck
         $renderErrors = @($result.Issues | Where-Object Code -EQ 'avm.bicep.docs-render-failed')
@@ -1481,8 +1439,8 @@ param zoneEmpty int[] = []
     }
 
     It 'renders sibling imports from a module-scoped context: <Template>' -ForEach @(
-        @{ Template = 'packaged'; CustomTemplate = $false }
-        @{ Template = 'configured'; CustomTemplate = $true }
+        @{ Template = 'built-in'; CustomTemplate = $false }
+        @{ Template = 'BRM'; CustomTemplate = $true }
     ) {
         $root = Join-Path $TestDrive "sibling-import-$Template"
         $module = Join-Path $root 'avm' 'res' 'storage' 'storage-account'
@@ -1495,16 +1453,13 @@ type siblingType = string
 '@)
         [IO.File]::AppendAllText((Join-Path $module 'main.bicep'),
             "`nimport { siblingType } from '../sibling/main.bicep'`n")
-        $config = @{ analyzers = @{ core = @{ enabled = $false } } }
         if ($CustomTemplate) {
-            $templatePath = Join-Path $root 'docs' 'avm-readme-v1.scriban'
-            $null = New-Item -ItemType Directory -Path (Split-Path $templatePath) -Force
-            Copy-Item -LiteralPath (Join-Path $script:moduleRoot 'Resources' 'bicep' 'avm-readme-v1.scriban') `
-                -Destination $templatePath
-            $config['documentation'] = @{ template = @{ file = 'docs/avm-readme-v1.scriban' } }
+            Copy-BrmDocsDefaults -Root $root -Fixture $script:brmDocsFixture
         }
-        [IO.File]::WriteAllText((Join-Path $root 'bicepconfig.json'),
-            (ConvertTo-Json -InputObject $config -Depth 10))
+        else {
+            [IO.File]::WriteAllText((Join-Path $root 'bicepconfig.json'),
+                '{"analyzers":{"core":{"enabled":false}}}')
+        }
         $result = Invoke-AvmDocs -Path $module -CheckDrift -IncludeRenderedContent -SkipModuleVersionCheck
         $result.FilesProcessed | Should -Be 2 -Because (@($result.Issues | ForEach-Object Message) -join '; ')
         @($result.Issues | Where-Object Code -EQ 'avm.bicep.docs-render-failed') | Should -HaveCount 0
