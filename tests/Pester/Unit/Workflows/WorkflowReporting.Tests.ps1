@@ -6,7 +6,7 @@ BeforeAll {
     $script:reportPath = Join-Path $script:reportRoot 'scripts' 'workflow-reporting' 'Invoke-AvmWorkflowReport.ps1'
 
     function Invoke-TestWorkflowReport {
-        param([string] $EventName = 'pull_request', [string] $RequireE2e = 'true', [switch] $Preview, [switch] $JobLocal)
+        param([string] $EventName = 'pull_request', [string] $RequireE2e = 'true', [switch] $Preview)
         $parameters = @{
             Ecosystem = $script:ecosystem
             ResultsJson = ConvertTo-Json -InputObject $script:results -Depth 20
@@ -18,7 +18,6 @@ BeforeAll {
             ServerUrl = 'https://github.com'
             RunId = '123'
             WhatIf = $Preview
-            JobLocal = $JobLocal
         }
         & $script:reportModule {
             param($Path, $Parameters)
@@ -379,10 +378,7 @@ Describe 'Shared AVM workflow reporting' {
 }
 
 Describe 'Terraform monorepo caller aggregate' {
-    It 'posts one blocking comment when the blocked shard finishes <Order>' -ForEach @(
-        @{ Order = 'first'; Discoveries = @('["default"]', '[]') }
-        @{ Order = 'last'; Discoveries = @('[]', '["default"]') }
-    ) {
+    It 'posts one sticky blocking comment for a failed module matrix' {
         $script:ecosystem = 'terraform'
         $script:repository = 'Azure/avm'
         $script:summaryPath = Join-Path $TestDrive "$([guid]::NewGuid()).md"
@@ -395,24 +391,6 @@ Describe 'Terraform monorepo caller aggregate' {
             if ($Endpoint -like '*/pulls/*') { return @{ head = @{ sha = 'current' }; labels = @() } }
             if ($Method -ceq 'GET') { return @() }
             $script:writes.Add($Body.body)
-        }
-        foreach ($discovery in $Discoveries) {
-            $script:results = @{
-                bootstrap = @{ result = 'skipped' }
-                'validate-inputs' = @{ result = 'success' }
-                subscriptions = @{ result = 'success' }
-                'unit-test' = @{ result = 'success' }
-                'pr-check' = @{ result = 'success' }
-                'integration-test' = @{ result = 'success' }
-                'discover-examples' = @{ result = 'success'; outputs = @{
-                        requiredExamples = $discovery; optionalExamples = '[]'; runRequired = 'false'; runOptional = 'false'
-                    } }
-                'select-e2e-tests' = @{ result = 'skipped' }
-                'e2e-test' = @{ result = 'skipped' }
-            }
-            $report = Invoke-TestWorkflowReport -JobLocal
-            $report.Passed | Should -Be ($discovery -ceq '[]')
-            $report.CommentPublished | Should -BeFalse
         }
         $script:results = @{
             initialize = @{ result = 'success'; outputs = @{

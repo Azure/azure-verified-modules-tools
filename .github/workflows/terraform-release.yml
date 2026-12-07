@@ -52,6 +52,7 @@ jobs:
     if: needs.bootstrap.result == 'success'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:

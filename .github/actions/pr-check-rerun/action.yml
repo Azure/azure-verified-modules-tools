@@ -32,6 +32,7 @@ runs:
         script: |
           const owner = context.repo.owner;
           const repo = context.repo.repo;
+          const terraformMonorepo = `${owner}/${repo}` === 'Azure/avm';
           const observerRunId = parsePositiveInteger(process.env.OBSERVER_RUN_ID, 'observer run ID');
           const observerWorkflowPath = parseWorkflowPath(
             process.env.OBSERVER_WORKFLOW_PATH,
@@ -43,6 +44,7 @@ runs:
           const maxUnavailableAttempts = 12;
           const maxCompletionAttempts = 1080;
           const pollIntervalMilliseconds = 10000;
+          const completedJobs = new Map();
 
           function parsePositiveInteger(value, name) {
             if (!/^[1-9]\d*$/.test(value)) throw new Error(`Invalid ${name} '${value}'.`);
@@ -214,14 +216,30 @@ runs:
             if (!Array.isArray(runs)) {
               throw new Error(`GitHub returned an invalid workflow run collection for pull request #${pullRequest.number}.`);
             }
-            return runs.filter(run => matchesPullRequest(run, pullRequest)).sort(compareRuns);
+            const matching = runs.filter(run => matchesPullRequest(run, pullRequest)).sort(compareRuns);
+            if (!terraformMonorepo) return matching;
+
+            const candidates = [];
+            let completedFound = false;
+            for (const run of matching) {
+              if (run.status !== 'completed') {
+                candidates.push(run);
+              } else if (!completedFound) {
+                const jobs = await getRunJobs(run);
+                // The direct fork-label workflow also receives same-repo label events.
+                // Its skipped initializer did not read labels and must not mask a real check run.
+                if (!jobs.some(job => job.name === 'Initialize module checks' && job.conclusion === 'skipped')) {
+                  candidates.push(run);
+                  completedFound = true;
+                }
+              }
+            }
+            return candidates;
           }
 
-          async function hasObservedLabels(run, observerStartedAt) {
-            const bicep = `${owner}/${repo}` === 'Azure/bicep-registry-modules';
-            const terraform = owner === 'Azure' && /^terraform-[a-z0-9]+-avm-(res|ptn|utl)-/.test(repo);
-            const terraformMonorepo = `${owner}/${repo}` === 'Azure/avm';
-            if (!bicep && !terraform && !terraformMonorepo) return false;
+          async function getRunJobs(run) {
+            const key = `${run.id}:${run.run_attempt}`;
+            if (run.status === 'completed' && completedJobs.has(key)) return completedJobs.get(key);
             const jobs = await request(
               `Failed to list jobs for PR-check run ${run.id}`,
               () => github.paginate(github.rest.actions.listJobsForWorkflowRun, {
@@ -235,6 +253,15 @@ runs:
             if (!Array.isArray(jobs)) {
               throw new Error(`GitHub returned an invalid job collection for PR-check run ${run.id}.`);
             }
+            if (run.status === 'completed') completedJobs.set(key, jobs);
+            return jobs;
+          }
+
+          async function hasObservedLabels(run, observerStartedAt) {
+            const bicep = `${owner}/${repo}` === 'Azure/bicep-registry-modules';
+            const terraform = owner === 'Azure' && /^terraform-[a-z0-9]+-avm-(res|ptn|utl)-/.test(repo);
+            if (!bicep && !terraform && !terraformMonorepo) return false;
+            const jobs = await getRunJobs(run);
             const initializers = jobs.filter(job =>
               bicep
                 ? job.name === 'Initialize module checks'
@@ -342,7 +369,8 @@ runs:
               String(run.id) !== String(latestRun.id) &&
               parseDate(run.run_started_at, `workflow run ${run.id} start time`) < observerStartedAt
             );
-            const observedLabels = latestRunStartedAt >= observerStartedAt ||
+            const observedLabels = ((!terraformMonorepo || latestRun.status === 'completed') &&
+              latestRunStartedAt >= observerStartedAt) ||
               await hasObservedLabels(latestRun, observerStartedAt);
             if (observedLabels && olderActiveRuns.length === 0) {
               core.info(

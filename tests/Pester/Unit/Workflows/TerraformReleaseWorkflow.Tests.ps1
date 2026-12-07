@@ -19,6 +19,9 @@ Describe 'Terraform release reusable workflows' {
             Join-Path $root '.github' 'workflows' 'terraform-module-runtime-release.yml'
         ) -Raw
         $script:runtimeDefinition = ConvertFrom-Yaml $script:runtime
+        $readme = Get-Content -Raw -LiteralPath (Join-Path $root 'repository-management' 'repository-sync' 'README.md')
+        $caller = [regex]::Match($readme, '(?ms)^```yaml\n(name: "\.Module - Release"\n.*?)^```').Groups[1].Value
+        $script:releaseCaller = ConvertFrom-Yaml $caller
         $script:runtimeTargetScript = [string]($script:runtimeDefinition.jobs.release.steps |
             Where-Object name -EQ 'Validate release target').with.script
         $script:writerScript = [scriptblock]::Create(
@@ -84,8 +87,12 @@ console.log(JSON.stringify(outputs));
 const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
 const script = require('node:fs').readFileSync(process.argv[2], 'utf8');
 const state = process.argv[3];
+const [callerGrant, selectorGrant] = process.argv.slice(4);
 const github = { rest: { repos: { getEnvironment: async ({environment_name}) => {
     if (environment_name !== 'publish-approval') throw new Error('Wrong environment');
+    if (callerGrant !== 'read' || selectorGrant !== 'read') {
+      throw Object.assign(new Error('Actions read is required to inspect environment protection'), {status: 403});
+    }
     if (state === 'missing environment') throw Object.assign(new Error('missing'), {status: 404});
     const reviewers = state === 'configured reviewers' ? [{id: 42}] : [];
     return {data: {protection_rules: [{type: 'required_reviewers', reviewers}]}};
@@ -95,12 +102,17 @@ new AsyncFunction('github', 'context', script)(github, {repo: {owner: 'Azure', r
 '@ | Set-Content -LiteralPath $runtime -Encoding utf8NoBOM
         $step = Join-Path $TestDrive 'approval-step.txt'
         Set-Content -LiteralPath $step -Value $script:approvalScript -Encoding utf8NoBOM
-        $result = & node $runtime $step $State
-        $LASTEXITCODE | Should -Be 0
+        $callerGrant = [string]$script:releaseCaller.jobs.initialize.permissions.actions
+        $selectorGrant = [string]$script:releaseDefinition.jobs.initialize.permissions.actions
+        $result = & (Get-Module Avm.Authoring) {
+            param($Node, $Arguments)
+            Invoke-AvmProcess -FilePath $Node -ArgumentList $Arguments -IgnoreExitCode
+        } (Get-Command node -CommandType Application).Source @($runtime, $step, $State, $callerGrant, $selectorGrant)
+        $result.ExitCode | Should -Be 0 -Because $result.StdErr
         if ($Accepted) {
-            $result | Should -BeExactly 'accepted'
+            $result.StdOut.Trim() | Should -BeExactly 'accepted'
         } else {
-            $result | Should -Match '^Configure required reviewers on the publish-approval environment'
+            $result.StdOut | Should -Match '^Configure required reviewers on the publish-approval environment'
         }
     }
 
@@ -121,8 +133,6 @@ new AsyncFunction('github', 'context', script)(github, {repo: {owner: 'Azure', r
             Should -BeTrue
         $script:releaseDefinition.jobs.bootstrap.Contains('if') | Should -BeFalse
         $script:releaseDefinition.jobs.Contains('release') | Should -BeFalse
-        $script:releaseDefinition.jobs.initialize.permissions.Contains('actions') |
-            Should -BeFalse
         @($script:runtimeDefinition.on.workflow_call.inputs.Keys | Sort-Object) |
             Should -Be @('authoringArtifact', 'expectedProposalId', 'expectedTag', 'modulePath', 'targetCommit')
         $script:runtimeDefinition.jobs.release.permissions.Contains('actions') |

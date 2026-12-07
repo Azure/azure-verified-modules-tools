@@ -41,7 +41,6 @@ function Get-AvmWorkflowReportState {
     $jobs = if ($moduleGate) {
         @('bootstrap', 'subscriptions', 'unit-test', 'pr-check', 'integration-test',
             'discover-examples', 'select-e2e-tests', 'e2e-test')
-        if ($Repository -ceq 'Azure/avm') { 'validate-inputs' }
     }
     else {
         @('initialize', 'check')
@@ -59,11 +58,7 @@ function Get-AvmWorkflowReportState {
     }
 
     if ($moduleGate) {
-        $required = @('bootstrap', 'subscriptions', 'unit-test', 'pr-check', 'integration-test')
-        if ($Repository -ceq 'Azure/avm') {
-            $required[0] = 'validate-inputs'
-        }
-        foreach ($name in $required) {
+        foreach ($name in @('bootstrap', 'subscriptions', 'unit-test', 'pr-check', 'integration-test')) {
             if ($Results[$name]['result'] -cne 'success') {
                 $state.Failures.Add("Required validation job '$name' did not pass ($($Results[$name]['result'])). Fork contributions require a same-repository release-branch handoff for authenticated checks.")
             }
@@ -155,8 +150,6 @@ function Invoke-AvmWorkflowReport {
         Serialized GitHub Actions needs context.
     .PARAMETER RequireE2e
         Exact true or false Bicep deployment-enforcement flag.
-    .PARAMETER JobLocal
-        Write a job summary and enforce the gate without publishing a PR comment.
     .PARAMETER Event
         Parsed event payload; defaults to GITHUB_EVENT_PATH.
     .PARAMETER EventName
@@ -184,7 +177,6 @@ function Invoke-AvmWorkflowReport {
         [Parameter(Mandatory)] [ValidateSet('bicep', 'terraform')] [string] $Ecosystem,
         [Parameter(Mandatory)] [string] $ResultsJson,
         [ValidateSet('true', 'false', IgnoreCase = $false)] [string] $RequireE2e = 'true',
-        [switch] $JobLocal,
         [System.Collections.IDictionary] $Event,
         [string] $EventName = $env:GITHUB_EVENT_NAME,
         [string] $Repository = $env:GITHUB_REPOSITORY,
@@ -269,7 +261,7 @@ function Invoke-AvmWorkflowReport {
         [IO.File]::AppendAllText($SummaryPath, ($summary -join "`n`n") + "`n", [Text.UTF8Encoding]::new($false))
     }
     $report = [pscustomobject]@{ Passed = $state.Failures.Count -eq 0; RequiredLabelMissing = $missing; CommentPublished = $false }
-    if ($EventName -cne 'pull_request' -or -not $state.Applicable -or $JobLocal -or $WhatIfPreference) { return $report }
+    if ($EventName -cne 'pull_request' -or -not $state.Applicable -or $WhatIfPreference) { return $report }
     if ($null -eq $Event) { $Event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json -AsHashtable }
     $pr = $Event['pull_request']
     if ($pr['head']['repo']['full_name'] -cne $Repository) {

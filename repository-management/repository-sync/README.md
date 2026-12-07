@@ -103,9 +103,10 @@ The label workflow must run for fork PRs and reevaluate the same commit when
 the label changes. Inbound fork PRs run through `check`; GitHub withholds
 secrets and the Terraform runtime does not admit Azure-backed tests.
 The initializer prepares one runtime for all modules. The caller posts the
-only PR check comment; each shard still enforces its own jobs. Terraform E2E
-check names use the Bicep prefixes, but the jobs stay in `terraform-module.yml`
-to preserve the test identity's federated workflow binding.
+only PR check comment. The module workflow groups required and optional E2E
+jobs by example, as Bicep does.
+After changing the shared Terraform runtime, run `.\build.ps1 workflow-generate`
+to refresh the two monorepo workflows. Workflow tests check that they are current.
 
 #### `.github/workflows/pr-check.yml`
 
@@ -137,12 +138,18 @@ on:
       - reopened
       - synchronize
       - edited
+      - labeled
+      - unlabeled
 
 permissions: {}
 
 jobs:
   initialize:
     name: "Initialize module checks"
+    if: >-
+      !contains(fromJSON('["labeled","unlabeled"]'), github.event.action) ||
+      (github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id &&
+      contains(fromJSON('["major","minor","patch","no-release"]'), github.event.label.name))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -172,11 +179,10 @@ jobs:
       contents: read
       id-token: write
       issues: read
-      pull-requests: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
-    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml@REVIEWED_TOOLS_SHA
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-module.yml@REVIEWED_TOOLS_SHA
     with:
       toolsRef: REVIEWED_TOOLS_SHA
       authoringArtifact: ${{ needs.initialize.outputs.authoringArtifact }}
@@ -195,11 +201,10 @@ jobs:
       contents: read
       id-token: write
       issues: read
-      pull-requests: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
-    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml@REVIEWED_TOOLS_SHA
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-module.yml@REVIEWED_TOOLS_SHA
     with:
       toolsRef: REVIEWED_TOOLS_SHA
       authoringArtifact: ${{ needs.initialize.outputs.authoringArtifact }}
@@ -210,8 +215,8 @@ jobs:
       approvedModuleSha: ${{ needs.initialize.outputs.targetCommit }}
 
   module-gate:
-    name: "Report check status"
-    if: always()
+    name: ${{ needs.initialize.result == 'skipped' && 'Ignore unrelated label change' || 'Report check status' }}
+    if: always() && needs.initialize.result != 'skipped'
     needs: [initialize, check, check-fork]
     runs-on: ubuntu-latest
     permissions:
@@ -228,9 +233,10 @@ jobs:
 
 The same-repository observer refreshes E2E and Terraform bump labels without
 starting a second full PR workflow. PR edits still refresh title and notes.
-Forks never get a privileged rerun; the next fork commit or authorized
-same-repository handoff refreshes bump-label validation. The separate merge
-hold still runs on fork label changes.
+Fork bump-label events refresh the existing head through the read-only PR
+path. Other label events skip the direct jobs without emitting the required
+check context. Forks never get a privileged rerun. The separate merge hold
+still runs on fork label changes.
 
 ```yaml
 name: ".Module - PR Check Label Observer"
@@ -377,6 +383,9 @@ jobs:
 `terraformMonorepo.testEnvironmentModules` binds a reviewed module path to
 its `tf-<moduleId>` credentialed test environment. It is not used for cutover,
 release identity, or routing.
+The planned monorepo federations separately bind that environment to
+`terraform-monorepo-module.yml` and `terraform-monorepo-e2e.yml`.
+Standalone module federations remain bound to their existing workflow.
 
 Reviewer routing can request owners from validated import PR-head metadata.
 A directory in place of import `metadata.json` routes that root to the core
