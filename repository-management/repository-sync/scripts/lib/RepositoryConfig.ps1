@@ -163,6 +163,8 @@ function Resolve-AvmRepositoryMigration {
     foreach ($entry in $policyFiles) {
         if ($entry -isnot [pscustomobject] -or -not $entry.PSObject.Properties['source'] -or
             -not $entry.PSObject.Properties['target'] -or
+            ($entry.PSObject.Properties['legacyBlob'] -and
+                [string]$entry.legacyBlob -cnotmatch '^[0-9a-f]{40}$') -or
             -not $allowed.ContainsKey([string]$entry.target) -or
             [string]$entry.source -cne $allowed[[string]$entry.target] -or
             -not $sources.Add([string]$entry.source) -or -not $targets.Add([string]$entry.target)) {

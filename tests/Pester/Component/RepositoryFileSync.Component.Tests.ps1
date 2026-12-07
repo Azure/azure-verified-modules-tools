@@ -287,6 +287,34 @@ AfterAll {
     $env:PSModulePath = $script:originalModulePath
 }
 
+Describe 'First publishing-only policy projection' -Tag Component {
+    It 'accepts the canary legacy policy blobs at their exact paths and base' {
+        $config = Get-Content -Raw -LiteralPath (Join-Path $script:repoRoot `
+            'repository-management' 'repository-config' 'config.json') | ConvertFrom-Json
+        $migration = ($config.repositoryGroups | Where-Object name -EQ 'terraform-monorepo-migration-example').migration
+        $base = 'eff84fe32d733464cdcfeca0b15026bba44850cb'
+        Mock Get-RepositoryBranchHead { 'eff84fe32d733464cdcfeca0b15026bba44850cb' }
+        Mock Invoke-RepositoryFileSync { @{ Status = 'Planned' } }
+
+        $result = Invoke-AvmPolicySyncForRepository -orgAndRepoName $migration.repository `
+            -defaultBranch main -migration @{
+                Mode = 'publishing-only'
+                Repository = $migration.repository
+                RepositoryId = $migration.repositoryId
+                PolicyFiles = $migration.policyFiles
+            } -planOnly $true
+
+        $result.Status | Should -BeExactly 'Planned'
+        Should -Invoke Invoke-RepositoryFileSync -Exactly 1 -ParameterFilter {
+            $ExpectedBaseSha -ceq $base -and
+            '9e841e7a26e4eb057b24511e7b92d42b257a80e5' -cin $PolicyBlobs['LICENSE'] -and
+            'ebf23acad114c34fc4a21ab27c127fccf8f08004' -cin $PolicyBlobs['CONTRIBUTING.md'] -and
+            '656f79188d699a791511a7591ca22179d4f43c78' -cin $PolicyBlobs['SECURITY.md'] -and
+            '9e841e7a26e4eb057b24511e7b92d42b257a80e5' -cnotin $PolicyBlobs['CONTRIBUTING.md']
+        }
+    }
+}
+
 Describe 'Existing repository-sync publication core' -Tag Component {
     BeforeEach {
         $env:GH_TOKEN = 'offline-test-token'

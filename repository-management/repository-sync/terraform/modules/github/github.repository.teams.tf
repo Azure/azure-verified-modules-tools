@@ -1,7 +1,7 @@
 locals {
   repository_teams = { for k, v in var.github_teams : k => {
     id         = data.github_team.this[k].id
-    permission = v.repository_access_permission
+    permission = local.publishing_only && contains(["push", "maintain", "admin"], v.repository_access_permission) ? "triage" : v.repository_access_permission
   } if v.repository_access_permission != "none" }
 }
 

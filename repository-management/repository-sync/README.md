@@ -72,7 +72,12 @@ disappears.
 Publishing-only sync skips module authoring and copies only the configured
 allowlist under `repository-sync/publishing-files/`. It adds missing files
 and updates only regular files whose Git blobs match current or previous
-reviewed Tools policy. Resolve any other collision explicitly before retrying.
+reviewed Tools policy. At first cutover, a `legacyBlob` on that repository's
+policy mapping may approve the exact existing blob after matching it to the
+same path in the pinned legacy managed-files source. Do not approve a
+module-owned notice as managed content. Resolve any other collision explicitly
+before retrying. Publishing-only sync reduces existing team write, maintain,
+and admin grants to triage without raising read grants.
 It also writes the monorepo
 environment's OIDC subjects and the persistent migration marker through
 repository Terraform. Settings and policy work keep `repository-sync-state-<moduleId>`.

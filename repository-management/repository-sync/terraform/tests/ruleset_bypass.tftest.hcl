@@ -88,6 +88,18 @@ run "configured_teams_bypass_pull_requests_only" {
         slug                         = "another-owners"
         repository_access_permission = "push"
       }
+      "maintainers" = {
+        slug                         = "maintainers"
+        repository_access_permission = "maintain"
+      }
+      "admins" = {
+        slug                         = "admins"
+        repository_access_permission = "admin"
+      }
+      "readers" = {
+        slug                         = "readers"
+        repository_access_permission = "pull"
+      }
     }
     pull_request_bypass_teams = ["azure-verified-modules-engineering-owners", "another-owners"]
   }
@@ -104,6 +116,16 @@ run "configured_teams_bypass_pull_requests_only" {
     values = {
       id = "502"
     }
+  }
+
+  assert {
+    condition = (
+      github_team_repository.this["azure-verified-modules-engineering-owners"].permission == "push" &&
+      github_team_repository.this["maintainers"].permission == "maintain" &&
+      github_team_repository.this["admins"].permission == "admin" &&
+      github_team_repository.this["readers"].permission == "pull"
+    )
+    error_message = "The legacy module retains its configured team access."
   }
 
   assert {
@@ -146,6 +168,18 @@ run "publishing_only_restricts_branch_and_tag_writes_and_preserves_immutability"
         slug                         = "azure-verified-modules-engineering-owners"
         repository_access_permission = "push"
       }
+      "maintainers" = {
+        slug                         = "maintainers"
+        repository_access_permission = "maintain"
+      }
+      "admins" = {
+        slug                         = "admins"
+        repository_access_permission = "admin"
+      }
+      "readers" = {
+        slug                         = "readers"
+        repository_access_permission = "pull"
+      }
     }
     pull_request_bypass_teams = ["azure-verified-modules-engineering-owners"]
   }
@@ -155,6 +189,16 @@ run "publishing_only_restricts_branch_and_tag_writes_and_preserves_immutability"
     values = {
       id = "501"
     }
+  }
+
+  assert {
+    condition = (
+      github_team_repository.this["azure-verified-modules-engineering-owners"].permission == "triage" &&
+      github_team_repository.this["maintainers"].permission == "triage" &&
+      github_team_repository.this["admins"].permission == "triage" &&
+      github_team_repository.this["readers"].permission == "pull"
+    )
+    error_message = "Publishing-only mode must downgrade legacy writer roles to triage without promoting read access."
   }
 
   assert {

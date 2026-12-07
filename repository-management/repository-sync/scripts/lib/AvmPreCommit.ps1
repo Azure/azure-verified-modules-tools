@@ -302,7 +302,11 @@ function Invoke-AvmPolicySyncForRepository {
                 "Publishing file '$($entry.source)' differs from the reviewed Tools checkout.")
         }
         $generated[$target] = [System.Text.UTF8Encoding]::new($false, $true).GetString($bytes)
-        $policyBlobs[$target] = $blobs
+        $policyBlobs[$target] = if ($entry.PSObject.Properties['legacyBlob']) {
+            $blobs + [string]$entry.legacyBlob
+        } else {
+            $blobs
+        }
     }
     Invoke-RepositoryFileSync -Repository $orgAndRepoName -DefaultBranch $defaultBranch `
         -PlanOnly:$planOnly -DirectCommit -ExpectedRepositoryId $migration.RepositoryId -ExpectedBaseSha $baseSha `
