@@ -93,9 +93,31 @@ The `Azure/avm` repository's
 [v1+ tag ruleset](../../CONTRIBUTING.md#approve-terraform-monorepo-releases)
 is separate from standalone repo sync. The publishing workflow is deferred.
 
-The monorepo PR check fails while `Status: Do Not Merge :no_entry:` is present.
-Wire the label observer and rerun callers so adding or removing the label
-refreshes the check on same-repository PRs.
+Require the separate **Terraform merge hold** job in Azure/avm alongside the
+module aggregate. Pin this thin caller to the reviewed Tools SHA. Do not add
+path or fork filters; labels must refresh the check on the same commit.
+
+```yaml
+name: Terraform merge hold
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+permissions: {}
+jobs:
+  hold:
+    name: Hold
+    permissions:
+      issues: read
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-pr-hold.yml@REVIEWED_TOOLS_SHA
+```
+
+Require the exact emitted job context from this caller. The job reads live
+labels without a checkout or write token. Keep the existing same-repository
+observer and privileged rerun for E2E labels only.
+
+`terraformMonorepo.testEnvironmentModules` binds a reviewed module path to
+its `tf-<moduleId>` credentialed test environment. It is not used for cutover,
+release identity, or routing.
 
 ### One-off import procedure
 

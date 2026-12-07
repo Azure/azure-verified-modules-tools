@@ -178,7 +178,7 @@ jobs:
           }
           $protectedConfig = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE `
               '.avm-tools' 'repository-management' 'repository-config' 'config.json') -Raw |
-              ConvertFrom-Json
+              ConvertFrom-Json -AsHashtable
           $monorepo = $protectedConfig.terraformMonorepo
           if ($monorepo.repository -cne $env:GITHUB_REPOSITORY -or
               [string]$monorepo.repositoryId -cne $env:REPOSITORY_ID -or
@@ -186,18 +186,9 @@ jobs:
               throw 'Protected Tools configuration does not describe this monorepo and aggregate check.'
           }
           if ($env:CREDENTIALS_ALLOWED -cne 'true') { return }
-          $configured = @(
-              $protectedConfig.repositoryGroups |
-                  ForEach-Object {
-                      $_.PSObject.Properties['migration'].Value
-                  } |
-                  Where-Object modulePath -CEQ $metadata.ModulePath
-          )
-          if ($configured.Count -ne 1 -or
-              [string]::IsNullOrWhiteSpace($env:ENVIRONMENT_NAME) -or
-              $configured[0].environment -cne $env:ENVIRONMENT_NAME -or
-              $configured[0].moduleId -cne $metadata.ModuleId -or
-              $configured[0].repository -cne $metadata.Repository) {
+          $testEnvironments = $monorepo['testEnvironmentModules']
+          if (-not $testEnvironments -or $testEnvironments[$metadata.ModuleId] -cne $metadata.ModulePath -or
+              $env:ENVIRONMENT_NAME -cne "tf-$($metadata.ModuleId)") {
               throw "Missing or mismatched protected test-environment configuration for '$($metadata.ModulePath)'."
           }
 

@@ -63,6 +63,7 @@ jobs:
           private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
           owner: Azure
           repositories: bicep-registry-modules,avm
+          permission-contents: read
           permission-issues: write
 
       - name: Route module issue owners
@@ -109,17 +110,11 @@ jobs:
                 -UpdatedWithinMinutes $updatedWithinMinutes `
                 -WhatIf:$whatIf
           }
-          . (Join-Path $env:GITHUB_WORKSPACE 'repository-management' 'reviewer-routing' 'scripts' 'lib' 'PrReviewerRoutingDiscovery.ps1')
-          $modules = @(Get-AvmTerraformMonorepoRoutingPath)
-          if ($modules.Count -gt 0 -and (
-                  [string]::IsNullOrWhiteSpace($env:ISSUE_URL) -or
-                  $env:ISSUE_URL -match '/Azure/avm/'
-              )) {
+          if ([string]::IsNullOrWhiteSpace($env:ISSUE_URL) -or $env:ISSUE_URL -match '/Azure/avm/') {
               ./repository-management/reviewer-routing/scripts/Invoke-AvmIssueOwnerRouting.ps1 `
                 -Repository 'Azure/avm' `
                 -IssueUrl $env:ISSUE_URL `
                 -UpdatedWithinMinutes $updatedWithinMinutes `
-                -TerraformMonorepoModulePath $modules `
                 -WhatIf:$whatIf
           }
 

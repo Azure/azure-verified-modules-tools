@@ -96,7 +96,7 @@ jobs:
               -Force -ErrorAction Stop
           $config = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE `
               '.avm-tools' 'repository-management' 'repository-config' 'config.json') -Raw |
-              ConvertFrom-Json
+              ConvertFrom-Json -AsHashtable
           $monorepo = $config.terraformMonorepo
           if ($monorepo.repository -cne $env:GITHUB_REPOSITORY -or
               [string]$monorepo.repositoryId -cne $env:REPOSITORY_ID -or
@@ -109,10 +109,6 @@ jobs:
               throw 'The checkout must match the selected test target SHA.'
           }
           if ($env:EVENT_NAME -ceq 'pull_request') {
-              $labels = @(ConvertFrom-Json -InputObject $env:PR_LABELS)
-              if ($labels -contains 'Status: Do Not Merge :no_entry:') {
-                  throw "The pull request is blocked by the 'Status: Do Not Merge :no_entry:' label."
-              }
               $history = & git rev-list --parents -n 1 $env:TARGET_COMMIT --
               if ($LASTEXITCODE -ne 0) {
                   throw 'The tested pull request merge commit is unavailable.'
@@ -195,6 +191,7 @@ jobs:
                   '^(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^)]+\))?!?: \S.*$') {
                   throw 'The pull request title must use conventional-commit format.'
               }
+              $labels = @(ConvertFrom-Json -InputObject $env:PR_LABELS)
               $bumpLabels = @($labels | Where-Object {
                       $_ -cin @('major', 'minor', 'patch')
                   })
@@ -215,14 +212,13 @@ jobs:
                       (($selected.ModulePath | Sort-Object) -join ', '))
               }
           }
+          $testEnvironments = $monorepo['testEnvironmentModules']
           $matrix = @(
               $selected | Sort-Object ModulePath | ForEach-Object {
                   $module = $_
-                  $environment = if ($env:CREDENTIALS_ALLOWED -ceq 'true') {
-                      @($config.repositoryGroups |
-                          ForEach-Object { $_.PSObject.Properties['migration'].Value } |
-                          Where-Object modulePath -CEQ $module.ModulePath |
-                          ForEach-Object environment) | Select-Object -First 1
+                  $environment = if ($env:CREDENTIALS_ALLOWED -ceq 'true' -and
+                      $testEnvironments -and $testEnvironments[$module.ModuleId] -ceq $module.ModulePath) {
+                      "tf-$($module.ModuleId)"
                   }
                   @{
                       moduleId = $_.ModuleId

@@ -185,18 +185,15 @@ console.log(JSON.stringify(outputs));
                 { & $script:validateInputScript } | Should -Throw '*protected test-environment configuration*'
                 $configPath = Join-Path $configRoot 'config.json'
                 $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -AsHashtable
-                $config.repositoryGroups = @(@{
-                    migration = @{
-                        modulePath = 'tf/ptn/example-repo'
-                        moduleId = 'avm-ptn-example-repo'
-                        repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-                        environment = 'tf-avm-ptn-example-repo'
-                    }
-                })
+                $config.terraformMonorepo.testEnvironmentModules = @{
+                    'avm-ptn-example-repo' = 'tf/ptn/example-repo'
+                }
                 $config | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath -Encoding utf8NoBOM
                 & git -C $toolsRoot commit --quiet -am 'Add protected environment'
                 $env:TOOLS_REF = (& git -C $toolsRoot rev-parse HEAD).Trim()
                 { & $script:validateInputScript } | Should -Not -Throw
+                $env:ENVIRONMENT_NAME = 'tf-avm-ptn-other'
+                { & $script:validateInputScript } | Should -Throw '*protected test-environment configuration*'
 
                 & git checkout --quiet $mergeSha
                 { & $script:validateInputScript } | Should -Throw '*exact approved caller merge SHA*'
@@ -292,7 +289,6 @@ Describe 'Terraform monorepo PR classification' {
         $script:initializeScript = [scriptblock]::Create(
             (@($workflow.jobs.initialize.steps |
                     Where-Object name -EQ 'Select cutover modules')[0]).run)
-        $script:aggregateScript = [scriptblock]::Create($workflow.jobs.aggregate.steps[0].run)
 
         function New-TerraformPrClassificationFixture {
             param(
@@ -415,8 +411,7 @@ Describe 'Terraform monorepo PR classification' {
                 'EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID',
                 'GITHUB_WORKSPACE', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY',
                 'MODULE_PATHS', 'PR_HEAD', 'PR_BASE', 'PR_LABELS', 'PR_TITLE',
-                'PR_BODY', 'TARGET_COMMIT', 'TOOLS_REF', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED',
-                'INITIALIZE_RESULT', 'CHECK_RESULT', 'HAS_MODULES'
+                'PR_BODY', 'TARGET_COMMIT', 'TOOLS_REF', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED'
             )) {
             $script:previousEnvironment[$name] =
                 [Environment]::GetEnvironmentVariable($name)
@@ -507,25 +502,6 @@ Describe 'Terraform monorepo PR classification' {
         Should -Invoke Invoke-AvmGitHubApiCollection -ModuleName Avm.Authoring -Exactly 0
     }
 
-    It 'fails the aggregate on a live hold and passes after it is removed: <Path>' -ForEach @(
-        @{ Path = 'tf/ptn/example-repo/main.tf'; Labels = @('patch'); Check = 'success' }
-        @{ Path = 'NOTICE.md'; Labels = @(); Check = 'skipped' }
-    ) {
-        $hold = 'Status: Do Not Merge :no_entry:'
-        New-TerraformPrClassificationFixture -Files @($Path) -Labels ($Labels + $hold)
-        { & $script:initializeScript } | Should -Throw "*$hold*"
-        $env:INITIALIZE_RESULT = 'failure'
-        $env:CHECK_RESULT = 'skipped'
-        { & $script:aggregateScript } | Should -Throw '*Module initialization failed*'
-
-        $env:PR_LABELS = ConvertTo-Json -InputObject $Labels -Compress
-        & $script:initializeScript
-        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
-        $env:HAS_MODULES = $outputs.hasModules
-        $env:INITIALIZE_RESULT = 'success'
-        $env:CHECK_RESULT = $Check
-        & $script:aggregateScript | Should -BeExactly 'Terraform monorepo PR check passed.'
-    }
 }
 
 Describe 'Terraform E2E label routing and merge gates' {

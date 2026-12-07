@@ -8,6 +8,26 @@ BeforeAll {
     . (Join-Path $lib 'ModuleOwners.ps1')
     . (Join-Path $lib 'RunSummary.ps1')
     . (Join-Path $lib 'IssueOwnerRouting.ps1')
+    . (Join-Path $lib 'PrReviewerRoutingDiscovery.ps1')
+}
+
+Describe 'Protected Terraform routing roots' {
+    It 'discovers a new root from main without a Tools mapping and ignores nested metadata' {
+        Mock Invoke-RepositoryGitHubApi {
+            [pscustomobject]@{
+                truncated = $false
+                tree = @(
+                    [pscustomobject]@{ type = 'blob'; mode = '100644'; path = 'tf/res/edge/site/metadata.json' }
+                    [pscustomobject]@{ type = 'blob'; mode = '100644'; path = 'tf/res/edge/site/examples/default/metadata.json' }
+                    [pscustomobject]@{ type = 'blob'; mode = '120000'; path = 'tf/ptn/linked/metadata.json' }
+                )
+            }
+        }
+        Get-AvmTerraformMonorepoRoutingPath | Should -BeExactly 'tf/res/edge/site'
+        Should -Invoke Invoke-RepositoryGitHubApi -Exactly 1 -ParameterFilter {
+            $Endpoint -ceq 'repos/Azure/avm/git/trees/main?recursive=1'
+        }
+    }
 }
 
 Describe 'Get-AvmIssueOwnerRoutingModuleReference' {
@@ -423,9 +443,7 @@ Describe 'Issue owner routing workflow safety' {
 
     It 'routes publishing-only Azure/avm module issues with the same owner rules' {
         $script:workflowText | Should -Match 'repositories: bicep-registry-modules,avm'
-        $script:workflowText | Should -Match 'Get-AvmTerraformMonorepoRoutingPath'
         $script:workflowText | Should -Match "-Repository 'Azure/avm'"
-        $script:workflowText | Should -Match '-TerraformMonorepoModulePath \$modules'
     }
 
     It 'maps each scheduled cron to an explicit non-empty lookback, using the dispatch input only for workflow_dispatch' {

@@ -203,7 +203,7 @@ AfterAll {
 }
 
 Describe 'PR-check label observer reusable workflow' {
-    It 'keeps the observer read-only and repository-scopes the Terraform monorepo hold signal' {
+    It 'keeps the observer read-only and limited to same-repository E2E signals' {
         @($script:observerWorkflow.on.Keys) | Should -Be @('workflow_call')
         $script:observerWorkflow.permissions.Keys | Should -BeNullOrEmpty
         $job = $script:observerWorkflow.jobs.observe
@@ -213,7 +213,6 @@ Describe 'PR-check label observer reusable workflow' {
         $job.if | Should -Match '"labeled","unlabeled"'
         $job.if | Should -Match "'PR: Run Required E2E Tests'"
         $job.if | Should -Match "'PR: Run All E2E Tests'"
-        $job.if | Should -Match "\(github\.repository == 'Azure/avm' && github\.event\.label\.name == 'Status: Do Not Merge :no_entry:'\)"
         $job.permissions.Keys | Should -BeNullOrEmpty
         $job.steps | Should -HaveCount 1
         $job.steps[0].ContainsKey('uses') | Should -BeFalse
