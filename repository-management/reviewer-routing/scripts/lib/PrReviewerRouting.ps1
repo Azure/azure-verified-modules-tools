@@ -128,6 +128,44 @@ function Get-AvmPrReviewerRoutingChangedFiles {
     return $paths.ToArray()
 }
 
+function Get-AvmPrReviewerRoutingImportOwners {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $ModulePath,
+        [Parameter(Mandatory)] [string] $Repository,
+        [Parameter(Mandatory)] [string] $Ref
+    )
+
+    $path = "$ModulePath/metadata.json"
+    $file = Get-AvmRepositoryFileAtRef -Repository $Repository -Path $path -Ref $Ref -AllowMissing
+    if ($null -eq $file) { return }
+
+    $metadata = & (Get-Module Avm.Authoring) {
+        param($Json, $Path, $ModulePath)
+        try {
+            $metadata = ConvertFrom-AvmMetadataJson -Json $Json
+            if ($metadata['moduleId'] -isnot [string] -or [string]::IsNullOrWhiteSpace($metadata['moduleId']) -or
+                $metadata['repository'] -isnot [string] -or [string]::IsNullOrWhiteSpace($metadata['repository'])) {
+                return
+            }
+            $null = ConvertTo-AvmTerraformMonorepoModule -Json $Json -Metadata $metadata `
+                -MetadataPath $Path -ModulePath $ModulePath -RepositoryRoot '.'
+            $metadata
+        }
+        catch [System.ArgumentException], [AvmConfigurationException] {
+            return
+        }
+    } $file.Content $path $ModulePath
+    if ($null -eq $metadata) {
+        Write-AvmPrReviewerRoutingWarning -Message "Ignoring invalid Terraform module metadata at $Repository@$Ref`:$path."
+        return
+    }
+
+    return [pscustomobject]@{
+        Owners = @(ConvertTo-AvmReviewerRoutingMetadataOwner -Owners $metadata['owners'] -Source "$Repository@$Ref`:$path")
+    }
+}
+
 function Resolve-AvmPrReviewerRouting {
     <#
     .SYNOPSIS
@@ -157,6 +195,8 @@ function Resolve-AvmPrReviewerRouting {
     $topLevelModulePaths = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
     $touchedMetadataModulePaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     $coreTeamPaths = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
+    $importOwners = @{}
+    $headRef = [string]$PullRequest.headRefOid
     foreach ($path in $ChangedFilePaths) {
         $topLevelModulePath = if ($Ecosystem -ceq 'bicep') {
             Get-AvmBicepTopLevelModulePath -Path $path
@@ -170,8 +210,14 @@ function Resolve-AvmPrReviewerRouting {
         if ($Repository -ieq 'Azure/avm' -and
             $null -ne $topLevelModulePath -and
             $topLevelModulePath -cnotin $TerraformMonorepoModulePath) {
-            $null = $coreTeamPaths.Add($path)
-            continue
+            if (-not $importOwners.ContainsKey($topLevelModulePath)) {
+                $importOwners[$topLevelModulePath] = Get-AvmPrReviewerRoutingImportOwners `
+                    -ModulePath $topLevelModulePath -Repository $Repository -Ref $headRef
+            }
+            if ($null -eq $importOwners[$topLevelModulePath]) {
+                $null = $coreTeamPaths.Add($path)
+                continue
+            }
         }
         if ($null -eq $topLevelModulePath -or $path -like '*avm.core.team.tests.ps1' -or $path -like '*.e2eignore') {
             $null = $coreTeamPaths.Add($path)
@@ -187,10 +233,8 @@ function Resolve-AvmPrReviewerRouting {
     }
 
     # Modules added or edited by this pull request are not yet in the (up to
-    # ~4h stale) published catalog, so metadata.json at the pull request head
-    # is authoritative whenever the module isn't indexed yet or the pull
-    # request itself edits that module's metadata.json.
-    $headRef = [string]$PullRequest.headRefOid
+    # ~4h stale) published catalog, so route from PR-head metadata when
+    # the module isn't indexed yet or the PR edits its root metadata.
     $reviewState = Get-AvmPrReviewerRoutingReviewState -PullRequest $PullRequest
     # Keyed by Handle so the same owner declared on multiple modules is only
     # requested once; the value keeps its {Handle, Type} record so team-vs-
@@ -205,10 +249,16 @@ function Resolve-AvmPrReviewerRouting {
     $warnings = [System.Collections.Generic.List[string]]::new()
     $modules = [System.Collections.Generic.List[object]]::new()
     foreach ($topLevelModulePath in $topLevelModulePaths) {
-        $forceMetadataLookup = $touchedMetadataModulePaths.Contains($topLevelModulePath)
-        $source = if ($forceMetadataLookup -or -not $CatalogIndex.Contains($topLevelModulePath)) { 'metadata.json' } else { 'catalog' }
-        $owners = @(Get-AvmModuleOwners -TopLevelModulePath $topLevelModulePath -CatalogIndex $CatalogIndex `
-                -Repository $Repository -Ref $headRef -ForceMetadataLookup:$forceMetadataLookup)
+        if ($importOwners.ContainsKey($topLevelModulePath)) {
+            $source = 'metadata.json'
+            $owners = $importOwners[$topLevelModulePath].Owners
+        }
+        else {
+            $forceMetadataLookup = $touchedMetadataModulePaths.Contains($topLevelModulePath)
+            $source = if ($forceMetadataLookup -or -not $CatalogIndex.Contains($topLevelModulePath)) { 'metadata.json' } else { 'catalog' }
+            $owners = @(Get-AvmModuleOwners -TopLevelModulePath $topLevelModulePath -CatalogIndex $CatalogIndex `
+                    -Repository $Repository -Ref $headRef -ForceMetadataLookup:$forceMetadataLookup)
+        }
         $modules.Add([ordered]@{
                 ModulePath = $topLevelModulePath
                 Owners     = @($owners | ForEach-Object { $_.Handle })

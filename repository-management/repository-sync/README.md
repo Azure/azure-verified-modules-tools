@@ -119,6 +119,9 @@ observer and privileged rerun for E2E labels only.
 its `tf-<moduleId>` credentialed test environment. It is not used for cutover,
 release identity, or routing.
 
+Reviewer routing can request owners from validated import PR-head metadata.
+Repository sync, catalog cutover, and publication still use protected `main`.
+
 ### One-off import procedure
 
 Run the following as a bounded, approved agent batch for selected repositories.

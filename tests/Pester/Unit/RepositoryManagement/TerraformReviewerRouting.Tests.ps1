@@ -251,14 +251,57 @@ Describe 'Terraform reviewer routing decisions' {
         }
     }
 
-    It 'does not route Azure/avm modules before their migration group cuts over' {
+    It 'routes an Azure/avm import absent from main using only valid PR-head root metadata' {
+        Import-Module (Join-Path $root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
+        Mock Get-AvmRepositoryFileAtRef {
+            [pscustomobject]@{
+                Content = @'
+{
+  "$schema": "https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/avm-module-metadata.schema.json",
+  "moduleDisplayName": "Edge site",
+  "moduleDescription": "An edge site.",
+  "canonicalType": "Microsoft.Edge/site",
+  "owners": ["edge-owner"],
+  "telemetryIdPrefix": "46d3xtrf.res.a1b2c3d",
+  "moduleId": "avm-res-edge-site",
+  "repository": "Azure/terraform-azurerm-avm-res-edge-site"
+}
+'@
+            }
+        } -ParameterFilter { $Path -ceq 'tf/res/edge/site/metadata.json' }
+        $routing = Resolve-AvmPrReviewerRouting -PullRequest $script:terraformRoutingPr `
+            -Repository 'Azure/avm' -CatalogIndex @{} -Ecosystem terraform `
+            -TerraformMonorepoModulePath @('tf/ptn/shared') -ChangedFilePaths @(
+                'tf/res/edge/site/metadata.json', 'tf/res/edge/site/main.tf',
+                'tf/res/edge/site/examples/default/main.tf'
+            )
+
+        $routing.NewReviewers | Should -Be @('edge-owner')
+        $routing.Modules.ModulePath | Should -Be @('tf/res/edge/site')
+        $routing.Modules.Source | Should -Be @('metadata.json')
+        $routing.CoreTeamPaths | Should -HaveCount 0
+        Should -Invoke Get-AvmRepositoryFileAtRef -Exactly 1 -ParameterFilter {
+            $Repository -ceq 'Azure/avm' -and $Path -ceq 'tf/res/edge/site/metadata.json' -and
+            $Ref -ceq $script:terraformRoutingPr.headRefOid
+        }
+    }
+
+    It 'keeps an unknown Azure/avm root with <State> metadata on the core-team path' -ForEach @(
+        @{ State = 'absent'; Metadata = $null }
+        @{ State = 'invalid'; Metadata = '{"owners":["unverified-owner"]}' }
+    ) {
+        Import-Module (Join-Path $root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
+        $script:importMetadata = $Metadata
+        Mock Get-AvmRepositoryFileAtRef {
+            if ($script:importMetadata) { [pscustomobject]@{ Content = $script:importMetadata } }
+        } -ParameterFilter { $Path -ceq 'tf/ptn/example-repo/metadata.json' }
         $routing = Resolve-AvmPrReviewerRouting -PullRequest $script:terraformRoutingPr `
             -Repository 'Azure/avm' -CatalogIndex @{} `
             -ChangedFilePaths @('tf/ptn/example-repo/main.tf') -Ecosystem terraform
 
         $routing.Modules | Should -HaveCount 0
         $routing.CoreTeamPaths | Should -Be @('tf/ptn/example-repo/main.tf')
-        Should -Invoke Get-AvmRepositoryFileAtRef -Exactly 0
+        Should -Invoke Get-AvmRepositoryFileAtRef -Exactly 1
     }
 
     It 'uses the shared orphan team for an explicitly unowned root' {
