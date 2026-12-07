@@ -7,29 +7,7 @@ function Resolve-AvmBicepWorkflowPath {
         [switch] $AllowMissing
     )
 
-    $relative = $RelativePath.Replace('\', '/')
-    if ([IO.Path]::IsPathRooted($relative) -or $relative -match '[:\x00-\x1f*?\[\]]' -or
-        $relative.Split('/') -contains '..' -or [string]::IsNullOrWhiteSpace($relative)) {
-        throw [ArgumentException]::new('A workflow path must be a literal, repository-relative path without parent segments.')
-    }
-    $rootPath = [IO.Path]::GetFullPath($Root)
-    $path = [IO.Path]::GetFullPath((Join-Path $rootPath $relative))
-    $prefix = $rootPath.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
-    if (-not $path.StartsWith($prefix, [StringComparison]::Ordinal)) {
-        throw [ArgumentException]::new('The workflow path must remain inside its checkout.')
-    }
-    $current = $rootPath
-    foreach ($segment in $relative.Split('/', [StringSplitOptions]::RemoveEmptyEntries)) {
-        $current = Join-Path $current $segment
-        if ((Test-Path -LiteralPath $current) -and
-            ((Get-Item -LiteralPath $current -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw [ArgumentException]::new('Workflow inputs must not traverse linked files or directories.')
-        }
-    }
-    if (-not $AllowMissing -and -not (Test-Path -LiteralPath $path)) {
-        throw [IO.FileNotFoundException]::new("Workflow input does not exist: $relative")
-    }
-    return $path
+    return Resolve-AvmReleasePath @PSBoundParameters
 }
 
 function ConvertTo-AvmBicepWorkflowBooleanInternal {
@@ -135,24 +113,7 @@ function Invoke-AvmBicepWorkflowGit {
         [switch] $AllowFailure
     )
 
-    $maximum = if ($Remote) { 3 } else { 1 }
-    $git = (Get-Command -Name git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    for ($attempt = 1; $attempt -le $maximum; $attempt++) {
-        try {
-            $result = Invoke-AvmProcess -FilePath $git -ArgumentList $Arguments -WorkingDirectory $Root `
-                -EnvVars @{ GIT_TERMINAL_PROMPT = '0' } -TimeoutSec 120 -IgnoreExitCode
-        }
-        catch [TimeoutException] {
-            if ($attempt -eq $maximum) { throw }
-            Write-AvmLog "Git $($Arguments[0]) timed out on attempt $attempt of $maximum; retrying the read." -Level Warning
-            Start-Sleep -Seconds (2 * $attempt)
-            continue
-        }
-        if ($result.ExitCode -eq 0) { return $result }
-        if ($attempt -lt $maximum) { Start-Sleep -Seconds (2 * $attempt) }
-    }
-    if ($AllowFailure) { return $result }
-    throw [InvalidOperationException]::new("Git $($Arguments[0]) failed after $maximum attempt(s): $($result.StdErr)")
+    return Invoke-AvmReleaseGit @PSBoundParameters
 }
 
 function Get-AvmBicepWorkflowTestFilesInternal {
@@ -255,19 +216,7 @@ function Get-AvmBicepWorkflowRemoteTags {
         [Parameter(Mandatory)] [string] $Pattern
     )
 
-    $result = Invoke-AvmBicepWorkflowGit -Root $Root -Arguments @('ls-remote', '--tags', 'origin', $Pattern) -Remote
-    $tags = @{}
-    $peeled = @{}
-    foreach ($line in $result.StdOut -split '\r?\n') {
-        if ($line -ceq '') { continue }
-        $match = [regex]::Match($line, '^([0-9a-f]{40})\s+refs/tags/(.+?)(\^\{\})?$')
-        if (-not $match.Success) { throw [InvalidOperationException]::new('Git returned an invalid remote tag record.') }
-        $name = $match.Groups[2].Value
-        if ($match.Groups[3].Success) { $peeled[$name] = $match.Groups[1].Value }
-        else { $tags[$name] = $match.Groups[1].Value }
-    }
-    foreach ($name in $peeled.Keys) { $tags[$name] = $peeled[$name] }
-    return $tags
+    return Get-AvmReleaseRemoteTags @PSBoundParameters
 }
 
 function Get-AvmBicepWorkflowPublishableChangesInternal {
@@ -407,44 +356,7 @@ function Assert-AvmBicepWorkflowReleaseChangelog {
         [Parameter(Mandatory)] [string] $Version
     )
 
-    $context = "CHANGELOG.md for $ModulePath release $Version"
-    $path = Resolve-AvmBicepWorkflowPath -Root $Root -RelativePath $ModulePath
-    try {
-        $data = Get-AvmBicepVersionInput -Scope @{ Path = $path; ModuleRelativePath = $ModulePath }
-    }
-    catch [IO.IOException], [UnauthorizedAccessException], [Text.DecoderFallbackException],
-    [Management.Automation.CommandNotFoundException], [Management.Automation.ItemNotFoundException] {
-        throw [InvalidOperationException]::new("${context}: cannot read changelog data: $($_.Exception.Message)", $_.Exception)
-    }
-    if ($null -eq $data -or $data.VersionError) {
-        throw [ArgumentException]::new("${context}: cannot inspect valid version.json data.")
-    }
-    if ($data.ChangelogFiles.Count -ne 1 -or $data.ChangelogFiles[0].Name -cne 'CHANGELOG.md' -or
-        $data.ChangelogFiles[0].PSIsContainer -or
-        ($data.ChangelogFiles[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw [ArgumentException]::new("${context}: a regular exact-case changelog file is required.")
-    }
-    if ($data.ChangelogError) {
-        throw [ArgumentException]::new("${context}: changelog is unreadable as UTF-8: $($data.ChangelogError)")
-    }
-    if (@($data.Headings | Where-Object { $null -eq $_.Version }).Count -gt 0) {
-        throw [ArgumentException]::new("${context}: release headings must use '## MAJOR.MINOR.PATCH'.")
-    }
-    $heading = "^## $([regex]::Escape($Version))\s*$"
-    $releases = @($data.Versions | Where-Object { $_.Text -cmatch $heading })
-    if ($releases.Count -ne 1) {
-        throw [ArgumentException]::new("${context}: exactly one expected-version section is required.")
-    }
-    $sections = $releases[0].Sections
-    foreach ($section in $sections) {
-        if ($section.Positions.Count -ne 1 -or
-            @($section.Content | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count -eq 0) {
-            throw [ArgumentException]::new("${context}: exactly one nonempty '$($section.Name)' section is required.")
-        }
-    }
-    if ($sections[0].Positions[0] -ge $sections[1].Positions[0]) {
-        throw [ArgumentException]::new("${context}: Changes must precede Breaking Changes.")
-    }
+    Assert-AvmReleaseChangelog @PSBoundParameters
 }
 
 function Initialize-AvmBicepWorkflowMatrixInternal {
@@ -680,47 +592,16 @@ function Set-AvmBicepReleaseTagsInternal {
                 -Version $proposal.Tag.Substring($proposal.Module.Length + 1)
         }
     }
-    foreach ($proposal in $proposals) {
-        if ($proposal.Reused -or -not $PSCmdlet.ShouldProcess("$($proposal.Tag) at $TargetCommit", 'Create and push module release tag')) {
-            continue
-        }
-        if ([string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
-            throw [InvalidOperationException]::new('The release-tag job requires its scoped GitHub token.')
-        }
-        $local = Invoke-AvmBicepWorkflowGit -Root $Root -Arguments @('rev-parse', '-q', '--verify', "refs/tags/$($proposal.Tag)^{}") -AllowFailure
-        if ($local.ExitCode -eq 0 -and $local.StdOut.Trim() -cne $TargetCommit) {
-            throw [InvalidOperationException]::new("Local tag $($proposal.Tag) points to a different commit.")
-        }
-        $git = (Get-Command -Name git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-        if ($local.ExitCode -ne 0) {
-            $null = Invoke-AvmProcess -FilePath $git -WorkingDirectory $Root -ArgumentList @('tag', $proposal.Tag, $TargetCommit)
-        }
-        $authorization = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("x-access-token:$env:GITHUB_TOKEN"))
-        $confirmed = $false
-        $pushEnvironment = @{
-            GIT_TERMINAL_PROMPT = '0'
-            GIT_CONFIG_COUNT = '1'
-            GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader'
-            GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $authorization"
-        }
-        try {
-            $push = Invoke-AvmProcess -FilePath $git -WorkingDirectory $Root `
-                -ArgumentList @('push', 'origin', "refs/tags/$($proposal.Tag):refs/tags/$($proposal.Tag)") -IgnoreExitCode `
-                -EnvVars $pushEnvironment
-            $confirmed = $push.ExitCode -eq 0
-        }
-        catch [TimeoutException] {
-            Write-AvmLog "Publishing $($proposal.Tag) timed out; checking the remote result without replaying the push." -Level Warning
-        }
-        if (-not $confirmed) {
-            $reconciled = Get-AvmBicepWorkflowRemoteTags -Root $Root -Pattern "$($proposal.Tag)*"
-            if (-not $reconciled.ContainsKey($proposal.Tag) -or $reconciled[$proposal.Tag] -cne $TargetCommit) {
-                throw [InvalidOperationException]::new("Publishing $($proposal.Tag) failed; no mutation was retried.")
-            }
-        }
-        $proposal.Created = $true
+    $parameters = @{
+        Root         = $Root
+        TargetCommit = $TargetCommit
+        Proposal     = $proposals
     }
-    return [pscustomobject[]]$proposals
+    if ($WhatIfPreference) { $parameters.WhatIf = $true }
+    if ($PSBoundParameters.ContainsKey('Confirm')) {
+        $parameters.Confirm = [bool]$PSBoundParameters.Confirm
+    }
+    return Set-AvmReleaseTagProposalsInternal @parameters
 }
 
 function Get-AvmBicepWorkflowReleaseProposalsInternal {
@@ -733,43 +614,7 @@ function Get-AvmBicepWorkflowReleaseProposalsInternal {
         [Collections.IDictionary] $RemoteTags
     )
 
-    $proposals = [Collections.Generic.List[object]]::new()
-    foreach ($candidate in $plan) {
-        $relative = $candidate.ModulePath
-        $candidateBase = $candidate.BaseCommit
-        $versionPath = Resolve-AvmBicepWorkflowPath -Root $Root -RelativePath "$relative/version.json"
-        $version = (ConvertFrom-Json -InputObject (Get-Content -LiteralPath $versionPath -Raw)).version
-        if ($version -isnot [string] -or $version -cnotmatch '^\d+\.\d+$') {
-            throw [ArgumentException]::new("The version file for $relative must contain MAJOR.MINOR.")
-        }
-        $tags = if ($PSBoundParameters.ContainsKey('RemoteTags')) { $RemoteTags } else {
-            Get-AvmBicepWorkflowRemoteTags -Root $Root -Pattern "$relative/$version.*"
-        }
-        $valid = @($tags.Keys | Where-Object { $_ -cmatch "^$([regex]::Escape("$relative/$version."))\d+$" })
-        $existing = @($valid | Where-Object { $tags[$_] -ceq $TargetCommit } |
-                Sort-Object { [version]($_.Substring($_.LastIndexOf('/') + 1)) } -Descending)
-        $reused = $existing.Count -gt 0
-        if ($reused) { $tag = $existing[0] }
-        else {
-            $changedVersion = $false
-            if (-not [string]::IsNullOrEmpty($candidateBase)) {
-                $previous = Invoke-AvmBicepWorkflowGit -Root $Root -Arguments @('show', "${candidateBase}:$relative/version.json") -AllowFailure
-                $changedVersion = $previous.ExitCode -ne 0 -or (ConvertFrom-Json -InputObject $previous.StdOut).version -cne $version
-            }
-            $patch = 0
-            if (-not $changedVersion -and $valid.Count -gt 0) {
-                $patch = 1 + ($valid | ForEach-Object { [int]$_.Substring($_.LastIndexOf('.') + 1) } |
-                        Measure-Object -Maximum).Maximum
-            }
-            $tag = "$relative/$version.$patch"
-        }
-        $null = Invoke-AvmBicepWorkflowGit -Root $Root -Arguments @('check-ref-format', "refs/tags/$tag")
-        if ($tags.Contains($tag) -and $tags[$tag] -cne $TargetCommit) {
-            throw [InvalidOperationException]::new("Release tag $tag already points to a different commit.")
-        }
-        $proposals.Add([pscustomobject]@{ Module = $relative; Tag = $tag; Commit = $TargetCommit; Reused = $reused; Created = $false })
-    }
-    return $proposals.ToArray()
+    return Get-AvmReleaseTagProposalsInternal @PSBoundParameters
 }
 
 function Get-AvmBicepWorkflowModuleIdentityInternal {

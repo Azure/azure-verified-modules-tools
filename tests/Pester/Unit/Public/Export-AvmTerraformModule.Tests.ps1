@@ -102,6 +102,36 @@ module "sibling" {
             Should -Throw '*outside*'
     }
 
+    It 'rejects absolute local module source <Source>' -ForEach @(
+        @{ Source = '/opt/shared/module' }
+        @{ Source = 'C:\shared\module' }
+        @{ Source = 'C:shared\module' }
+        @{ Source = 'file:///opt/shared/module' }
+    ) {
+        param($Source)
+        New-ExportGitCommit -Root $script:source -Message 'Absolute source'
+        $destination = Join-Path $TestDrive ('absolute-' + [guid]::NewGuid().ToString('N'))
+        $script:absoluteModuleSource = $Source
+        Mock Read-AvmTerraformConfigurationDocument -ModuleName Avm.Authoring {
+            [pscustomobject]@{
+                Path      = $Path
+                Files     = @()
+                Documents = @(
+                    @{
+                        module = @{
+                            external = @(@{ source = $script:absoluteModuleSource })
+                        }
+                    }
+                )
+            }
+        }
+
+        { Export-AvmTerraformModule -Root $script:source `
+                -ModulePath 'tf/ptn/example-repo' -Destination $destination `
+                -SkipModuleVersionCheck } |
+            Should -Throw '*absolute local module source*'
+    }
+
     It 'uses parsed module sources for HCL trailing comments and Terraform JSON' {
         @'
 {
