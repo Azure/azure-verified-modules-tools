@@ -12,7 +12,9 @@ BeforeAll {
         TEST_BAMI_ADMIN_SUBSCRIPTION_ID = '33333333-3333-4333-8333-333333333333'
         TEST_BAMI_SUBSCRIPTION_IDS = ConvertTo-Json -InputObject @(
             1..28 | ForEach-Object {
-                @{ name = "bami-sub-$_"; id = ('66666666-6666-4666-8666-{0:d12}' -f $_) }
+                $entry = @{ name = "bami-sub-$_"; id = ('66666666-6666-4666-8666-{0:d12}' -f $_) }
+                if ($_ -eq 1) { $entry.tag = 'Azure Local' }
+                $entry
             }
         ) -Depth 5 -Compress
         TEST_BAMI_MANAGEMENT_GROUP_ID = 'bami-test'
@@ -111,13 +113,14 @@ Describe 'Bicep test tenant entry point with a synthetic bundle and mocked GitHu
             }
             $ArgumentList[4] | Should -BeIn @('POST', 'PATCH')
             $ArgumentList[12] | Should -BeExactly '--raw-field'
-            $ArgumentList[13] | Should -BeLike 'name=VALIDATE_*'
+            $ArgumentList[13] | Should -Match '^name=(VALIDATE_|HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT$)'
             $ArgumentList[14] | Should -BeExactly '--raw-field'
             $ArgumentList[15] | Should -BeLike 'value=*'
             $variableName = $ArgumentList[13].Substring(5)
             $variableName | Should -BeIn @(
                 'VALIDATE_TENANT_ID', 'VALIDATE_CLIENT_ID', 'VALIDATE_SUBSCRIPTION_IDS',
                 'VALIDATE_MANAGEMENT_GROUP_ID', 'VALIDATE_PERSISTENT_SUBSCRIPTION_ID',
+                'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT',
                 'VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS', 'VALIDATE_MODULE_BILLING_SCOPES'
             )
             $entryState.WriteNames.Add($variableName)
@@ -150,7 +153,7 @@ Describe 'Bicep test tenant entry point with a synthetic bundle and mocked GitHu
         finally { Pop-Location }
         $result.Status | Should -BeExactly 'Planned'
         $result.PlanOnly | Should -BeTrue
-        $result.ChangedNames | Should -HaveCount 7
+        $result.ChangedNames | Should -HaveCount 8
         $script:entryState.WriteNames | Should -HaveCount 0
         Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter { $ArgumentList[4] -ceq 'GET' }
     }
@@ -158,7 +161,7 @@ Describe 'Bicep test tenant entry point with a synthetic bundle and mocked GitHu
     It 'publishes execution fields and the isolated cleanup target without touching unrelated variables' {
         $result = & $script:entryPath -Apply | ConvertFrom-Json -AsHashtable
         $result.Status | Should -BeExactly 'Published'
-        $script:entryState.WriteNames | Should -HaveCount 7
+        $script:entryState.WriteNames | Should -HaveCount 8
         @($script:entryState.WriteNames) | Should -Not -Contain 'TEST_BAMI_MODULE_PATHS'
         $script:entryState.Variables.TEST_BAMI_MODULE_PATHS.value |
             Should -BeExactly 'malformed-retired-selector'
@@ -171,7 +174,9 @@ Describe 'Bicep test tenant entry point with a synthetic bundle and mocked GitHu
         }
         $subscriptions = $script:entryState.Variables.VALIDATE_SUBSCRIPTION_IDS.value | ConvertFrom-Json -AsHashtable
         $subscriptions | Should -HaveCount 28
-        @($subscriptions[0].Keys | Sort-Object) | Should -Be @('id', 'name')
+        @($subscriptions[0].Keys | Sort-Object) | Should -Be @('id', 'name', 'tag')
+        $script:entryState.Variables.HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT.value |
+            Should -Match '^sthcircp[0-9a-f]{13}$'
         $script:entryState.Variables.ARM_TENANT_ID.value | Should -BeExactly 'legacy-value'
         $script:entryState.Variables.TEST_BAMI_CONTROLLER_CLIENT_ID.value | Should -BeExactly 'existing-value-not-owned-by-this-sync'
         $script:entryState.Variables.Contains('TEST_BAMI_ADMIN_SUBSCRIPTION_ID') | Should -BeFalse
@@ -197,8 +202,9 @@ Describe 'Bicep test tenant entry point with a synthetic bundle and mocked GitHu
         $null = & $script:entryPath -Apply
         $script:entryState.WriteNames.Clear()
         $pool = ConvertFrom-Json -InputObject $env:TEST_BAMI_SUBSCRIPTION_IDS -AsHashtable -NoEnumerate
-        $pool[0].tag = 'Azure Local'
+        $pool[0].tag = 'General'
         $pool[1].tag = 'General'
+        $pool[2].tag = 'Azure Local'
         $env:TEST_BAMI_SUBSCRIPTION_IDS = ConvertTo-Json -InputObject $pool -Depth 5 -Compress
         $env:BICEP_SYNC_PLAN_ONLY = 'true'
         $planned = & $script:workflowRun | ConvertFrom-Json -AsHashtable
@@ -208,14 +214,16 @@ Describe 'Bicep test tenant entry point with a synthetic bundle and mocked GitHu
         $applied = & $script:workflowRun | ConvertFrom-Json -AsHashtable
         $applied.Status | Should -BeExactly 'Published'
         $applied.ChangedNames | Should -Be $planned.ChangedNames
-        $applied.ChangedNames | Should -Be @('VALIDATE_SUBSCRIPTION_IDS')
-        $script:entryState.WriteNames | Should -HaveCount 1
+        @($applied.ChangedNames | Sort-Object) | Should -Be @(
+            'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT', 'VALIDATE_SUBSCRIPTION_IDS'
+        )
+        $script:entryState.WriteNames | Should -HaveCount 2
         $published = ConvertFrom-Json -InputObject $script:entryState.Variables.VALIDATE_SUBSCRIPTION_IDS.value -AsHashtable -NoEnumerate
         $published | Should -HaveCount 28
         $published.id | Should -Be $pool.id
-        $published[0].tag | Should -BeExactly 'Azure Local'
+        $published[0].tag | Should -BeExactly 'General'
         $published[1].tag | Should -BeExactly 'General'
-        $published[2].Contains('tag') | Should -BeFalse
+        $published[2].tag | Should -BeExactly 'Azure Local'
         $script:entryState.WriteNames.Clear()
         (& $script:workflowRun | ConvertFrom-Json -AsHashtable).Status | Should -BeExactly 'NoChange'
         $script:entryState.WriteNames | Should -HaveCount 0
@@ -226,7 +234,7 @@ Describe 'Bicep test tenant entry point with a synthetic bundle and mocked GitHu
             -Name 'VALIDATE_TENANT_ID' -Value $script:sourceValues.TEST_BAMI_TENANT_ID
         $result = & $script:entryPath -Apply | ConvertFrom-Json -AsHashtable
         $result.Status | Should -BeExactly 'Published'
-        $script:entryState.WriteNames | Should -HaveCount 6
+        $script:entryState.WriteNames | Should -HaveCount 7
         @($script:entryState.WriteNames) | Should -Not -Contain 'VALIDATE_TENANT_ID'
 
         $script:entryState.WriteNames.Clear()
@@ -250,11 +258,11 @@ Describe 'Bicep test tenant entry point with a synthetic bundle and mocked GitHu
         $result.Status | Should -BeExactly 'Published'
         $result.PlanOnly | Should -BeFalse
         $result.Target | Should -BeExactly 'Azure/bicep-registry-modules'
-        $script:entryState.WriteNames | Should -HaveCount 7
+        $script:entryState.WriteNames | Should -HaveCount 8
         @($script:entryState.WriteNames) | Should -Not -Contain 'TEST_BAMI_MODULE_PATHS'
         $script:entryState.Variables.TEST_BAMI_MODULE_PATHS.value | Should -BeExactly 'malformed-retired-selector'
         $script:entryState.Variables.ARM_TENANT_ID.value | Should -BeExactly 'legacy-value'
-        Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 17 -ParameterFilter { $ArgumentList[4] -ceq 'GET' }
+        Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 19 -ParameterFilter { $ArgumentList[4] -ceq 'GET' }
     }
 
     It 'rejects an incorrect or missing App slug before the workflow can publish' -ForEach @(
@@ -305,7 +313,9 @@ Describe 'Bicep test tenant entry point with a synthetic bundle and mocked GitHu
             Should -BeExactly 'malformed-retired-selector'
         $expectedSubscriptions = @(
             $script:sourceValues.TEST_BAMI_SUBSCRIPTION_IDS | ConvertFrom-Json | ForEach-Object {
-                [ordered]@{ name = $_.name; id = $_.id }
+                $entry = [ordered]@{ name = $_.name; id = $_.id }
+                if ($_.PSObject.Properties.Name -ccontains 'tag') { $entry.tag = $_.tag }
+                $entry
             }
         )
         $script:entryState.Variables.VALIDATE_SUBSCRIPTION_IDS.value |
@@ -414,7 +424,7 @@ if ($method -ceq 'GET') { $response | ConvertTo-Json -Depth 10 -Compress }
         $actual = Set-AvmBicepTestTenantVariable -Expected $expected -Name 'VALIDATE_SUBSCRIPTION_IDS' -Value $value
         $actual.VALIDATE_SUBSCRIPTION_IDS.Value | Should -BeExactly $value
         @($actual.VALIDATE_SUBSCRIPTION_IDS.Value | ConvertFrom-Json) | Should -HaveCount 28
-        $actual.Count | Should -Be 8
+        $actual.Count | Should -Be 9
         $actual.Contains('TEST_BAMI_MODULE_PATHS') | Should -BeFalse
         $state = Get-Content -LiteralPath $script:boundaryStatePath -Raw | ConvertFrom-Json -AsHashtable
         $state.Request[4] | Should -BeExactly $Method

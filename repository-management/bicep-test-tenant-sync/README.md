@@ -77,6 +77,25 @@ HCI credentials and persistent HSM/network dependencies still require separate
 readiness checks before the consumer cutover; these groups do not claim to
 make those tests deployable.
 
+## HCI receipt storage binding
+
+Bicep test-tenant sync publishes `HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT` from the
+same complete BAMI bundle as the execution identity and subscription inventory.
+The source must contain exactly one subscription whose case-sensitive tag is
+`Azure Local`. Tools canonicalize the tenant and selected subscription GUIDs to
+their `D` representations and publish:
+
+```text
+sthcircp + first 13 lowercase hex characters of SHA256("<tenant>|<subscription>")
+```
+
+The derived value is an Actions Variable in the Bicep Registry, not a storage
+resource declaration or migration instruction. A routine, operator-approved
+sync may replace only this exact existing variable with the newly derived name.
+It never adopts a foreign name, deletes an old account, checks ownership by
+DNS/global uniqueness, copies receipts, or migrates lease state. Existing
+resources in the previous tenant remain untouched.
+
 ## Mapping and safety
 
 After applying one verified saved plan, the job validates every output's
