@@ -81,6 +81,7 @@ function Get-AvmTerraformReleaseTagState {
         BaseCommit  = $baseCommit
         BaseTag     = if ($baselineTag.Count -eq 0) { '' } else { $baselineTag[0] }
         BaseVersion = $baseVersion
+        HighestVersion = if ($reusedTag) { $versions[$reusedTag] } else { $baseVersion }
         ReusedTag   = $reusedTag
     }
 }
@@ -307,13 +308,16 @@ function Get-AvmTerraformReleasePlanInternal {
                     -BaseCommit $state.BaseCommit -TargetCommit $TargetCommit)) {
             continue
         }
-        $pullRequests = @(Get-AvmTerraformReleasePullRequest `
-                -Root $resolvedRoot -ModulePath $entry.ModulePath `
-                -TargetCommit $TargetCommit -BaseCommit $state.BaseCommit)
-        if ($pullRequests.Count -eq 0) { continue }
-        $bump = Get-AvmTerraformReleaseBump -PullRequest $pullRequests
-        $version = Get-AvmTerraformNextVersion `
-            -BaseVersion $state.BaseVersion -Bump $bump
+        $version = $state.HighestVersion
+        if ($version.Major -lt 1) {
+            $pullRequests = @(Get-AvmTerraformReleasePullRequest `
+                    -Root $resolvedRoot -ModulePath $entry.ModulePath `
+                    -TargetCommit $TargetCommit -BaseCommit $state.BaseCommit)
+            if ($pullRequests.Count -eq 0) { continue }
+            $bump = Get-AvmTerraformReleaseBump -PullRequest $pullRequests
+            $version = Get-AvmTerraformNextVersion `
+                -BaseVersion $state.BaseVersion -Bump $bump
+        }
         $tag = "$($entry.ModulePath)/$version"
         if ($version.Major -ge 1) {
             $message = "Terraform release '$tag' is blocked: automated releases are limited to 0.x. The v1+ tag ruleset reserves creation for engineering owners."
