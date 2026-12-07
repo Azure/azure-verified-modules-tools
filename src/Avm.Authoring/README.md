@@ -65,7 +65,6 @@ An earlier name-reservation placeholder release exported a single function, `Get
 | `Resources/PSScriptAnalyzerSettings.psd1`         | Lint rules consumed by `./build.ps1 lint`.                                         |
 | `Resources/Schemas/v1/`                           | Authoritative, packaged module metadata and catalog JSON schemas.                 |
 | `Resources/avm.pins.jsonc`                       | Bundled pins and per-platform SHA256 hashes for all six managed CLI tools. |
-| `Resources/bicep/avm-readme-v1.scriban`          | Versioned, model-driven Bicep README template; copy into the repository and select it in `bicepconfig.json`. |
 | `Resources/Scaffolds/Terraform/`                 | Minimal Terraform module files written by `avm init`.                             |
 
 ### Exception taxonomy

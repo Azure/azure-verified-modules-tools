@@ -4,7 +4,8 @@ function Invoke-AvmBicepDocs {
         Render Bicep module READMEs through the pinned Bicep docs CLI.
 
     .DESCRIPTION
-        Uses the packaged template or a validated nearest-config template.
+        Uses the nearest bicepconfig.json; Bicep's built-in template is used
+        when no custom template is configured.
         Renders all source-backed modules before changing any README;
         source-less READMEs are preserved and reported as not rendered.
         CheckDrift uses packaged Pester 5.5+ requirements to compare LF-normalized
@@ -80,8 +81,6 @@ function Invoke-AvmBicepDocs {
     else { [System.StringComparer]::Ordinal }
     $compiledTemplates = [System.Collections.Generic.Dictionary[string, object]]::new(
         $pathComparer)
-    $renderStages = [System.Collections.Generic.Dictionary[string, string]]::new($pathComparer)
-
     try {
         foreach ($scope in $scopes) {
             $files = @(Get-ChildItem -LiteralPath $scope.Path -Force |
@@ -110,7 +109,6 @@ function Invoke-AvmBicepDocs {
                 continue
             }
 
-            $docsConfiguration = Get-AvmBicepDocsConfiguration -ModulePath $scope.Path
             $sourcePath = $files[0].FullName
             $target = Join-Path -Path $scope.Path -ChildPath 'README.md'
             $relative = [System.IO.Path]::GetRelativePath($Context.Root, $target).Replace('\', '/')
@@ -135,10 +133,8 @@ function Invoke-AvmBicepDocs {
                 continue
             }
             try {
-                $renderInput = Get-AvmBicepDocsRenderInput -SourcePath $sourcePath -Root $repositoryRoot `
-                    -Configuration $docsConfiguration -Stages $renderStages -Confirm:$false -WhatIf:$false
-                $result = Invoke-AvmBicepDocsRender -Values $values -SourcePath $renderInput.SourcePath `
-                    -ToolPath $tool.Path -WorkingDirectory $renderInput.WorkingDirectory
+                $result = Invoke-AvmBicepDocsRender -Values $values -SourcePath $sourcePath `
+                    -ToolPath $tool.Path -WorkingDirectory $scope.Path
             }
             catch [AvmProcessException], [AvmConfigurationException] {
                 if (-not $CheckDrift) {
@@ -242,8 +238,8 @@ function Invoke-AvmBicepDocs {
                 if ($null -ne $probe) {
                     try {
                         $probeResult = Invoke-AvmBicepDocsRender -Values $probe.Values `
-                            -SourcePath $renderInput.SourcePath -ToolPath $tool.Path `
-                            -WorkingDirectory $renderInput.WorkingDirectory
+                            -SourcePath $sourcePath -ToolPath $tool.Path `
+                            -WorkingDirectory $scope.Path
                     }
                     catch [AvmProcessException] {
                         $issues.Add([pscustomobject][ordered]@{
@@ -305,11 +301,7 @@ function Invoke-AvmBicepDocs {
         }
     }
     finally {
-        foreach ($stage in $renderStages.Values) {
-            if ([System.IO.Directory]::Exists($stage)) {
-                [System.IO.Directory]::Delete($stage, $true)
-            }
-        }
+        $compiledTemplates.Clear()
     }
 
     if ($PreparationOnly) {
