@@ -386,15 +386,26 @@ Describe 'Invoke-AvmIssueOwnerRouting diagnostics' {
 Describe 'Invoke-AvmIssueOwnerRouting entry point diagnostics' {
     BeforeAll {
         $script:entryPointPath = Join-Path $root 'repository-management' 'reviewer-routing' 'scripts' 'Invoke-AvmIssueOwnerRouting.ps1'
-        $script:entryPointText = Get-Content -Raw -Path $script:entryPointPath
     }
 
     It 'exists' {
         Test-Path $script:entryPointPath | Should -BeTrue
     }
 
-    It 'wraps the sweep invocation in a try/catch that prints a FATAL banner and rethrows' {
-        $script:entryPointText | Should -Match '(?ms)try\s*\{\s*Invoke-AvmIssueOwnerRouting\b.*?\}\s*catch\s*\{.*?Write-Host\s+"FATAL:.*?Write-Host\s+\$_\.ScriptStackTrace.*?throw\s*\r?\n\}'
+    It 'logs and rethrows protected-root discovery failures without starting the sweep' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:entryPointPath, [ref]$null, [ref]$null)
+        $guardedSweep = $ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.TryStatementAst] }
+        $run = [scriptblock]::Create($guardedSweep.Extent.Text)
+        Mock Get-AvmTerraformMonorepoRoutingPath { throw [System.IO.InvalidDataException]::new('incomplete protected tree') }
+        Mock Invoke-AvmIssueOwnerRouting { throw 'The sweep must not run after discovery fails' }
+        Mock Write-Host {}
+
+        $Repository = 'Azure/avm'
+        { & $run } | Should -Throw '*incomplete protected tree*'
+        Should -Invoke Write-Host -Exactly 1 -ParameterFilter {
+            $Object -eq 'FATAL: System.IO.InvalidDataException: incomplete protected tree'
+        }
+        Should -Invoke Invoke-AvmIssueOwnerRouting -Exactly 0
     }
 }
 
