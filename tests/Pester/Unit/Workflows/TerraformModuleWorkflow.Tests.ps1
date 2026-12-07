@@ -38,22 +38,10 @@ Describe 'terraform-module reusable workflow' {
         $script:workflow | Should -Match 'hasExamples:\s*\$\{\{ steps\.list\.outputs\.hasExamples \}\}'
     }
 
-    It 'accepts the full caller permission contract without changing standalone defaults' {
-        $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
-        $monorepo = ConvertFrom-Yaml (Get-Content -LiteralPath (
-                Join-Path $root '.github' 'workflows' 'terraform-pr-check.yml') -Raw)
-        $permissions = $monorepo.jobs.check.permissions
-
-        $permissions.contents | Should -BeExactly 'read'
-        $permissions.actions | Should -BeExactly 'read'
-        $permissions.issues | Should -BeExactly 'read'
-        $permissions.'id-token' | Should -BeExactly 'write'
-        $permissions.'pull-requests' | Should -BeExactly 'write'
-        $monorepo.jobs.aggregate.permissions.Count | Should -Be 0
-        $script:definition.permissions.contents | Should -BeExactly 'read'
-    }
-
-    It 'resolves an explicit release repair to the verified tag commit' {
+    It 'resolves explicit release repair only in selector mode=<InitializeOnly>' -ForEach @(
+        @{ InitializeOnly = 'true' }
+        @{ InitializeOnly = 'false' }
+    ) {
         $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
         $release = ConvertFrom-Yaml (Get-Content -LiteralPath (
                 Join-Path $root '.github' 'workflows' 'terraform-release.yml') -Raw)
@@ -92,17 +80,24 @@ console.log(JSON.stringify(outputs));
         $node = (Get-Command node -CommandType Application -ErrorAction Stop).Source
         $module = Get-Module Avm.Authoring -ErrorAction Stop
         $result = & $module {
-            param($FilePath, $ScriptPath)
+            param($FilePath, $ScriptPath, $InitializeOnly)
             Invoke-AvmProcess -FilePath $FilePath -ArgumentList @($ScriptPath) `
+                -IgnoreExitCode `
                 -EnvVars @{
                     REQUESTED_COMMIT = ''
                     REPAIR_TAG       = 'tf/ptn/example-repo/1.2.3'
                     MODULE_PATH      = 'tf/ptn/example-repo'
+                    INITIALIZE_ONLY  = $InitializeOnly
                 }
-        } $node $scriptPath
-        $result.ExitCode | Should -Be 0
-        ($result.StdOut | ConvertFrom-Json).sha |
-            Should -BeExactly ('b' * 40)
+        } $node $scriptPath $InitializeOnly
+        if ($InitializeOnly -ceq 'true') {
+            $result.ExitCode | Should -Be 0
+            ($result.StdOut | ConvertFrom-Json).sha | Should -BeExactly ('b' * 40)
+        }
+        else {
+            $result.ExitCode | Should -Be 1
+            $result.StdErr | Should -Match 'the caller owns release execution'
+        }
     }
 
     It 'validates reviewed metadata only at the exact approved checkout' {
@@ -153,7 +148,7 @@ console.log(JSON.stringify(outputs));
                 repositoryId = 1480483029
                 ownerId = 6844498
                 defaultBranch = 'main'
-                requiredCheck = 'Terraform monorepo PR check'
+                requiredCheck = 'Report check status'
             }
             repositoryGroups = @()
         } | ConvertTo-Json -Depth 10 |
@@ -284,11 +279,10 @@ Describe 'Terraform monorepo PR classification' {
         $module = Import-Module (Join-Path $script:repoRoot `
                 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force -PassThru
         $null = & $module { Import-AvmPowerShellModule -Name powershell-yaml -Global }
-        $workflow = ConvertFrom-Yaml (Get-Content -LiteralPath (
-                Join-Path $script:repoRoot '.github' 'workflows' 'terraform-pr-check.yml') -Raw)
+        $script:initializer = ConvertFrom-Yaml (Get-Content -LiteralPath (
+                Join-Path $script:repoRoot '.github' 'actions' 'terraform-pr-check-initializer' 'action.yml') -Raw)
         $script:initializeScript = [scriptblock]::Create(
-            (@($workflow.jobs.initialize.steps |
-                    Where-Object name -EQ 'Select cutover modules')[0]).run)
+            ($script:initializer.runs.steps | Where-Object { $_['id'] -ceq 'initialize' }).run)
 
         function New-TerraformPrClassificationFixture {
             param(
@@ -356,7 +350,7 @@ Describe 'Terraform monorepo PR classification' {
                     repository = 'Azure/avm'
                     repositoryId = 1480483029
                     defaultBranch = 'main'
-                    requiredCheck = 'Terraform monorepo PR check'
+                    requiredCheck = 'Report check status'
                 }
                 repositoryGroups = @()
             } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (
@@ -446,6 +440,38 @@ Describe 'Terraform monorepo PR classification' {
 
         { & $script:initializeScript } |
             Should -Throw '*exactly one major, minor, or patch label*'
+    }
+
+    It 'exports a deliberate empty matrix and the exact execution target through composite outputs' {
+        New-TerraformPrClassificationFixture -Files @('README.md') -Labels @()
+
+        & $script:initializeScript
+        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+        $published = @{}
+        foreach ($name in @('hasModules', 'moduleMatrix', 'targetCommit')) {
+            $script:initializer.outputs[$name].value -cmatch '^\$\{\{ steps\.initialize\.outputs\.(\w+) \}\}$' |
+                Should -BeTrue
+            $published[$name] = $outputs[$Matches[1]]
+        }
+        $published.hasModules | Should -BeExactly 'false'
+        (ConvertFrom-Json $published.moduleMatrix).include | Should -HaveCount 0
+        $published.targetCommit | Should -BeExactly ((& git rev-parse HEAD).Trim())
+        $published.targetCommit | Should -Not -Be $env:PR_HEAD
+    }
+
+    It 'does not let a deleted module root pass as an empty selection' {
+        New-TerraformPrClassificationFixture -Files @('tf/ptn/example-repo/main.tf')
+        $env:PR_BASE = $env:TARGET_COMMIT
+        & git switch --quiet -c delete-module
+        & git rm --quiet -r -- tf/ptn/example-repo
+        & git commit --quiet -m 'fix: delete module'
+        $env:PR_HEAD = (& git rev-parse HEAD).Trim()
+        & git switch --quiet main
+        & git merge --quiet --no-ff delete-module -m 'merge deletion'
+        $env:TARGET_COMMIT = (& git rev-parse HEAD).Trim()
+
+        { & $script:initializeScript } | Should -Throw '*has no valid root metadata*'
+        Test-Path -LiteralPath $env:GITHUB_OUTPUT | Should -BeFalse
     }
 
     It 'selects a module without a migration row and ignores malformed metadata on the advanced base' {

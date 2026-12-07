@@ -377,6 +377,31 @@ Describe 'Shared AVM workflow reporting' {
     }
 }
 
+Describe 'Terraform monorepo caller aggregate' {
+    It 'reports <Case> as passed=<Passed> without requiring shard E2E outputs' -ForEach @(
+        @{ Case = 'a deliberate empty selection'; Init = 'success'; Modules = 'false'; Check = 'skipped'; Fork = 'skipped'; Passed = $true }
+        @{ Case = 'a successful module matrix'; Init = 'success'; Modules = 'true'; Check = 'success'; Fork = 'skipped'; Passed = $true }
+        @{ Case = 'a failed initializer'; Init = 'failure'; Modules = ''; Check = 'skipped'; Fork = 'skipped'; Passed = $false }
+        @{ Case = 'a failed module shard'; Init = 'success'; Modules = 'true'; Check = 'failure'; Fork = 'skipped'; Passed = $false }
+        @{ Case = 'a cancelled module matrix'; Init = 'success'; Modules = 'true'; Check = 'cancelled'; Fork = 'skipped'; Passed = $false }
+        @{ Case = 'two active routes'; Init = 'success'; Modules = 'true'; Check = 'success'; Fork = 'success'; Passed = $false }
+        @{ Case = 'an unexpected matrix'; Init = 'success'; Modules = 'false'; Check = 'success'; Fork = 'skipped'; Passed = $false }
+    ) {
+        $script:ecosystem = 'terraform'
+        $script:repository = 'Azure/avm'
+        $script:event = @{}
+        $script:summaryPath = Join-Path $TestDrive "$([guid]::NewGuid()).md"
+        $script:results = @{
+            initialize = @{ result = $Init; outputs = @{ hasModules = $Modules } }
+            check = @{ result = $Check }
+            'check-fork' = @{ result = $Fork }
+        }
+        $result = Invoke-TestWorkflowReport -EventName workflow_dispatch
+        $result.Passed | Should -Be $Passed
+        $result.RequiredLabelMissing | Should -BeFalse
+    }
+}
+
 Describe 'Shared reporting action trust boundary' {
     BeforeAll {
         Import-Module powershell-yaml -ErrorAction Stop

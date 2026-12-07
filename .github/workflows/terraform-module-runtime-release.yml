@@ -26,7 +26,7 @@ permissions: {}
 
 jobs:
   release:
-    name: '${{ inputs.expectedTag }}'
+    name: 'Create ${{ inputs.modulePath }}: ${{ inputs.expectedTag }}'
     runs-on: ubuntu-latest
     environment: publish-approval
     permissions:

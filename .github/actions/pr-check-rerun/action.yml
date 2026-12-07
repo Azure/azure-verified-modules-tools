@@ -245,7 +245,9 @@ runs:
             if (initializers.length !== 1 || !Array.isArray(initializers[0].steps)) return false;
             // Labels are intentionally PR-scoped, not module-scoped. A Terraform
             // monorepo rerun therefore reevaluates the complete approved matrix.
-            const stepName = bicep ? 'Prepare module checks' : 'Read current pull request labels';
+            const compositeInitializer = (bicep || terraformMonorepo) &&
+              initializers[0].name === 'Initialize module checks';
+            const stepName = compositeInitializer ? 'Prepare module checks' : 'Read current pull request labels';
             const steps = initializers[0].steps.filter(step => step.name === stepName);
             return steps.length === 1 &&
               steps[0].status === 'completed' &&

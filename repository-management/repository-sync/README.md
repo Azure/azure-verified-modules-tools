@@ -93,27 +93,244 @@ The `Azure/avm` repository's
 [v1+ tag ruleset](../../CONTRIBUTING.md#approve-terraform-monorepo-releases)
 is separate from standalone repo sync. The publishing workflow is deferred.
 
-Require the separate **Terraform merge hold** job in Azure/avm alongside the
-module aggregate. Pin this thin caller to the reviewed Tools SHA. Do not add
-path or fork filters; labels must refresh the check on the same commit.
+### Azure/avm workflow callers
+
+Replace each `REVIEWED_TOOLS_SHA` with the same reviewed Tools commit SHA.
+Require the top-level **Report check status** and
+**label-check (Status: Do Not Merge :no_entry:)** check contexts from GitHub
+Actions. No path filters: the aggregate must report even for an empty matrix.
+The label workflow must run for fork PRs and reevaluate the same commit when
+the label changes. Inbound fork PRs run through `check`; GitHub withholds
+secrets and the Terraform runtime does not admit Azure-backed tests.
+
+#### `.github/workflows/pr-check.yml`
 
 ```yaml
-name: Terraform merge hold
+name: ".Module - PR Check"
+
 on:
+  workflow_dispatch:
+    inputs:
+      modulePaths:
+        type: string
+        description: "Module path or comma-separated module paths"
+        required: true
+      authoringSource:
+        type: choice
+        description: "Where to obtain the Avm.Authoring PowerShell module."
+        required: true
+        default: gallery
+        options:
+          - gallery
+          - repo
+      authoringRef:
+        type: string
+        description: "Avm.Authoring reference: authoringSource=gallery uses a package version (blank = latest); authoringSource=repo uses a tools SHA, tag or branch (blank = latest stable tag)."
+        required: false
   pull_request:
-    types: [opened, reopened, synchronize, labeled, unlabeled]
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - edited
+      - labeled
+      - unlabeled
+
 permissions: {}
+
 jobs:
-  hold:
-    name: Hold
+  initialize:
+    name: "Initialize module checks"
+    runs-on: ubuntu-latest
     permissions:
+      contents: read
       issues: read
-    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-pr-hold.yml@REVIEWED_TOOLS_SHA
+    outputs:
+      hasModules: ${{ steps.initialize.outputs.hasModules }}
+      moduleMatrix: ${{ steps.initialize.outputs.moduleMatrix }}
+      targetCommit: ${{ steps.initialize.outputs.targetCommit }}
+    steps:
+      - name: "Prepare module checks"
+        id: initialize
+        uses: Azure/azure-verified-modules-tools/.github/actions/terraform-pr-check-initializer@REVIEWED_TOOLS_SHA
+        with:
+          tools-ref: REVIEWED_TOOLS_SHA
+          modulePaths: ${{ inputs.modulePaths || '' }}
+
+  check:
+    name: "Module checks: ${{ matrix.modulePath }}"
+    needs: initialize
+    if: needs.initialize.outputs.hasModules == 'true' && !(github.event_name == 'workflow_dispatch' && github.event.repository.fork)
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      issues: read
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml@REVIEWED_TOOLS_SHA
+    with:
+      toolsRef: REVIEWED_TOOLS_SHA
+      authoringSource: ${{ inputs.authoringSource || 'gallery' }}
+      authoringRef: ${{ inputs.authoringRef || '' }}
+      moduleId: ${{ matrix.moduleId }}
+      modulePath: ${{ matrix.modulePath }}
+      moduleType: ${{ matrix.moduleType }}
+      environmentName: ${{ matrix.environmentName }}
+      approvedModuleSha: ${{ needs.initialize.outputs.targetCommit }}
+    secrets: inherit
+
+  check-fork:
+    name: "Fork module checks: ${{ matrix.modulePath }}"
+    needs: initialize
+    if: needs.initialize.outputs.hasModules == 'true' && github.event_name == 'workflow_dispatch' && github.event.repository.fork
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      issues: read
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml@REVIEWED_TOOLS_SHA
+    with:
+      toolsRef: REVIEWED_TOOLS_SHA
+      authoringSource: ${{ inputs.authoringSource || 'gallery' }}
+      authoringRef: ${{ inputs.authoringRef || '' }}
+      moduleId: ${{ matrix.moduleId }}
+      modulePath: ${{ matrix.modulePath }}
+      moduleType: ${{ matrix.moduleType }}
+      environmentName: ${{ matrix.environmentName }}
+      approvedModuleSha: ${{ needs.initialize.outputs.targetCommit }}
+
+  module-gate:
+    name: "Report check status"
+    if: always()
+    needs: [initialize, check, check-fork]
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: "Evaluate and report check status"
+        uses: Azure/azure-verified-modules-tools/.github/actions/report-check-status@REVIEWED_TOOLS_SHA
+        with:
+          ecosystem: terraform
+          results: ${{ toJSON(needs) }}
 ```
 
-Require the exact emitted job context from this caller. The job reads live
-labels without a checkout or write token. Keep the existing same-repository
-observer and privileged rerun for E2E labels only.
+#### `.github/workflows/release.yml`
+
+```yaml
+name: ".Module - Release"
+
+on:
+  workflow_dispatch:
+    inputs:
+      authoringSource:
+        type: choice
+        description: "Where to obtain the Avm.Authoring PowerShell module."
+        required: true
+        default: gallery
+        options:
+          - gallery
+          - repo
+      authoringRef:
+        type: string
+        description: "Avm.Authoring reference: authoringSource=gallery uses a package version (blank = latest); authoringSource=repo uses a tools SHA, tag or branch (blank = latest stable tag)."
+        required: false
+      targetCommit:
+        type: string
+        description: "Full lowercase target SHA on Azure/avm main (blank selects current main)."
+        required: false
+      modulePath:
+        type: string
+        description: "Exact Terraform module path (blank selects all modules)."
+        required: false
+      repairTag:
+        type: string
+        description: "Exact annotated module tag whose missing GitHub Release should be repaired."
+        required: false
+      initializeOnly:
+        type: boolean
+        description: "Preview the release plan without creating tags or releases."
+        default: false
+
+permissions: {}
+
+jobs:
+  initialize:
+    name: "Select pending module releases"
+    if: github.repository == 'Azure/avm' && github.ref == 'refs/heads/main'
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-release.yml@REVIEWED_TOOLS_SHA
+    with:
+      initializeOnly: true
+      requirePublishApproval: ${{ !inputs.initializeOnly }}
+      authoringSource: ${{ inputs.authoringSource || 'gallery' }}
+      authoringRef: ${{ inputs.authoringRef || '' }}
+      targetCommit: ${{ inputs.targetCommit || '' }}
+      modulePath: ${{ inputs.modulePath || '' }}
+      repairTag: ${{ inputs.repairTag || '' }}
+
+  release:
+    name: "${{ matrix.modulePath }}"
+    needs: initialize
+    if: needs.initialize.outputs.hasModules == 'true' && !inputs.initializeOnly
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-module-runtime-release.yml@REVIEWED_TOOLS_SHA
+    with:
+      modulePath: ${{ matrix.modulePath }}
+      expectedTag: ${{ matrix.expectedTag }}
+      expectedProposalId: ${{ matrix.proposalId }}
+      targetCommit: ${{ needs.initialize.outputs.targetCommit }}
+      authoringArtifact: ${{ needs.initialize.outputs.authoringArtifact }}
+      repair: ${{ inputs.repairTag != '' }}
+```
+
+#### `.github/workflows/platform.on-pull-request-check-labels.yml`
+
+```yaml
+name: .Platform - Check Labels
+
+on:
+  pull_request:
+    types:
+      - opened
+      - labeled
+      - unlabeled
+      - synchronize
+
+jobs:
+  label-check:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        labels:
+          - "Status: Do Not Merge :no_entry:"
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: mheap/github-action-required-labels@23e10fde7e062233401931a0eece796cd9bf3177 # v5.6.0
+        with:
+          mode: exactly
+          count: 0
+          labels: ${{ matrix.labels }}
+          add_comment: true
+          message: "This PR is being prevented from merging because it is pending on label: ${{ matrix.labels }}."
+```
 
 `terraformMonorepo.testEnvironmentModules` binds a reviewed module path to
 its `tf-<moduleId>` credentialed test environment. It is not used for cutover,
@@ -158,7 +375,7 @@ Do not turn it into an always-running migration framework.
    publishing-only from the merged metadata, writes the persistent migration
    marker, and synchronizes the protected environment/OIDC and policy state.
 1. Verify the marker, environment, federated credential, required
-   `Terraform monorepo PR check`, registry publication state, and absent
+   `Report check status`, registry publication state, and absent
    standalone writers before removing the temporary freeze. Publishing-only
    sync preserves temporary repository rulesets; retry any policy commit
    blocked by the freeze only after its approved removal.

@@ -371,6 +371,10 @@ Describe 'PR-check label rerun action' {
         }
         @{
             Ecosystem = 'Terraform monorepo'; Repository = 'avm'
+            JobName = 'Initialize module checks'; StepName = 'Prepare module checks'
+        }
+        @{
+            Ecosystem = 'previous Terraform monorepo wrapper'; Repository = 'avm'
             JobName = 'Terraform monorepo PR check / Initialize module checks'; StepName = 'Read current pull request labels'
         }
     ) {
@@ -398,9 +402,9 @@ Describe 'PR-check label rerun action' {
         $fixture.repository = 'avm'
         $fixture.observer.head_repository.full_name = 'Azure/avm'
         $fixture.runJobs = @([pscustomobject]@{
-                name = 'Terraform monorepo PR check / Initialize module checks'
+                name = 'Initialize module checks'
                 steps = @([pscustomobject]@{
-                        name = 'Read current pull request labels'; status = 'completed'; conclusion = 'success'
+                        name = 'Prepare module checks'; status = 'completed'; conclusion = 'success'
                         started_at = '2026-11-26T09:59:59Z'
                     })
             })

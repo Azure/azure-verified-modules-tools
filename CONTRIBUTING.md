@@ -264,6 +264,9 @@ Note that `build` produces an **unsigned** staged module. Only the ADO pipeline 
 
 ### Approve Terraform monorepo releases
 
+Use the [Azure/avm caller YAML](repository-management/repository-sync/README.md#azureavm-workflow-callers)
+for the Bicep-style PR check, manual release, and Do Not Merge workflows.
+
 Before enabling write runs, configure `Restrict v1+ release tags` in
 `Azure/avm` under **Settings > Rules > Rulesets**. Tools repository sync
 manages standalone module rulesets, not the monorepo's settings.

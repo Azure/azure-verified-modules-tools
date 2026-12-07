@@ -182,7 +182,7 @@ jobs:
           $monorepo = $protectedConfig.terraformMonorepo
           if ($monorepo.repository -cne $env:GITHUB_REPOSITORY -or
               [string]$monorepo.repositoryId -cne $env:REPOSITORY_ID -or
-              $monorepo.requiredCheck -cne 'Terraform monorepo PR check') {
+              $monorepo.requiredCheck -cne 'Report check status') {
               throw 'Protected Tools configuration does not describe this monorepo and aggregate check.'
           }
           if ($env:CREDENTIALS_ALLOWED -cne 'true') { return }
