@@ -7,69 +7,9 @@ Describe 'Integration: Bicep docs scoped examples' -Tag Integration -Skip:($env:
         $script:moduleRoot = Join-Path $script:repoRoot 'src' 'Avm.Authoring'
         $script:fixtureRoot = Join-Path $script:repoRoot 'tests' 'fixtures' 'modules' 'bicep-docs'
         Import-Module (Join-Path $script:moduleRoot 'Avm.Authoring.psd1') -Force
-
-        function Get-BrmDocsContent {
-            param(
-                [Parameter(Mandatory)][string] $Uri,
-                [Parameter(Mandatory)][string] $Label
-            )
-
-            $response = InModuleScope Avm.Authoring -Parameters @{ RequestUri = $Uri; RequestLabel = $Label } {
-                param($RequestUri, $RequestLabel)
-                Invoke-AvmWebRequest -Uri $RequestUri -Label $RequestLabel `
-                    -TimeoutSec 60 -RetryMaxAttempts 2 -UserAgent 'AvmAuthoringIntegrationTests'
-            }
-            if ([int]$response.StatusCode -ne 200) {
-                throw "BRM documentation fixture request failed with HTTP $([int]$response.StatusCode): $Uri"
-            }
-            return [string]$response.Content
-        }
-
-        $brmCommit = '51142e94856f0d385b0b4bd139894857d6744097'
-        if ($brmCommit -cnotmatch '^[0-9a-f]{40}$') {
-            throw "BRM returned an invalid commit SHA for the documentation fixtures: $brmCommit"
-        }
-        $script:brmAssetsRoot = Join-Path $TestDrive 'brm-docs-assets'
-        $script:brmConfigPath = Join-Path $script:brmAssetsRoot 'bicepconfig.json'
-        $null = New-Item -ItemType Directory -Path $script:brmAssetsRoot -Force
-        $configUri = "https://raw.githubusercontent.com/Azure/bicep-registry-modules/$brmCommit/bicepconfig.json"
-        $brmConfigContent = Get-BrmDocsContent -Uri $configUri -Label 'BRM Bicep configuration fixture'
-        $jsonOptions = [System.Text.Json.JsonDocumentOptions]::new()
-        $jsonOptions.AllowTrailingCommas = $true
-        $jsonOptions.CommentHandling = [System.Text.Json.JsonCommentHandling]::Skip
-        $brmConfig = [System.Text.Json.JsonDocument]::Parse($brmConfigContent, $jsonOptions)
-        $script:brmTemplateRelativePath = $brmConfig.RootElement.
-            GetProperty('documentation').GetProperty('template').GetProperty('file').GetString()
-        $brmConfig.Dispose()
-        if ([string]::IsNullOrWhiteSpace($script:brmTemplateRelativePath) -or
-            [System.IO.Path]::IsPathRooted($script:brmTemplateRelativePath) -or
-            $script:brmTemplateRelativePath -match '(^|[\\/])\.\.([\\/]|$)') {
-            throw 'The BRM Bicep documentation template path must be relative to bicepconfig.json.'
-        }
-        $templatePath = $script:brmTemplateRelativePath.Replace(
-            '/', [System.IO.Path]::DirectorySeparatorChar)
-        $script:brmTemplatePath = Join-Path $script:brmAssetsRoot $templatePath
-        $templateUri = "https://raw.githubusercontent.com/Azure/bicep-registry-modules/$brmCommit/$($script:brmTemplateRelativePath)"
-        [System.IO.File]::WriteAllText(
-            $script:brmConfigPath,
-            $brmConfigContent,
-            [System.Text.UTF8Encoding]::new($false))
-        $null = New-Item -ItemType Directory -Path (Split-Path $script:brmTemplatePath -Parent) -Force
-        [System.IO.File]::WriteAllText(
-            $script:brmTemplatePath,
-            (Get-BrmDocsContent -Uri $templateUri -Label 'BRM Bicep docs template fixture'),
-            [System.Text.UTF8Encoding]::new($false))
-
-        function Copy-BrmDocsDefaults {
-            param([Parameter(Mandatory)][string] $Root)
-
-            Copy-Item -LiteralPath $script:brmConfigPath -Destination (Join-Path $Root 'bicepconfig.json')
-            $templatePath = $script:brmTemplateRelativePath.Replace(
-                '/', [System.IO.Path]::DirectorySeparatorChar)
-            $template = Join-Path $Root $templatePath
-            $null = New-Item -ItemType Directory -Path (Split-Path $template -Parent) -Force
-            Copy-Item -LiteralPath $script:brmTemplatePath -Destination $template
-        }
+        . (Join-Path $PSScriptRoot 'Support' 'BicepDocsFixture.ps1')
+        $script:brmDocsFixture = Initialize-BrmDocsFixture -AssetsRoot (Join-Path $TestDrive 'brm-docs-assets')
+        $script:brmTemplateRelativePath = $script:brmDocsFixture.TemplateRelativePath
     }
 
     AfterAll {
@@ -639,7 +579,7 @@ output registrationToken string? = 'token'
             $compiledPath, (ConvertTo-Json -InputObject $compiled -Depth 99),
             [System.Text.UTF8Encoding]::new($false))
 
-        Copy-BrmDocsDefaults -Root $root
+        Copy-BrmDocsDefaults -Root $root -Fixture $script:brmDocsFixture
 
         $roleValues = InModuleScope 'Avm.Authoring' -Parameters @{ S = $scope; R = $root } {
             param($S, $R)
@@ -1127,7 +1067,7 @@ param providerRules {
             $compiledPath, (ConvertTo-Json -InputObject $compiled -Depth 99),
             [System.Text.UTF8Encoding]::new($false))
 
-        Copy-BrmDocsDefaults -Root $root
+        Copy-BrmDocsDefaults -Root $root -Fixture $script:brmDocsFixture
 
         $result = Invoke-AvmDocs -Path $root -CheckDrift -IncludeRenderedContent -SkipModuleVersionCheck
         $errors = @($result.Issues | Where-Object Code -EQ 'avm.bicep.docs-render-failed')
@@ -1200,7 +1140,7 @@ param entries entryType[]?
 param authoredEntries entryType[]?
 '@, [System.Text.UTF8Encoding]::new($false))
 
-        Copy-BrmDocsDefaults -Root $root
+        Copy-BrmDocsDefaults -Root $root -Fixture $script:brmDocsFixture
 
         $result = Invoke-AvmDocs -Path $root -CheckDrift -IncludeRenderedContent -SkipModuleVersionCheck
         $errors = @($result.Issues | Where-Object Code -EQ 'avm.bicep.docs-render-failed')
@@ -1404,7 +1344,7 @@ param zoneCipher string[] = ['TLS256', 'TLS128']
 @description('Optional. Empty zone array.')
 param zoneEmpty int[] = []
 '@)
-        Copy-BrmDocsDefaults -Root $root
+        Copy-BrmDocsDefaults -Root $root -Fixture $script:brmDocsFixture
 
         $result = Invoke-AvmDocs -Path $root -CheckDrift -IncludeRenderedContent -SkipModuleVersionCheck
         $renderErrors = @($result.Issues | Where-Object Code -EQ 'avm.bicep.docs-render-failed')
@@ -1514,7 +1454,7 @@ type siblingType = string
         [IO.File]::AppendAllText((Join-Path $module 'main.bicep'),
             "`nimport { siblingType } from '../sibling/main.bicep'`n")
         if ($CustomTemplate) {
-            Copy-BrmDocsDefaults -Root $root
+            Copy-BrmDocsDefaults -Root $root -Fixture $script:brmDocsFixture
         }
         else {
             [IO.File]::WriteAllText((Join-Path $root 'bicepconfig.json'),

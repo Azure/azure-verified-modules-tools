@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 #Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.5.0' }
 
-Describe 'Integration: packaged Bicep compliance' -Tag Integration {
+Describe 'Integration: packaged Bicep compliance' -Tag Integration -Skip:($env:AVM_OFFLINE -eq '1') {
     BeforeAll {
         $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..')).Path
         $manifest = Join-Path $repoRoot 'out' 'Avm.Authoring' 'Avm.Authoring.psd1'
@@ -12,6 +12,8 @@ Describe 'Integration: packaged Bicep compliance' -Tag Integration {
         $null = New-Item -ItemType Directory -Path (Split-Path $script:package) -Force
         Copy-Item -LiteralPath (Split-Path $manifest) -Destination $script:package -Recurse
         Import-Module (Join-Path $script:package 'Avm.Authoring.psd1') -Force
+        . (Join-Path $PSScriptRoot 'Support' 'BicepDocsFixture.ps1')
+        $script:brmDocsFixture = Initialize-BrmDocsFixture -AssetsRoot (Join-Path $TestDrive 'brm-docs-assets')
         $script:fixture = Join-Path $repoRoot 'tests' 'fixtures' 'modules' 'bicep-storage'
     }
 
@@ -22,6 +24,7 @@ Describe 'Integration: packaged Bicep compliance' -Tag Integration {
     BeforeEach {
         $script:consumer = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         Copy-Item -LiteralPath $script:fixture -Destination $script:consumer -Recurse
+        Copy-BrmDocsDefaults -Root $script:consumer -Fixture $script:brmDocsFixture
         $script:modulePath = Join-Path $script:consumer 'avm' 'res' 'storage' 'storage-account'
         InModuleScope Avm.Authoring -Parameters @{ Path = $script:modulePath } {
             param($Path)
@@ -70,7 +73,7 @@ Describe 'Integration: packaged Bicep compliance' -Tag Integration {
     It 'runs native compliance and an authored unit test without any registry utilities' {
         Test-Path -LiteralPath (Join-Path $script:consumer 'utilities') | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $script:consumer '.git') | Should -BeFalse
-        @(Get-ChildItem -LiteralPath $script:consumer -Filter '*.scriban' -Recurse -File) | Should -HaveCount 0
+        @(Get-ChildItem -LiteralPath $script:package -Filter '*.scriban' -Recurse -File) | Should -HaveCount 0
         Remove-Item -LiteralPath (Join-Path $script:consumer '.github' 'workflows' 'avm.res.storage.storage-account.yml')
         (Get-Module Avm.Authoring).ModuleBase | Should -BeExactly $script:package
         (Get-Module Avm.Authoring).PrivateData.AvmCapabilities.BicepPackagedCompliance | Should -Be 1
