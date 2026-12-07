@@ -512,6 +512,70 @@ Describe 'Component: module catalog registry collection' -Tag Component {
     }
 }
 
+Describe 'Component: Terraform catalog snapshot sources' -Tag Component {
+    BeforeAll {
+        Import-Module (Join-Path $repoRoot 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
+    }
+
+    It 'collects the <Scenario> main snapshot without a Tools mapping' -ForEach @(
+        @{ Scenario = 'empty'; Migrated = $false }
+        @{ Scenario = 'edge-site'; Migrated = $true }
+    ) {
+        $root = Join-Path $TestDrive $Scenario
+        $destination = Join-Path $TestDrive "$Scenario-snapshot"
+        $null = New-Item -ItemType Directory -Path $root
+        $edge = 'Azure/terraform-azurerm-avm-res-edge-site'
+        if ($Migrated) {
+            $moduleRoot = Join-Path $root 'tf' 'res' 'edge' 'site'
+            $null = New-Item -ItemType Directory -Path (Join-Path $moduleRoot 'modules' 'child') -Force
+            Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') -Value 'terraform {}'
+            Set-Content -LiteralPath (Join-Path $moduleRoot 'modules' 'child' 'main.tf') -Value 'terraform {}'
+            @{
+                '$schema'         = 'https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/avm-module-metadata.schema.json'
+                moduleDisplayName = 'Edge site'
+                moduleDescription = 'An edge site.'
+                canonicalType     = 'Microsoft.Edge/site'
+                owners            = @()
+                telemetryIdPrefix = '46d3xtrf.res.a1b2c3d'
+                moduleId          = 'avm-res-edge-site'
+                repository        = $edge
+            } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $moduleRoot 'metadata.json')
+        }
+        Mock Get-AvmCatalogTerraformRepositories {
+            'Azure/terraform-azurerm-avm-res-edge-site'
+            'Azure/terraform-azurerm-avm-ptn-example-repo'
+        }
+        Mock Save-AvmCatalogTerraformSourceSet {
+            foreach ($entry in $Target) {
+                [ordered]@{ repository = $entry.Repository; commit = 'a' * 40; status = 'collected' }
+            }
+        }
+        Mock Invoke-AvmCatalogProcess { [pscustomobject]@{ StdOut = 'b' * 40 } }
+
+        $revisions = @(Save-AvmCatalogTerraformSnapshotSources -MonorepoRoot $root `
+                -Destination $destination -LegacyPath $TestDrive -Configuration @{} `
+                -GitHubToken (ConvertTo-SecureString 'fixture' -AsPlainText) -Git 'git')
+
+        $revisions | Should -HaveCount 2
+        $revisions.repository | Should -Contain 'Azure/terraform-azurerm-avm-ptn-example-repo'
+        if ($Migrated) {
+            $revisions.repository | Should -Not -Contain $edge
+            @($revisions | Where-Object repository -CEQ 'Azure/avm').commit | Should -BeExactly ('b' * 40)
+            $projected = Join-Path $destination 'terraform-azurerm-avm-res-edge-site'
+            Get-Content -LiteralPath (Join-Path $projected 'metadata.json') -Raw |
+                Should -BeExactly (Get-Content -LiteralPath (Join-Path $moduleRoot 'metadata.json') -Raw)
+            Join-Path $projected '.avm-source-present' | Should -Exist
+            Join-Path $projected 'modules' 'child' '.avm-source-present' | Should -Exist
+        }
+        else {
+            $revisions.repository | Should -Contain $edge
+            $revisions.repository | Should -Not -Contain 'Azure/avm'
+            $destination | Should -Not -Exist
+            Should -Invoke Invoke-AvmCatalogProcess -Exactly 0
+        }
+    }
+}
+
 Describe 'Component: module catalog immutable source snapshots' -Tag Component {
     BeforeEach {
         $script:sourceRepository = 'Azure/terraform-azurerm-avm-res-test-module'

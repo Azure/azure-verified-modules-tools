@@ -396,6 +396,35 @@ function Invoke-RepositoryGitHubApi {
     ) -ReadOnly
 }
 
+function Get-RepositoryTerraformMonorepoMigrationState {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)] [string] $Repository)
+
+    $page = 1
+    $matching = [Collections.Generic.List[object]]::new()
+    do {
+        $response = Invoke-RepositoryGitHubApi `
+            -Endpoint "repos/$Repository/actions/variables?per_page=100&page=$page"
+        foreach ($variable in @($response.variables)) {
+            if ($variable.name -ceq 'AVM_TERRAFORM_MONOREPO_MIGRATION') {
+                $null = $matching.Add($variable)
+            }
+        }
+        $page++
+    } while ($response.total_count -gt ($page - 1) * 100)
+    if ($matching.Count -gt 1) {
+        throw [InvalidOperationException]::new(
+            "Repository '$Repository' has duplicate Terraform monorepo migration markers.")
+    }
+    if ($matching.Count -eq 0) { return $false }
+    if ([string]$matching[0].value -cne 'publishing-only') {
+        throw [InvalidOperationException]::new(
+            "Repository '$Repository' has invalid Terraform monorepo migration state '$($matching[0].value)'.")
+    }
+    return $true
+}
+
 function Invoke-RepositoryGit {
     [CmdletBinding()]
     param(

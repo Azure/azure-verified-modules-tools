@@ -42,6 +42,7 @@ jobs:
           sparse-checkout: |
             src
             repository-management/module-catalog
+            repository-management/repository-config
 
       - name: Read the trusted catalog manifest
         id: manifest
@@ -69,6 +70,14 @@ jobs:
           sparse-checkout: |
             metadata.json
 
+      - name: Checkout Terraform monorepo source as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Azure/avm
+          ref: main
+          path: input-avm
+          persist-credentials: false
+
       - name: Create read-only collection token
         id: reader
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
@@ -87,6 +96,7 @@ jobs:
           $script = Join-Path $env:GITHUB_WORKSPACE 'tools' 'repository-management' 'module-catalog' 'scripts' 'Get-ModuleCatalogSnapshot.ps1'
           & $script -DocumentationRoot (Join-Path $env:GITHUB_WORKSPACE 'input-docs') `
             -BicepRoot (Join-Path $env:GITHUB_WORKSPACE 'input-bicep') `
+            -TerraformMonorepoRoot (Join-Path $env:GITHUB_WORKSPACE 'input-avm') `
             -SnapshotPath (Join-Path $env:RUNNER_TEMP 'catalog-input') -Confirm:$false
 
       - name: Generate validated outputs without network access

@@ -59,6 +59,16 @@ run "default_bypass_remains_app_only" {
     )
     error_message = "Without configured teams, only the App may bypass the main ruleset on pull requests."
   }
+
+  assert {
+    condition = (
+      !github_repository_ruleset.main[0].rules[0].update &&
+      toset(github_repository_ruleset.main[0].conditions[0].ref_name[0].include) == toset(["~DEFAULT_BRANCH"]) &&
+      github_repository_ruleset.main[0].rules[0].pull_request[0].require_code_owner_review &&
+      one(github_repository_ruleset.main[0].rules[0].required_status_checks[0].required_check).context == "run managed workflow / Report check status"
+    )
+    error_message = "Unmigrated repositories must still use the managed PR and required-check rules, not App-only writes."
+  }
 }
 
 run "configured_teams_bypass_pull_requests_only" {
@@ -78,6 +88,18 @@ run "configured_teams_bypass_pull_requests_only" {
         slug                         = "another-owners"
         repository_access_permission = "push"
       }
+      "maintainers" = {
+        slug                         = "maintainers"
+        repository_access_permission = "maintain"
+      }
+      "admins" = {
+        slug                         = "admins"
+        repository_access_permission = "admin"
+      }
+      "readers" = {
+        slug                         = "readers"
+        repository_access_permission = "pull"
+      }
     }
     pull_request_bypass_teams = ["azure-verified-modules-engineering-owners", "another-owners"]
   }
@@ -94,6 +116,16 @@ run "configured_teams_bypass_pull_requests_only" {
     values = {
       id = "502"
     }
+  }
+
+  assert {
+    condition = (
+      github_team_repository.this["azure-verified-modules-engineering-owners"].permission == "push" &&
+      github_team_repository.this["maintainers"].permission == "maintain" &&
+      github_team_repository.this["admins"].permission == "admin" &&
+      github_team_repository.this["readers"].permission == "pull"
+    )
+    error_message = "The legacy module retains its configured team access."
   }
 
   assert {
@@ -118,6 +150,95 @@ run "configured_teams_bypass_pull_requests_only" {
       length(github_repository_ruleset.tag_prevent_delete_version_tags[0].bypass_actors) == 0
     )
     error_message = "Only engineering owners may bypass v1+ tag creation; neither other teams nor the App may bypass it, and tag-format and immutability rules must have no bypass."
+  }
+}
+
+run "publishing_only_restricts_branch_and_tag_writes_and_preserves_immutability" {
+  command = plan
+
+  module {
+    source = "./modules/github"
+  }
+
+  variables {
+    terraform_monorepo_migration_state  = "publishing-only"
+    bypass_ruleset_for_approval_enabled = false
+    github_teams = {
+      "azure-verified-modules-engineering-owners" = {
+        slug                         = "azure-verified-modules-engineering-owners"
+        repository_access_permission = "push"
+      }
+      "maintainers" = {
+        slug                         = "maintainers"
+        repository_access_permission = "maintain"
+      }
+      "admins" = {
+        slug                         = "admins"
+        repository_access_permission = "admin"
+      }
+      "readers" = {
+        slug                         = "readers"
+        repository_access_permission = "pull"
+      }
+    }
+    pull_request_bypass_teams = ["azure-verified-modules-engineering-owners"]
+  }
+
+  override_data {
+    target = data.github_team.this["azure-verified-modules-engineering-owners"]
+    values = {
+      id = "501"
+    }
+  }
+
+  assert {
+    condition = (
+      github_team_repository.this["azure-verified-modules-engineering-owners"].permission == "triage" &&
+      github_team_repository.this["maintainers"].permission == "triage" &&
+      github_team_repository.this["admins"].permission == "triage" &&
+      github_team_repository.this["readers"].permission == "pull"
+    )
+    error_message = "Publishing-only mode must downgrade legacy writer roles to triage without promoting read access."
+  }
+
+  assert {
+    condition = (
+      length(github_repository_ruleset.main[0].bypass_actors) == 1 &&
+      github_repository_ruleset.main[0].bypass_actors[0].actor_type == "Integration" &&
+      github_repository_ruleset.main[0].bypass_actors[0].actor_id == tonumber(var.github_avm_app_id) &&
+      github_repository_ruleset.main[0].bypass_actors[0].bypass_mode == "always" &&
+      toset(github_repository_ruleset.main[0].conditions[0].ref_name[0].include) == toset(["~ALL"]) &&
+      github_repository_ruleset.main[0].rules[0].creation &&
+      github_repository_ruleset.main[0].rules[0].update &&
+      github_repository_ruleset.main[0].rules[0].deletion &&
+      length(github_repository_ruleset.main[0].rules[0].pull_request) == 0 &&
+      length(github_repository_ruleset.main[0].rules[0].required_status_checks) == 0
+    )
+    error_message = "Publishing-only mode must grant direct bypass only to the App and remove legacy team bypasses."
+  }
+
+  assert {
+    condition = (
+      length(github_repository_ruleset.tag_prevent_v1_plus[0].bypass_actors) == 1 &&
+      github_repository_ruleset.tag_prevent_v1_plus[0].bypass_actors[0].actor_type == "Integration" &&
+      github_repository_ruleset.tag_prevent_v1_plus[0].bypass_actors[0].actor_id == tonumber(var.github_avm_app_id) &&
+      github_repository_ruleset.tag_prevent_v1_plus[0].bypass_actors[0].bypass_mode == "always" &&
+      github_repository_ruleset.tag_prevent_v1_plus[0].rules[0].creation &&
+      toset(github_repository_ruleset.tag_prevent_v1_plus[0].conditions[0].ref_name[0].include) == toset(["refs/tags/v[0-9]*.[0-9]*.[0-9]*"]) &&
+      length(github_repository_ruleset.tag_prevent_v1_plus[0].conditions[0].ref_name[0].exclude) == 0 &&
+      length(github_repository_ruleset.tag_deny_non_v[0].bypass_actors) == 0
+    )
+    error_message = "Only the App can create version tags, including v0, and no one can create non-version tags."
+  }
+
+  assert {
+    condition = (
+      github_repository_ruleset.tag_prevent_delete_version_tags[0].rules[0].update &&
+      github_repository_ruleset.tag_prevent_delete_version_tags[0].rules[0].deletion &&
+      toset(github_repository_ruleset.tag_prevent_delete_version_tags[0].conditions[0].ref_name[0].include) == toset(["~ALL"]) &&
+      length(github_repository_ruleset.tag_prevent_delete_version_tags[0].bypass_actors) == 0
+    )
+    error_message = "No actor can update or delete any existing tag in publishing-only mode."
   }
 }
 

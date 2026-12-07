@@ -856,6 +856,41 @@ function Get-AvmCatalogEnrichment {
     return [pscustomobject]@{ GitHub = $github; Registry = $registry }
 }
 
+function Save-AvmCatalogTerraformSnapshotSources {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string] $MonorepoRoot,
+        [Parameter(Mandatory)][string] $Destination,
+        [Parameter(Mandatory)][string] $LegacyPath,
+        [Parameter(Mandatory)][System.Collections.IDictionary] $Configuration,
+        [Parameter(Mandatory)][securestring] $GitHubToken,
+        [Parameter(Mandatory)][string] $Git
+    )
+
+    $modules = @(Get-AvmTerraformMonorepoModuleIndex -RepositoryRoot $MonorepoRoot -SkipModuleVersionCheck)
+    $migratedRepositories = @($modules | ForEach-Object { $_.Repository })
+    $repositories = @(
+        Get-AvmCatalogTerraformRepositories -GitHubToken $GitHubToken -LegacyPath $LegacyPath -Configuration $Configuration |
+            Where-Object { $_ -cnotin $migratedRepositories }
+    )
+    Write-AvmCatalogProgress ("Discovered {0} Terraform module repositories." -f $repositories.Count)
+    $sources = Save-AvmCatalogTerraformSourceSet -GitHubToken $GitHubToken -Confirm:$false -Target @(foreach ($repository in $repositories) {
+            @{ Repository = $repository; Destination = (Join-Path $Destination $repository.Substring('Azure/'.Length)) }
+        })
+    foreach ($source in $sources) { $source }
+    if ($modules.Count -gt 0) {
+        Copy-AvmCatalogTerraformMonorepoSource -RepositoryRoot $MonorepoRoot `
+            -Destination $Destination -Module $modules -Confirm:$false
+        $revision = Invoke-AvmCatalogProcess -FilePath $Git -ArgumentList @('rev-parse', 'HEAD') `
+            -WorkingDirectory $MonorepoRoot
+        [ordered]@{
+            repository = 'Azure/avm'
+            commit     = $revision.StdOut.Trim()
+            status     = 'collected'
+        }
+    }
+}
+
 function Get-AvmCatalogTerraformRepositories {
     [CmdletBinding()]
     param(
@@ -1031,6 +1066,66 @@ function Save-AvmCatalogTerraformSourceSet {
         }
     }
     return , @($repositories | ForEach-Object { $revisions[$_] })
+}
+
+function Copy-AvmCatalogTerraformMonorepoSource {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string] $RepositoryRoot,
+        [Parameter(Mandatory)][string] $Destination,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]] $Module
+    )
+
+    foreach ($entry in $Module) {
+        $source = Join-Path $RepositoryRoot (
+            $entry.ModulePath.Replace('/', [IO.Path]::DirectorySeparatorChar)
+        )
+        if (-not (Test-Path -LiteralPath $source -PathType Container)) {
+            throw [System.IO.FileNotFoundException]::new(
+                "Terraform monorepo module source is missing: $($entry.ModulePath)")
+        }
+        $target = Join-Path $Destination (
+            $entry.Repository.Substring('Azure/'.Length)
+        )
+        $directories = @(Get-Item -LiteralPath $source) + @(
+            Get-ChildItem -LiteralPath (Join-Path $source 'modules') `
+                -Directory -ErrorAction SilentlyContinue
+        )
+        foreach ($directory in $directories) {
+            $scope = [IO.Path]::GetRelativePath(
+                $source, $directory.FullName).Replace('\', '/')
+            if ($scope -ceq '.') { $scope = '.' }
+            $scopeTarget = if ($scope -ceq '.') {
+                $target
+            }
+            else {
+                Join-Path $target $scope
+            }
+            $hasSource = @(
+                Get-ChildItem -LiteralPath $directory.FullName -File `
+                    -Filter '*.tf' -ErrorAction SilentlyContinue
+            ).Count -gt 0 -or @(
+                Get-ChildItem -LiteralPath $directory.FullName -File `
+                    -Filter '*.tf.json' -ErrorAction SilentlyContinue
+            ).Count -gt 0
+            $metadata = Join-Path $directory.FullName 'metadata.json'
+            if (-not $hasSource -and -not (Test-Path -LiteralPath $metadata -PathType Leaf)) {
+                continue
+            }
+            if ($PSCmdlet.ShouldProcess(
+                    $scopeTarget,
+                    'Save Terraform monorepo source evidence into the catalog snapshot')) {
+                $null = New-Item -ItemType Directory -Path $scopeTarget -Force
+                if ($hasSource) {
+                    [IO.File]::WriteAllBytes(
+                        (Join-Path $scopeTarget '.avm-source-present'), [byte[]]@())
+                }
+                if (Test-Path -LiteralPath $metadata -PathType Leaf) {
+                    [IO.File]::Copy($metadata, (Join-Path $scopeTarget 'metadata.json'))
+                }
+            }
+        }
+    }
 }
 
 function Save-AvmCatalogTerraformSource {

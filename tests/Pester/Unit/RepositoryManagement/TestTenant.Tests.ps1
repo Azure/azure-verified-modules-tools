@@ -31,6 +31,87 @@ Describe 'Central test tenant group resolution' {
         & (Join-Path $script:root 'repository-management' 'repository-sync' 'scripts' 'Test-RepositoryConfig.ps1')
     }
 
+    It 'validates the protected monorepo repository contract' {
+        $settings = Resolve-RepositorySettings -repositoryConfig $script:config `
+            -repoId 'unlisted-repository'
+
+        $settings.TerraformMonorepo.Repository |
+            Should -BeExactly 'Azure/avm'
+        $settings.TerraformMonorepo.RepositoryId |
+            Should -Be 1480483029
+        $settings.TerraformMonorepo.OwnerId |
+            Should -Be 6844498
+        $settings.TerraformMonorepo.DefaultBranch |
+            Should -BeExactly 'main'
+        $settings.TerraformMonorepo.RequiredCheck |
+            Should -BeExactly 'Terraform monorepo PR check'
+    }
+
+    It 'keeps the example in legacy mode with policy exceptions but no monorepo metadata' {
+        $settings = Resolve-RepositorySettings -repositoryConfig $script:config -repoId 'avm-ptn-example-repo'
+
+        $settings.Migration.Mode | Should -BeExactly 'legacy'
+    }
+
+    It 'derives publishing identity as soon as valid monorepo metadata exists' {
+        $module = [pscustomobject]@{
+            ModuleId = 'avm-ptn-example-repo'
+            ModulePath = 'tf/ptn/example-repo'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+        }
+
+        $settings = Resolve-RepositorySettings -repositoryConfig $script:config `
+            -repoId $module.ModuleId -Repository $module.Repository -TerraformModule @($module)
+
+        $settings.Migration.Mode | Should -BeExactly 'publishing-only'
+        $settings.Migration.Environment |
+            Should -BeExactly 'tf-avm-ptn-example-repo'
+        $settings.Migration.ModulePath | Should -BeExactly $module.ModulePath
+        $settings.Migration.RegistryAddress | Should -BeExactly $module.RegistryAddress
+    }
+
+    It 'selects publishing-only for edge-site without a Tools migration or test environment row' {
+        $module = [pscustomobject]@{
+            ModuleId = 'avm-res-edge-site'
+            ModulePath = 'tf/res/edge/site'
+            Repository = 'Azure/terraform-azurerm-avm-res-edge-site'
+            RegistryAddress = 'Azure/avm-res-edge-site/azurerm'
+        }
+
+        $settings = Resolve-RepositorySettings -repositoryConfig $script:config `
+            -repoId $module.ModuleId -Repository $module.Repository -TerraformModule @($module)
+        $settings.Migration.Mode | Should -BeExactly 'publishing-only'
+        $settings.Migration.ModulePath | Should -BeExactly $module.ModulePath
+        $settings.Migration.Repository | Should -BeExactly $module.Repository
+        $settings.Migration.Environment | Should -BeExactly 'tf-avm-res-edge-site'
+        $settings.Migration.PolicyFiles.target | Should -Be @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md')
+        @($settings.Migration.PolicyFiles | Where-Object { $_.PSObject.Properties['legacyBlob'] }) |
+            Should -BeNullOrEmpty
+    }
+
+    It 'rejects a sync destination different from its monorepo metadata repository' {
+        $module = [pscustomobject]@{
+            ModuleId = 'avm-ptn-example-repo'
+            ModulePath = 'tf/ptn/example-repo'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+        }
+
+        { Resolve-RepositorySettings -repositoryConfig $script:config `
+                -repoId $module.ModuleId -Repository 'Azure/terraform-azapi-avm-ptn-example-repo' `
+                -TerraformModule @($module) } |
+            Should -Throw '*does not match the selected repository*'
+    }
+
+    It 'fails closed when a previously migrated module loses metadata' {
+        $config = $script:config | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+
+        { Resolve-RepositorySettings -repositoryConfig $config `
+                -repoId 'avm-ptn-example-repo' -PreviouslyMigrated $true } |
+            Should -Throw '*marked as migrated*'
+    }
+
     It 'inherits the BAMI default while allowing an explicit higher-order legacy exception' {
         $config = [pscustomobject]@{
             repositoryGroups = @(

@@ -1,3 +1,90 @@
+Describe 'Direct publishing policy against a real Git tree' -Tag Component {
+        It 'handles a <Scenario> policy path at the verified base' -TestCases @(
+            @{ Scenario = 'missing'; Content = $null; ExpectedStatus = 'Planned'; Failure = '' }
+            @{ Scenario = 'ignored'; Content = $null; ExpectedStatus = 'Planned'; Failure = '' }
+            @{ Scenario = 'identical'; Content = 'reviewed policy'; ExpectedStatus = 'NoChange'; Failure = '' }
+            @{ Scenario = 'previously projected'; Content = 'previous policy'; ExpectedStatus = 'Planned'; Failure = '' }
+            @{ Scenario = 'module-owned'; Content = 'module notice'; ExpectedStatus = ''; Failure = '*module-owned content*' }
+            @{ Scenario = 'tree'; Content = 'module notice'; ExpectedStatus = ''; Failure = '*non-regular path*' }
+            @{ Scenario = 'different case'; Content = 'module notice'; ExpectedStatus = ''; Failure = '*differently cased path*' }
+            @{ Scenario = 'moved base'; Content = 'previous policy'; ExpectedStatus = ''; Failure = '*target branch moved*' }
+        ) {
+            param($Scenario, $Content, $ExpectedStatus, $Failure)
+
+            $repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            $root = (New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid().ToString('N')))).FullName
+            & git -C $root init --quiet -b main
+            & git -C $root config user.name 'Fixture'
+            & git -C $root config user.email 'fixture@example.invalid'
+            [IO.File]::WriteAllText((Join-Path $root 'main.tf'), 'terraform {}')
+            if ($Scenario -ceq 'ignored') {
+                [IO.File]::WriteAllText((Join-Path $root '.gitignore'), "LICENSE`n")
+            }
+            if ($Scenario -ceq 'tree') {
+                $null = New-Item -ItemType Directory -Path (Join-Path $root 'LICENSE')
+                [IO.File]::WriteAllText((Join-Path $root 'LICENSE' 'notice'), $Content)
+            }
+            elseif ($null -ne $Content) {
+                $name = if ($Scenario -ceq 'different case') { 'license' } else { 'LICENSE' }
+                [IO.File]::WriteAllText((Join-Path $root $name), $Content)
+            }
+            & git -C $root add --all
+            & git -C $root commit --quiet -m 'Fixture base'
+            $base = (& git -C $root rev-parse HEAD).Trim()
+            if ($Scenario -ceq 'moved base') {
+                [IO.File]::WriteAllText((Join-Path $root 'LICENSE'), 'new module notice')
+                & git -C $root commit --quiet -am 'Advance branch after base validation'
+            }
+            $before = & git -C $root show-ref
+            $previousPolicyFile = Join-Path $TestDrive 'previous-policy'
+            $currentPolicyFile = Join-Path $TestDrive 'current-policy'
+            [IO.File]::WriteAllText($previousPolicyFile, 'previous policy')
+            [IO.File]::WriteAllText($currentPolicyFile, 'reviewed policy')
+            $allowed = @(& git hash-object $previousPolicyFile $currentPolicyFile)
+
+            $script:policyFixtureUri = [UriBuilder]::new('file', '', -1, $root).Uri.AbsoluteUri
+            Mock Invoke-RepositoryGit {
+                if ($Arguments[0] -ceq 'clone') {
+                    $Arguments[-2] = $script:policyFixtureUri
+                }
+                if ($Arguments[0] -ceq 'push') { throw 'A preview cannot push' }
+                $output = & git -C $WorkingDirectory @Arguments
+                if ($LASTEXITCODE -ne 0) { throw "Fixture Git failed: $Arguments ($LASTEXITCODE)" }
+                return ($output -join "`n")
+            }
+            Mock Invoke-RepositoryGitHubApi {
+                @{ id = 42; full_name = 'Azure/terraform-azurerm-avm-ptn-example-repo'; default_branch = 'main'; fork = $false; archived = $false; disabled = $false }
+            }
+            $previousToken = $env:GH_TOKEN
+            $env:GH_TOKEN = 'offline-test-token'
+            try {
+                $arguments = @{
+                    Repository = $repository
+                    DefaultBranch = 'main'
+                    DirectCommit = $true
+                    PlanOnly = $true
+                    ExpectedRepositoryId = 42
+                    ExpectedBaseSha = $base
+                    GeneratedFiles = @{ LICENSE = 'reviewed policy' }
+                    AllowedPaths = @('LICENSE')
+                    PolicyBlobs = @{ LICENSE = $allowed }
+                }
+                if ($Failure) {
+                    { Invoke-RepositoryFileSync @arguments } | Should -Throw $Failure
+                }
+                else {
+                    (Invoke-RepositoryFileSync @arguments).Status | Should -BeExactly $ExpectedStatus
+                }
+                (& git -C $root show-ref) | Should -Be $before
+            }
+            finally {
+                $env:GH_TOKEN = $previousToken
+                Get-ChildItem -LiteralPath (Join-Path $root '.git') -Recurse -Force -File |
+                    ForEach-Object { $_.IsReadOnly = $false }
+            }
+        }
+}
+
 BeforeAll {
     $script:repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..')).Path
     $script:originalModulePath = $env:PSModulePath
@@ -160,12 +247,18 @@ BeforeAll {
             }
             'fetch' { return '' }
             'update-ref' { return '' }
+            'read-tree' { return '' }
+            'hash-object' { return 'f' * 40 }
+            'update-index' { return '' }
             'add' { return '' }
             'rev-parse' {
                 if ($Arguments[-1] -eq 'HEAD^{tree}') { return '2' * 40 }
                 return $script:state.LocalHead
             }
-            'ls-tree' { return "100644 blob $('e' * 40)`t$($Arguments[-1])" }
+            'ls-tree' {
+                if ($Arguments -contains '--name-only') { return "LICENSE`0" }
+                return "100644 blob $('e' * 40)`t$($Arguments[-1])"
+            }
             'status' {
                 $script:state.PreparedCodeownersBytes = [System.IO.File]::ReadAllBytes((Join-Path $WorkingDirectory '.github' 'CODEOWNERS'))
                 if ($script:state.NoChanges -or $script:state.LocalHead -ceq ('c' * 40)) { return '' }
@@ -194,6 +287,39 @@ AfterAll {
     $env:PSModulePath = $script:originalModulePath
 }
 
+Describe 'First publishing-only policy projection' -Tag Component {
+    It 'accepts the canary legacy policy blobs at their exact paths and base' {
+        $config = Get-Content -Raw -LiteralPath (Join-Path $script:repoRoot `
+            'repository-management' 'repository-config' 'config.json') | ConvertFrom-Json
+        . (Join-Path $script:repoRoot 'repository-management' 'repository-sync' 'scripts' 'lib' 'RepositoryConfig.ps1')
+        $repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+        $metadata = [pscustomobject]@{
+            ModuleId = 'avm-ptn-example-repo'
+            ModulePath = 'tf/ptn/example-repo'
+            Repository = $repository
+            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+        }
+        $migration = Resolve-AvmRepositoryMigration -RepositoryConfig $config `
+            -RepositoryId $metadata.ModuleId -Repository $repository -TerraformModule @($metadata)
+        $migration.RepositoryId = 1015344414
+        $base = 'eff84fe32d733464cdcfeca0b15026bba44850cb'
+        Mock Get-RepositoryBranchHead { 'eff84fe32d733464cdcfeca0b15026bba44850cb' }
+        Mock Invoke-RepositoryFileSync { @{ Status = 'Planned' } }
+
+        $result = Invoke-AvmPolicySyncForRepository -orgAndRepoName $repository `
+            -defaultBranch main -migration $migration -planOnly $true
+
+        $result.Status | Should -BeExactly 'Planned'
+        Should -Invoke Invoke-RepositoryFileSync -Exactly 1 -ParameterFilter {
+            $ExpectedBaseSha -ceq $base -and
+            '9e841e7a26e4eb057b24511e7b92d42b257a80e5' -cin $PolicyBlobs['LICENSE'] -and
+            'ebf23acad114c34fc4a21ab27c127fccf8f08004' -cin $PolicyBlobs['CONTRIBUTING.md'] -and
+            '656f79188d699a791511a7591ca22179d4f43c78' -cin $PolicyBlobs['SECURITY.md'] -and
+            '9e841e7a26e4eb057b24511e7b92d42b257a80e5' -cnotin $PolicyBlobs['CONTRIBUTING.md']
+        }
+    }
+}
+
 Describe 'Existing repository-sync publication core' -Tag Component {
     BeforeEach {
         $env:GH_TOKEN = 'offline-test-token'
@@ -213,6 +339,7 @@ Describe 'Existing repository-sync publication core' -Tag Component {
             HumanHead = $false
             NoChanges = $false
             RejectPush = $false
+            DirectCommit = $false
             CloneRetries = -1
             PrBody = $null
             CleanupFailureEnabled = $false
@@ -236,11 +363,15 @@ Describe 'Existing repository-sync publication core' -Tag Component {
         Mock Invoke-RepositoryGitHubApi { param($Endpoint) Invoke-CoreApi $Endpoint }
         Mock Get-RepositoryBranchHead {
             param($Repository, $Branch)
-            if ($Branch -eq 'main') { return $script:state.MainSha }
+            if ($Branch -eq 'main') {
+                if ($script:state.DirectCommit -and $script:state.RemoteHead) { return $script:state.RemoteHead }
+                return $script:state.MainSha
+            }
             $script:state.Branch = $Branch
             if ($Branch -match '^avm-bot/pre-commit-[0-9]{14}$' -and $script:state.RemoteHead -ceq ('b' * 40)) { return $null }
             return $script:state.RemoteHead
         }
+
         Mock Invoke-RepositoryGitHub {
             param($Arguments, $AsJson, $MaxRetries)
             $script:state.GhCalls.Add($Arguments)
@@ -265,6 +396,36 @@ Describe 'Existing repository-sync publication core' -Tag Component {
             [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'main.tf'), 'prepared')
             [pscustomobject]@{ Status = 'pass'; Steps = @() }
         }
+    }
+
+    It 'publishes only the allowed policy files as one direct bot commit' {
+        $script:state.Repo.full_name = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+        $script:state.Repo.id = 42
+        $script:state.DirectCommit = $true
+        $script:state.LocalPaths = @('LICENSE')
+        $script:state.RemotePaths = @('LICENSE')
+
+        $result = Invoke-RepositoryFileSync `
+            -Repository $script:state.Repo.full_name `
+            -DefaultBranch main `
+            -DirectCommit `
+            -ExpectedRepositoryId 42 `
+            -ExpectedBaseSha $script:state.MainSha `
+            -GeneratedFiles @{ LICENSE = 'reviewed license' } `
+            -PolicyBlobs @{ LICENSE = @('e' * 40) } `
+            -AllowedPaths @('LICENSE') `
+            -CommitMessage 'chore: sync policy [skip ci]'
+
+        $result.Status | Should -Be 'DirectCommit'
+        $result.HeadSha | Should -Be ('c' * 40)
+        $push = @($script:state.GitCalls | Where-Object { $_[0] -eq 'push' })
+        $push | Should -HaveCount 1
+        $push[0] | Should -Be @('push', '--quiet', 'origin', 'HEAD:refs/heads/main')
+        $script:state.GhCalls | Should -HaveCount 0
+        $script:state.Branch | Should -BeNullOrEmpty
+        $commit = @($script:state.GitCalls | Where-Object { $_ -contains 'commit' })[0]
+        $commit | Should -Contain 'user.name=azure-verified-modules[bot]'
+        $commit[-2..-1] | Should -Be @('-m', 'chore: sync policy [skip ci]')
     }
 
     It 'publishes receipt-qualified Terraform preparation with the original publication defaults' {

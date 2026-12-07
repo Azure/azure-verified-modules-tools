@@ -11,6 +11,114 @@
 
 . (Join-Path $PSScriptRoot '..' '..' '..' 'shared' 'GroupSettings.ps1')
 
+function Resolve-AvmTerraformMonorepoConfiguration {
+    param([Parameter(Mandatory)] [object] $RepositoryConfig)
+
+    if (-not $RepositoryConfig.PSObject.Properties['terraformMonorepo']) {
+        return $null
+    }
+    $value = $RepositoryConfig.terraformMonorepo
+    $required = @(
+        'repository', 'repositoryId', 'ownerId', 'defaultBranch',
+        'requiredCheck', 'engineeringOwnerTeamId'
+    )
+    foreach ($name in $required) {
+        if (-not $value.PSObject.Properties[$name]) {
+            throw [System.ArgumentException]::new(
+                "terraformMonorepo is missing '$name'.")
+        }
+    }
+    foreach ($name in @('repositoryId', 'ownerId', 'engineeringOwnerTeamId')) {
+        if ($value.$name -isnot [long] -and $value.$name -isnot [int] -or
+            [long]$value.$name -le 0) {
+            throw [System.ArgumentException]::new(
+                "terraformMonorepo.$name must be a positive integer.")
+        }
+    }
+    if ($value.repository -cne 'Azure/avm' -or
+        $value.defaultBranch -cne 'main' -or
+        $value.requiredCheck -cne 'Terraform monorepo PR check') {
+        throw [System.ArgumentException]::new(
+            'terraformMonorepo must describe Azure/avm main and the Terraform monorepo aggregate check.')
+    }
+    return [pscustomobject]@{
+        Repository = [string]$value.repository
+        RepositoryId = [long]$value.repositoryId
+        OwnerId = [long]$value.ownerId
+        DefaultBranch = [string]$value.defaultBranch
+        RequiredCheck = [string]$value.requiredCheck
+        EngineeringOwnerTeamId = [long]$value.engineeringOwnerTeamId
+    }
+}
+
+function Resolve-AvmRepositoryMigration {
+    param(
+        [Parameter(Mandatory)] [object] $RepositoryConfig,
+        [Parameter(Mandatory)] [string] $RepositoryId,
+        [string] $Repository,
+        [AllowEmptyCollection()] [object[]] $TerraformModule = @(),
+        [bool] $PreviouslyMigrated = $false
+    )
+
+    $metadataMatches = @(
+        $TerraformModule | Where-Object {
+            $_.ModuleId -ceq $RepositoryId -or ($Repository -and $_.Repository -ceq $Repository)
+        }
+    )
+    if ($metadataMatches.Count -gt 1) {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' matches more than one Terraform monorepo metadata entry.")
+    }
+    if ($metadataMatches.Count -eq 0) {
+        if ($PreviouslyMigrated) {
+            throw [System.ArgumentException]::new(
+                "Repository '$RepositoryId' is marked as migrated, but no matching Terraform monorepo metadata entry exists.")
+        }
+        return @{ Mode = 'legacy' }
+    }
+
+    $module = $metadataMatches[0]
+    if ($module.ModuleId -cne $RepositoryId -or -not $Repository -or $module.Repository -cne $Repository) {
+        throw [System.ArgumentException]::new(
+            "Terraform monorepo metadata for '$RepositoryId' does not match the selected repository '$Repository'.")
+    }
+    $paths = @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md')
+    $legacyBlobs = if ($RepositoryConfig.PSObject.Properties['legacyPolicyBlobs']) {
+        $override = $RepositoryConfig.legacyPolicyBlobs.PSObject.Properties[$Repository]
+        if ($override -and $override.Name -ceq $Repository) { $override.Value }
+    }
+    if ($null -ne $legacyBlobs) {
+        if ($legacyBlobs -isnot [pscustomobject]) {
+            throw [System.ArgumentException]::new(
+                "Repository '$Repository' legacy policy blobs must be a path-to-blob object.")
+        }
+        foreach ($blob in $legacyBlobs.PSObject.Properties) {
+            if ($blob.Name -cnotin $paths -or $blob.Value -isnot [string] -or
+                $blob.Value -cnotmatch '^[0-9a-f]{40}$') {
+                throw [System.ArgumentException]::new(
+                    "Repository '$Repository' has an invalid legacy policy blob for '$($blob.Name)'.")
+            }
+        }
+    }
+    $policyFiles = foreach ($path in $paths) {
+        $entry = [pscustomobject]@{ source = $path; target = $path }
+        if ($legacyBlobs -and $legacyBlobs.PSObject.Properties[$path]) {
+            $entry | Add-Member -NotePropertyName legacyBlob -NotePropertyValue $legacyBlobs.$path
+        }
+        $entry
+    }
+
+    return @{
+        Mode = 'publishing-only'
+        ModuleId = [string]$module.ModuleId
+        ModulePath = [string]$module.ModulePath
+        Repository = [string]$module.Repository
+        RegistryAddress = [string]$module.RegistryAddress
+        Environment = "tf-$($module.ModuleId)"
+        PolicyFiles = @($policyFiles)
+    }
+}
+
 function Resolve-AvmRepositoryEntraGroups {
     [CmdletBinding()]
     param(
@@ -24,7 +132,10 @@ function Resolve-AvmRepositoryEntraGroups {
 function Resolve-RepositorySettings {
     param(
         [object]$repositoryConfig,
-        [string]$repoId
+        [string]$repoId,
+        [string]$Repository,
+        [AllowEmptyCollection()] [object[]] $TerraformModule = @(),
+        [bool] $PreviouslyMigrated = $false
     )
 
     # A group whose `repositories` contains "*" matches every repository. The
@@ -72,13 +183,10 @@ function Resolve-RepositorySettings {
 
     $pullRequestBypassTeams = @($pullRequestBypassTeams | Select-Object -Unique)
 
-    # Collect the CODEOWNERS default teams from every repository group that
-    # contains this repo. These teams become required reviewers for all files
-    # in the repo (e.g. tier 1 modules require review from the engineering
-    # owners team).
     $codeOwnersDefaultTeams = @()
     foreach ($repositoryGroup in $repositoryGroups) {
-        if ($repositoryGroup.PSObject.Properties.Name -contains 'codeOwnersTeams' -and $repositoryGroup.codeOwnersTeams) {
+        if ($repositoryGroup.PSObject.Properties.Name -contains 'codeOwnersTeams' -and
+            $repositoryGroup.codeOwnersTeams) {
             $codeOwnersDefaultTeams += $repositoryGroup.codeOwnersTeams
         }
     }
@@ -138,10 +246,12 @@ function Resolve-RepositorySettings {
         CodeOwnersDefaultTeams                          = $codeOwnersDefaultTeams
         CodeOwnersFileProtectionTeams                   = $codeOwnersFileProtectionTeams
         Topics                                          = $repositoryTopics
+        TerraformMonorepo                               = Resolve-AvmTerraformMonorepoConfiguration -RepositoryConfig $repositoryConfig
         WorkloadIdentityFederationSubjectClaimOverrides = $workloadIdentityFederationSubjectClaimOverrides
         TestTenant                                      = Resolve-AvmGroupTestTenant -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
         EntraGroups                                     = Resolve-AvmRepositoryEntraGroups -Groups $repositoryConfig.repositoryGroups -RepositoryId $repoId
         ExistingIdentity                                = Resolve-AvmGroupExistingIdentity -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
+        Migration                                       = Resolve-AvmRepositoryMigration -RepositoryConfig $repositoryConfig -RepositoryId $repoId -Repository $Repository -TerraformModule $TerraformModule -PreviouslyMigrated $PreviouslyMigrated
         AzureLocalEnvironment                           = Resolve-AvmGroupAzureLocalEnvironment -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
     }
 }

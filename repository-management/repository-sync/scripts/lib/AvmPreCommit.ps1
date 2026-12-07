@@ -206,7 +206,8 @@ function Invoke-AvmPreCommitForRepository {
         }
         $template = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..' '..' 'CODEOWNERS.template') -Raw -ErrorAction Stop
         $codeowners = ConvertTo-TerraformCodeowners -Organization $orgAndRepoName.Split('/')[0] `
-            -DefaultTeams $codeOwnersDefaultTeams -FileProtectionTeams $codeOwnersFileProtectionTeams -Template $template
+            -DefaultTeams $codeOwnersDefaultTeams -FileProtectionTeams $codeOwnersFileProtectionTeams `
+            -Template $template
         if (-not $planOnly -and [string]::IsNullOrWhiteSpace($candidateOutputDirectory)) {
             throw [System.InvalidOperationException]::new('Terraform apply requires candidate staging followed by successful candidate validation and publication.')
         }
@@ -255,4 +256,61 @@ function Invoke-AvmPreCommitForRepository {
         Write-Error "avm pre-commit failed for $orgAndRepoName. Administrative corrective action is required. $($_.Exception.Message)"
         throw
     }
+}
+
+function Invoke-AvmPolicySyncForRepository {
+    param(
+        [Parameter(Mandatory)] [string] $orgAndRepoName,
+        [Parameter(Mandatory)] [string] $defaultBranch,
+        [Parameter(Mandatory)] [hashtable] $migration,
+        [bool] $planOnly
+    )
+
+    if ($migration.Mode -cne 'publishing-only') {
+        throw [System.InvalidOperationException]::new(
+            "Repository policy sync requires publishing-only mode for '$orgAndRepoName'.")
+    }
+    if ([string]$migration.Repository -cne $orgAndRepoName) {
+        throw [System.InvalidOperationException]::new(
+            "Repository policy sync destination '$orgAndRepoName' does not match the trusted migration record.")
+    }
+    $baseSha = Get-RepositoryBranchHead -Repository $orgAndRepoName -Branch $defaultBranch
+    $publishingFilesRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..' '..' 'publishing-files')).ProviderPath
+    $generated = @{}
+    $policyBlobs = @{}
+    foreach ($entry in $migration.PolicyFiles) {
+        $sourcePath = Join-Path $publishingFilesRoot ([string]$entry.source)
+        if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
+            throw [System.IO.InvalidDataException]::new(
+                "Publishing file '$($entry.source)' was not found for '$orgAndRepoName'.")
+        }
+        $target = [string]$entry.target
+        $bytes = [System.IO.File]::ReadAllBytes($sourcePath)
+        $history = Invoke-RepositoryGit -WorkingDirectory $publishingFilesRoot -Arguments @(
+            'log', '--first-parent', '--diff-merges=first-parent', '--format=', '--raw',
+            '--no-abbrev', '--diff-filter=AMT', 'HEAD', '--', [string]$entry.source
+        )
+        $blobs = @(
+            foreach ($line in $history -split '\r?\n') {
+                if ($line -cmatch '^:[0-7]{6} 100(?:644|755) [0-9a-f]{40} ([0-9a-f]{40}) [AMT]\t') {
+                    $Matches[1]
+                }
+            }
+        )
+        if ($blobs.Count -eq 0 -or (Get-RepositoryGitBlobSha -Bytes $bytes) -cne $blobs[0]) {
+            throw [System.IO.InvalidDataException]::new(
+                "Publishing file '$($entry.source)' differs from the reviewed Tools checkout.")
+        }
+        $generated[$target] = [System.Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+        $policyBlobs[$target] = if ($entry.PSObject.Properties['legacyBlob']) {
+            $blobs + [string]$entry.legacyBlob
+        } else {
+            $blobs
+        }
+    }
+    Invoke-RepositoryFileSync -Repository $orgAndRepoName -DefaultBranch $defaultBranch `
+        -PlanOnly:$planOnly -DirectCommit -ExpectedRepositoryId $migration.RepositoryId -ExpectedBaseSha $baseSha `
+        -GeneratedFiles $generated -AllowedPaths @($policyBlobs.Keys) -PolicyBlobs $policyBlobs `
+        -Title 'chore: sync shared AVM repository files [skip ci]' `
+        -CommitMessage 'chore: sync shared AVM repository files [skip ci]'
 }
