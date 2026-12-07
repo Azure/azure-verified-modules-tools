@@ -11,8 +11,10 @@ Build the guarded release matrix for Terraform AVM monorepo modules.
 Validates the Azure/avm checkout, resolves module identity from root
 metadata, and derives releases from merged pull requests since each
 module's latest canonical monorepo tag. Exactly one major, minor, or
-patch label selects the bump. Conventional-commit titles and optional
-Additional Release Notes sections provide the release notes.
+patch label selects the bump. Temporarily, major increments the minor
+version and any v1+ proposal stops planning before writes can start.
+Conventional-commit titles and optional Additional Release Notes
+sections provide the release notes.
 Matching existing target tags are retained as resumable requests.
 
 ## Syntax

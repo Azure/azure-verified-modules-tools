@@ -123,9 +123,9 @@ Describe 'Terraform monorepo release planning' {
         $plan[0].Version | Should -BeExactly '0.4.0'
     }
 
-    It 'bumps major after version 1.0.0' {
+    It 'maps a major request to minor after v1 and rejects it before tagging' {
         $fixture = New-TerraformReleaseFixture
-        $plan = InModuleScope Avm.Authoring -Parameters @{
+        InModuleScope Avm.Authoring -Parameters @{
             F = $fixture
             Request = (Get-TestTerraformReleasePullRequest -Bump major)
         } {
@@ -134,12 +134,18 @@ Describe 'Terraform monorepo release planning' {
                 @{ 'tf/ptn/example-repo/1.2.3' = $F.Base }
             }
             Mock Get-AvmTerraformReleasePullRequest { @($Request) }
-            Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
-                -TargetCommit $F.Target `
-                -SkipModuleVersionCheck
+            {
+                Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
+                    -TargetCommit $F.Target -SkipModuleVersionCheck
+            } | Should -Throw '*tf/ptn/example-repo/1.3.0*automated releases are limited to 0.x*'
+            Mock Set-AvmReleaseTagProposalsInternal { throw 'Unexpected tag write' }
+            {
+                Set-AvmTerraformReleaseTags -Root $F.Root -ModulePath 'tf/ptn/example-repo' `
+                    -TargetCommit $F.Target -ExpectedTag 'tf/ptn/example-repo/1.3.0' `
+                    -ExpectedProposalId ('a' * 64) -SkipModuleVersionCheck -Confirm:$false
+            } | Should -Throw '*tf/ptn/example-repo/1.3.0*automated releases are limited to 0.x*'
+            Should -Invoke Set-AvmReleaseTagProposalsInternal -Exactly 0
         }
-
-        $plan[0].Version | Should -BeExactly '2.0.0'
     }
 
     It 'rejects a zero-padded source tag instead of normalizing it' {

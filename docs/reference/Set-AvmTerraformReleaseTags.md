@@ -11,7 +11,8 @@ Create one guarded Terraform AVM monorepo release tag.
 Revalidates the selected pull requests, release notes, module metadata,
 exact expected tag, and proposal
 identifier immediately before creating the annotated tag. Existing
-matching remote tags are reused without another mutation.
+matching remote tags are reused without another mutation. Automated
+creation is limited to 0.x tags.
 
 ## Syntax
 
