@@ -78,11 +78,11 @@ function Get-AvmTerraformReleaseTagState {
         }
     }
     return [pscustomobject]@{
-        BaseCommit  = $baseCommit
-        BaseTag     = if ($baselineTag.Count -eq 0) { '' } else { $baselineTag[0] }
-        BaseVersion = $baseVersion
+        BaseCommit     = $baseCommit
+        BaseTag        = if ($baselineTag.Count -eq 0) { '' } else { $baselineTag[0] }
+        BaseVersion    = $baseVersion
         HighestVersion = if ($reusedTag) { $versions[$reusedTag] } else { $baseVersion }
-        ReusedTag   = $reusedTag
+        ReusedTag      = $reusedTag
     }
 }
 
