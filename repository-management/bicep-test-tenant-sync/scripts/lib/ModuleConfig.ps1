@@ -508,6 +508,122 @@ function ConvertFrom-AvmBicepIdentityMigration {
     return $previous
 }
 
+function Get-AvmBicepCurrentTenantClientIds {
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [Parameter(Mandatory)] [string[]] $ClientIds,
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Settings
+    )
+
+    $settings = Get-AvmBamiSettings -Values $Settings
+    $ids = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($clientId in $ClientIds) {
+        $parsed = [guid]::Empty
+        if (-not [guid]::TryParseExact($clientId, 'D', [ref]$parsed) -or $parsed -eq [guid]::Empty) {
+            throw [System.ArgumentException]::new('Current-tenant client evidence requires nonempty GUID app IDs.')
+        }
+        $null = $ids.Add($parsed.ToString())
+    }
+    if ($ids.Count -eq 0) { return @() }
+
+    $accountResult = Invoke-RepositorySyncProcess -Command az -Arguments @(
+        'account', 'show', '--only-show-errors', '--output', 'json',
+        '--query', '{tenantId:tenantId,user:user}'
+    ) -TimeoutSec 60
+    if ($accountResult.ExitCode -ne 0) {
+        throw [System.InvalidOperationException]::new(
+            "Cannot verify the current BAMI Graph tenant (Azure CLI exit $($accountResult.ExitCode))."
+        )
+    }
+    try {
+        $account = ConvertFrom-Json -InputObject $accountResult.StdOut -AsHashtable -ErrorAction Stop
+    }
+    catch {
+        throw [System.IO.InvalidDataException]::new('Azure CLI returned invalid account evidence for BAMI Graph lookup.')
+    }
+    if ($account -isnot [System.Collections.IDictionary] -or
+        $account['tenantId'] -ine $settings.TEST_BAMI_TENANT_ID -or
+        $account['user'] -isnot [System.Collections.IDictionary] -or
+        $account['user']['type'] -cne 'servicePrincipal' -or
+        $account['user']['name'] -ine $settings.TEST_BAMI_CONTROLLER_CLIENT_ID) {
+        throw [System.InvalidOperationException]::new(
+            'BAMI Graph lookup requires Azure CLI authentication as the pinned controller in the current BAMI tenant.'
+        )
+    }
+
+    $present = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $allIds = @($ids | Sort-Object -CaseSensitive)
+    for ($offset = 0; $offset -lt $allIds.Count; $offset += 20) {
+        $batch = @($allIds[$offset..([math]::Min($offset + 19, $allIds.Count - 1))])
+        $requests = [ordered]@{ requests = @(
+                for ($index = 0; $index -lt $batch.Count; $index++) {
+                    $filter = [Uri]::EscapeDataString("appId eq '$($batch[$index])'")
+                    @{
+                        id = "$index"
+                        method = 'GET'
+                        url = '/servicePrincipals?$filter=' + $filter + '&$select=appId'
+                    }
+                }
+            ) }
+        $requestPath = $null
+        try {
+            $requestPath = (New-TemporaryFile -ErrorAction Stop).FullName
+            [IO.File]::WriteAllText(
+                $requestPath,
+                (ConvertTo-Json -InputObject $requests -Depth 5 -Compress),
+                [Text.UTF8Encoding]::new($false)
+            )
+            $graphResult = Invoke-RepositorySyncProcess -Command az -Arguments @(
+                'rest', '--method', 'POST', '--url', 'https://graph.microsoft.com/v1.0/$batch',
+                '--headers', 'Content-Type=application/json', '--body', "@$requestPath",
+                '--only-show-errors', '--output', 'json'
+            ) -TimeoutSec 120
+        }
+        finally {
+            if ($requestPath -and (Test-Path -LiteralPath $requestPath -PathType Leaf)) {
+                Remove-Item -LiteralPath $requestPath -Force -ErrorAction Stop
+            }
+        }
+        if ($graphResult.ExitCode -ne 0) {
+            throw [System.InvalidOperationException]::new(
+                "Microsoft Graph client lookup failed (Azure CLI exit $($graphResult.ExitCode)); mapping was not changed."
+            )
+        }
+        try {
+            $response = ConvertFrom-Json -InputObject $graphResult.StdOut -AsHashtable -ErrorAction Stop
+        }
+        catch {
+            throw [System.IO.InvalidDataException]::new('Microsoft Graph returned invalid batched client evidence.')
+        }
+        if ($response -isnot [System.Collections.IDictionary] -or
+            $response['responses'] -isnot [System.Collections.IList] -or
+            $response['responses'].Count -ne $batch.Count) {
+            throw [System.IO.InvalidDataException]::new('Microsoft Graph returned incomplete batched client evidence.')
+        }
+        $seenResponses = [System.Collections.Generic.HashSet[int]]::new()
+        foreach ($item in $response['responses']) {
+            if ($item -isnot [System.Collections.IDictionary] -or $item['id'] -isnot [string] -or
+                $item['id'] -cnotmatch '^(0|[1-9][0-9]*)$' -or [int]$item['id'] -ge $batch.Count -or
+                -not $seenResponses.Add([int]$item['id']) -or
+                $item['status'] -ne 200 -or $item['body'] -isnot [System.Collections.IDictionary] -or
+                $item['body']['value'] -isnot [System.Collections.IList] -or $item['body']['value'].Count -gt 1) {
+                throw [System.IO.InvalidDataException]::new('Microsoft Graph returned invalid service-principal lookup evidence.')
+            }
+            if ($item['body']['value'].Count -eq 0) { continue }
+            $principal = $item['body']['value'][0]
+            $clientId = $batch[[int]$item['id']]
+            if ($principal -isnot [System.Collections.IDictionary] -or $principal['appId'] -ine $clientId) {
+                throw [System.IO.InvalidDataException]::new(
+                    'Microsoft Graph service-principal evidence does not match its requested client ID.'
+                )
+            }
+            $null = $present.Add($clientId)
+        }
+    }
+    return @($present | Sort-Object -CaseSensitive)
+}
+
 function Assert-AvmBicepModuleMappingExtension {
     [CmdletBinding()]
     param(
@@ -539,13 +655,44 @@ function Assert-AvmBicepModuleMappingExtension {
             throw [System.InvalidOperationException]::new("Retirement evidence does not match the previously published client ID for '$path'.")
         }
     }
+    $rotationRetargets = [ordered]@{}
     foreach ($path in $existing.Keys) {
-        if ((-not $ClientIds.Contains($path) -and
-                (-not $retired.Contains($path) -or $retired[$path] -ine $existing[$path])) -or
-            ($ClientIds.Contains($path) -and $ClientIds[$path] -ine $existing[$path] -and
-            (-not $previous.Contains($path) -or $previous[$path] -ine $existing[$path]) -and
-            -not ($ExistingIdentityClientIds.Contains($path) -and $ClientIds[$path] -ieq $ExistingIdentityClientIds[$path]))) {
-            throw [System.InvalidOperationException]::new("The existing client ID for '$path' cannot be removed or retargeted by routine synchronization.")
+        if (-not $ClientIds.Contains($path)) {
+            if (-not $retired.Contains($path) -or $retired[$path] -ine $existing[$path]) {
+                throw [System.InvalidOperationException]::new("The existing client ID for '$path' cannot be removed or retargeted by routine synchronization.")
+            }
+            continue
+        }
+        if ($ClientIds[$path] -ieq $existing[$path]) { continue }
+        if (($previous.Contains($path) -and $previous[$path] -ieq $existing[$path]) -or
+            ($ExistingIdentityClientIds.Contains($path) -and $ClientIds[$path] -ieq $ExistingIdentityClientIds[$path])) {
+            continue
+        }
+        $rotationRetargets[$path] = [pscustomobject]@{
+            Existing = $existing[$path]
+            Proposed = $ClientIds[$path]
+        }
+    }
+    if ($rotationRetargets.Count -gt 0) {
+        if ($null -eq $Settings) {
+            throw [System.InvalidOperationException]::new(
+                'The existing client ID cannot be removed or retargeted without current-tenant ownership evidence.'
+            )
+        }
+        $evidenceIds = @(
+            foreach ($retarget in $rotationRetargets.Values) {
+                $retarget.Existing
+                $retarget.Proposed
+            }
+        )
+        $presentIds = @(Get-AvmBicepCurrentTenantClientIds -ClientIds $evidenceIds -Settings $Settings)
+        foreach ($path in $rotationRetargets.Keys) {
+            $retarget = $rotationRetargets[$path]
+            if ($presentIds -contains $retarget.Existing -or $presentIds -notcontains $retarget.Proposed) {
+                throw [System.InvalidOperationException]::new(
+                    "The existing client ID for '$path' cannot be removed or retargeted by routine synchronization."
+                )
+            }
         }
     }
 }
