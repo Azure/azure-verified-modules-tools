@@ -127,7 +127,7 @@ function Get-AvmVerbRegistry {
         [pscustomobject]@{
             Path    = [string[]]@('test', 'upgrade')
             Cmdlet  = 'Invoke-AvmTestUpgrade'
-            Summary = 'Deploy the latest Terraform release, upgrade it to the working tree and report unexpected changes.'
+            Summary = 'Deploy the latest release, upgrade it to the working tree and report unexpected changes.'
         }
         [pscustomobject]@{
             Path    = [string[]]@('register-features')

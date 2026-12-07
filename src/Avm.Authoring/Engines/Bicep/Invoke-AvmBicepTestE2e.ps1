@@ -35,7 +35,10 @@ function Invoke-AvmBicepTestE2e {
         [ValidateRange(1, 3)]
         [int] $DeploymentRetryLimit = 3,
         [ValidateRange(1, 3)]
-        [int] $ValidationRetryLimit = 3
+        [int] $ValidationRetryLimit = 3,
+        [string] $RunId,
+        [AllowEmptyCollection()]
+        [System.Collections.IDictionary[]] $ResourceOverride = @()
     )
 
     Set-StrictMode -Version 3.0
@@ -89,6 +92,9 @@ function Invoke-AvmBicepTestE2e {
     }
     if ($CleanupStatePath -and $cases.Count -ne 1) {
         throw [AvmConfigurationException]::new('An explicit -CleanupStatePath requires exactly one selected Bicep case.')
+    }
+    if ($RunId -and ($Phase -eq 'Complete' -or $cases.Count -ne 1 -or -not (Test-AvmBicepRunId -RunId $RunId))) {
+        throw [AvmConfigurationException]::new('An explicit -RunId must be 32 lower-case hex characters and select exactly one Bicep case to deploy.')
     }
     if ($ParameterFile -and $Parameters.psbase.Count -gt 0) {
         throw [AvmConfigurationException]::new('Use either -ParameterFile or -Parameters, not both.')
@@ -242,7 +248,7 @@ function Invoke-AvmBicepTestE2e {
                 if ($RequireResourceIsolation -and ($requirements.Features.Count -gt 0 -or $requirements.Providers.Count -gt 0)) {
                     throw [AvmConfigurationException]::new('Isolation cannot mutate shared feature/provider registration settings. Retain fallback until registration ownership is established.')
                 }
-                $runId = [guid]::NewGuid().ToString('N')
+                $runId = if ($RunId) { $RunId } else { [guid]::NewGuid().ToString('N') }
                 $tokenMap = Get-AvmBicepTestTokenMap -Root $Context.Root -SubscriptionId $subscription.SubscriptionId `
                     -TenantId $TenantId -ManagementGroupId $ManagementGroupId -RunId $runId `
                     -TokenFile $TokenFile -Tokens $Tokens -DefaultTokens $ci.Tokens
@@ -250,7 +256,7 @@ function Invoke-AvmBicepTestE2e {
                 $null = $tokenMap.Remove('resourceLocation')
                 $templatePath = Join-Path $runDirectory ("$index.json")
                 $template = New-AvmBicepTestTemplate -SourcePath $case.Path -DestinationPath $templatePath `
-                    -BicepPath $bicep.Path -Tokens $tokenMap -DeferTokens -Confirm:$false
+                    -BicepPath $bicep.Path -Tokens $tokenMap -DeferTokens -ResourceOverride $ResourceOverride -Confirm:$false
                 $boundary = ''
                 if ($RequireResourceIsolation) {
                     $boundary = Assert-AvmBicepResourceIsolationTemplate -Template $template.Template

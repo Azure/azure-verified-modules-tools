@@ -1,0 +1,62 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/bicep-upgrade-policy.schema.json",
+  "environmentFile": "bicep-environment.json",
+  "selection": {
+    "casePreference": [
+      "max",
+      "waf-aligned",
+      "defaults"
+    ]
+  },
+  "workspace": {
+    "sharedPaths": [
+      "utilities/e2e-template-assets",
+      "avm/utilities/e2e-template-assets"
+    ]
+  },
+  "genericErrorCodes": [
+    "BadRequest",
+    "Conflict",
+    "DeploymentFailed",
+    "DeploymentOperationFailed",
+    "InvalidTemplateDeployment",
+    "ResourceDeploymentFailure"
+  ],
+  "arm": {
+    "endpoint": "https://management.azure.com",
+    "providerApiVersion": "2021-04-01",
+    "deploymentApiVersion": "2021-04-01",
+    "apiVersionAttempts": 3,
+    "notFoundPattern": "(?i)\\b(?:ResourceNotFound|ResourceGroupNotFound|NotFound|LockNotFound|RoleAssignmentNotFound)\\b",
+    "volatileProperties": [
+      "etag",
+      "systemData",
+      "properties.provisioningState",
+      "properties.updatedOn",
+      "properties.updatedBy",
+      "properties.modifiedDate",
+      "properties.changedTime"
+    ]
+  },
+  "ignore": [
+    {
+      "type": "Microsoft.Logic/workflows",
+      "path": "properties.version",
+      "reason": "Logic Apps record a new workflow version on every deployment."
+    }
+  ],
+  "timeouts": {
+    "armRequestSeconds": 120
+  },
+  "reportValueMaxLength": 160,
+  "reportRedactions": [
+    {
+      "pattern": "(?i)(?<=/subscriptions/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+      "replacement": "{subscriptionId}"
+    },
+    {
+      "pattern": "(?i)(?<=\\bsubscription(?:s|id)?['\"\\s:=(]{1,5})[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+      "replacement": "{subscriptionId}"
+    }
+  ]
+}

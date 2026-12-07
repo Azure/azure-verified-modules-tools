@@ -9,10 +9,13 @@ report anything the upgrade changes unexpectedly.
 
 ## Description
 
-Terraform only. End-to-end tests create resources from nothing, so
-they never run the moved, removed and import blocks an upgrade relies
-on. This test deploys the release a consumer already has, then
-applies the module in the working tree over the same state.
+End-to-end tests create resources from nothing, so they never exercise
+what an upgrade changes. This test deploys the release a consumer
+already has, then deploys the module in the working tree over it.
+Terraform modules and Bicep registry modules are supported.
+
+For Terraform, the upgrade applies over the same state, so it runs
+the moved, removed and import blocks an upgrade relies on.
 
 The baseline is the newest semantic-version release tag that is not
 the checked-out commit, or -Baseline. Examples come from the release,
@@ -69,6 +72,25 @@ The test creates and deletes real Azure resources. Terraform uses the
 same authentication as the e2e tier; Azure reads use the signed-in
 Azure CLI.
 
+For Bicep, the baseline is the newest '<module path>/<version>' tag
+that is not the checked-out commit. One release e2e test (max, else
+waf-aligned, else defaults) is deployed with the release, then
+deployed again from a copy where only the module files come from the
+working tree. Both deployments share one run ID, so they use the same
+names, location and newGuid() or utcNow() parameter values. Bicep
+deploys incrementally, so resources the new version no longer deploys
+stay in Azure; they are reported for review, as are property
+changes. The test fails when the upgrade does not compile or deploy,
+deletes a resource or creates one the release did not have, fails
+the release's assertions, or when cleanup fails. Allow rules in
+.avm/upgrade-test.json match resource IDs. bicep-environment.json in
+the environment directory can set resource properties in every
+compiled test template, for example regional isolation on
+user-assigned identities where Azure Policy requires it. Only
+subscription-scoped tests are supported; injection, day-2 changes and
+replacement fallbacks are Terraform only. Deployments use the e2e
+tier's Azure PowerShell and Azure CLI sign-in.
+
 ## CLI commands
 
 - `avm test upgrade`
@@ -76,7 +98,7 @@ Azure CLI.
 ## Syntax
 
 ```powershell
-Invoke-AvmTestUpgrade [[-Path] <string>] [-Ecosystem <string>] [-AllowPathFallback] [-Example <string[]>] [-List] [-Baseline <string>] [-WorkspacePath <string>] [-EnvironmentPath <string>] [-KeepResources] [-Cleanup] [-MaxRetry <int>] [-SkipModuleVersionCheck] [-WhatIf] [-Confirm] [<CommonParameters>]
+Invoke-AvmTestUpgrade [[-Path] <string>] [-Ecosystem <string>] [-AllowPathFallback] [-Example <string[]>] [-List] [-Baseline <string>] [-WorkspacePath <string>] [-EnvironmentPath <string>] [-Location <string>] [-KeepResources] [-Cleanup] [-MaxRetry <int>] [-SkipModuleVersionCheck] [-WhatIf] [-Confirm] [<CommonParameters>]
 ```
 
 ## Parameters
@@ -96,7 +118,7 @@ Use tools found on PATH when a managed tool is unavailable.
 
 ### -Baseline
 
-Release tag to upgrade from instead of the latest release.
+Release version to upgrade from instead of the latest release.
 
 | Property | Value |
 | --- | --- |
@@ -109,7 +131,7 @@ Release tag to upgrade from instead of the latest release.
 
 ### -Cleanup
 
-Destroy what an interrupted run left in Azure instead of testing.
+Delete what an interrupted run left in Azure instead of testing.
 Needs -WorkspacePath set to that run's workspace.
 
 | Property | Value |
@@ -123,7 +145,7 @@ Needs -WorkspacePath set to that run's workspace.
 
 ### -Ecosystem
 
-Module ecosystem. 'auto' detects it; only Terraform is supported.
+Module ecosystem. 'auto' detects it; Terraform and Bicep are supported.
 
 | Property | Value |
 | --- | --- |
@@ -136,9 +158,10 @@ Module ecosystem. 'auto' detects it; only Terraform is supported.
 
 ### -EnvironmentPath
 
-Directory of MaPoTF files that adapt release examples to the test
-subscription before they deploy. Defaults to the
-AVM_UPGRADE_TEST_ENVIRONMENT environment variable.
+Directory that adapts release tests to the test subscription before
+they deploy: MaPoTF files for Terraform, bicep-environment.json for
+Bicep. Defaults to the AVM_UPGRADE_TEST_ENVIRONMENT environment
+variable.
 
 | Property | Value |
 | --- | --- |
@@ -151,7 +174,8 @@ AVM_UPGRADE_TEST_ENVIRONMENT environment variable.
 
 ### -Example
 
-Release examples to run instead of the automatic selection.
+Release examples (Terraform) or e2e tests (Bicep) to run instead of
+the automatic selection.
 
 | Property | Value |
 | --- | --- |
@@ -177,7 +201,7 @@ Leave the deployed resources and state in place after the test.
 
 ### -List
 
-Print the selected release examples as a JSON array and stop.
+Print the selected release examples or tests as a JSON array and stop.
 
 | Property | Value |
 | --- | --- |
@@ -188,9 +212,24 @@ Print the selected release examples as a JSON array and stop.
 | Accept pipeline input | false |
 | Accept wildcard characters | false |
 
+### -Location
+
+Bicep only. Azure region for both deployments. Defaults to a region
+the e2e tier would choose.
+
+| Property | Value |
+| --- | --- |
+| Type | `String` |
+| Required | false |
+| Position | named |
+| Default value |  |
+| Accept pipeline input | false |
+| Accept wildcard characters | false |
+
 ### -MaxRetry
 
-Retries for a release deployment that fails with a transient error.
+Terraform only. Retries for a release deployment that fails with a
+transient error.
 
 | Property | Value |
 | --- | --- |
@@ -277,12 +316,19 @@ avm test upgrade --cleanup --workspace-path ./.upgrade
 ### EXAMPLE 6
 
 ```powershell
+avm test upgrade --example defaults --location westus2
+```
+
+### EXAMPLE 7
+
+```powershell
 Invoke-AvmTestUpgrade -Path . -KeepResources -WhatIf
 ```
 
 ## Outputs
 
-- `With -List, a JSON array of example names. Otherwise an engine result
-with Status ('pass', 'fail', 'inconclusive' or 'skipped'), Issues,
-Baseline, Workspace, Reports and per-example Cases. With -Cleanup, a
-result whose Status is 'fail' when resources may remain.`
+- `With -List, a JSON array of example or test names. Otherwise an
+engine result with Status ('pass', 'fail', 'inconclusive' or
+'skipped'), Issues, Baseline, Workspace, Reports and per-example
+Cases. With -Cleanup, a result whose Status is 'fail' when resources
+may remain.`
