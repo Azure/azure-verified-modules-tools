@@ -376,12 +376,7 @@ Describe 'Terraform monorepo PR classification' {
                     defaultBranch = 'main'
                     requiredCheck = 'Terraform monorepo PR check'
                 }
-                repositoryGroups = @(
-                    @{
-                        name = 'default'
-                        teams = @(@{ name = 'azure-verified-modules-engineering-owners' })
-                    }
-                )
+                repositoryGroups = @()
             } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (
                 Join-Path $configRoot 'config.json') -Encoding utf8NoBOM
             & git -C $script:toolsRoot add --all
@@ -401,7 +396,6 @@ Describe 'Terraform monorepo PR classification' {
             $env:PR_BASE = $prBaseCommit
             $env:PR_LABELS = (ConvertTo-Json -InputObject @($Labels) -Compress)
             $env:PR_TITLE = 'fix(example): module change'
-            $env:PR_NUMBER = '123'
             $env:PR_BODY = ''
             $env:CREDENTIALS_ALLOWED = 'false'
             $env:TARGET_COMMIT = $targetCommit
@@ -435,7 +429,7 @@ Describe 'Terraform monorepo PR classification' {
                 'EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID',
                 'GITHUB_WORKSPACE', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY',
                 'MODULE_PATHS', 'PR_HEAD', 'PR_BASE', 'PR_LABELS', 'PR_TITLE',
-                'PR_BODY', 'PR_NUMBER', 'TARGET_COMMIT', 'TOOLS_REF', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED'
+                'PR_BODY', 'TARGET_COMMIT', 'TOOLS_REF', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED'
             )) {
             $script:previousEnvironment[$name] =
                 [Environment]::GetEnvironmentVariable($name)
@@ -511,39 +505,19 @@ Describe 'Terraform monorepo PR classification' {
         }
     }
 
-    It 'uses the latest effective engineering review on the current head: <scenario>' -TestCases @(
-        @{ scenario = 'none'; state = ''; expected = $false }
-        @{ scenario = 'old head'; state = 'APPROVED'; expected = $false }
-        @{ scenario = 'changes requested'; state = 'CHANGES_REQUESTED'; expected = $false }
-        @{ scenario = 'dismissed'; state = 'DISMISSED'; expected = $false }
-        @{ scenario = 'comment after approval'; state = 'COMMENTED'; expected = $true }
-        @{ scenario = 'current approval'; state = 'APPROVED'; expected = $true }
-    ) {
-        param($scenario, $state, $expected)
+    It 'selects a v1+ module for PR checks without a review or team lookup' {
         New-TerraformPrClassificationFixture `
             -Files @('tf/ptn/example-repo/main.tf') `
             -BaseTag 'tf/ptn/example-repo/1.0.0'
-        $reviews = @(if ($state) {
-            $reviewHead = if ($scenario -eq 'old head') { 'a' * 40 } else { $env:PR_HEAD }
-            @{ user = @{ login = 'engineer' }; state = 'APPROVED'; commit_id = $reviewHead; id = 1; submitted_at = '2026-01-01T00:00:00Z' }
-            @{ user = @{ login = 'engineer' }; state = $state; commit_id = $reviewHead; id = 2; submitted_at = '2026-01-01T00:01:00Z' }
-        })
         Mock Invoke-AvmGitHubApiCollection -ModuleName Avm.Authoring {
             throw "Unexpected GitHub API operation: $Endpoint"
         }
-        Mock Invoke-AvmGitHubApiCollection -ModuleName Avm.Authoring -MockWith (
-            { $reviews }.GetNewClosure()
-        ) -ParameterFilter { $Endpoint -ceq 'repos/Azure/avm/pulls/123/reviews' }
-        Mock Invoke-AvmGitHubApiCollection -ModuleName Avm.Authoring -MockWith {
-            @{ login = 'engineer' }
-        } -ParameterFilter { $Endpoint -ceq 'orgs/Azure/teams/azure-verified-modules-engineering-owners/members' }
 
-        if ($expected) {
-            { & $script:initializeScript } | Should -Not -Throw
-        }
-        else {
-            { & $script:initializeScript } | Should -Throw '*requires approval from the engineering-owner team*'
-        }
+        & $script:initializeScript
+        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+        (ConvertFrom-Json $outputs.moduleMatrix).include.ModulePath |
+            Should -BeExactly 'tf/ptn/example-repo'
+        Should -Invoke Invoke-AvmGitHubApiCollection -ModuleName Avm.Authoring -Exactly 0
     }
 }
 
