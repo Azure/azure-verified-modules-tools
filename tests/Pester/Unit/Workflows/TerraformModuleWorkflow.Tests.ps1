@@ -248,6 +248,9 @@ Describe 'Terraform monorepo PR classification' {
                 [hashtable] $InitializeOutputs,
                 [hashtable] $JobOutputs,
                 [string] $FailingJob,
+                [string] $Action = 'synchronize',
+                [string] $Label,
+                [string] $Head,
                 [switch] $Fork,
                 [switch] $Standalone,
                 [switch] $Child,
@@ -270,6 +273,10 @@ Describe 'Terraform monorepo PR classification' {
             }
             $fixture = @{
                 graphs = $graphs
+                events = $script:caller.on.pull_request.types
+                action = $Action
+                label = $Label
+                head = $Head
                 output = $JobOutputs
                 initialize = $InitializeOutputs
                 failingJob = $FailingJob
@@ -280,12 +287,12 @@ Describe 'Terraform monorepo PR classification' {
             }
             # Evaluate the conditions and matrix expressions used by these workflows, not the job payloads.
             $runner = @'
-const { graphs, output, initialize, failingJob, fork, standalone, child, otherRepository } = JSON.parse(process.env.AVM_GRAPH_FIXTURE);
+const { graphs, events, action, label, head, output, initialize, failingJob, fork, standalone, child, otherRepository } = JSON.parse(process.env.AVM_GRAPH_FIXTURE);
 const github = {
   repository: standalone || otherRepository ? 'Azure/terraform-azurerm-avm-ptn-example' : 'Azure/avm',
   event_name: 'pull_request',
-  event: { action: 'synchronize', repository: { fork: false, name: standalone ? 'terraform-azurerm-avm-ptn-example' : 'avm' },
-    pull_request: { head: { repo: { fork, id: fork ? 2 : 1 } }, base: { repo: { id: 1 } } } },
+  event: { action, label: { name: label }, repository: { fork: false, name: standalone ? 'terraform-azurerm-avm-ptn-example' : 'avm' },
+    pull_request: { head: { sha: head, repo: { fork, id: fork ? 2 : 1 } }, base: { repo: { id: 1 } } } },
 };
 const checks = [];
 const legs = [];
@@ -355,9 +362,10 @@ const execute = (graph, prefix = '', path = '', inputs = {}) => {
   return { result: Object.values(states).some(job => job.result === 'failure') ? 'failure' : 'success', states };
 };
 const graph = standalone ? graphs['terraform-module.yml'] : child ? graphs['terraform-monorepo-e2e.yml'] : graphs.caller;
-const result = execute(graph, standalone ? 'run managed workflow / ' : '', '',
-  { requiredExample: true, exampleName: 'default', subscriptionName: 'test' });
-console.log(JSON.stringify({ ...result, checks, legs }));
+const result = standalone || child || events.includes(action) ?
+  execute(graph, standalone ? 'run managed workflow / ' : '', '',
+    { requiredExample: true, exampleName: 'default', subscriptionName: 'test' }) : null;
+console.log(JSON.stringify({ ...result, checks, legs, head }));
 '@
             $process = & $script:classificationModule {
                 param($Node, $Runner, $Fixture)
@@ -524,13 +532,18 @@ console.log(JSON.stringify({ ...result, checks, legs }));
             Should -Throw '*outside a metadata-declared module*'
     }
 
-    It 'rejects patch and no-release labels on a module change' {
+    It 'selects a module independently of its <Case> bump labels' -ForEach @(
+        @{ Case = 'missing'; Labels = @() }
+        @{ Case = 'multiple'; Labels = @('major', 'patch') }
+    ) {
         New-TerraformPrClassificationFixture `
             -Files @('tf/ptn/example-repo/main.tf') `
-            -Labels @('patch', 'no-release')
+            -Labels ($Labels + 'PR: Run Required E2E Tests')
 
-        { & $script:initializeScript } |
-            Should -Throw '*exactly one major, minor, or patch label*'
+        & $script:initializeScript
+        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+        $outputs.hasModules | Should -BeExactly 'true'
+        $outputs.requiredRequested | Should -BeExactly 'true'
     }
 
     It 'exports a deliberate empty matrix and the exact execution target through composite outputs' {
@@ -602,14 +615,17 @@ console.log(JSON.stringify({ ...result, checks, legs }));
         @($failed.checks | Where-Object result -EQ failure) | Should -HaveCount 2
     }
 
-    It 'refreshes fork release intent when the only bump label is removed on the same head' {
-        New-TerraformPrClassificationFixture -Files @('tf/ptn/example-repo/main.tf')
-        & $script:initializeScript
-        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
-        $outputs.hasModules | Should -BeExactly 'true'
-        $outputs.requiredRequested | Should -BeExactly 'false'
-        $env:PR_LABELS = '[]'
-        { & $script:initializeScript } | Should -Throw '*exactly one major, minor, or patch label*'
+    It 'never starts a new module-check suite when <Label> is added or removed' -ForEach @(
+        @{ Label = 'documentation' }
+        @{ Label = 'patch' }
+        @{ Label = 'PR: Run Required E2E Tests' }
+    ) {
+        foreach ($action in @('labeled', 'unlabeled', 'edited')) {
+            foreach ($fork in @($false, $true)) {
+                $run = Invoke-TerraformGraphFixture -Action $action -Label $Label -Fork:$fork
+                $run.checks | Should -HaveCount 0
+            }
+        }
     }
 
     It 'blocks a module with required examples without authorization and does not launch its nested E2E' {
@@ -745,8 +761,6 @@ console.log(JSON.stringify({ ...result, checks, legs }));
         New-TerraformPrClassificationFixture `
             -Files @('tf/ptn/example-repo/main.tf') `
             -BaseFiles @('tf/ptn/unmapped/metadata.json')
-        $env:PR_BODY = "Prose mentioning Additional Release Notes.`n`n<!--`n# Additional Release Notes`n-->"
-
         { & $script:initializeScript } | Should -Not -Throw
         $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw |
             ConvertFrom-StringData
@@ -756,11 +770,13 @@ console.log(JSON.stringify({ ...result, checks, legs }));
             Should -BeNullOrEmpty
     }
 
-    It 'rejects duplicate real release note headings in a pull request' {
+    It 'still selects the module when title or notes fail their separate checks' {
         New-TerraformPrClassificationFixture `
             -Files @('tf/ptn/example-repo/main.tf')
+        $env:PR_TITLE = 'Not a conventional title'
         $env:PR_BODY = "# Additional Release Notes`nOne.`n`n# Additional Release Notes`nTwo."
-        { & $script:initializeScript } | Should -Throw '*more than one Additional Release Notes heading*'
+        & $script:initializeScript
+        (Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData).hasModules | Should -BeExactly 'true'
     }
 
     It 'enforces the 256-entry matrix boundary at <count>' -TestCases @(

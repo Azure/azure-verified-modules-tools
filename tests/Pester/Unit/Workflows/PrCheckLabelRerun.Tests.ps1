@@ -214,11 +214,11 @@ Describe 'PR-check label observer reusable workflow' {
         $job.steps[0].ContainsKey('uses') | Should -BeFalse
     }
 
-    It 'observes Azure/avm bump label changes without authorizing fork reruns' {
+    It 'observes only E2E changes and only on same-repository pull requests' {
         $runner = @'
 const admits = Function('github', 'fromJSON', 'contains', `return (${process.env.AVM_OBSERVER_IF})`);
 const event = {
-  action: 'labeled', label: { name: 'patch' },
+  action: 'labeled', label: { name: 'PR: Run Required E2E Tests' },
   pull_request: { head: { repo: { id: 1 } }, base: { repo: { id: 1 } } }
 };
 const github = { event, event_name: 'pull_request', repository: 'Azure/avm' };
@@ -226,12 +226,14 @@ const observe = () => admits(github, JSON.parse, (list, value) => list.includes(
 const added = observe();
 event.action = 'unlabeled';
 const removed = observe();
-github.repository = 'Azure/bicep-registry-modules';
-const otherRepo = observe();
-github.repository = 'Azure/avm';
+event.label.name = 'patch';
+const bump = observe();
+event.label.name = 'documentation';
+const unrelated = observe();
+event.label.name = 'PR: Run All E2E Tests';
 event.pull_request.head.repo.id = 2;
 const fork = observe();
-console.log(JSON.stringify({ added, removed, otherRepo, fork }));
+console.log(JSON.stringify({ added, removed, bump, unrelated, fork }));
 '@
         $result = & $script:module {
             param($Node, $Runner, $Condition)
@@ -242,49 +244,9 @@ console.log(JSON.stringify({ added, removed, otherRepo, fork }));
         $output = $result.StdOut | ConvertFrom-Json
         $output.added | Should -BeTrue
         $output.removed | Should -BeTrue
-        $output.otherRepo | Should -BeFalse
+        $output.bump | Should -BeFalse
+        $output.unrelated | Should -BeFalse
         $output.fork | Should -BeFalse
-    }
-
-    It 'refreshes both fork patch events on the same head without emitting a required check for ignored labels' {
-        $readme = Get-Content -Raw -LiteralPath (Join-Path $script:root 'repository-management' 'repository-sync' 'README.md')
-        $caller = ConvertFrom-Yaml ([regex]::Match($readme, '(?ms)^```yaml\n(name: "\.Module - PR Check"\n.*?)^```').Groups[1].Value)
-        $payload = @{
-            events = $caller.on.pull_request.types
-            initialize = $caller.jobs.initialize.if
-            gate = $caller.jobs.'module-gate'.if
-            reportName = $caller.jobs.'module-gate'.name
-        }
-        $runner = @'
-const { events, initialize, gate, reportName } = JSON.parse(process.env.AVM_CALLER);
-const evaluate = (source, github, needs) => Function('github', 'needs', 'fromJSON', 'contains', 'always',
-  `return (${source.replace(/^\$\{\{\s*|\s*\}\}$/g, '')})`
-)(github, needs, JSON.parse, (list, value) => list.includes(value), () => true);
-const sha = 'a'.repeat(40);
-const outcomes = [
-  ['labeled', 'patch', 20], ['unlabeled', 'patch', 20],
-  ['labeled', 'PR: Run Required E2E Tests', 10], ['unlabeled', 'PR: Run All E2E Tests', 20],
-  ['labeled', 'patch', 10]
-].map(([action, label, head]) => {
-  const event = { action, label: { name: label }, pull_request: {
-    head: { sha, repo: { id: head } }, base: { repo: { id: 10 } }
-  } };
-  const github = { event, event_name: 'pull_request' };
-  const runs = events.includes(action) && evaluate(initialize, github);
-  const needs = { initialize: { result: runs ? 'success' : 'skipped' } };
-  return [runs, evaluate(gate, github, needs), evaluate(reportName, github, needs), sha];
-});
-console.log(JSON.stringify(outcomes));
-'@
-        $result = & $script:module {
-            param($Node, $Runner, $Payload)
-            Invoke-AvmProcess -FilePath $Node -ArgumentList @('-e', $Runner) `
-                -EnvVars @{ AVM_CALLER = $Payload } -Label 'Evaluate fork and E2E caller routes' -IgnoreExitCode
-        } $script:node $runner (ConvertTo-Json $payload -Depth 6 -Compress)
-        $result.ExitCode | Should -Be 0 -Because $result.StdErr
-        $outcomes = ConvertFrom-Json -InputObject $result.StdOut -NoEnumerate
-        foreach ($i in 0..1) { $outcomes[$i] | Should -Be @($true, $true, 'Report check status', ('a' * 40)) }
-        foreach ($i in 2..4) { $outcomes[$i] | Should -Be @($false, $false, 'Ignore unrelated label change', ('a' * 40)) }
     }
 }
 

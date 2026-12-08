@@ -134,6 +134,51 @@ function Write-AvmReportAnnotation {
     Write-Host "::${Level}::$escaped"
 }
 
+function Get-AvmMonorepoFeedbackComments {
+    param([string] $Endpoint)
+
+    foreach ($comment in Invoke-AvmGitHubApiCollection -Endpoint $Endpoint) {
+        if ($comment['user']['login'] -cne 'github-actions[bot]' -or $comment['body'] -isnot [string]) { continue }
+        $match = [regex]::Match($comment['body'], '\A<!-- avm-terraform-monorepo-e2e-label: ([0-9]{19}\.[0-9]{19}) -->\r?\n')
+        if ($match.Success) {
+            @{ Id = [long]$comment['id']; Order = $match.Groups[1].Value }
+        }
+    }
+}
+
+function Publish-AvmMonorepoFeedback {
+    param([string] $Repository, [int] $PullRequest, [string] $Body, [long] $RunNumber, [long] $RunAttempt)
+
+    if ($RunNumber -lt 1 -or $RunAttempt -lt 1) {
+        throw [IO.InvalidDataException]::new('The Terraform PR-check run number and attempt are required for feedback.')
+    }
+    $order = '{0:D19}.{1:D19}' -f $RunNumber, $RunAttempt
+    $endpoint = "repos/$Repository/issues/$PullRequest/comments"
+    $comments = @(Get-AvmMonorepoFeedbackComments -Endpoint $endpoint)
+    if ($comments.Where({ [string]::CompareOrdinal($_.Order, $order) -ge 0 }).Count) { return $false }
+
+    # Use a comment owned by this attempt: GitHub has no conditional comment PATCH.
+    $created = Invoke-AvmGitHubApi -Endpoint $endpoint -Method POST `
+        -Body @{ body = "<!-- avm-terraform-monorepo-e2e-label: $order -->`n`n$Body" }
+    $comments = @(Get-AvmMonorepoFeedbackComments -Endpoint $endpoint)
+    $superseded = $comments.Where({ [string]::CompareOrdinal($_.Order, $order) -gt 0 }).Count -gt 0
+    $cleanup = if ($superseded) { @([long]$created['id']) }
+    else {
+        foreach ($comment in $comments) {
+            if ([string]::CompareOrdinal($comment.Order, $order) -lt 0) { $comment.Id }
+        }
+    }
+    foreach ($id in $cleanup) {
+        try {
+            $null = Invoke-AvmGitHubApi -Endpoint "repos/$Repository/issues/comments/$id" -Method DELETE
+        }
+        catch [AvmGitHubException] {
+            if ($_.Exception.StatusCode -ne 404) { throw }
+        }
+    }
+    return -not $superseded
+}
+
 function Invoke-AvmWorkflowReport {
     <#
     .SYNOPSIS
@@ -142,7 +187,8 @@ function Invoke-AvmWorkflowReport {
         Runs in the trusted Tools action's Avm.Authoring module scope. Keeps
         ecosystem gate policy separate from shared summaries and sticky comments.
         Forks never call the comment API. Live head and label checks prevent stale
-        comments; only bot-owned ecosystem markers are updated. HTTP 403 leaves
+        comments. Terraform monorepo feedback replaces older bot comments
+        without editing a newer attempt's comment. HTTP 403 leaves
         visible feedback without changing the gate; other API failures propagate.
     .PARAMETER Ecosystem
         Bicep or Terraform gate policy.
@@ -162,6 +208,10 @@ function Invoke-AvmWorkflowReport {
         GitHub server URL used in the run link.
     .PARAMETER RunId
         Current workflow run identifier.
+    .PARAMETER RunNumber
+        Monotonic number of the current PR-check workflow run.
+    .PARAMETER RunAttempt
+        Attempt number within the current PR-check run.
     .PARAMETER WhatIf
         Report the gate without changing PR comments.
     .PARAMETER Confirm
@@ -182,7 +232,9 @@ function Invoke-AvmWorkflowReport {
         [string] $Repository = $env:GITHUB_REPOSITORY,
         [string] $SummaryPath = $env:GITHUB_STEP_SUMMARY,
         [string] $ServerUrl = $env:GITHUB_SERVER_URL,
-        [string] $RunId = $env:GITHUB_RUN_ID
+        [string] $RunId = $env:GITHUB_RUN_ID,
+        [long] $RunNumber = $env:GITHUB_RUN_NUMBER,
+        [long] $RunAttempt = $env:GITHUB_RUN_ATTEMPT
     )
 
     Set-StrictMode -Version 3.0
@@ -210,7 +262,10 @@ function Invoke-AvmWorkflowReport {
         $feedback.Add('## Terraform module checks')
         if ($state.Failures.Count -gt 0) {
             $feedback.Add('Merging is blocked. See the failing module checks and their job summaries for details.')
-            if (-not $state.Authorized) {
+            if (-not $state.Applicable) {
+                $feedback.Add($state.Failures[0])
+            }
+            elseif (-not $state.Authorized) {
                 $feedback.Add("If a module requires E2E authorization: $labelInstructions")
             }
         }
@@ -261,7 +316,7 @@ function Invoke-AvmWorkflowReport {
         [IO.File]::AppendAllText($SummaryPath, ($summary -join "`n`n") + "`n", [Text.UTF8Encoding]::new($false))
     }
     $report = [pscustomobject]@{ Passed = $state.Failures.Count -eq 0; RequiredLabelMissing = $missing; CommentPublished = $false }
-    if ($EventName -cne 'pull_request' -or -not $state.Applicable -or $WhatIfPreference) { return $report }
+    if ($EventName -cne 'pull_request' -or (-not $terraformMatrix -and -not $state.Applicable) -or $WhatIfPreference) { return $report }
     if ($null -eq $Event) { $Event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json -AsHashtable }
     $pr = $Event['pull_request']
     if ($pr['head']['repo']['full_name'] -cne $Repository) {
@@ -280,9 +335,17 @@ function Invoke-AvmWorkflowReport {
         $liveLabels = @($current['labels'] | ForEach-Object { $_['name'] })
         $liveOptional = $liveLabels -ccontains $allLabel
         $liveAuthorized = $liveOptional -or $liveLabels -ccontains $requiredLabel
-        if ($current['head']['sha'] -cne $pr['head']['sha'] -or
-            $state.Authorized -ne $liveAuthorized -or $state.OptionalSelected -ne $liveOptional) {
+        if ($current['head']['sha'] -cne $pr['head']['sha'] -or ($state.Applicable -and
+                ($state.Authorized -ne $liveAuthorized -or $state.OptionalSelected -ne $liveOptional))) {
             Write-AvmReportAnnotation -Level warning -Message 'Skipped stale E2E feedback because the PR head or E2E labels changed.'
+            return $report
+        }
+        if ($terraformMatrix) {
+            if ($PSCmdlet.ShouldProcess("$Repository PR $number", 'Publish current E2E feedback')) {
+                $body = "$($feedback -join "`n`n")`n`n[View PR-check run]($ServerUrl/$Repository/actions/runs/$RunId)"
+                $report.CommentPublished = Publish-AvmMonorepoFeedback -Repository $Repository `
+                    -PullRequest $number -Body $body -RunNumber $RunNumber -RunAttempt $RunAttempt
+            }
             return $report
         }
         $previous = $null
@@ -301,7 +364,7 @@ function Invoke-AvmWorkflowReport {
                 $report.CommentPublished = $true
             }
         }
-        elseif (($missing -or $noRequired -or ($terraformMatrix -and -not $report.Passed)) -and
+        elseif (($missing -or $noRequired) -and
             $PSCmdlet.ShouldProcess("$Repository PR $number", 'Create E2E feedback')) {
             $null = Invoke-AvmGitHubApi -Endpoint "repos/$Repository/issues/$number/comments" -Method POST -Body @{ body = $body }
             $report.CommentPublished = $true

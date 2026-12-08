@@ -97,14 +97,15 @@ is separate from standalone repo sync. The publishing workflow is deferred.
 
 Replace each `REVIEWED_TOOLS_SHA` with the same reviewed Tools commit SHA.
 Require the top-level **Report check status** and
-**label-check (Status: Do Not Merge :no_entry:)** check contexts from GitHub
-Actions. No path filters: the aggregate must report even for an empty matrix.
-The label workflow must run for fork PRs and reevaluate the same commit when
-the label changes. Inbound fork PRs run through `check`; GitHub withholds
+**Release labels / Validate release labels** from GitHub Actions, plus
+**label-check (Status: Do Not Merge :no_entry:)**. No path filters: the
+aggregate must report even for an empty matrix.
+The merge-hold workflow must run for fork PRs and reevaluate the same commit
+when the hold label changes. Inbound fork PRs run through `check`; GitHub withholds
 secrets and the Terraform runtime does not admit Azure-backed tests.
-The initializer prepares one runtime for all modules. The caller posts the
-only PR check comment. The module workflow groups required and optional E2E
-jobs by example, as Bicep does.
+The initializer prepares one runtime for all modules. The module workflow
+groups required and optional E2E jobs by example, as Bicep does. The aggregate
+publishes one PR comment for same-repository runs; fork feedback stays in the run.
 After changing the shared Terraform runtime, run `.\build.ps1 workflow-generate`
 to refresh the two monorepo workflows. Workflow tests check that they are current.
 
@@ -137,19 +138,12 @@ on:
       - opened
       - reopened
       - synchronize
-      - edited
-      - labeled
-      - unlabeled
 
 permissions: {}
 
 jobs:
   initialize:
     name: "Initialize module checks"
-    if: >-
-      !contains(fromJSON('["labeled","unlabeled"]'), github.event.action) ||
-      (github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id &&
-      contains(fromJSON('["major","minor","patch","no-release"]'), github.event.label.name))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -215,8 +209,8 @@ jobs:
       approvedModuleSha: ${{ needs.initialize.outputs.targetCommit }}
 
   module-gate:
-    name: ${{ needs.initialize.result == 'skipped' && 'Ignore unrelated label change' || 'Report check status' }}
-    if: always() && needs.initialize.result != 'skipped'
+    name: "Report check status"
+    if: always()
     needs: [initialize, check, check-fork]
     runs-on: ubuntu-latest
     permissions:
@@ -229,14 +223,44 @@ jobs:
           results: ${{ toJSON(needs) }}
 ```
 
+#### `.github/workflows/pr-check-release-labels.yml`
+
+This check reads live labels, changed paths, and release notes on same-repository
+and fork PRs. Changes to `tf/` require exactly one `major`, `minor`, or `patch`
+label and a title the Terraform release parser accepts; other PRs must have no
+bump labels. Edits and label changes do not start a new `.Module - PR Check`
+suite. The separate semantic-title workflow remains unchanged.
+The release-label check context is
+`Release labels / Validate release labels`.
+
+```yaml
+name: ".Module - Release Labels"
+
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - edited
+      - labeled
+      - unlabeled
+
+permissions: {}
+
+jobs:
+  release-labels:
+    name: "Release labels"
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-pr-release-labels.yml@REVIEWED_TOOLS_SHA
+```
+
 #### `.github/workflows/pr-check-label-observer.yml`
 
-The same-repository observer refreshes E2E and Terraform bump labels without
-starting a second full PR workflow. PR edits still refresh title and notes.
-Fork bump-label events refresh the existing head through the read-only PR
-path. Other label events skip the direct jobs without emitting the required
-check context. Forks never get a privileged rerun. The separate merge hold
-still runs on fork label changes.
+As in Bicep, the E2E observer requests a rerun of the existing same-repository
+PR-check suite. Bump and unrelated labels do not request a rerun.
 
 ```yaml
 name: ".Module - PR Check Label Observer"
