@@ -199,9 +199,21 @@ Describe 'Bicep module identity configuration' {
     It 'shares the bootstrap identity with placement without adding a second group owner' {
         $placement = 'avm/ptn/mgmt-groups/subscription-placement'
         $paths = @('avm/ptn/lz/sub-vending', $placement, 'avm/res/storage/storage-account')
-        (Resolve-AvmBicepModuleSettings -ModulePaths $paths -Configuration $script:configuration)[$placement] |
+        $configuration = ConvertFrom-AvmTestTenantJson -Json (
+            Get-Content -LiteralPath (Join-Path $script:root 'repository-management' 'bicep-config' 'config.json') -Raw
+        )
+        $configuration['moduleGroups'] += @{
+            name = 'subscription-placement-vending-identity'
+            existingIdentity = @{
+                name = 'id-avm-subscription-vending'
+                resourceGroupName = 'rg-avm-managed-identities'
+                manageEntraGroups = $false
+            }
+            modules = @($placement)
+        }
+        (Resolve-AvmBicepModuleSettings -ModulePaths $paths -Configuration $configuration)[$placement] |
             Should -Be @('avm-test-entra-readers', 'avm-test-management-group-owners')
-        $identities = Resolve-AvmBicepModuleExistingIdentities -ModulePaths $paths -Configuration $script:configuration
+        $identities = Resolve-AvmBicepModuleExistingIdentities -ModulePaths $paths -Configuration $configuration
         @($identities.Keys) | Should -Be @('avm/ptn/lz/sub-vending', $placement)
         $identities['avm/ptn/lz/sub-vending'].name | Should -BeExactly 'id-avm-subscription-vending'
         $identities['avm/ptn/lz/sub-vending'].resourceGroupName | Should -BeExactly 'rg-avm-managed-identities'

@@ -26,15 +26,6 @@
       ]
     },
     {
-      "name": "subscription-placement-vending-identity",
-      "existingIdentity": {
-        "name": "id-avm-subscription-vending",
-        "resourceGroupName": "rg-avm-managed-identities",
-        "manageEntraGroups": false
-      },
-      "modules": ["avm/ptn/mgmt-groups/subscription-placement"]
-    },
-    {
       "name": "privileged-role-assignment-tests",
       "entraGroups": ["avm-test-management-group-iam-admins"],
       "modules": [
