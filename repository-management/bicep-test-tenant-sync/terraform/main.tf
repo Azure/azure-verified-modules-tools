@@ -4,7 +4,7 @@ module "bicep" {
 
   identity_name                       = local.identity_names[each.key]
   existing_identity                   = try(var.existing_identities[each.key], null)
-  bicep_registry_federation_enabled   = true
+  bicep_registry_federation_enabled   = try(var.existing_identities[each.key].manage_entra_groups, true)
   github_module_federation_enabled    = !contains(keys(var.pull_request_numbers), each.key)
   identity_resource_group_name        = var.bami_test_settings.identity_resource_group_name
   github_repository_owner             = "Azure"

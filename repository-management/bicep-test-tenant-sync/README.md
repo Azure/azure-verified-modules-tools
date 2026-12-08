@@ -133,6 +133,13 @@ The Bicep Registry workflow must select this variable only by the canonical
 No generic management-group selector or CI Key Vault/permission change is
 part of this handoff.
 
+To share the bootstrap identity, use a separate module group with the same
+`existingIdentity` and `manageEntraGroups: false`. The original group remains
+the only Entra membership and registry credential owner. Each secondary
+module adds an exact main workflow credential with a name derived from its
+module path. Publish shared client IDs only after the registry's workflow
+pin and Authoring package both support them.
+
 The plan guard rejects foreign state, unrelated identity deletion or replacement, direct
 role assignments, moved/imported identities, widened federation and incomplete
 group/provider evidence. Removing a configured membership is allowed only for

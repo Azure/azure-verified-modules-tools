@@ -917,6 +917,17 @@ Describe 'Component: Bicep shared workflow target and authentication boundaries'
                 -PoolJson $script:pool -TenantId $script:tenant } | Should -Throw '*VALIDATE_MODULE_CLIENT_IDS*'
     }
 
+    It 'authenticates the selected root when another root shares its client' {
+        $mapping = ConvertTo-Json -Compress -InputObject @{
+            $script:modulePath = $script:client
+            'avm/ptn/lz/sub-vending' = $script:client
+        }
+        $auth = Get-AvmWorkflowAuthentication -Root $script:root -ModulePath $script:modulePath -TestCase $script:case `
+            -PoolJson $script:pool -ModuleClientIds $mapping -TenantId $script:tenant
+        $auth.modulePath | Should -BeExactly $script:modulePath
+        $auth.clientId | Should -BeExactly $script:client
+    }
+
     It 'rejects partial selection and a reordered pool before authentication' {
         $parameters = @{
             Root = $script:root; ModulePath = $script:modulePath; TestCase = $script:case
@@ -944,7 +955,6 @@ Describe 'Component: Bicep shared workflow target and authentication boundaries'
         @{ Value = '{"avm/res/mock/widget":"00000000-0000-0000-0000-000000000000"}' }
         @{ Value = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006","avm/res/mock/widget":"10000000-0000-4000-8000-000000000016"}' }
         @{ Value = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006","avm/res/mock/Widget":"10000000-0000-4000-8000-000000000016"}' }
-        @{ Value = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006","avm/ptn/lz/sub-vending":"10000000-0000-4000-8000-000000000006"}' }
         @{ Value = '{"avm/res/mock/widget/child":"10000000-0000-4000-8000-000000000006"}' }
         @{ Value = '{"avm/invalid/mock/widget":"10000000-0000-4000-8000-000000000006"}' }
         @{ Value = '{"avm/res/mock/*":"10000000-0000-4000-8000-000000000006"}' }
@@ -1282,11 +1292,31 @@ Describe 'Component: Bicep workflow module identity action' -Tag Component {
         $output.identityKey | Should -BeExactly $expected.identityKey
     }
 
+    It 'emits distinct root bindings for two modules sharing one client' {
+        $otherRoot = 'avm/utl/types/avm-common-types'
+        $env:VALIDATE_MODULE_CLIENT_IDS = ConvertTo-Json -Compress -InputObject @{
+            $script:modulePath = $script:client
+            $otherRoot = $script:client
+        }
+        $identityKeys = foreach ($root in @($script:modulePath, $otherRoot)) {
+            $env:MODULE_PATH = $root
+            $env:GITHUB_OUTPUT = Join-Path $env:GITHUB_WORKSPACE ([guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE $root) -Force
+
+            & $script:identityActionScript
+            $output = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+            $output.moduleRoot | Should -BeExactly $root
+            $output.clientId | Should -BeExactly $script:client
+            $output.identityKey | Should -Match '^[0-9a-f]{64}$'
+            $output.identityKey
+        }
+        $identityKeys[0] | Should -Not -BeExactly $identityKeys[1]
+    }
+
     It 'emits no partial authentication output for <Failure>' -ForEach @(
         @{ Failure = 'missing mapping' }
         @{ Failure = 'nested mapping' }
         @{ Failure = 'duplicate mapping key' }
-        @{ Failure = 'reused client' }
         @{ Failure = 'invalid tenant' }
         @{ Failure = 'missing root' }
     ) {
@@ -1294,7 +1324,6 @@ Describe 'Component: Bicep workflow module identity action' -Tag Component {
             'missing mapping' { $env:VALIDATE_MODULE_CLIENT_IDS = '' }
             'nested mapping' { $env:VALIDATE_MODULE_CLIENT_IDS = '{"avm/res/mock/widget":{"clientId":"10000000-0000-4000-8000-000000000006"}}' }
             'duplicate mapping key' { $env:VALIDATE_MODULE_CLIENT_IDS = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006","avm/res/mock/widget":"10000000-0000-4000-8000-000000000016"}' }
-            'reused client' { $env:VALIDATE_MODULE_CLIENT_IDS = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006","avm/utl/types/avm-common-types":"10000000-0000-4000-8000-000000000006"}' }
             'invalid tenant' { $env:VALIDATE_TENANT_ID = '00000000-0000-0000-0000-000000000000' }
             'missing root' { $env:MODULE_PATH = 'avm/res/mock/widget-extra' }
         }

@@ -306,6 +306,17 @@ function Test-AvmRetiredExamplesTestFederationChange {
         ($null -eq $before['id'] -or $before['id'] -ieq "$IdentityId/federatedIdentityCredentials/$name")
 }
 
+function Get-AvmBicepExistingIdentityFederationKey {
+    param(
+        [Parameter(Mandatory)] [string] $ModulePath,
+        [Parameter(Mandatory)] [bool] $ManageEntraGroups
+    )
+
+    if ($ManageEntraGroups) { return 'bicep-sub-vending' }
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($ModulePath)))
+    return "bicep-$($hash.Substring(0, 24).ToLowerInvariant())"
+}
+
 function Assert-AvmExternalBamiIdentityPlan {
     [CmdletBinding()]
     param(
@@ -350,7 +361,11 @@ function Assert-AvmExternalBamiIdentityPlan {
     }
 
     $moduleMatch = [regex]::Match($ModuleAddress, '^module\.bicep\["([^"]+)"\]$')
-    $federationName = "$($Identity['name'])-$(if ($moduleMatch.Success) { 'bicep-sub-vending' } else { 'terraform-sub-vending' })"
+    $federationKey = if ($moduleMatch.Success) {
+        Get-AvmBicepExistingIdentityFederationKey -ModulePath $moduleMatch.Groups[1].Value -ManageEntraGroups $Identity['manage_entra_groups']
+    }
+    else { 'terraform-sub-vending' }
+    $federationName = "$($Identity['name'])-$federationKey"
     $resources = @(Get-AvmTerraformPlannedResource -Module $Plan['planned_values']['root_module'])
     $managed = @($resources | Where-Object { $_['mode'] -ceq 'managed' })
     $allowed = @()
@@ -410,12 +425,16 @@ function Assert-AvmExternalBamiIdentityPlan {
         $address = "$ModuleAddress.azapi_resource.federated_credentials[`"module-$environment`"]"
         $expectedName = "$federationName-fic-m-$environment"
         $credential = @($managed | Where-Object { $_['address'] -ceq $address })[0]
+        $expression = Get-AvmBamiModuleFederationExpression -RepositoryOwnerId $RepositoryOwnerId `
+            -RepositoryId $RepositoryId -Environment $environment -JobWorkflowPath $JobWorkflowPath -WorkflowRef $WorkflowRef
         if ($credential['values']['name'] -cne $expectedName -or $expectedName.Length -gt 120 -or
             $credential['values']['parent_id'] -ine $Identity['resource_id'] -or
-            -not (Test-AvmBamiModuleFederation -Values $credential['values'] -Expression (
-                Get-AvmBamiModuleFederationExpression -RepositoryOwnerId $RepositoryOwnerId `
-                    -RepositoryId $RepositoryId -Environment $environment -JobWorkflowPath $JobWorkflowPath -WorkflowRef $WorkflowRef))) {
+            -not (Test-AvmBamiModuleFederation -Values $credential['values'] -Expression $expression)) {
             throw [System.InvalidOperationException]::new('External identity federation must retain the configured reusable workflow boundary.')
+        }
+        if ($moduleMatch.Success -and -not $Identity['manage_entra_groups']) {
+            Assert-AvmExternalFederatedCredential -Resource @{ type = 'azapi_resource'; values = $changes[$address]['change']['after'] } `
+                -Name $expectedName -ParentId $Identity['resource_id'] -Expression $expression
         }
     }
     if ($Identity['manage_entra_groups']) {
