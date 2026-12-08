@@ -55,6 +55,35 @@ Describe 'Managed test resource-group origin tags' {
         }
     }
 
+    It 'does not fail a test when GitHub origin metadata is incomplete' {
+        $previous = @{}
+        foreach ($name in @('GITHUB_ACTIONS', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SERVER_URL')) {
+            $previous[$name] = [Environment]::GetEnvironmentVariable($name)
+        }
+        try {
+            $env:GITHUB_ACTIONS = 'true'
+            $env:GITHUB_REPOSITORY = ''
+            $env:GITHUB_RUN_ID = ''
+            $env:GITHUB_RUN_ATTEMPT = ''
+            $env:GITHUB_SERVER_URL = ''
+            InModuleScope Avm.Authoring {
+                $tags = Get-AvmTestResourceGroupTag -ModulePath 'module' -TestName 'test'
+                $tags['avm-module'] | Should -BeExactly 'module'
+                $tags['avm-test'] | Should -BeExactly 'test'
+                $tags.Contains('avm-run-url') | Should -BeFalse
+            }
+        }
+        finally {
+            foreach ($name in $previous.Keys) {
+                [Environment]::SetEnvironmentVariable(
+                    $name,
+                    ($null -eq $previous[$name] ? [NullString]::Value : $previous[$name]),
+                    'Process'
+                )
+            }
+        }
+    }
+
     It 'tags framework-created Bicep attempt groups with ownership and origin values' {
         InModuleScope Avm.Authoring -Parameters @{ RunId = $script:runId; Subscription = $script:subscription } {
             param($RunId, $Subscription)
