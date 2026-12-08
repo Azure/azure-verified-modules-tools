@@ -262,7 +262,10 @@ function Invoke-AvmWorkflowReport {
         $feedback.Add('## Terraform module checks')
         if ($state.Failures.Count -gt 0) {
             $feedback.Add('Merging is blocked. See the failing module checks and their job summaries for details.')
-            if (-not $state.Authorized) {
+            if (-not $state.Applicable) {
+                $feedback.Add($state.Failures[0])
+            }
+            elseif (-not $state.Authorized) {
                 $feedback.Add("If a module requires E2E authorization: $labelInstructions")
             }
         }
@@ -313,7 +316,7 @@ function Invoke-AvmWorkflowReport {
         [IO.File]::AppendAllText($SummaryPath, ($summary -join "`n`n") + "`n", [Text.UTF8Encoding]::new($false))
     }
     $report = [pscustomobject]@{ Passed = $state.Failures.Count -eq 0; RequiredLabelMissing = $missing; CommentPublished = $false }
-    if ($EventName -cne 'pull_request' -or -not $state.Applicable -or $WhatIfPreference) { return $report }
+    if ($EventName -cne 'pull_request' -or (-not $terraformMatrix -and -not $state.Applicable) -or $WhatIfPreference) { return $report }
     if ($null -eq $Event) { $Event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json -AsHashtable }
     $pr = $Event['pull_request']
     if ($pr['head']['repo']['full_name'] -cne $Repository) {
@@ -332,8 +335,8 @@ function Invoke-AvmWorkflowReport {
         $liveLabels = @($current['labels'] | ForEach-Object { $_['name'] })
         $liveOptional = $liveLabels -ccontains $allLabel
         $liveAuthorized = $liveOptional -or $liveLabels -ccontains $requiredLabel
-        if ($current['head']['sha'] -cne $pr['head']['sha'] -or
-            $state.Authorized -ne $liveAuthorized -or $state.OptionalSelected -ne $liveOptional) {
+        if ($current['head']['sha'] -cne $pr['head']['sha'] -or ($state.Applicable -and
+                ($state.Authorized -ne $liveAuthorized -or $state.OptionalSelected -ne $liveOptional))) {
             Write-AvmReportAnnotation -Level warning -Message 'Skipped stale E2E feedback because the PR head or E2E labels changed.'
             return $report
         }

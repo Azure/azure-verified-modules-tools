@@ -55,7 +55,9 @@ jobs:
 
             const { writeFileSync } = require('node:fs');
             const { join } = require('node:path');
-            writeFileSync(join(process.env.RUNNER_TEMP, 'avm-release-notes.md'), current.body ?? '', { flag: 'wx' });
+            writeFileSync(join(process.env.RUNNER_TEMP, 'avm-release-pr.json'), JSON.stringify({
+              number: eventPr.number, changesTerraform, title: current.title, body: current.body
+            }), { flag: 'wx' });
       - name: Check out trusted Tools source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -63,12 +65,18 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: .avm-tools
           persist-credentials: false
-      - name: Validate additional release notes
+      - name: Validate release title and notes
         shell: pwsh
         env:
           AVM_TOOLS_PATH: ${{ github.workspace }}/.avm-tools
         run: |
           $ErrorActionPreference = 'Stop'
           $module = Import-Module (Join-Path $env:AVM_TOOLS_PATH 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -PassThru
-          $body = [IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'avm-release-notes.md'))
-          $null = & $module { param($Body) Read-AvmTerraformReleaseAdditionalNote -Body $Body } $body
+          $pr = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'avm-release-pr.json') -Raw | ConvertFrom-Json -AsHashtable
+          $null = & $module {
+            param($PullRequest)
+            if ($PullRequest.changesTerraform) {
+              Assert-AvmTerraformReleaseTitle -PullRequestNumber $PullRequest.number -Title ([string]$PullRequest.title)
+            }
+            Read-AvmTerraformReleaseAdditionalNote -Body ([string]$PullRequest.body)
+          } $pr

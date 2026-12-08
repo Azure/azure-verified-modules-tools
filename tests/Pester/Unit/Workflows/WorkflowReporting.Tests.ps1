@@ -391,12 +391,13 @@ Describe 'Terraform monorepo caller aggregate' {
                 number = 42; head = @{ sha = 'current'; repo = @{ full_name = 'Azure/avm' } }; labels = @()
             } }
         $script:comments = [Collections.Generic.List[hashtable]]::new()
+        $script:liveLabels = @()
         $script:nextId = 0
         $script:concurrentPublish = $false
         Mock -ModuleName Avm.Authoring Invoke-AvmGitHubApi {
             param($Endpoint, $Method = 'GET', $Body)
             if ($Endpoint -eq 'repos/Azure/avm/pulls/42') {
-                return @{ head = @{ sha = 'current' }; labels = @() }
+                return @{ head = @{ sha = 'current' }; labels = $script:liveLabels }
             }
             if ($Method -ceq 'GET') { return $script:comments.ToArray() }
             if ($Method -ceq 'POST') {
@@ -459,6 +460,23 @@ Describe 'Terraform monorepo caller aggregate' {
         (Invoke-TestWorkflowReport -RunNumber 100 -RunAttempt 1).CommentPublished | Should -BeFalse
         $script:comments | Should -HaveCount 1
         $script:comments[0].body | Should -Match 'Applicable module checks passed'
+    }
+
+    It 'replaces older passing feedback when the current initializer fails before reading E2E labels' {
+        $script:liveLabels = @(@{ name = 'PR: Run Required E2E Tests' })
+        $script:results.initialize.outputs.requiredRequested = 'true'
+        $script:results.check.result = 'success'
+        (Invoke-TestWorkflowReport -RunNumber 100).CommentPublished | Should -BeTrue
+        $script:comments[0].body | Should -Match 'Applicable module checks passed'
+
+        $script:results.initialize = @{ result = 'failure'; outputs = @{} }
+        $script:results.check.result = 'skipped'
+        $report = Invoke-TestWorkflowReport -RunNumber 101
+        $report.Passed | Should -BeFalse
+        $report.CommentPublished | Should -BeTrue
+        $script:comments | Should -HaveCount 1
+        $script:comments[0].body | Should -Match 'Terraform initialization did not succeed'
+        $script:comments[0].body | Should -Not -Match 'Applicable module checks passed'
     }
 
     It 'reports <Case> as passed=<Passed> without requiring shard E2E outputs' -ForEach @(

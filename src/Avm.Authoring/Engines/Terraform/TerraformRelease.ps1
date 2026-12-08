@@ -110,16 +110,21 @@ function Test-AvmTerraformReleaseTreeChanged {
     return $diff.ExitCode -eq 1
 }
 
+function Assert-AvmTerraformReleaseTitle {
+    param([long] $PullRequestNumber, [string] $Title)
+
+    if ([string]::IsNullOrWhiteSpace($Title) -or $Title -cnotmatch
+        '^(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^)]+\))?!?: \S.*$') {
+        throw [AvmConfigurationException]::new(
+            "Pull request #$PullRequestNumber must have a conventional-commit title.")
+    }
+}
+
 function Assert-AvmTerraformReleasePullRequest {
     param([Parameter(Mandatory)] [object] $PullRequest)
 
     $number = [long]$PullRequest.number
-    $title = [string]$PullRequest.title
-    if ([string]::IsNullOrWhiteSpace($title) -or $title -cnotmatch
-        '^(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^)]+\))?!?: \S.*$') {
-        throw [AvmConfigurationException]::new(
-            "Pull request #$number must have a conventional-commit title.")
-    }
+    Assert-AvmTerraformReleaseTitle -PullRequestNumber $number -Title ([string]$PullRequest.title)
     $labels = @($PullRequest.labels | ForEach-Object { [string]$_.name })
     $bumpLabels = @($labels | Where-Object {
             $_ -cin @('major', 'minor', 'patch')

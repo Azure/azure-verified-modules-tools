@@ -227,8 +227,9 @@ jobs:
 
 This check reads live labels, changed paths, and release notes on same-repository
 and fork PRs. Changes to `tf/` require exactly one `major`, `minor`, or `patch`
-label; other PRs must have none. Edits and label changes do not start a new
-`.Module - PR Check` suite. The separate semantic-title workflow validates titles.
+label and a title the Terraform release parser accepts; other PRs must have no
+bump labels. Edits and label changes do not start a new `.Module - PR Check`
+suite. The separate semantic-title workflow remains unchanged.
 The release-label check context is
 `Release labels / Validate release labels`.
 

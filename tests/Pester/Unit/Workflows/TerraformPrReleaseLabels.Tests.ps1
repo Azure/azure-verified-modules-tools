@@ -14,7 +14,7 @@ Describe 'Terraform pull request release labels' {
 const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
 const fixture = JSON.parse(process.env.AVM_FIXTURE);
 const script = process.env.AVM_SCRIPT;
-const { action, labels, files, count, fork, moved, body } = fixture;
+const { action, labels, files, count, fork, moved, body, title } = fixture;
 const calls = [];
 const base = { sha: 'b'.repeat(40) };
 const head = { sha: 'a'.repeat(40), repo: { fork } };
@@ -22,7 +22,7 @@ const path = '.github/workflows/terraform-pr-release-labels.yml';
 const context = {
   repo: { owner: 'Azure', repo: 'avm' }, eventName: 'pull_request',
   payload: { action, pull_request: { number: 42, head, base, labels: [{name: 'event-stale-label'}],
-    body: '# Additional Release Notes\n\n# Additional Release Notes' } }
+    title: 'fix: stale event title', body: '# Additional Release Notes\n\n# Additional Release Notes' } }
 };
 const listFiles = () => {};
 let reads = 0;
@@ -34,7 +34,7 @@ const github = {
       if (options.pull_number !== 42) throw new Error('wrong pull request');
       return { data: {
         head, base: moved && ++reads === 2 ? { sha: 'c'.repeat(40) } : base,
-        changed_files: count, labels: labels.map(name => ({ name })), body
+        changed_files: count, labels: labels.map(name => ({ name })), body, title
       } };
     }
   } },
@@ -61,13 +61,14 @@ const github = {
                 [object[]] $Files,
                 [string[]] $Labels = @(),
                 [string] $Body,
+                [string] $Title = 'fix: change Terraform module',
                 [switch] $Fork,
                 [switch] $Moved,
                 [int] $Count = $Files.Count
             )
             $callerJob = $script:caller.jobs['release-labels']
             $fixture = @{
-                action = $Action; files = $Files; labels = $Labels; count = $Count; body = $Body
+                action = $Action; files = $Files; labels = $Labels; count = $Count; body = $Body; title = $Title
                 fork = $Fork.IsPresent; moved = $Moved.IsPresent
                 events = $script:caller.on.pull_request.types; workflow = $callerJob.uses
                 check = "$($callerJob.name) / $($script:job.name)"
@@ -151,6 +152,16 @@ const github = {
             Should -Throw '*more than one Additional Release Notes heading*'
         $result = Invoke-ReleaseLabelCheck @parameters -Body "<!--`n# Additional Release Notes`n-->`n`n# Additional Release Notes`nCorrected."
         $result.ExitCode | Should -Be 0 -Because $result.StdErr
+    }
+
+    It 'blocks an edited module title the release parser rejects and accepts a corrected title on the same head' {
+        $parameters = @{ Action = 'edited'; Files = @(@{ filename = 'tf/ptn/example/main.tf' }); Labels = @('patch'); Fork = $true }
+        { Invoke-ReleaseLabelCheck @parameters -Title 'FIX(example): uppercase type' } |
+            Should -Throw '*Pull request #42 must have a conventional-commit title*'
+        $result = Invoke-ReleaseLabelCheck @parameters -Title 'fix(example)!: change behavior'
+        $result.ExitCode | Should -Be 0 -Because $result.StdErr
+        $nonModule = Invoke-ReleaseLabelCheck -Action edited -Files @(@{ filename = 'README.md' }) -Title 'Readme update'
+        $nonModule.ExitCode | Should -Be 0 -Because $nonModule.StdErr
     }
 
     It 'allows a same-head edit to supersede a run without cancelling a different head or PR' {
