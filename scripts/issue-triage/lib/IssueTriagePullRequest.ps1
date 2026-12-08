@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 
-$script:AvmTriagePullRequestScanQuery = @'
+$script:AvmIssueTriagePullRequestScanQuery = @'
 query($owner: String!, $repo: String!, $endCursor: String) {
   repository(owner: $owner, name: $repo) {
     pullRequests(first: 50, after: $endCursor, states: [OPEN, CLOSED, MERGED], orderBy: {field: UPDATED_AT, direction: DESC}) {
@@ -24,7 +24,7 @@ query($owner: String!, $repo: String!, $endCursor: String) {
 }
 '@
 
-$script:AvmTriagePullRequestCommitQuery = @'
+$script:AvmIssueTriagePullRequestCommitQuery = @'
 query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
@@ -44,7 +44,7 @@ query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
 }
 '@
 
-$script:AvmTriageOpenPullRequestQuery = @'
+$script:AvmIssueTriageOpenPullRequestQuery = @'
 query($owner: String!, $repo: String!, $endCursor: String) {
   repository(owner: $owner, name: $repo) {
     pullRequests(first: 50, after: $endCursor, states: [OPEN], orderBy: {field: UPDATED_AT, direction: DESC}) {
@@ -67,7 +67,7 @@ query($owner: String!, $repo: String!, $endCursor: String) {
 }
 '@
 
-$script:AvmTriageMergedPullRequestQuery = @'
+$script:AvmIssueTriageMergedPullRequestQuery = @'
 query($owner: String!, $repo: String!, $since: GitTimestamp!, $path: String) {
   repository(owner: $owner, name: $repo) {
     defaultBranchRef {
@@ -102,14 +102,14 @@ query($owner: String!, $repo: String!, $since: GitTimestamp!, $path: String) {
 }
 '@
 
-$script:AvmTriageRequiredSources = @(
+$script:AvmIssueTriageRequiredSources = @(
     'timeline_cross_reference', 'issue_number_search_title', 'issue_number_search_body',
     'issue_number_search_comment', 'commit_body_refs', 'commit_message_reference')
-$script:AvmTriageExactSources = @('issue_number_search_title', 'issue_number_search_body', 'issue_number_search_comment')
-$script:AvmTriageCommitSources = @('commit_body_refs', 'commit_message_reference')
-$script:AvmTriageInventorySources = @('open_pr_inventory', 'merged_pr_inventory')
+$script:AvmIssueTriageExactSources = @('issue_number_search_title', 'issue_number_search_body', 'issue_number_search_comment')
+$script:AvmIssueTriageCommitSources = @('commit_body_refs', 'commit_message_reference')
+$script:AvmIssueTriageInventorySources = @('open_pr_inventory', 'merged_pr_inventory')
 
-function Get-AvmTriageResolvedModulePath {
+function Get-AvmIssueTriageResolvedModulePath {
     <#
     .SYNOPSIS
         Read a validated top-level module path from module-scope.json, or an empty string.
@@ -118,14 +118,14 @@ function Get-AvmTriageResolvedModulePath {
     [OutputType([string])]
     param([Parameter(Mandatory)] [string] $OutputDirectory)
 
-    $scope = Read-AvmTriageJsonFile -Path (Join-Path $OutputDirectory 'module-scope.json')
+    $scope = Read-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'module-scope.json')
     if ($scope -isnot [Collections.IDictionary] -or $scope['resolved'] -isnot [bool] -or -not $scope['resolved']) { return '' }
     $path = $scope['module_path']
     if ($path -is [string] -and $path -cmatch '^avm/(res|ptn|utl)/[a-z0-9-]+/[a-z0-9-]+$') { return $path }
     return ''
 }
 
-function Test-AvmTriageRepositoryAndIssue {
+function Test-AvmIssueTriageTarget {
     [CmdletBinding()]
     [OutputType([bool])]
     param([AllowEmptyString()] [string] $Repository, [AllowEmptyString()] [string] $IssueNumber)
@@ -133,7 +133,7 @@ function Test-AvmTriageRepositoryAndIssue {
     return $Repository -cmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -and $IssueNumber -cmatch '^[1-9][0-9]*$'
 }
 
-function Write-AvmTriagePullRequestFailure {
+function Write-AvmIssueTriagePullRequestFailureContract {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $OutputDirectory,
@@ -142,13 +142,13 @@ function Write-AvmTriagePullRequestFailure {
         [Parameter(Mandatory)] [string] $Message
     )
 
-    $issue = ConvertTo-AvmTriageNumberOrString -Value $IssueNumber
+    $issue = ConvertTo-AvmIssueTriageIssueNumber -Value $IssueNumber
     $indexPath = Join-Path $OutputDirectory 'pr-candidate-screening-index.json'
-    Write-AvmTriageJsonFile -Path $indexPath -InputObject ([ordered]@{
+    Write-AvmIssueTriageJsonFile -Path $indexPath -InputObject ([ordered]@{
             version = 1; issue_number = $issue; repository = $Repository; loaded = $false; complete = $false
             success = $false; errors = @($Message); candidate_count = 0; required_inspection = @(); open_inventory_screening = @()
         })
-    Write-AvmTriageJsonFile -Path (Join-Path $OutputDirectory 'pr-candidate-status.json') -InputObject ([ordered]@{
+    Write-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'pr-candidate-status.json') -InputObject ([ordered]@{
             issue_number = $issue; repository = $Repository; loaded = $false; complete = $false; success = $false
             errors = @($Message); candidate_count = 0; open_inventory_count = 0; merged_inventory_count = 0
             required_inspection_count = 0; required_inspection_numbers = @()
@@ -159,7 +159,8 @@ function Write-AvmTriagePullRequestFailure {
         })
 }
 
-function ConvertTo-AvmTriagePullRequestCandidate {
+function New-AvmIssueTriagePullRequestCandidate {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Constructs an in-memory object; no state is changed.')]
     [CmdletBinding()]
     [OutputType([Collections.Specialized.OrderedDictionary])]
     param(
@@ -176,11 +177,11 @@ function ConvertTo-AvmTriagePullRequestCandidate {
 
     return [ordered]@{
         number = $Number; title = $Title; url = $Url; state = $State; draft = $Draft; merged = $Merged
-        body = Get-AvmTriageAlternative -Value $Body -Fallback ''; source = $Source; detail = $Detail
+        body = Get-AvmIssueTriageJsonFallback -Value $Body -Fallback ''; source = $Source; detail = $Detail
     }
 }
 
-function Get-AvmTriageReferencePattern {
+function Get-AvmIssueTriageReferencePattern {
     <#
     .SYNOPSIS
         Build the issue-reference patterns used to match PR titles, bodies, and commits.
@@ -201,7 +202,7 @@ function Get-AvmTriageReferencePattern {
     }
 }
 
-function Test-AvmTriageReference {
+function Test-AvmIssueTriageIssueReference {
     [CmdletBinding()]
     [OutputType([bool])]
     param([AllowNull()] [object] $Text, [Parameter(Mandatory)] [hashtable] $Pattern)
@@ -210,7 +211,7 @@ function Test-AvmTriageReference {
     return $Pattern.Number.IsMatch($Text) -or $Pattern.Qualified.IsMatch($Text)
 }
 
-function Get-AvmTriageCommitCandidate {
+function Get-AvmIssueTriageCommitCandidate {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [Collections.IDictionary] $PullRequest,
@@ -218,21 +219,21 @@ function Get-AvmTriageCommitCandidate {
         [Parameter(Mandatory)] [string] $IssueNumber
     )
 
-    foreach ($node in @(Get-AvmTriageItem -InputObject (Get-AvmTriageProperty -InputObject $PullRequest -Path 'commits', 'nodes'))) {
-        $commit = Get-AvmTriageProperty -InputObject $node -Path 'commit'
-        $message = Get-AvmTriageProperty -InputObject $commit -Path 'message'
-        if (-not (Test-AvmTriageReference -Text $message -Pattern $Pattern)) { continue }
+    foreach ($node in @(Get-AvmIssueTriageJsonArrayItem -InputObject (Get-AvmIssueTriageJsonProperty -InputObject $PullRequest -Path 'commits', 'nodes'))) {
+        $commit = Get-AvmIssueTriageJsonProperty -InputObject $node -Path 'commit'
+        $message = Get-AvmIssueTriageJsonProperty -InputObject $commit -Path 'message'
+        if (-not (Test-AvmIssueTriageIssueReference -Text $message -Pattern $Pattern)) { continue }
         $source = if ($Pattern.Closing.IsMatch($message)) { 'commit_body_refs' } else { 'commit_message_reference' }
-        $candidate = ConvertTo-AvmTriagePullRequestCandidate -Number $PullRequest['number'] -Title $PullRequest['title'] -Url $PullRequest['url'] `
+        $candidate = New-AvmIssueTriagePullRequestCandidate -Number $PullRequest['number'] -Title $PullRequest['title'] -Url $PullRequest['url'] `
             -State $PullRequest['state'] -Draft $PullRequest['isDraft'] -Merged $PullRequest['merged'] -Body $PullRequest['body'] `
             -Source $source -Detail "Commit message references #$IssueNumber"
-        $candidate['sha'] = Get-AvmTriageProperty -InputObject $commit -Path 'oid'
+        $candidate['sha'] = Get-AvmIssueTriageJsonProperty -InputObject $commit -Path 'oid'
         $candidate['message'] = $message
         , $candidate
     }
 }
 
-function Add-AvmTriageTimelineCandidate {
+function Add-AvmIssueTriageTimelineCandidate {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [hashtable] $Context,
@@ -240,38 +241,38 @@ function Add-AvmTriageTimelineCandidate {
     )
 
     try {
-        $pages = Invoke-AvmTriageGitHub -ArgumentList @(
+        $pages = Invoke-AvmIssueTriageGitHubCli -ArgumentList @(
             'api', '--paginate', '--slurp', "repos/$($Context.Repository)/issues/$($Context.IssueNumber)/timeline?per_page=100")
     }
     catch {
-        Add-AvmTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "timeline: gh api fetch failed for issue #$($Context.IssueNumber)"
+        Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "timeline: gh api fetch failed for issue #$($Context.IssueNumber)"
         return
     }
     try {
         $found = [Collections.Generic.List[object]]::new()
         $repositoryUrl = "https://api.github.com/repos/$($Context.Repository)"
-        foreach ($entry in @(Get-AvmTriagePageItem -Pages $pages)) {
-            if ((Get-AvmTriageProperty -InputObject $entry -Path 'event') -cne 'cross-referenced') { continue }
-            $source = Get-AvmTriageProperty -InputObject $entry -Path 'source'
-            $issue = if ($source -is [Collections.IDictionary]) { Get-AvmTriageProperty -InputObject $source -Path 'issue' } else { $null }
-            if (-not (Test-AvmTriageTruthy -Value $issue)) { continue }
-            if ((Get-AvmTriageProperty -InputObject $issue -Path 'repository_url') -cne $repositoryUrl) { continue }
-            if ($null -eq (Get-AvmTriageProperty -InputObject $issue -Path 'pull_request')) { continue }
-            $found.Add((ConvertTo-AvmTriagePullRequestCandidate -Number $issue['number'] -Title $issue['title'] -Url $issue['html_url'] `
-                        -State (ConvertTo-AvmTriageAsciiCase -Upper -Text ([string](Get-AvmTriageAlternative -Value (Get-AvmTriageProperty -InputObject $issue -Path 'state') -Fallback 'unknown'))) `
-                        -Draft (Get-AvmTriageAlternative -Value (Get-AvmTriageProperty -InputObject $issue -Path 'draft') -Fallback $false) `
-                        -Merged ($null -ne (Get-AvmTriageProperty -InputObject $issue -Path 'pull_request', 'merged_at')) `
-                        -Body (Get-AvmTriageProperty -InputObject $issue -Path 'body') -Source 'timeline_cross_reference' `
+        foreach ($entry in @(Get-AvmIssueTriagePaginatedItem -Pages $pages)) {
+            if ((Get-AvmIssueTriageJsonProperty -InputObject $entry -Path 'event') -cne 'cross-referenced') { continue }
+            $source = Get-AvmIssueTriageJsonProperty -InputObject $entry -Path 'source'
+            $issue = if ($source -is [Collections.IDictionary]) { Get-AvmIssueTriageJsonProperty -InputObject $source -Path 'issue' } else { $null }
+            if (-not (Test-AvmIssueTriageJsonTruthy -Value $issue)) { continue }
+            if ((Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'repository_url') -cne $repositoryUrl) { continue }
+            if ($null -eq (Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'pull_request')) { continue }
+            $found.Add((New-AvmIssueTriagePullRequestCandidate -Number $issue['number'] -Title $issue['title'] -Url $issue['html_url'] `
+                        -State (ConvertTo-AvmIssueTriageAsciiCase -Upper -Text ([string](Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'state') -Fallback 'unknown'))) `
+                        -Draft (Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'draft') -Fallback $false) `
+                        -Merged ($null -ne (Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'pull_request', 'merged_at')) `
+                        -Body (Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'body') -Source 'timeline_cross_reference' `
                         -Detail 'Timeline cross-reference on the issue (includes non-closing mentions)'))
         }
         $Candidates.AddRange($found)
     }
     catch {
-        Add-AvmTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "timeline: jq processing failed for issue #$($Context.IssueNumber)"
+        Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "timeline: jq processing failed for issue #$($Context.IssueNumber)"
     }
 }
 
-function Add-AvmTriageReferenceScanCandidate {
+function Add-AvmIssueTriageReferenceScanCandidate {
     <#
     .SYNOPSIS
         Scan PRs newest-updated first for exact references to the issue in titles, bodies, and commits.
@@ -290,7 +291,7 @@ function Add-AvmTriageReferenceScanCandidate {
     $limits = $Context.Configuration['pullRequests']
     $pages = [Collections.Generic.List[object]]::new()
     if (-not $Context.IssueCreated) {
-        Add-AvmTriageError -ErrorLog $Context.Errors -Message 'graphql pr scan: issue creation time unavailable, so the scan has no safe stopping point'
+        Add-AvmIssueTriageError -ErrorLog $Context.Errors -Message 'graphql pr scan: issue creation time unavailable, so the scan has no safe stopping point'
     }
     else {
         $cursor = ''
@@ -298,106 +299,106 @@ function Add-AvmTriageReferenceScanCandidate {
         while ($true) {
             $page++
             if ($page -gt $limits['scanMaxPages']) {
-                Add-AvmTriageError -ErrorLog $Context.Errors -Message "graphql pr scan: reached $($limits['scanMaxPages']) pages before PRs older than the issue - results may be partial"
+                Add-AvmIssueTriageError -ErrorLog $Context.Errors -Message "graphql pr scan: reached $($limits['scanMaxPages']) pages before PRs older than the issue - results may be partial"
                 break
             }
-            $arguments = @('api', 'graphql', '-f', "query=$script:AvmTriagePullRequestScanQuery", '-f', "owner=$owner", '-f', "repo=$name")
+            $arguments = @('api', 'graphql', '-f', "query=$script:AvmIssueTriagePullRequestScanQuery", '-f', "owner=$owner", '-f', "repo=$name")
             if ($cursor) { $arguments += @('-f', "endCursor=$cursor") }
-            try { $response = Invoke-AvmTriageGitHub -ArgumentList $arguments }
+            try { $response = Invoke-AvmIssueTriageGitHubCli -ArgumentList $arguments }
             catch {
-                Add-AvmTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "graphql pr scan: page $page fetch failed for repo $($Context.Repository)"
+                Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "graphql pr scan: page $page fetch failed for repo $($Context.Repository)"
                 break
             }
             $pages.Add($response)
-            $connection = Get-AvmTriageProperty -InputObject $response -Path 'data', 'repository', 'pullRequests'
-            $hasNext = Get-AvmTriageProperty -InputObject $connection -Path 'pageInfo', 'hasNextPage'
-            $cursor = [string](Get-AvmTriageAlternative -Value (Get-AvmTriageProperty -InputObject $connection -Path 'pageInfo', 'endCursor') -Fallback '')
-            $updated = Get-AvmTriageSortedString -InputObject @(Get-AvmTriageItem -InputObject (Get-AvmTriageProperty -InputObject $connection -Path 'nodes') |
-                    ForEach-Object { Get-AvmTriageProperty -InputObject $_ -Path 'updatedAt' })
+            $connection = Get-AvmIssueTriageJsonProperty -InputObject $response -Path 'data', 'repository', 'pullRequests'
+            $hasNext = Get-AvmIssueTriageJsonProperty -InputObject $connection -Path 'pageInfo', 'hasNextPage'
+            $cursor = [string](Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $connection -Path 'pageInfo', 'endCursor') -Fallback '')
+            $updated = Get-AvmIssueTriageSortedUniqueString -InputObject @(Get-AvmIssueTriageJsonArrayItem -InputObject (Get-AvmIssueTriageJsonProperty -InputObject $connection -Path 'nodes') |
+                    ForEach-Object { Get-AvmIssueTriageJsonProperty -InputObject $_ -Path 'updatedAt' })
             if ($hasNext -isnot [bool] -or -not $hasNext -or -not $cursor) { break }
             if ($updated.Count -gt 0 -and [string]::CompareOrdinal($updated[0], $Context.IssueCreated) -lt 0) { break }
         }
     }
     if ($pages.Count -eq 0) { return }
 
-    $pattern = Get-AvmTriageReferencePattern -Repository $Context.Repository -IssueNumber $number
+    $pattern = Get-AvmIssueTriageReferencePattern -Repository $Context.Repository -IssueNumber $number
     $pullRequests = @(foreach ($response in $pages) {
-            Get-AvmTriageItem -InputObject (Get-AvmTriageProperty -InputObject $response -Path 'data', 'repository', 'pullRequests', 'nodes')
+            Get-AvmIssueTriageJsonArrayItem -InputObject (Get-AvmIssueTriageJsonProperty -InputObject $response -Path 'data', 'repository', 'pullRequests', 'nodes')
         })
     try {
         $found = [Collections.Generic.List[object]]::new()
         foreach ($pr in $pullRequests) {
             foreach ($field in @('title', 'body')) {
-                $text = [string](Get-AvmTriageAlternative -Value $pr[$field] -Fallback '')
-                if (Test-AvmTriageReference -Text $text -Pattern $pattern) {
-                    $found.Add((ConvertTo-AvmTriagePullRequestCandidate -Number $pr['number'] -Title $pr['title'] -Url $pr['url'] -State $pr['state'] `
+                $text = [string](Get-AvmIssueTriageJsonFallback -Value $pr[$field] -Fallback '')
+                if (Test-AvmIssueTriageIssueReference -Text $text -Pattern $pattern) {
+                    $found.Add((New-AvmIssueTriagePullRequestCandidate -Number $pr['number'] -Title $pr['title'] -Url $pr['url'] -State $pr['state'] `
                                 -Draft $pr['isDraft'] -Merged $pr['merged'] -Body $pr['body'] -Source "issue_number_search_$field" `
                                 -Detail "PR $field contains #$number or a repo-qualified reference"))
                 }
             }
-            foreach ($candidate in @(Get-AvmTriageCommitCandidate -PullRequest $pr -Pattern $pattern -IssueNumber $number)) { $found.Add($candidate) }
+            foreach ($candidate in @(Get-AvmIssueTriageCommitCandidate -PullRequest $pr -Pattern $pattern -IssueNumber $number)) { $found.Add($candidate) }
         }
         $Candidates.AddRange($found)
     }
     catch {
-        Add-AvmTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "graphql pr scan: jq processing failed for issue #$number"
+        Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "graphql pr scan: jq processing failed for issue #$number"
     }
 
     $truncated = [Collections.Generic.SortedDictionary[long, string]]::new()
     try {
         foreach ($pr in $pullRequests) {
-            $info = Get-AvmTriageProperty -InputObject $pr -Path 'commits', 'pageInfo'
-            if ((Get-AvmTriageProperty -InputObject $info -Path 'hasNextPage') -isnot [bool] -or -not $info['hasNextPage']) { continue }
+            $info = Get-AvmIssueTriageJsonProperty -InputObject $pr -Path 'commits', 'pageInfo'
+            if ((Get-AvmIssueTriageJsonProperty -InputObject $info -Path 'hasNextPage') -isnot [bool] -or -not $info['hasNextPage']) { continue }
             if (-not $truncated.ContainsKey([long]$pr['number'])) {
-                $truncated[[long]$pr['number']] = [string](Get-AvmTriageAlternative -Value $info['endCursor'] -Fallback '')
+                $truncated[[long]$pr['number']] = [string](Get-AvmIssueTriageJsonFallback -Value $info['endCursor'] -Fallback '')
             }
         }
     }
     catch {
-        Add-AvmTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message 'graphql pr scan: jq commit-pagination check failed'
+        Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message 'graphql pr scan: jq commit-pagination check failed'
     }
     $maxPages = [int]$limits['commitPagesPerPullRequest']
     foreach ($long in $truncated.GetEnumerator()) {
         $cursor = $long.Value
         if (-not $cursor) {
-            Add-AvmTriageError -ErrorLog $Context.Errors -Message "graphql pr scan: PR #$($long.Key) has more than 100 commits but no continuation cursor; commit-reference evidence is incomplete"
+            Add-AvmIssueTriageError -ErrorLog $Context.Errors -Message "graphql pr scan: PR #$($long.Key) has more than 100 commits but no continuation cursor; commit-reference evidence is incomplete"
             continue
         }
         $commitPages = 0
         while ($cursor) {
             $commitPages++
             if ($commitPages -gt $maxPages) {
-                Add-AvmTriageError -ErrorLog $Context.Errors -Message "graphql pr scan: PR #$($long.Key) has more than $(100 * ($maxPages + 1)) commits; commit-reference evidence is incomplete"
+                Add-AvmIssueTriageError -ErrorLog $Context.Errors -Message "graphql pr scan: PR #$($long.Key) has more than $(100 * ($maxPages + 1)) commits; commit-reference evidence is incomplete"
                 break
             }
             try {
-                $response = Invoke-AvmTriageGitHub -ArgumentList @(
-                    'api', 'graphql', '-f', "query=$script:AvmTriagePullRequestCommitQuery", '-f', "owner=$owner", '-f', "repo=$name",
+                $response = Invoke-AvmIssueTriageGitHubCli -ArgumentList @(
+                    'api', 'graphql', '-f', "query=$script:AvmIssueTriagePullRequestCommitQuery", '-f', "owner=$owner", '-f', "repo=$name",
                     '-F', "number=$($long.Key)", '-f', "endCursor=$cursor")
             }
             catch {
-                Add-AvmTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "graphql pr scan: commit page $commitPages fetch failed for PR #$($long.Key); commit-reference evidence is incomplete"
+                Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "graphql pr scan: commit page $commitPages fetch failed for PR #$($long.Key); commit-reference evidence is incomplete"
                 break
             }
-            $pr = Get-AvmTriageProperty -InputObject $response -Path 'data', 'repository', 'pullRequest'
+            $pr = Get-AvmIssueTriageJsonProperty -InputObject $response -Path 'data', 'repository', 'pullRequest'
             try {
                 if ($pr -is [Collections.IDictionary]) {
-                    $Candidates.AddRange([object[]]@(Get-AvmTriageCommitCandidate -PullRequest $pr -Pattern $pattern -IssueNumber $number))
+                    $Candidates.AddRange([object[]]@(Get-AvmIssueTriageCommitCandidate -PullRequest $pr -Pattern $pattern -IssueNumber $number))
                 }
             }
             catch {
-                Add-AvmTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "graphql pr scan: jq commit processing failed for PR #$($long.Key)"
+                Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "graphql pr scan: jq commit processing failed for PR #$($long.Key)"
             }
-            $info = Get-AvmTriageProperty -InputObject $pr -Path 'commits', 'pageInfo'
-            $cursor = if ((Get-AvmTriageProperty -InputObject $info -Path 'hasNextPage') -eq $true) {
-                [string](Get-AvmTriageAlternative -Value $info['endCursor'] -Fallback '')
+            $info = Get-AvmIssueTriageJsonProperty -InputObject $pr -Path 'commits', 'pageInfo'
+            $cursor = if ((Get-AvmIssueTriageJsonProperty -InputObject $info -Path 'hasNextPage') -eq $true) {
+                [string](Get-AvmIssueTriageJsonFallback -Value $info['endCursor'] -Fallback '')
             }
             else { '' }
         }
     }
 }
 
-function Add-AvmTriageOpenInventoryCandidate {
+function Add-AvmIssueTriageOpenInventoryCandidate {
     <#
     .SYNOPSIS
         Add open PRs that change, name, or cannot be ruled out for the module; every open PR when unscoped.
@@ -411,34 +412,34 @@ function Add-AvmTriageOpenInventoryCandidate {
     $owner, $name = $Context.Repository.Split('/', 2)
     $module = $Context.ModulePath
     try {
-        $pages = Invoke-AvmTriageGitHub -ArgumentList @(
-            'api', 'graphql', '--paginate', '--slurp', '-f', "query=$script:AvmTriageOpenPullRequestQuery", '-f', "owner=$owner", '-f', "repo=$name")
+        $pages = Invoke-AvmIssueTriageGitHubCli -ArgumentList @(
+            'api', 'graphql', '--paginate', '--slurp', '-f', "query=$script:AvmIssueTriageOpenPullRequestQuery", '-f', "owner=$owner", '-f', "repo=$name")
     }
     catch {
-        Add-AvmTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "open pr inventory: gh api graphql fetch failed for repo $($Context.Repository)"
+        Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "open pr inventory: gh api graphql fetch failed for repo $($Context.Repository)"
         return
     }
-    $pullRequests = @(foreach ($response in @(Get-AvmTriageItem -InputObject $pages)) {
-            Get-AvmTriageItem -InputObject (Get-AvmTriageProperty -InputObject $response -Path 'data', 'repository', 'pullRequests', 'nodes')
+    $pullRequests = @(foreach ($response in @(Get-AvmIssueTriageJsonArrayItem -InputObject $pages)) {
+            Get-AvmIssueTriageJsonArrayItem -InputObject (Get-AvmIssueTriageJsonProperty -InputObject $response -Path 'data', 'repository', 'pullRequests', 'nodes')
         })
     $Context.OpenPullRequestTotal = [long]$pullRequests.Count
     try {
         $found = [Collections.Generic.List[object]]::new()
         foreach ($pr in $pullRequests) {
             $files = [Collections.Generic.List[object]]::new()
-            foreach ($node in @(Get-AvmTriageItem -InputObject (Get-AvmTriageProperty -InputObject $pr -Path 'files', 'nodes'))) {
-                $files.Add((Get-AvmTriageProperty -InputObject $node -Path 'path'))
+            foreach ($node in @(Get-AvmIssueTriageJsonArrayItem -InputObject (Get-AvmIssueTriageJsonProperty -InputObject $pr -Path 'files', 'nodes'))) {
+                $files.Add((Get-AvmIssueTriageJsonProperty -InputObject $node -Path 'path'))
             }
-            $truncated = Get-AvmTriageAlternative -Value (Get-AvmTriageProperty -InputObject $pr -Path 'files', 'pageInfo', 'hasNextPage') -Fallback $false
+            $truncated = Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $pr -Path 'files', 'pageInfo', 'hasNextPage') -Fallback $false
             $touches = $module -ne '' -and @($files | Where-Object { ([string]$_).StartsWith("$module/", [StringComparison]::Ordinal) }).Count -gt 0
-            $text = [string](Get-AvmTriageAlternative -Value $pr['title'] -Fallback '') + ' ' + [string](Get-AvmTriageAlternative -Value $pr['body'] -Fallback '')
+            $text = [string](Get-AvmIssueTriageJsonFallback -Value $pr['title'] -Fallback '') + ' ' + [string](Get-AvmIssueTriageJsonFallback -Value $pr['body'] -Fallback '')
             $mentions = $module -ne '' -and $text.Contains($module, [StringComparison]::Ordinal)
-            if (-not ($module -eq '' -or $touches -or $mentions -or (Test-AvmTriageTruthy -Value $truncated))) { continue }
+            if (-not ($module -eq '' -or $touches -or $mentions -or (Test-AvmIssueTriageJsonTruthy -Value $truncated))) { continue }
             $detail = if ($module -eq '') { 'Current open PR; module scope unresolved, so every open PR is screened' }
             elseif ($touches) { "Current open PR that changes files under $module" }
             elseif ($mentions) { "Current open PR whose title or body names $module" }
             else { 'Current open PR with more than 100 changed files; this module cannot be ruled out' }
-            $candidate = ConvertTo-AvmTriagePullRequestCandidate -Number $pr['number'] -Title $pr['title'] -Url $pr['url'] -State $pr['state'] `
+            $candidate = New-AvmIssueTriagePullRequestCandidate -Number $pr['number'] -Title $pr['title'] -Url $pr['url'] -State $pr['state'] `
                 -Draft $pr['isDraft'] -Merged $pr['merged'] -Body $pr['body'] -Source 'open_pr_inventory' -Detail $detail
             $candidate['file_names'] = $files
             $candidate['files_truncated'] = $truncated
@@ -448,15 +449,15 @@ function Add-AvmTriageOpenInventoryCandidate {
         $Candidates.AddRange($found)
     }
     catch {
-        Add-AvmTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message 'open pr inventory: jq processing failed'
+        Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message 'open pr inventory: jq processing failed'
     }
-    $last = @(Get-AvmTriageItem -InputObject $pages) | Select-Object -Last 1
-    if ((Get-AvmTriageProperty -InputObject $last -Path 'data', 'repository', 'pullRequests', 'pageInfo', 'hasNextPage') -eq $true) {
-        Add-AvmTriageError -ErrorLog $Context.Errors -Message 'open pr inventory: pagination did not complete (hasNextPage still true) - results may be partial'
+    $last = @(Get-AvmIssueTriageJsonArrayItem -InputObject $pages) | Select-Object -Last 1
+    if ((Get-AvmIssueTriageJsonProperty -InputObject $last -Path 'data', 'repository', 'pullRequests', 'pageInfo', 'hasNextPage') -eq $true) {
+        Add-AvmIssueTriageError -ErrorLog $Context.Errors -Message 'open pr inventory: pagination did not complete (hasNextPage still true) - results may be partial'
     }
 }
 
-function Add-AvmTriageMergedInventoryCandidate {
+function Add-AvmIssueTriageMergedInventoryCandidate {
     <#
     .SYNOPSIS
         Add recently merged default-branch PRs that changed the module, newest merge first.
@@ -472,52 +473,52 @@ function Add-AvmTriageMergedInventoryCandidate {
     $limits = $Context.Configuration['pullRequests']
     $lookback = -1 * [int]$limits['mergedLookbackDays']
     $since = [DateTime]::UtcNow.AddDays($lookback).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
-    $arguments = @('api', 'graphql', '-f', "query=$script:AvmTriageMergedPullRequestQuery", '-f', "owner=$owner", '-f', "repo=$name", '-f', "since=$since")
+    $arguments = @('api', 'graphql', '-f', "query=$script:AvmIssueTriageMergedPullRequestQuery", '-f', "owner=$owner", '-f', "repo=$name", '-f', "since=$since")
     if ($module) { $arguments += @('-f', "path=$module") }
-    try { $response = Invoke-AvmTriageGitHub -ArgumentList $arguments }
+    try { $response = Invoke-AvmIssueTriageGitHubCli -ArgumentList $arguments }
     catch {
-        Add-AvmTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "merged pr inventory: gh api graphql fetch failed for repo $($Context.Repository)"
+        Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "merged pr inventory: gh api graphql fetch failed for repo $($Context.Repository)"
         return
     }
     try {
-        $branch = Get-AvmTriageProperty -InputObject $response -Path 'data', 'repository', 'defaultBranchRef'
-        $branchName = Get-AvmTriageProperty -InputObject $branch -Path 'name'
-        $merged = foreach ($commit in @(Get-AvmTriageItem -InputObject (Get-AvmTriageProperty -InputObject $branch -Path 'target', 'history', 'nodes'))) {
-            foreach ($pr in @(Get-AvmTriageItem -InputObject (Get-AvmTriageProperty -InputObject $commit -Path 'associatedPullRequests', 'nodes'))) {
-                if ((Get-AvmTriageProperty -InputObject $pr -Path 'merged') -eq $true -and
-                    (Get-AvmTriageProperty -InputObject $pr -Path 'baseRefName') -ceq $branchName) { , $pr }
+        $branch = Get-AvmIssueTriageJsonProperty -InputObject $response -Path 'data', 'repository', 'defaultBranchRef'
+        $branchName = Get-AvmIssueTriageJsonProperty -InputObject $branch -Path 'name'
+        $merged = foreach ($commit in @(Get-AvmIssueTriageJsonArrayItem -InputObject (Get-AvmIssueTriageJsonProperty -InputObject $branch -Path 'target', 'history', 'nodes'))) {
+            foreach ($pr in @(Get-AvmIssueTriageJsonArrayItem -InputObject (Get-AvmIssueTriageJsonProperty -InputObject $commit -Path 'associatedPullRequests', 'nodes'))) {
+                if ((Get-AvmIssueTriageJsonProperty -InputObject $pr -Path 'merged') -eq $true -and
+                    (Get-AvmIssueTriageJsonProperty -InputObject $pr -Path 'baseRefName') -ceq $branchName) { , $pr }
             }
         }
-        $byNumber = Get-AvmTriageStableSorted -InputObject @($merged) -Comparison { param($a, $b) Compare-AvmTriageJsonScalar $a['number'] $b['number'] }
+        $byNumber = Get-AvmIssueTriageStableSortedItem -InputObject @($merged) -Comparison { param($a, $b) Compare-AvmIssueTriageJsonScalar $a['number'] $b['number'] }
         $unique = [Collections.Generic.List[object]]::new()
         foreach ($pr in $byNumber) {
-            if ($unique.Count -eq 0 -or (Compare-AvmTriageJsonScalar $unique[$unique.Count - 1]['number'] $pr['number']) -ne 0) { $unique.Add($pr) }
+            if ($unique.Count -eq 0 -or (Compare-AvmIssueTriageJsonScalar $unique[$unique.Count - 1]['number'] $pr['number']) -ne 0) { $unique.Add($pr) }
         }
-        $ordered = Get-AvmTriageStableSorted -InputObject $unique.ToArray() -Comparison { param($a, $b) Compare-AvmTriageJsonScalar $a['mergedAt'] $b['mergedAt'] }
+        $ordered = Get-AvmIssueTriageStableSortedItem -InputObject $unique.ToArray() -Comparison { param($a, $b) Compare-AvmIssueTriageJsonScalar $a['mergedAt'] $b['mergedAt'] }
         [Array]::Reverse($ordered)
         $detail = if ($module -eq '') { 'Recently merged PR; screen for a fix that already shipped on the default branch' }
         else { "Merged PR that changed $module in the last $($limits['mergedLookbackDays']) days; screen for a fix that already shipped" }
         $found = [Collections.Generic.List[object]]::new()
         foreach ($pr in @($ordered | Select-Object -First ([int]$limits['mergedLimit']))) {
-            $candidate = ConvertTo-AvmTriagePullRequestCandidate -Number $pr['number'] -Title $pr['title'] -Url $pr['url'] -State $pr['state'] `
+            $candidate = New-AvmIssueTriagePullRequestCandidate -Number $pr['number'] -Title $pr['title'] -Url $pr['url'] -State $pr['state'] `
                 -Draft $pr['isDraft'] -Merged $pr['merged'] -Body $pr['body'] -Source 'merged_pr_inventory' -Detail $detail
             $files = [Collections.Generic.List[object]]::new()
-            foreach ($node in @(Get-AvmTriageItem -InputObject (Get-AvmTriageProperty -InputObject $pr -Path 'files', 'nodes'))) {
-                $files.Add((Get-AvmTriageProperty -InputObject $node -Path 'path'))
+            foreach ($node in @(Get-AvmIssueTriageJsonArrayItem -InputObject (Get-AvmIssueTriageJsonProperty -InputObject $pr -Path 'files', 'nodes'))) {
+                $files.Add((Get-AvmIssueTriageJsonProperty -InputObject $node -Path 'path'))
             }
             $candidate['file_names'] = $files
-            $candidate['files_truncated'] = Get-AvmTriageAlternative -Value (Get-AvmTriageProperty -InputObject $pr -Path 'files', 'pageInfo', 'hasNextPage') -Fallback $false
+            $candidate['files_truncated'] = Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $pr -Path 'files', 'pageInfo', 'hasNextPage') -Fallback $false
             $candidate['touches_module'] = $module -ne ''
             $found.Add($candidate)
         }
         $Candidates.AddRange($found)
     }
     catch {
-        Add-AvmTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message 'merged pr inventory: jq processing failed'
+        Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message 'merged pr inventory: jq processing failed'
     }
 }
 
-function Add-AvmTriageCommentSearchCandidate {
+function Add-AvmIssueTriageCommentSearchCandidate {
     <#
     .SYNOPSIS
         Add PRs whose comments mention the issue number, using GitHub search.
@@ -530,39 +531,39 @@ function Add-AvmTriageCommentSearchCandidate {
 
     foreach ($variant in @("#$($Context.IssueNumber)", "$($Context.Repository)#$($Context.IssueNumber)")) {
         try {
-            $pages = @(Get-AvmTriageItem -InputObject (Invoke-AvmTriageGitHub -ArgumentList @(
+            $pages = @(Get-AvmIssueTriageJsonArrayItem -InputObject (Invoke-AvmIssueTriageGitHubCli -ArgumentList @(
                         'api', '--paginate', '--slurp', '--method', 'GET', 'search/issues',
                         '-f', "q=repo:$($Context.Repository) is:pr in:comments `"$variant`"")))
         }
         catch {
-            Add-AvmTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "comment search: gh api search fetch failed for variant $variant"
+            Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "comment search: gh api search fetch failed for variant $variant"
             continue
         }
         try {
             $found = [Collections.Generic.List[object]]::new()
             foreach ($page in $pages) {
-                foreach ($item in @(Get-AvmTriageItem -InputObject (Get-AvmTriageAlternative -Value (Get-AvmTriageProperty -InputObject $page -Path 'items') -Fallback @()))) {
-                    $found.Add((ConvertTo-AvmTriagePullRequestCandidate -Number $item['number'] -Title $item['title'] -Url $item['html_url'] `
-                                -State (ConvertTo-AvmTriageAsciiCase -Upper -Text ([string]$item['state'])) `
-                                -Draft (Get-AvmTriageAlternative -Value (Get-AvmTriageProperty -InputObject $item -Path 'draft') -Fallback $false) `
-                                -Merged ($null -ne (Get-AvmTriageProperty -InputObject $item -Path 'pull_request', 'merged_at')) `
+                foreach ($item in @(Get-AvmIssueTriageJsonArrayItem -InputObject (Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $page -Path 'items') -Fallback @()))) {
+                    $found.Add((New-AvmIssueTriagePullRequestCandidate -Number $item['number'] -Title $item['title'] -Url $item['html_url'] `
+                                -State (ConvertTo-AvmIssueTriageAsciiCase -Upper -Text ([string]$item['state'])) `
+                                -Draft (Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $item -Path 'draft') -Fallback $false) `
+                                -Merged ($null -ne (Get-AvmIssueTriageJsonProperty -InputObject $item -Path 'pull_request', 'merged_at')) `
                                 -Body $item['body'] -Source 'issue_number_search_comment' -Detail 'Matched via GitHub search in a PR comment'))
                 }
             }
             $Candidates.AddRange($found)
         }
         catch {
-            Add-AvmTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "comment search: jq processing failed for variant $variant"
+            Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "comment search: jq processing failed for variant $variant"
         }
-        $total = [long](@($pages | ForEach-Object { Get-AvmTriageAlternative -Value $_['total_count'] -Fallback 0 }) + 0 | Measure-Object -Maximum).Maximum
-        $collected = [long](@($pages | ForEach-Object { @(Get-AvmTriageItem -InputObject $_['items']).Count }) + 0 | Measure-Object -Sum).Sum
+        $total = [long](@($pages | ForEach-Object { Get-AvmIssueTriageJsonFallback -Value $_['total_count'] -Fallback 0 }) + 0 | Measure-Object -Maximum).Maximum
+        $collected = [long](@($pages | ForEach-Object { @(Get-AvmIssueTriageJsonArrayItem -InputObject $_['items']).Count }) + 0 | Measure-Object -Sum).Sum
         if ($total -gt $collected) {
-            Add-AvmTriageError -ErrorLog $Context.Errors -Message "comment search: GitHub search returned $collected of $total results for $variant (1000-result cap or incomplete pagination)"
+            Add-AvmIssueTriageError -ErrorLog $Context.Errors -Message "comment search: GitHub search returned $collected of $total results for $variant (1000-result cap or incomplete pagination)"
         }
     }
 }
 
-function Merge-AvmTriagePullRequestCandidate {
+function Merge-AvmIssueTriagePullRequestCandidate {
     <#
     .SYNOPSIS
         Merge candidates by PR number, keeping every source and its evidence, sorted by number.
@@ -570,10 +571,10 @@ function Merge-AvmTriagePullRequestCandidate {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Candidates)
 
-    $sorted = Get-AvmTriageStableSorted -InputObject $Candidates.ToArray() -Comparison { param($a, $b) Compare-AvmTriageJsonScalar $a['number'] $b['number'] }
+    $sorted = Get-AvmIssueTriageStableSortedItem -InputObject $Candidates.ToArray() -Comparison { param($a, $b) Compare-AvmIssueTriageJsonScalar $a['number'] $b['number'] }
     $groups = [Collections.Generic.List[object]]::new()
     foreach ($candidate in $sorted) {
-        if ($groups.Count -eq 0 -or (Compare-AvmTriageJsonScalar $groups[$groups.Count - 1][0]['number'] $candidate['number']) -ne 0) {
+        if ($groups.Count -eq 0 -or (Compare-AvmIssueTriageJsonScalar $groups[$groups.Count - 1][0]['number'] $candidate['number']) -ne 0) {
             $groups.Add([Collections.Generic.List[object]]::new())
         }
         $groups[$groups.Count - 1].Add($candidate)
@@ -602,9 +603,9 @@ function Merge-AvmTriagePullRequestCandidate {
                 state           = & $firstText $group 'state'
                 draft           = @($group | Where-Object { $_['draft'] -eq $true }).Count -gt 0
                 merged          = @($group | Where-Object { $_['merged'] -eq $true }).Count -gt 0
-                body_excerpt    = Select-AvmTriagePrefix -Text ([string]$body) -Count 600
-                sources         = Get-AvmTriageSortedString -InputObject @($group | ForEach-Object { $_['source'] })
-                file_names      = Get-AvmTriageSortedString -InputObject @($group | ForEach-Object { if ($_.Contains('file_names')) { Get-AvmTriageItem -InputObject $_['file_names'] } })
+                body_excerpt    = Select-AvmIssueTriageCodePointPrefix -Text ([string]$body) -Count 600
+                sources         = Get-AvmIssueTriageSortedUniqueString -InputObject @($group | ForEach-Object { $_['source'] })
+                file_names      = Get-AvmIssueTriageSortedUniqueString -InputObject @($group | ForEach-Object { if ($_.Contains('file_names')) { Get-AvmIssueTriageJsonArrayItem -InputObject $_['file_names'] } })
                 files_truncated = @($group | Where-Object { $_.Contains('files_truncated') -and $_['files_truncated'] -eq $true }).Count -gt 0
                 touches_module  = @($group | Where-Object { $_.Contains('touches_module') -and $_['touches_module'] -eq $true }).Count -gt 0
                 evidence        = $evidence
@@ -613,7 +614,7 @@ function Merge-AvmTriagePullRequestCandidate {
     return , $merged
 }
 
-function Test-AvmTriageSource {
+function Test-AvmIssueTriageCandidateSource {
     [CmdletBinding()]
     [OutputType([bool])]
     param([Parameter(Mandatory)] [Collections.IDictionary] $Candidate, [Parameter(Mandatory)] [string[]] $Names)
@@ -622,7 +623,7 @@ function Test-AvmTriageSource {
     return $false
 }
 
-function ConvertTo-AvmTriageCompactPullRequest {
+function ConvertTo-AvmIssueTriageScreeningEntry {
     <#
     .SYNOPSIS
         Build one bounded screening-index entry with lexical relevance signals.
@@ -636,21 +637,21 @@ function ConvertTo-AvmTriageCompactPullRequest {
     $config = $Lexicon.Configuration
     $module = $Lexicon.ModulePath
     $inModule = { param([string] $Name) $module -ne '' -and $Name.StartsWith("$module/", [StringComparison]::Ordinal) }
-    $titleTokens = Get-AvmTriageToken -Text ([string](Get-AvmTriageAlternative -Value $Candidate['title'] -Fallback '')) -StopWordSet $config['StopWordSet']
-    $bodyTokens = Get-AvmTriageToken -Text ([string](Get-AvmTriageAlternative -Value $Candidate['body_excerpt'] -Fallback '')) -StopWordSet $config['StopWordSet']
-    $fileTokens = Get-AvmTriageSortedString -InputObject @(foreach ($file in @($Candidate['file_names'])) {
+    $titleTokens = Get-AvmIssueTriageLexicalToken -Text ([string](Get-AvmIssueTriageJsonFallback -Value $Candidate['title'] -Fallback '')) -StopWordSet $config['StopWordSet']
+    $bodyTokens = Get-AvmIssueTriageLexicalToken -Text ([string](Get-AvmIssueTriageJsonFallback -Value $Candidate['body_excerpt'] -Fallback '')) -StopWordSet $config['StopWordSet']
+    $fileTokens = Get-AvmIssueTriageSortedUniqueString -InputObject @(foreach ($file in @($Candidate['file_names'])) {
             if ($module -eq '' -or (& $inModule $file)) {
-                $tokens = Get-AvmTriageToken -Text $file -StopWordSet $config['StopWordSet']
+                $tokens = Get-AvmIssueTriageLexicalToken -Text $file -StopWordSet $config['StopWordSet']
                 $tokens
             }
         })
-    $fileTokens = Get-AvmTriageDifference -Left $fileTokens -Right $Lexicon.ModuleTokens
-    $titleTitle = Get-AvmTriageOverlap -Left $Lexicon.IssueTitleTokens -Right $titleTokens
-    $titleBody = Get-AvmTriageOverlap -Left $Lexicon.IssueTitleTokens -Right $bodyTokens
-    $bodyTitle = Get-AvmTriageOverlap -Left $Lexicon.IssueBodyTokens -Right $titleTokens
-    $bodyBody = Get-AvmTriageOverlap -Left $Lexicon.IssueBodyTokens -Right $bodyTokens
-    $fileMatches = Get-AvmTriageOverlap -Left (Get-AvmTriageSortedString -InputObject ($Lexicon.IssueTitleTokens + $Lexicon.IssueBodyTokens)) -Right $fileTokens
-    $titleFile = Get-AvmTriageOverlap -Left $Lexicon.IssueTitleTokens -Right $fileTokens
+    $fileTokens = Get-AvmIssueTriageTokenDifference -Left $fileTokens -Right $Lexicon.ModuleTokens
+    $titleTitle = Get-AvmIssueTriageTokenOverlap -Left $Lexicon.IssueTitleTokens -Right $titleTokens
+    $titleBody = Get-AvmIssueTriageTokenOverlap -Left $Lexicon.IssueTitleTokens -Right $bodyTokens
+    $bodyTitle = Get-AvmIssueTriageTokenOverlap -Left $Lexicon.IssueBodyTokens -Right $titleTokens
+    $bodyBody = Get-AvmIssueTriageTokenOverlap -Left $Lexicon.IssueBodyTokens -Right $bodyTokens
+    $fileMatches = Get-AvmIssueTriageTokenOverlap -Left (Get-AvmIssueTriageSortedUniqueString -InputObject ($Lexicon.IssueTitleTokens + $Lexicon.IssueBodyTokens)) -Right $fileTokens
+    $titleFile = Get-AvmIssueTriageTokenOverlap -Left $Lexicon.IssueTitleTokens -Right $fileTokens
     $titleFileDistinct = [string[]]@($titleFile | Where-Object { -not $config['UbiquitousFileTokenSet'].Contains($_) })
     $score = $titleTitle.Count * 5 + $titleBody.Count * 3 + $bodyTitle.Count * 2 + [math]::Min($bodyBody.Count, 4) +
     $fileMatches.Count * 2 + $titleFileDistinct.Count * 3
@@ -666,7 +667,7 @@ function ConvertTo-AvmTriageCompactPullRequest {
         state                = $Candidate['state']
         draft                = $Candidate['draft']
         merged               = $Candidate['merged']
-        body_excerpt         = Select-AvmTriagePrefix -Text ([string](Get-AvmTriageAlternative -Value $Candidate['body_excerpt'] -Fallback '')) -Count 280
+        body_excerpt         = Select-AvmIssueTriageCodePointPrefix -Text ([string](Get-AvmIssueTriageJsonFallback -Value $Candidate['body_excerpt'] -Fallback '')) -Count 280
         file_names           = [string[]]@($orderedFiles | Select-Object -First 12)
         file_names_truncated = $Candidate['files_truncated'] -eq $true -or $files.Count -gt 12
         touches_module       = $Candidate['touches_module'] -eq $true
@@ -689,7 +690,7 @@ function ConvertTo-AvmTriageCompactPullRequest {
     }
 }
 
-function Test-AvmTriagePullRequestIndexInvariant {
+function Test-AvmIssueTriagePullRequestIndexInvariant {
     <#
     .SYNOPSIS
         Check the screening index's count, uniqueness, and partition invariants.
@@ -705,19 +706,19 @@ function Test-AvmTriagePullRequestIndexInvariant {
     $screening = @($Index['open_inventory_screening'])
     $all = @($required) + @($screening)
     $numbers = @($all | ForEach-Object { [long]$_['number'] })
-    $requiredNumbers = Get-AvmTriageSortedNumber -InputObject @($required | ForEach-Object { $_['number'] })
+    $requiredNumbers = Get-AvmIssueTriageSortedUniqueNumber -InputObject @($required | ForEach-Object { $_['number'] })
     return $Index['version'] -eq 1 -and $Index['candidate_count'] -eq $ExpectedCount -and
     $Index['required_inspection_count'] -eq $required.Count -and
     (@($Index['required_inspection_numbers']) -join ',') -ceq ($requiredNumbers -join ',') -and
-    $numbers.Count -eq $ExpectedCount -and (Get-AvmTriageSortedNumber -InputObject $numbers).Count -eq $ExpectedCount -and
+    $numbers.Count -eq $ExpectedCount -and (Get-AvmIssueTriageSortedUniqueNumber -InputObject $numbers).Count -eq $ExpectedCount -and
     @($all | Where-Object { $_['open_inventory'] }).Count -eq $Index['open_inventory_count'] -and
     @($all | Where-Object { $_['merged_inventory'] }).Count -eq $Index['merged_inventory_count'] -and
-    @($required | Where-Object { @($_['sources'] | Where-Object { $script:AvmTriageInventorySources -cnotcontains $_ }).Count -eq 0 }).Count -eq 0 -and
-    @($screening | Where-Object { @($_['sources']).Count -eq 0 -or @($_['sources'] | Where-Object { $script:AvmTriageInventorySources -cnotcontains $_ }).Count -gt 0 }).Count -eq 0 -and
-    @($all | Where-Object { (Get-AvmTriageCodePointCount -Text $_['body_excerpt']) -gt 280 -or @($_['file_names']).Count -gt 12 }).Count -eq 0
+    @($required | Where-Object { @($_['sources'] | Where-Object { $script:AvmIssueTriageInventorySources -cnotcontains $_ }).Count -eq 0 }).Count -eq 0 -and
+    @($screening | Where-Object { @($_['sources']).Count -eq 0 -or @($_['sources'] | Where-Object { $script:AvmIssueTriageInventorySources -cnotcontains $_ }).Count -gt 0 }).Count -eq 0 -and
+    @($all | Where-Object { (Measure-AvmIssueTriageCodePoint -Text $_['body_excerpt']) -gt 280 -or @($_['file_names']).Count -gt 12 }).Count -eq 0
 }
 
-function Save-AvmTriagePullRequestEvidence {
+function Save-AvmIssueTriagePullRequestEvidence {
     <#
     .SYNOPSIS
         Prefetch PR candidates for the issue and write pr-candidate-status.json and pr-candidate-screening-index.json.
@@ -736,34 +737,34 @@ function Save-AvmTriagePullRequestEvidence {
         [Parameter(Mandatory)] [hashtable] $Cache
     )
 
-    if (-not (Test-AvmTriageRepositoryAndIssue -Repository $Repository -IssueNumber $IssueNumber)) {
-        Write-AvmTriagePullRequestFailure -OutputDirectory $OutputDirectory -Repository $Repository -IssueNumber $IssueNumber -Message 'invalid repository or issue number'
+    if (-not (Test-AvmIssueTriageTarget -Repository $Repository -IssueNumber $IssueNumber)) {
+        Write-AvmIssueTriagePullRequestFailureContract -OutputDirectory $OutputDirectory -Repository $Repository -IssueNumber $IssueNumber -Message 'invalid repository or issue number'
         return
     }
-    Write-AvmTriagePullRequestFailure -OutputDirectory $OutputDirectory -Repository $Repository -IssueNumber $IssueNumber -Message 'prefetch step did not finish'
+    Write-AvmIssueTriagePullRequestFailureContract -OutputDirectory $OutputDirectory -Repository $Repository -IssueNumber $IssueNumber -Message 'prefetch step did not finish'
 
     $context = @{
         Repository = $Repository; IssueNumber = $IssueNumber; Configuration = $Configuration
         Errors = [Collections.Generic.List[string]]::new(); OpenPullRequestTotal = [long]0
-        ModulePath = Get-AvmTriageResolvedModulePath -OutputDirectory $OutputDirectory; IssueCreated = ''
+        ModulePath = Get-AvmIssueTriageResolvedModulePath -OutputDirectory $OutputDirectory; IssueCreated = ''
     }
-    try { $issue = Get-AvmTriageIssue -Repository $Repository -IssueNumber $IssueNumber -Cache $Cache }
+    try { $issue = Get-AvmIssueTriageTargetIssue -Repository $Repository -IssueNumber $IssueNumber -Cache $Cache }
     catch {
         $issue = [ordered]@{ title = ''; body = '' }
-        Add-AvmTriageError -ErrorLog $context.Errors -ErrorRecord $_ -Message "issue metadata: gh api fetch failed for issue #$IssueNumber"
+        Add-AvmIssueTriageError -ErrorLog $context.Errors -ErrorRecord $_ -Message "issue metadata: gh api fetch failed for issue #$IssueNumber"
     }
-    $created = Get-AvmTriageProperty -InputObject $issue -Path 'created_at'
-    if (Test-AvmTriageTruthy -Value $created) { $context.IssueCreated = [string]$created }
+    $created = Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'created_at'
+    if (Test-AvmIssueTriageJsonTruthy -Value $created) { $context.IssueCreated = [string]$created }
 
     $candidates = [Collections.Generic.List[object]]::new()
-    Add-AvmTriageTimelineCandidate -Context $context -Candidates $candidates
-    Add-AvmTriageReferenceScanCandidate -Context $context -Candidates $candidates
-    Add-AvmTriageOpenInventoryCandidate -Context $context -Candidates $candidates
-    Add-AvmTriageMergedInventoryCandidate -Context $context -Candidates $candidates
-    Add-AvmTriageCommentSearchCandidate -Context $context -Candidates $candidates
-    try { $merged = Merge-AvmTriagePullRequestCandidate -Candidates $candidates }
+    Add-AvmIssueTriageTimelineCandidate -Context $context -Candidates $candidates
+    Add-AvmIssueTriageReferenceScanCandidate -Context $context -Candidates $candidates
+    Add-AvmIssueTriageOpenInventoryCandidate -Context $context -Candidates $candidates
+    Add-AvmIssueTriageMergedInventoryCandidate -Context $context -Candidates $candidates
+    Add-AvmIssueTriageCommentSearchCandidate -Context $context -Candidates $candidates
+    try { $merged = Merge-AvmIssueTriagePullRequestCandidate -Candidates $candidates }
     catch {
-        Add-AvmTriageError -ErrorLog $context.Errors -ErrorRecord $_ -Message 'dedupe: jq processing failed'
+        Add-AvmIssueTriageError -ErrorLog $context.Errors -ErrorRecord $_ -Message 'dedupe: jq processing failed'
         $merged = [Collections.Generic.List[object]]::new()
     }
 
@@ -773,14 +774,14 @@ function Save-AvmTriagePullRequestEvidence {
         $lexicon = @{
             Configuration    = $Configuration
             ModulePath       = $context.ModulePath
-            ModuleTokens     = Get-AvmTriageToken -Text $context.ModulePath -StopWordSet $Configuration['StopWordSet']
-            IssueTitleTokens = Get-AvmTriageToken -Text ([string](Get-AvmTriageAlternative -Value $issue['title'] -Fallback '')) -StopWordSet $Configuration['StopWordSet']
-            IssueBodyTokens  = Get-AvmTriageToken -StopWordSet $Configuration['StopWordSet'] -Text (Get-AvmTriageIssueProse `
-                    -Text ([string](Get-AvmTriageAlternative -Value $issue['body'] -Fallback '')) -Boilerplate $Configuration['issueFormBoilerplate'])
+            ModuleTokens     = Get-AvmIssueTriageLexicalToken -Text $context.ModulePath -StopWordSet $Configuration['StopWordSet']
+            IssueTitleTokens = Get-AvmIssueTriageLexicalToken -Text ([string](Get-AvmIssueTriageJsonFallback -Value $issue['title'] -Fallback '')) -StopWordSet $Configuration['StopWordSet']
+            IssueBodyTokens  = Get-AvmIssueTriageLexicalToken -StopWordSet $Configuration['StopWordSet'] -Text (Get-AvmIssueTriageBodyProse `
+                    -Text ([string](Get-AvmIssueTriageJsonFallback -Value $issue['body'] -Fallback '')) -Boilerplate $Configuration['issueFormBoilerplate'])
         }
-        $required = @($merged | Where-Object { Test-AvmTriageSource -Candidate $_ -Names $script:AvmTriageRequiredSources })
-        $screening = @($merged | Where-Object { -not (Test-AvmTriageSource -Candidate $_ -Names $script:AvmTriageRequiredSources) })
-        $errorLines = Get-AvmTriageErrorLine -ErrorLog $context.Errors
+        $required = @($merged | Where-Object { Test-AvmIssueTriageCandidateSource -Candidate $_ -Names $script:AvmIssueTriageRequiredSources })
+        $screening = @($merged | Where-Object { -not (Test-AvmIssueTriageCandidateSource -Candidate $_ -Names $script:AvmIssueTriageRequiredSources) })
+        $errorLines = Get-AvmIssueTriageErrorLine -ErrorLog $context.Errors
         $index = [ordered]@{
             version                     = 1
             issue_number                = [long]$IssueNumber
@@ -793,29 +794,29 @@ function Save-AvmTriagePullRequestEvidence {
             open_inventory_count        = [long]@($merged | Where-Object { $_['sources'] -ccontains 'open_pr_inventory' }).Count
             merged_inventory_count      = [long]@($merged | Where-Object { $_['sources'] -ccontains 'merged_pr_inventory' }).Count
             required_inspection_count   = [long]$required.Count
-            required_inspection_numbers = Get-AvmTriageSortedNumber -InputObject @($required | ForEach-Object { $_['number'] })
-            required_inspection         = @($required | ForEach-Object { ConvertTo-AvmTriageCompactPullRequest -Candidate $_ -Lexicon $lexicon })
-            open_inventory_screening    = @($screening | ForEach-Object { ConvertTo-AvmTriageCompactPullRequest -Candidate $_ -Lexicon $lexicon })
+            required_inspection_numbers = Get-AvmIssueTriageSortedUniqueNumber -InputObject @($required | ForEach-Object { $_['number'] })
+            required_inspection         = @($required | ForEach-Object { ConvertTo-AvmIssueTriageScreeningEntry -Candidate $_ -Lexicon $lexicon })
+            open_inventory_screening    = @($screening | ForEach-Object { ConvertTo-AvmIssueTriageScreeningEntry -Candidate $_ -Lexicon $lexicon })
         }
     }
     catch {
         Write-Host "PR screening index generation failed: $($_.Exception.Message)"
-        Write-AvmTriagePullRequestFailure -OutputDirectory $OutputDirectory -Repository $Repository -IssueNumber $IssueNumber -Message 'screening index generation failed'
+        Write-AvmIssueTriagePullRequestFailureContract -OutputDirectory $OutputDirectory -Repository $Repository -IssueNumber $IssueNumber -Message 'screening index generation failed'
         return
     }
-    if (-not (Test-AvmTriagePullRequestIndexInvariant -Index $index -ExpectedCount $merged.Count)) {
-        Write-AvmTriagePullRequestFailure -OutputDirectory $OutputDirectory -Repository $Repository -IssueNumber $IssueNumber -Message 'screening index invariant failed'
+    if (-not (Test-AvmIssueTriagePullRequestIndexInvariant -Index $index -ExpectedCount $merged.Count)) {
+        Write-AvmIssueTriagePullRequestFailureContract -OutputDirectory $OutputDirectory -Repository $Repository -IssueNumber $IssueNumber -Message 'screening index invariant failed'
         return
     }
 
     $numbersWith = {
         param([string[]] $Names)
-        Get-AvmTriageSortedNumber -InputObject @($merged | Where-Object { Test-AvmTriageSource -Candidate $_ -Names $Names } | ForEach-Object { $_['number'] })
+        Get-AvmIssueTriageSortedUniqueNumber -InputObject @($merged | Where-Object { Test-AvmIssueTriageCandidateSource -Candidate $_ -Names $Names } | ForEach-Object { $_['number'] })
     }
-    $exact = & $numbersWith $script:AvmTriageExactSources
+    $exact = & $numbersWith $script:AvmIssueTriageExactSources
     $timeline = & $numbersWith @('timeline_cross_reference')
-    $commit = & $numbersWith $script:AvmTriageCommitSources
-    $requiredNumbers = Get-AvmTriageSortedNumber -InputObject (@($exact) + @($timeline) + @($commit))
+    $commit = & $numbersWith $script:AvmIssueTriageCommitSources
+    $requiredNumbers = Get-AvmIssueTriageSortedUniqueNumber -InputObject (@($exact) + @($timeline) + @($commit))
     $status = [ordered]@{
         issue_number                         = [long]$IssueNumber
         repository                           = $Repository
@@ -839,7 +840,7 @@ function Save-AvmTriagePullRequestEvidence {
         module_path                          = if ($context.ModulePath) { $context.ModulePath } else { $null }
         open_pr_total                        = $context.OpenPullRequestTotal
     }
-    Write-AvmTriageJsonFile -Path $indexPath -InputObject $index
-    Write-AvmTriageJsonFile -Path (Join-Path $OutputDirectory 'pr-candidate-status.json') -InputObject $status
+    Write-AvmIssueTriageJsonFile -Path $indexPath -InputObject $index
+    Write-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'pr-candidate-status.json') -InputObject $status
     Write-Host "PR candidate prefetch: candidates=$($merged.Count), status=$(Join-Path $OutputDirectory 'pr-candidate-status.json'), index=$indexPath, complete=$($complete.ToString().ToLowerInvariant())"
 }

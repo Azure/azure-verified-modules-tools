@@ -1,8 +1,8 @@
 #Requires -Version 7.4
 
-foreach ($file in @('IssueTriageCore', 'IssueTriageIssue', 'IssueTriageModuleScope', 'IssueTriagePullRequest',
+foreach ($file in @('IssueTriageCore', 'IssueTriageTarget', 'IssueTriageModuleScope', 'IssueTriagePullRequest',
         'IssueTriageDuplicate', 'IssueTriageRender', 'IssueTriageRelease')) {
-    . (Join-Path $PSScriptRoot "$file.ps1")
+    . (Join-Path -Path $PSScriptRoot -ChildPath 'lib' -AdditionalChildPath "$file.ps1")
 }
 
 function Invoke-AvmIssueTriageEvidence {
@@ -46,7 +46,7 @@ function Invoke-AvmIssueTriageEvidence {
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
     $null = [IO.Directory]::CreateDirectory($OutputDirectory)
-    $configuration = Get-AvmTriageConfiguration
+    $configuration = Get-AvmIssueTriageConfiguration
     $cache = @{}
     $validRepository = $Repository -cmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
     $validIssue = $IssueNumber -cmatch '^[1-9][0-9]*$'
@@ -57,21 +57,21 @@ function Invoke-AvmIssueTriageEvidence {
 
     $sections = [ordered]@{
         'label definitions'    = {
-            if ($validRepository) { Save-AvmTriageLabelDefinition -Repository $Repository -OutputDirectory $OutputDirectory }
-            else { Write-AvmTriageJsonFile -Path (Join-Path $OutputDirectory 'repo-labels.json') -InputObject @() }
+            if ($validRepository) { Save-AvmIssueTriageLabelDefinition -Repository $Repository -OutputDirectory $OutputDirectory }
+            else { Write-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'repo-labels.json') -InputObject @() }
         }
-        'issue number'         = { Save-AvmTriageIssueNumber -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory }
-        'issue type'           = { Save-AvmTriageIssueType -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory -Cache $cache }
-        'issue state'          = { Save-AvmTriageIssueState -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory -Cache $cache }
+        'issue number'         = { Save-AvmIssueTriageTargetNumber -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory }
+        'issue type'           = { Save-AvmIssueTriageTargetType -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory -Cache $cache }
+        'issue state'          = { Save-AvmIssueTriageTargetState -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory -Cache $cache }
         'issue state history'  = {
-            if ($validRepository -and $validIssue) { Save-AvmTriageIssueStateHistory -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory }
-            else { Write-AvmTriageFile -Path (Join-Path $OutputDirectory 'issue-state-history.json') -Content "{`"loaded`":false,`"events`":[]}`n" }
+            if ($validRepository -and $validIssue) { Save-AvmIssueTriageTargetStateHistory -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory }
+            else { Write-AvmIssueTriageTextFile -Path (Join-Path $OutputDirectory 'issue-state-history.json') -Content "{`"loaded`":false,`"events`":[]}`n" }
         }
-        'module scope'         = { Save-AvmTriageModuleScope -Repository $Repository -IssueNumber $IssueNumber -WorkspacePath $WorkspacePath -OutputDirectory $OutputDirectory -Cache $cache }
-        'PR candidates'        = { Save-AvmTriagePullRequestEvidence -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory -Configuration $configuration -Cache $cache }
-        'duplicate candidates' = { Save-AvmTriageDuplicateEvidence -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory -Configuration $configuration -Cache $cache }
-        'evidence blocks'      = { Save-AvmTriageEvidenceBlock -OutputDirectory $OutputDirectory }
-        'release status'       = { Save-AvmTriageReleaseStatus -Repository $Repository -DefaultBranch $DefaultBranch -OutputDirectory $OutputDirectory -Configuration $configuration }
+        'module scope'         = { Save-AvmIssueTriageModuleScope -Repository $Repository -IssueNumber $IssueNumber -WorkspacePath $WorkspacePath -OutputDirectory $OutputDirectory -Cache $cache }
+        'PR candidates'        = { Save-AvmIssueTriagePullRequestEvidence -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory -Configuration $configuration -Cache $cache }
+        'duplicate candidates' = { Save-AvmIssueTriageDuplicateEvidence -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory -Configuration $configuration -Cache $cache }
+        'evidence blocks'      = { Save-AvmIssueTriageEvidenceBlock -OutputDirectory $OutputDirectory }
+        'release status'       = { Save-AvmIssueTriageReleaseStatus -Repository $Repository -DefaultBranch $DefaultBranch -OutputDirectory $OutputDirectory -Configuration $configuration }
     }
 
     foreach ($name in $sections.Keys) {

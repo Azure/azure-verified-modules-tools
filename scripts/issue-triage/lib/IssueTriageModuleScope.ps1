@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 
-function Get-AvmTriageIssueFormField {
+function Get-AvmIssueTriageFormField {
     <#
     .SYNOPSIS
         Read an issue-form answer: the first non-blank line under an exact heading.
@@ -29,7 +29,7 @@ function Get-AvmTriageIssueFormField {
     return ''
 }
 
-function Get-AvmTriageModulePathMention {
+function Get-AvmIssueTriageModulePathMention {
     <#
     .SYNOPSIS
         Extract slash and dotted AVM module paths from issue text, sorted and unique.
@@ -41,10 +41,10 @@ function Get-AvmTriageModulePathMention {
     $paths = [Collections.Generic.List[string]]::new()
     foreach ($match in [regex]::Matches($Text, 'avm/(res|ptn|utl)/[a-z0-9-]+(/[a-z0-9-]+)+')) { $paths.Add($match.Value) }
     foreach ($match in [regex]::Matches($Text, 'avm\.(res|ptn|utl)\.[a-z0-9-]+(\.[a-z0-9-]+)+')) { $paths.Add($match.Value.Replace('.', '/')) }
-    return , (Get-AvmTriageSortedString -InputObject $paths)
+    return , (Get-AvmIssueTriageSortedUniqueString -InputObject $paths)
 }
 
-function Resolve-AvmTriageNearestModule {
+function Resolve-AvmIssueTriageNearestModulePath {
     <#
     .SYNOPSIS
         Walk a mentioned path up to the nearest directory that holds a main.bicep.
@@ -64,7 +64,7 @@ function Resolve-AvmTriageNearestModule {
     return $null
 }
 
-function Write-AvmTriageUnresolvedModuleScope {
+function Write-AvmIssueTriageUnresolvedModuleScope {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $OutputDirectory,
@@ -72,16 +72,16 @@ function Write-AvmTriageUnresolvedModuleScope {
         [AllowEmptyCollection()] [Collections.Generic.List[object]] $Mentioned = [Collections.Generic.List[object]]::new()
     )
 
-    Write-AvmTriageJsonFile -Path (Join-Path $OutputDirectory 'module-scope.json') -InputObject ([ordered]@{
+    Write-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'module-scope.json') -InputObject ([ordered]@{
             version = 1; loaded = $true; resolved = $false; reason = $Reason; source = $null
             module_path = $null; child_module_path = $null; mentioned_modules = $Mentioned
         })
-    Write-AvmTriageFile -Path (Join-Path $OutputDirectory 'triage-module-scope.md') `
+    Write-AvmIssueTriageTextFile -Path (Join-Path $OutputDirectory 'triage-module-scope.md') `
         -Content "- **Module scope:** not resolved ($Reason). Duplicate, PR, and release evidence fell back to repository-wide searches.`n"
     Write-Host "Module scope: unresolved ($Reason)"
 }
 
-function Get-AvmTriagePublishedVersion {
+function Get-AvmIssueTriagePublishedModuleVersion {
     <#
     .SYNOPSIS
         List the exact `<path>/<x.y.z>` tag versions of a module, version sorted.
@@ -93,20 +93,20 @@ function Get-AvmTriagePublishedVersion {
         [Parameter(Mandatory)] [string] $ModulePath
     )
 
-    $pages = Invoke-AvmTriageGitHub -ArgumentList @(
+    $pages = Invoke-AvmIssueTriageGitHubCli -ArgumentList @(
         'api', '--paginate', '--slurp', "repos/$Repository/git/matching-refs/tags/$ModulePath/")
     $pattern = '^refs/tags/' + [regex]::Escape($ModulePath) + '/([0-9]+\.[0-9]+\.[0-9]+)$'
-    $versions = foreach ($reference in @(Get-AvmTriagePageItem -Pages $pages)) {
-        $name = Get-AvmTriageProperty -InputObject $reference -Path 'ref'
+    $versions = foreach ($reference in @(Get-AvmIssueTriagePaginatedItem -Pages $pages)) {
+        $name = Get-AvmIssueTriageJsonProperty -InputObject $reference -Path 'ref'
         if ($name -is [string]) {
             $match = [regex]::Match($name, $pattern)
             if ($match.Success) { $match.Groups[1].Value }
         }
     }
-    return , (Get-AvmTriageVersionSorted -InputObject ([string[]]@($versions)))
+    return , (Get-AvmIssueTriageSortedVersion -InputObject ([string[]]@($versions)))
 }
 
-function Get-AvmTriageModuleOwner {
+function Get-AvmIssueTriageModuleOwner {
     <#
     .SYNOPSIS
         Read string owners from metadata.json, or $null when the file cannot be read.
@@ -114,10 +114,10 @@ function Get-AvmTriageModuleOwner {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string] $MetadataPath)
 
-    $metadata = Read-AvmTriageJsonFile -Path $MetadataPath
+    $metadata = Read-AvmIssueTriageJsonFile -Path $MetadataPath
     if ($null -eq $metadata) { return $null }
     try {
-        $owners = Get-AvmTriageAlternative -Value (Get-AvmTriageProperty -InputObject $metadata -Path 'owners') `
+        $owners = Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $metadata -Path 'owners') `
             -Fallback ([Collections.Generic.List[object]]::new())
     }
     catch { return $null }
@@ -129,7 +129,7 @@ function Get-AvmTriageModuleOwner {
     return , $result
 }
 
-function Get-AvmTriageModuleVersionFile {
+function Get-AvmIssueTriageDeclaredModuleVersion {
     <#
     .SYNOPSIS
         Read the digits and dots of version.json's version field, or an empty string.
@@ -138,17 +138,17 @@ function Get-AvmTriageModuleVersionFile {
     [OutputType([string])]
     param([Parameter(Mandatory)] [string] $VersionPath)
 
-    $document = Read-AvmTriageJsonFile -Path $VersionPath
-    try { $version = Get-AvmTriageProperty -InputObject $document -Path 'version' }
+    $document = Read-AvmIssueTriageJsonFile -Path $VersionPath
+    try { $version = Get-AvmIssueTriageJsonProperty -InputObject $document -Path 'version' }
     catch { return '' }
-    if (-not (Test-AvmTriageTruthy -Value $version)) { return '' }
+    if (-not (Test-AvmIssueTriageJsonTruthy -Value $version)) { return '' }
     $text = if ($version -is [string]) { $version }
     elseif ($version -is [bool]) { 'true' }
-    else { ConvertTo-AvmTriageJson -InputObject $version }
+    else { ConvertTo-AvmIssueTriageJson -InputObject $version }
     return [regex]::Replace($text, '[^0-9.]', '')
 }
 
-function Get-AvmTriageModuleConsumer {
+function Get-AvmIssueTriageModuleConsumerPin {
     <#
     .SYNOPSIS
         Find published-version pins of a module from other modules, excluding test fixtures.
@@ -164,7 +164,7 @@ function Get-AvmTriageModuleConsumer {
 
     $needle = "'br/public:${ModulePath}:"
     $pattern = [regex]::new("'br/public:" + [regex]::Escape($ModulePath) + ":[0-9]+\.[0-9]+\.[0-9]+'")
-    $files = [string[]]@(Get-AvmTriageFileSystemEntry -Root $WorkspacePath -RelativePath 'avm' |
+    $files = [string[]]@(Get-AvmIssueTriageFileSystemEntry -Root $WorkspacePath -RelativePath 'avm' |
             Where-Object { $_.IsFile -and $_.Name.EndsWith('.bicep', [StringComparison]::Ordinal) } |
             ForEach-Object Path)
     [Array]::Sort($files, [StringComparer]::Ordinal)
@@ -187,7 +187,7 @@ function Get-AvmTriageModuleConsumer {
     return , $pins
 }
 
-function Save-AvmTriageModuleScope {
+function Save-AvmIssueTriageModuleScope {
     <#
     .SYNOPSIS
         Resolve which Bicep module an issue is about and write module-scope.json and triage-module-scope.md.
@@ -206,34 +206,34 @@ function Save-AvmTriageModuleScope {
         [Parameter(Mandatory)] [hashtable] $Cache
     )
 
-    Write-AvmTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Reason 'module scope step did not finish'
+    Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Reason 'module scope step did not finish'
     if ($IssueNumber -cnotmatch '^[1-9][0-9]*$') {
-        Write-AvmTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Reason 'invalid issue number'
+        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Reason 'invalid issue number'
         return
     }
-    try { $issue = Get-AvmTriageIssue -Repository $Repository -IssueNumber $IssueNumber -Cache $Cache }
+    try { $issue = Get-AvmIssueTriageTargetIssue -Repository $Repository -IssueNumber $IssueNumber -Cache $Cache }
     catch {
-        Write-AvmTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Reason 'issue metadata unavailable'
+        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Reason 'issue metadata unavailable'
         return
     }
 
     $text = @{
-        title = ([string](Get-AvmTriageAlternative -Value (Get-AvmTriageProperty -InputObject $issue -Path 'title') -Fallback '')).Replace("`r", '')
-        body  = ([string](Get-AvmTriageAlternative -Value (Get-AvmTriageProperty -InputObject $issue -Path 'body') -Fallback '')).Replace("`r", '')
+        title = ([string](Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'title') -Fallback '')).Replace("`r", '')
+        body  = ([string](Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'body') -Fallback '')).Replace("`r", '')
     }
-    $dropdown = Select-AvmTriagePrefix -Count 120 -Text ([regex]::Replace(
-            (Get-AvmTriageIssueFormField -Body $text.body -Heading '### Module Name'), '[^a-z0-9/-]', ''))
-    $reportedVersion = Select-AvmTriagePrefix -Count 40 -Text ([regex]::Replace(
-            (Get-AvmTriageIssueFormField -Body $text.body -Heading '### (Optional) Module Version'), '[^0-9A-Za-z.,_ -]', ''))
+    $dropdown = Select-AvmIssueTriageCodePointPrefix -Count 120 -Text ([regex]::Replace(
+            (Get-AvmIssueTriageFormField -Body $text.body -Heading '### Module Name'), '[^a-z0-9/-]', ''))
+    $reportedVersion = Select-AvmIssueTriageCodePointPrefix -Count 40 -Text ([regex]::Replace(
+            (Get-AvmIssueTriageFormField -Body $text.body -Heading '### (Optional) Module Version'), '[^0-9A-Za-z.,_ -]', ''))
 
     $mentioned = [Collections.Generic.List[object]]::new()
     foreach ($source in @('title', 'body')) {
-        $paths = Get-AvmTriageModulePathMention -Text $text[$source]
+        $paths = Get-AvmIssueTriageModulePathMention -Text $text[$source]
         foreach ($path in $paths) {
             $mentioned.Add([ordered]@{
                     mentioned = $path
                     source    = $source
-                    resolved  = Resolve-AvmTriageNearestModule -WorkspacePath $WorkspacePath -Path $path
+                    resolved  = Resolve-AvmIssueTriageNearestModulePath -WorkspacePath $WorkspacePath -Path $path
                 })
         }
     }
@@ -241,7 +241,7 @@ function Save-AvmTriageModuleScope {
     $candidate = $null
     $origin = $null
     if ($dropdown) {
-        $candidate = Resolve-AvmTriageNearestModule -WorkspacePath $WorkspacePath -Path $dropdown
+        $candidate = Resolve-AvmIssueTriageNearestModulePath -WorkspacePath $WorkspacePath -Path $dropdown
         $origin = 'template_module_name'
     }
     foreach ($source in @('title', 'body')) {
@@ -251,25 +251,25 @@ function Save-AvmTriageModuleScope {
         $origin = "${source}_path"
     }
     if (-not $candidate) {
-        Write-AvmTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Mentioned $mentioned `
+        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Mentioned $mentioned `
             -Reason 'no existing avm/res, avm/ptn, or avm/utl module path in the issue'
         return
     }
 
     $top = (@($candidate.Split('/')) | Select-Object -First 4) -join '/'
     if ($top -cnotmatch '^avm/(res|ptn|utl)/[a-z0-9-]+/[a-z0-9-]+$' -or -not [IO.File]::Exists("$WorkspacePath/$top/main.bicep")) {
-        Write-AvmTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Mentioned $mentioned `
+        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Mentioned $mentioned `
             -Reason "resolved path $candidate has no top-level module"
         return
     }
     $child = if ($candidate -cne $top) { $candidate } else { '' }
 
     try {
-        $entries = @(Get-AvmTriageFileSystemEntry -Root $WorkspacePath -RelativePath $top)
+        $entries = @(Get-AvmIssueTriageFileSystemEntry -Root $WorkspacePath -RelativePath $top)
         $children = [string[]]@($entries | Where-Object { $_.Name -ceq 'main.bicep' -and -not $_.Path.Contains('/tests/') } |
                 ForEach-Object { $_.Path.Substring(0, $_.Path.LastIndexOf('/')) } | Where-Object { $_ -cne $top })
         [Array]::Sort($children, [StringComparer]::Ordinal)
-        $scenarios = [string[]]@(Get-AvmTriageFileSystemEntry -Root $WorkspacePath -RelativePath "$top/tests/e2e" -NoRecurse |
+        $scenarios = [string[]]@(Get-AvmIssueTriageFileSystemEntry -Root $WorkspacePath -RelativePath "$top/tests/e2e" -NoRecurse |
                 Where-Object IsDirectory | ForEach-Object Name)
         [Array]::Sort($scenarios, [StringComparer]::Ordinal)
         $bicepFiles = @($entries | Where-Object { $_.IsFile -and $_.Name.EndsWith('.bicep', [StringComparison]::Ordinal) })
@@ -281,13 +281,13 @@ function Save-AvmTriageModuleScope {
                 $match.Value.Substring($match.Value.LastIndexOf(':') + 1)
             }
         }
-        $commonTypes = Get-AvmTriageVersionSorted -InputObject ([string[]]@($commonTypes)) -Unique
-        $owners = Get-AvmTriageModuleOwner -MetadataPath (Join-Path -Path $WorkspacePath -ChildPath $top -AdditionalChildPath 'metadata.json')
-        $moduleVersion = Get-AvmTriageModuleVersionFile -VersionPath (Join-Path -Path $WorkspacePath -ChildPath $top -AdditionalChildPath 'version.json')
-        $consumers = Get-AvmTriageModuleConsumer -WorkspacePath $WorkspacePath -ModulePath $top
+        $commonTypes = Get-AvmIssueTriageSortedVersion -InputObject ([string[]]@($commonTypes)) -Unique
+        $owners = Get-AvmIssueTriageModuleOwner -MetadataPath (Join-Path -Path $WorkspacePath -ChildPath $top -AdditionalChildPath 'metadata.json')
+        $moduleVersion = Get-AvmIssueTriageDeclaredModuleVersion -VersionPath (Join-Path -Path $WorkspacePath -ChildPath $top -AdditionalChildPath 'version.json')
+        $consumers = Get-AvmIssueTriageModuleConsumerPin -WorkspacePath $WorkspacePath -ModulePath $top
 
         $tagsOk = $true
-        try { $versions = Get-AvmTriagePublishedVersion -Repository $Repository -ModulePath $top }
+        try { $versions = Get-AvmIssueTriagePublishedModuleVersion -Repository $Repository -ModulePath $top }
         catch {
             $tagsOk = $false
             $versions = [string[]]@()
@@ -295,14 +295,14 @@ function Save-AvmTriageModuleScope {
         $childLatest = ''
         if ($child) {
             try {
-                $childVersions = Get-AvmTriagePublishedVersion -Repository $Repository -ModulePath $child
+                $childVersions = Get-AvmIssueTriagePublishedModuleVersion -Repository $Repository -ModulePath $child
                 if ($childVersions.Count -gt 0) { $childLatest = $childVersions[-1] }
             }
             catch { $childLatest = '' }
         }
 
         $optional = { param([string] $Value) if ($Value.Length -gt 0) { $Value } else { $null } }
-        $others = Get-AvmTriageSortedString -InputObject @($mentioned | Where-Object { $null -ne $_.resolved } |
+        $others = Get-AvmIssueTriageSortedUniqueString -InputObject @($mentioned | Where-Object { $null -ne $_.resolved } |
                 ForEach-Object { (@($_.resolved.Split('/')) | Select-Object -First 4) -join '/' })
         $scope = [ordered]@{
             version                        = 1
@@ -336,19 +336,19 @@ function Save-AvmTriageModuleScope {
                 truncated = $consumers.Count -gt 50
             }
         }
-        $line = Format-AvmTriageModuleScopeLine -Scope $scope
+        $line = Format-AvmIssueTriageModuleScopeLine -Scope $scope
     }
     catch {
         Write-Host "Module scope assembly failed: $($_.Exception.Message)"
-        Write-AvmTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Mentioned $mentioned -Reason 'module scope assembly failed'
+        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Mentioned $mentioned -Reason 'module scope assembly failed'
         return
     }
-    Write-AvmTriageJsonFile -Path (Join-Path $OutputDirectory 'module-scope.json') -InputObject $scope
-    Write-AvmTriageFile -Path (Join-Path $OutputDirectory 'triage-module-scope.md') -Content "$line`n"
+    Write-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'module-scope.json') -InputObject $scope
+    Write-AvmIssueTriageTextFile -Path (Join-Path $OutputDirectory 'triage-module-scope.md') -Content "$line`n"
     Write-Host $line
 }
 
-function Format-AvmTriageModuleScopeLine {
+function Format-AvmIssueTriageModuleScopeLine {
     <#
     .SYNOPSIS
         Render the one-line module scope summary that the agent pastes into its comment.
@@ -361,13 +361,13 @@ function Format-AvmTriageModuleScopeLine {
     $line = '- **Module scope:** `' + $Scope['module_path'] + '`'
     if ($Scope['child_module_path']) { $line += ' (child `' + $Scope['child_module_path'] + '`)' }
     $line += ', from ' + $origins[$Scope['source']]
-    $line += '. `version.json`: ' + (Get-AvmTriageAlternative -Value $Scope['version_file'] -Fallback 'missing')
+    $line += '. `version.json`: ' + (Get-AvmIssueTriageJsonFallback -Value $Scope['version_file'] -Fallback 'missing')
     $published = $Scope['published']
     $line += '; latest published: ' + $(if ($published['lookup_succeeded']) {
-            Get-AvmTriageAlternative -Value $published['latest_version'] -Fallback 'none'
+            Get-AvmIssueTriageJsonFallback -Value $published['latest_version'] -Fallback 'none'
         }
         else { 'lookup failed' })
-    $line += '; reported: ' + (Get-AvmTriageAlternative -Value $Scope['reported_version'] -Fallback 'not given')
+    $line += '; reported: ' + (Get-AvmIssueTriageJsonFallback -Value $Scope['reported_version'] -Fallback 'not given')
     $line += "; $(@($Scope['child_modules']).Count) child module(s), $(@($Scope['e2e_scenarios']).Count) E2E scenario(s), "
     $line += "$($Scope['consumers']['count']) pinned reference(s) from other modules."
     $others = @($Scope['other_modules_mentioned'])

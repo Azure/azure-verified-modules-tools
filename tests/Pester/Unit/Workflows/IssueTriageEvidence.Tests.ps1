@@ -1,24 +1,24 @@
 #Requires -Version 7.4
 
 BeforeAll {
-    $script:triageRoot = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
-    $script:triageModule = Import-Module (Join-Path $script:triageRoot 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -PassThru
-    . $script:triageModule {
+    $script:issueTriageRoot = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
+    $script:issueTriageModule = Import-Module (Join-Path $script:issueTriageRoot 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -PassThru
+    . $script:issueTriageModule {
         param($Path)
         . $Path
-    } (Join-Path $script:triageRoot 'scripts' 'issue-triage' 'Invoke-AvmIssueTriageEvidence.ps1')
+    } (Join-Path $script:issueTriageRoot 'scripts' 'issue-triage' 'Invoke-AvmIssueTriageEvidence.ps1')
 
     function Set-TestTriageRoute {
         param([hashtable[]] $Routes)
-        & $script:triageModule {
+        & $script:issueTriageModule {
             param($Routes)
-            $script:triageRoutes = $Routes
-            $script:triageCalls = [Collections.Generic.List[string]]::new()
+            $script:issueTriageRoutes = $Routes
+            $script:issueTriageCalls = [Collections.Generic.List[string]]::new()
         } $Routes
     }
 
     function Get-TestTriageCall {
-        & $script:triageModule { , $script:triageCalls.ToArray() }
+        & $script:issueTriageModule { , $script:issueTriageCalls.ToArray() }
     }
 
     function New-TestTriageFile {
@@ -39,13 +39,13 @@ Describe 'Issue triage evidence' {
         Mock -ModuleName Avm.Authoring Write-Host {}
         Mock -ModuleName Avm.Authoring Start-Sleep {}
         Mock -ModuleName Avm.Authoring Invoke-AvmProcess { throw 'Unexpected subprocess in issue triage unit tests.' }
-        Mock -ModuleName Avm.Authoring Invoke-AvmTriageGitHub {
+        Mock -ModuleName Avm.Authoring Invoke-AvmIssueTriageGitHubCli {
             $joined = $ArgumentList -join ' '
-            $state = & (Get-Module Avm.Authoring) { @{ Routes = $script:triageRoutes; Calls = $script:triageCalls } }
+            $state = & (Get-Module Avm.Authoring) { @{ Routes = $script:issueTriageRoutes; Calls = $script:issueTriageCalls } }
             $state.Calls.Add($joined)
             foreach ($route in $state.Routes) {
                 if ($joined -match $route.Pattern) {
-                    return , (& (Get-Module Avm.Authoring) { param($Json) ConvertFrom-AvmTriageJson -Json $Json } (ConvertTo-Json -InputObject $route.Response -Depth 30 -Compress))
+                    return , (& (Get-Module Avm.Authoring) { param($Json) ConvertFrom-AvmIssueTriageJson -Json $Json } (ConvertTo-Json -InputObject $route.Response -Depth 30 -Compress))
                 }
             }
             throw "gh: Not Found (HTTP 404) for $joined"
@@ -60,24 +60,24 @@ Describe 'Issue triage evidence' {
         It 'serializes JSON with jq indentation, escaping, and key order' {
             InModuleScope Avm.Authoring {
                 $value = [ordered]@{ a = @(); b = [ordered]@{}; c = "x$([char]0x1b)y$([char]0x7f)é"; d = @(1, [ordered]@{ e = $null }) }
-                ConvertTo-AvmTriageJson -InputObject $value | Should -BeExactly (@(
+                ConvertTo-AvmIssueTriageJson -InputObject $value | Should -BeExactly (@(
                         '{', '  "a": [],', '  "b": {},', '  "c": "x\u001by\u007fé",', '  "d": [', '    1,', '    {', '      "e": null',
                         '    }', '  ]', '}') -join "`n")
-                ConvertTo-AvmTriageJson -InputObject ([ordered]@{ b = 1; a = $true }) -Compress -SortKeys | Should -BeExactly '{"a":true,"b":1}'
+                ConvertTo-AvmIssueTriageJson -InputObject ([ordered]@{ b = 1; a = $true }) -Compress -SortKeys | Should -BeExactly '{"a":true,"b":1}'
             }
         }
 
         It 'tokenizes text like the workflow tokenizer' {
             InModuleScope Avm.Authoring {
-                $configuration = Get-AvmTriageConfiguration
-                $tokens = Get-AvmTriageToken -Text 'Role_Assignments fail for Storage-Accounts; class glass with module' -StopWordSet $configuration['StopWordSet']
+                $configuration = Get-AvmIssueTriageConfiguration
+                $tokens = Get-AvmIssueTriageLexicalToken -Text 'Role_Assignments fail for Storage-Accounts; class glass with module' -StopWordSet $configuration['StopWordSet']
                 $tokens | Should -Be @('account', 'assignment', 'class', 'fail', 'glass', 'role', 'role_assignment', 'storage')
             }
         }
 
         It 'sorts versions like sort -V' {
             InModuleScope Avm.Authoring {
-                $sorted = Get-AvmTriageVersionSorted -InputObject @('0.10.0', '1.10', '0.9.1', '1.2', '0.4.0')
+                $sorted = Get-AvmIssueTriageSortedVersion -InputObject @('0.10.0', '1.10', '0.9.1', '1.2', '0.4.0')
                 $sorted | Should -Be @('0.4.0', '0.9.1', '0.10.0', '1.2', '1.10')
             }
         }
@@ -85,16 +85,16 @@ Describe 'Issue triage evidence' {
         It 'reads the first answer under an issue form heading' {
             InModuleScope Avm.Authoring {
                 $body = "### Module Name`n`n  avm/res/a/b  `n### Version`n`n_No response_`n"
-                Get-AvmTriageIssueFormField -Body $body -Heading '### Module Name' | Should -BeExactly 'avm/res/a/b'
-                Get-AvmTriageIssueFormField -Body $body -Heading '### Version' | Should -BeExactly ''
-                Get-AvmTriageIssueFormField -Body "### Empty`n### Next`nvalue" -Heading '### Empty' | Should -BeExactly ''
+                Get-AvmIssueTriageFormField -Body $body -Heading '### Module Name' | Should -BeExactly 'avm/res/a/b'
+                Get-AvmIssueTriageFormField -Body $body -Heading '### Version' | Should -BeExactly ''
+                Get-AvmIssueTriageFormField -Body "### Empty`n### Next`nvalue" -Heading '### Empty' | Should -BeExactly ''
             }
         }
 
         It 'derives short title-pair and remedy queries for duplicate search' {
             InModuleScope Avm.Authoring {
-                $configuration = Get-AvmTriageConfiguration
-                $queries = Get-AvmTriageDuplicateQuery -Title 'Diagnostic settings missing for private endpoints' -StopWordSet $configuration['StopWordSet']
+                $configuration = Get-AvmIssueTriageConfiguration
+                $queries = Get-AvmIssueTriageDuplicateQuery -Title 'Diagnostic settings missing for private endpoints' -StopWordSet $configuration['StopWordSet']
                 $queries | Should -Be @(
                     'diagnostic allow', 'diagnostic custom', 'diagnostic endpoint', 'diagnostic missing', 'diagnostic private',
                     'diagnostic support', 'endpoint missing', 'endpoint private', 'missing private')
@@ -132,7 +132,7 @@ Describe 'Issue triage evidence' {
 
             InModuleScope Avm.Authoring -Parameters @{ Output = $script:output; Workspace = $script:workspace } {
                 param($Output, $Workspace)
-                Save-AvmTriageModuleScope -Repository Azure/repo -IssueNumber 42 -WorkspacePath $Workspace -OutputDirectory $Output -Cache @{}
+                Save-AvmIssueTriageModuleScope -Repository Azure/repo -IssueNumber 42 -WorkspacePath $Workspace -OutputDirectory $Output -Cache @{}
             }
 
             (Get-Content -LiteralPath (Join-Path $script:output 'triage-module-scope.md') -Raw) | Should -BeExactly (
@@ -153,7 +153,7 @@ Describe 'Issue triage evidence' {
             Set-TestTriageRoute -Routes @(@{ Pattern = 'repos/Azure/repo/issues/42$'; Response = @{ title = 'Bug in avm/res/missing/thing'; body = $null } })
             InModuleScope Avm.Authoring -Parameters @{ Output = $script:output; Workspace = $script:workspace } {
                 param($Output, $Workspace)
-                Save-AvmTriageModuleScope -Repository Azure/repo -IssueNumber 42 -WorkspacePath $Workspace -OutputDirectory $Output -Cache @{}
+                Save-AvmIssueTriageModuleScope -Repository Azure/repo -IssueNumber 42 -WorkspacePath $Workspace -OutputDirectory $Output -Cache @{}
             }
             $scope = Read-TestTriageJson (Join-Path $script:output 'module-scope.json')
             $scope.resolved | Should -BeFalse
@@ -222,8 +222,8 @@ Describe 'Issue triage evidence' {
 
             InModuleScope Avm.Authoring -Parameters @{ Output = $script:output } {
                 param($Output)
-                Save-AvmTriagePullRequestEvidence -Repository Azure/repo -IssueNumber 42 -OutputDirectory $Output -Configuration (Get-AvmTriageConfiguration) -Cache @{}
-                Save-AvmTriageEvidenceBlock -OutputDirectory $Output
+                Save-AvmIssueTriagePullRequestEvidence -Repository Azure/repo -IssueNumber 42 -OutputDirectory $Output -Configuration (Get-AvmIssueTriageConfiguration) -Cache @{}
+                Save-AvmIssueTriageEvidenceBlock -OutputDirectory $Output
             }
 
             $status = Read-TestTriageJson (Join-Path $script:output 'pr-candidate-status.json')
@@ -281,7 +281,7 @@ Describe 'Issue triage evidence' {
             New-TestTriageFile -Root $script:output -Path 'issue-candidate-index.json' -Content (
                 '{"version":1,"loaded":true,"complete":true,"success":true,"errors":["x"],"query_count":0,"queries":[],' +
                 '"candidate_count":0,"open_candidate_count":0,"must_compare":[],"candidates":[]}')
-            InModuleScope Avm.Authoring -Parameters @{ Output = $script:output } { param($Output) Save-AvmTriageEvidenceBlock -OutputDirectory $Output }
+            InModuleScope Avm.Authoring -Parameters @{ Output = $script:output } { param($Output) Save-AvmIssueTriageEvidenceBlock -OutputDirectory $Output }
             (Get-Content -LiteralPath (Join-Path $script:output 'triage-audit-block.md') -Raw) |
                 Should -BeLike '- Prefetched duplicate searches: the deterministic duplicate index did not load*'
         }
@@ -296,7 +296,7 @@ Describe 'Issue triage evidence' {
                     queries      = [Collections.Generic.List[object]]@([ordered]@{ query = '"avm/res/a/b"'; numbers = $numbers }, [ordered]@{ query = 'x y'; numbers = [Collections.Generic.List[object]]::new() })
                     must_compare = [Collections.Generic.List[object]]@([long]9, [long]3)
                 }
-                Format-AvmTriageAuditBlock -Index $index | Should -BeExactly (@(
+                Format-AvmIssueTriageAuditBlock -Index $index | Should -BeExactly (@(
                         '- Prefetched duplicate searches (from `issue-candidate-index.json`):'
                         '  - `"avm/res/a/b"` → `#17`, `#16`, `#15`, `#14`, `#13`, `#12`, `#11`, `#10`, `#9`, `#8`, `#7`, `#6`, `#5`, `#4`, `#3`, and 2 older (all listed in `issue-candidate-index.json`)'
                         '  - `x y` → no results'
@@ -328,7 +328,7 @@ Describe 'Issue triage evidence' {
         It 'reports a PR as released only when a module tag contains its merge commit' {
             InModuleScope Avm.Authoring -Parameters @{ Output = $script:output } {
                 param($Output)
-                Save-AvmTriageReleaseStatus -Repository Azure/repo -DefaultBranch main -OutputDirectory $Output -Configuration (Get-AvmTriageConfiguration)
+                Save-AvmIssueTriageReleaseStatus -Repository Azure/repo -DefaultBranch main -OutputDirectory $Output -Configuration (Get-AvmIssueTriageConfiguration)
             }
             $release = Read-TestTriageJson (Join-Path $script:output 'release-status.json')
             $release.loaded | Should -BeTrue
@@ -341,9 +341,9 @@ Describe 'Issue triage evidence' {
         It 'reports unknown rather than unreleased when the request budget runs out' {
             InModuleScope Avm.Authoring -Parameters @{ Output = $script:output } {
                 param($Output)
-                $configuration = Get-AvmTriageConfiguration
+                $configuration = Get-AvmIssueTriageConfiguration
                 $configuration['release']['requestLimit'] = 2
-                Save-AvmTriageReleaseStatus -Repository Azure/repo -DefaultBranch main -OutputDirectory $Output -Configuration $configuration
+                Save-AvmIssueTriageReleaseStatus -Repository Azure/repo -DefaultBranch main -OutputDirectory $Output -Configuration $configuration
             }
             $release = Read-TestTriageJson (Join-Path $script:output 'release-status.json')
             $release.prs.status | Should -Be @('unknown', 'unknown')
@@ -354,19 +354,19 @@ Describe 'Issue triage evidence' {
     Describe 'Issue triage evidence action' {
         BeforeAll {
             Import-Module powershell-yaml -ErrorAction Stop
-            $script:triageAction = Get-Content -LiteralPath (Join-Path $script:triageRoot '.github' 'actions' 'issue-triage-evidence' 'action.yml') -Raw | ConvertFrom-Yaml
+            $script:issueTriageAction = Get-Content -LiteralPath (Join-Path $script:issueTriageRoot '.github' 'actions' 'issue-triage-evidence' 'action.yml') -Raw | ConvertFrom-Yaml
         }
 
         It 'loads trusted action source and passes untrusted inputs only through the environment' {
-            @($script:triageAction.runs.steps) | Should -HaveCount 1
-            $step = $script:triageAction.runs.steps[0]
+            @($script:issueTriageAction.runs.steps) | Should -HaveCount 1
+            $step = $script:issueTriageAction.runs.steps[0]
             $step.shell | Should -BeExactly 'pwsh'
             $step.run | Should -Match '\$env:GITHUB_ACTION_PATH'
             $step.run | Should -Match 'Invoke-AvmIssueTriageEvidence\.ps1'
             $step.run | Should -Not -Match '\$\{\{|Invoke-Expression'
             $step.env.TRIAGE_ISSUE_NUMBER | Should -BeExactly '${{ inputs.issue-number }}'
             $step.env.GH_TOKEN | Should -BeExactly '${{ inputs.github-token }}'
-            $script:triageAction.inputs.'output-directory'.default | Should -BeExactly '/tmp/gh-aw/agent'
+            $script:issueTriageAction.inputs.'output-directory'.default | Should -BeExactly '/tmp/gh-aw/agent'
         }
     }
 }

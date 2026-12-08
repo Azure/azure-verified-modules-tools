@@ -123,7 +123,7 @@ Describe 'Independent CI workflows' {
             @{ Path = '.github/actions/install-avm-authoring/Install-AvmAuthoring.ps1'; Expected = @('Workflows') }
             @{ Path = '.github/workflows/ci-authoring.yml'; Expected = @('Workflows') }
             @{ Path = 'scripts/bicep-workflows/Common.ps1'; Expected = @('Workflows') }
-            @{ Path = 'scripts/issue-triage/IssueTriageCore.ps1'; Expected = @('Workflows') }
+            @{ Path = 'scripts/issue-triage/lib/IssueTriageCore.ps1'; Expected = @('Workflows') }
             @{ Path = 'tests/Pester/Component/AuthoringBootstrap.Component.Tests.ps1'; Expected = @('Workflows') }
             @{ Path = 'tests/Pester/Unit/Scripts/Install-AvmBuildPrerequisites.Tests.ps1'; Expected = @('Workflows') }
             @{ Path = 'tests/Pester/Unit/Private/Config/Get-AvmConfig.Tests.ps1'; Expected = @('Authoring') }

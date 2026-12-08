@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 
-function Get-AvmTriageConfiguration {
+function Get-AvmIssueTriageConfiguration {
     <#
     .SYNOPSIS
         Load the schema-validated issue triage evidence configuration.
@@ -11,8 +11,8 @@ function Get-AvmTriageConfiguration {
     [OutputType([hashtable])]
     param()
 
-    $configPath = Join-Path $PSScriptRoot 'issue-triage-evidence.json'
-    $schemaPath = Join-Path $PSScriptRoot 'issue-triage-evidence.schema.json'
+    $configPath = Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath 'issue-triage-evidence.json'
+    $schemaPath = Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath 'issue-triage-evidence.schema.json'
     $json = [IO.File]::ReadAllText($configPath)
     if (-not (Test-Json -Json $json -SchemaFile $schemaPath -ErrorAction SilentlyContinue)) {
         throw [IO.InvalidDataException]::new("The issue triage evidence configuration is invalid: $configPath")
@@ -25,7 +25,7 @@ function Get-AvmTriageConfiguration {
     return $configuration
 }
 
-function ConvertFrom-AvmTriageJson {
+function ConvertFrom-AvmIssueTriageJson {
     <#
     .SYNOPSIS
         Parse JSON into ordinal ordered dictionaries and lists without converting date strings.
@@ -45,7 +45,7 @@ function ConvertFrom-AvmTriageJson {
             return , [Collections.Generic.List[object]]::new()
         }
         $root = $document.RootElement
-        if ($root.ValueKind -ne $objectKind -and $root.ValueKind -ne $arrayKind) { return ConvertFrom-AvmTriageJsonScalar -Element $root }
+        if ($root.ValueKind -ne $objectKind -and $root.ValueKind -ne $arrayKind) { return ConvertFrom-AvmIssueTriageJsonScalar -Element $root }
         $result = & $newContainer $root
         $pending = [Collections.Generic.Stack[object]]::new()
         $pending.Push([Tuple]::Create([object]$root, [object]$result))
@@ -63,7 +63,7 @@ function ConvertFrom-AvmTriageJson {
                         $pending.Push([Tuple]::Create([object]$value, [object]$child))
                     }
                     elseif ($kind -eq [Text.Json.JsonValueKind]::String) { $container[$property.Name] = $value.GetString() }
-                    else { $container[$property.Name] = ConvertFrom-AvmTriageJsonScalar -Element $value }
+                    else { $container[$property.Name] = ConvertFrom-AvmIssueTriageJsonScalar -Element $value }
                 }
             }
             else {
@@ -75,7 +75,7 @@ function ConvertFrom-AvmTriageJson {
                         $pending.Push([Tuple]::Create([object]$value, [object]$child))
                     }
                     elseif ($kind -eq [Text.Json.JsonValueKind]::String) { $container.Add($value.GetString()) }
-                    else { $container.Add((ConvertFrom-AvmTriageJsonScalar -Element $value)) }
+                    else { $container.Add((ConvertFrom-AvmIssueTriageJsonScalar -Element $value)) }
                 }
             }
         }
@@ -86,7 +86,7 @@ function ConvertFrom-AvmTriageJson {
     }
 }
 
-function ConvertFrom-AvmTriageJsonScalar {
+function ConvertFrom-AvmIssueTriageJsonScalar {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [Text.Json.JsonElement] $Element)
 
@@ -102,7 +102,7 @@ function ConvertFrom-AvmTriageJsonScalar {
     }
     return $null
 }
-function ConvertTo-AvmTriageJson {
+function ConvertTo-AvmIssueTriageJson {
     <#
     .SYNOPSIS
         Serialize a value with jq's output format: two-space indentation, or compact output.
@@ -119,11 +119,11 @@ function ConvertTo-AvmTriageJson {
     )
 
     $builder = [Text.StringBuilder]::new()
-    Add-AvmTriageJsonValue -Builder $builder -Value $InputObject -Indent '' -Compress:$Compress -SortKeys:$SortKeys
+    Add-AvmIssueTriageJsonValue -Builder $builder -Value $InputObject -Indent '' -Compress:$Compress -SortKeys:$SortKeys
     return $builder.ToString()
 }
 
-function Add-AvmTriageJsonValue {
+function Add-AvmIssueTriageJsonValue {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [Text.StringBuilder] $Builder,
@@ -135,7 +135,7 @@ function Add-AvmTriageJsonValue {
 
     if ($null -eq $Value) { [void]$Builder.Append('null'); return }
     if ($Value -is [bool]) { [void]$Builder.Append($(if ($Value) { 'true' } else { 'false' })); return }
-    if ($Value -is [string] -or $Value -is [char]) { [void]$Builder.Append((ConvertTo-AvmTriageJsonString -Text ([string]$Value))); return }
+    if ($Value -is [string] -or $Value -is [char]) { [void]$Builder.Append((ConvertTo-AvmIssueTriageJsonString -Text ([string]$Value))); return }
     if ($Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte] -or
         $Value -is [uint32] -or $Value -is [uint64] -or $Value -is [decimal]) {
         [void]$Builder.Append(([decimal]$Value).ToString([Globalization.CultureInfo]::InvariantCulture))
@@ -162,9 +162,9 @@ function Add-AvmTriageJsonValue {
         for ($index = 0; $index -lt $keys.Count; $index++) {
             if ($index -gt 0) { [void]$Builder.Append(',') }
             if (-not $Compress) { [void]$Builder.Append("`n").Append($childIndent) }
-            [void]$Builder.Append((ConvertTo-AvmTriageJsonString -Text $keys[$index]))
+            [void]$Builder.Append((ConvertTo-AvmIssueTriageJsonString -Text $keys[$index]))
             [void]$Builder.Append($(if ($Compress) { ':' } else { ': ' }))
-            Add-AvmTriageJsonValue -Builder $Builder -Value $Value[$keys[$index]] -Indent $childIndent -Compress:$Compress -SortKeys:$SortKeys
+            Add-AvmIssueTriageJsonValue -Builder $Builder -Value $Value[$keys[$index]] -Indent $childIndent -Compress:$Compress -SortKeys:$SortKeys
         }
         if (-not $Compress) { [void]$Builder.Append("`n").Append($Indent) }
         [void]$Builder.Append('}')
@@ -177,7 +177,7 @@ function Add-AvmTriageJsonValue {
         for ($index = 0; $index -lt $items.Count; $index++) {
             if ($index -gt 0) { [void]$Builder.Append(',') }
             if (-not $Compress) { [void]$Builder.Append("`n").Append($childIndent) }
-            Add-AvmTriageJsonValue -Builder $Builder -Value $items[$index] -Indent $childIndent -Compress:$Compress -SortKeys:$SortKeys
+            Add-AvmIssueTriageJsonValue -Builder $Builder -Value $items[$index] -Indent $childIndent -Compress:$Compress -SortKeys:$SortKeys
         }
         if (-not $Compress) { [void]$Builder.Append("`n").Append($Indent) }
         [void]$Builder.Append(']')
@@ -186,7 +186,7 @@ function Add-AvmTriageJsonValue {
     throw [IO.InvalidDataException]::new("Cannot serialize a value of type $($Value.GetType().FullName) as JSON.")
 }
 
-function ConvertTo-AvmTriageJsonString {
+function ConvertTo-AvmIssueTriageJsonString {
     [CmdletBinding()]
     [OutputType([string])]
     param([Parameter(Mandatory)] [AllowEmptyString()] [string] $Text)
@@ -207,7 +207,7 @@ function ConvertTo-AvmTriageJsonString {
     return '"' + $escaped + '"'
 }
 
-function Write-AvmTriageFile {
+function Write-AvmIssueTriageTextFile {
     <#
     .SYNOPSIS
         Write text as UTF-8 without a byte order mark.
@@ -223,7 +223,7 @@ function Write-AvmTriageFile {
     }
 }
 
-function Write-AvmTriageJsonFile {
+function Write-AvmIssueTriageJsonFile {
     <#
     .SYNOPSIS
         Write one JSON value followed by a newline, matching `jq ... > file`.
@@ -236,13 +236,13 @@ function Write-AvmTriageJsonFile {
         [switch] $SortKeys
     )
 
-    $json = ConvertTo-AvmTriageJson -InputObject $InputObject -Compress:$Compress -SortKeys:$SortKeys
+    $json = ConvertTo-AvmIssueTriageJson -InputObject $InputObject -Compress:$Compress -SortKeys:$SortKeys
     if ($PSCmdlet.ShouldProcess($Path, 'Write issue triage evidence')) {
-        Write-AvmTriageFile -Path $Path -Content "$json`n" -Confirm:$false
+        Write-AvmIssueTriageTextFile -Path $Path -Content "$json`n" -Confirm:$false
     }
 }
 
-function Read-AvmTriageJsonFile {
+function Read-AvmIssueTriageJsonFile {
     <#
     .SYNOPSIS
         Read a JSON evidence file, returning $null when it is missing, empty, or invalid.
@@ -254,7 +254,7 @@ function Read-AvmTriageJsonFile {
     $text = [IO.File]::ReadAllText($Path)
     if ([string]::IsNullOrWhiteSpace($text)) { return $null }
     try {
-        return , (ConvertFrom-AvmTriageJson -Json $text)
+        return , (ConvertFrom-AvmIssueTriageJson -Json $text)
     }
     catch {
         Write-Verbose "Ignoring unreadable JSON evidence file ${Path}: $($_.Exception.Message)"
@@ -262,7 +262,7 @@ function Read-AvmTriageJsonFile {
     }
 }
 
-function Get-AvmTriageProperty {
+function Get-AvmIssueTriageJsonProperty {
     <#
     .SYNOPSIS
         Navigate a parsed JSON value with jq null propagation (`.a.b.c`).
@@ -287,7 +287,7 @@ function Get-AvmTriageProperty {
     return , $value
 }
 
-function Get-AvmTriageItem {
+function Get-AvmIssueTriageJsonArrayItem {
     <#
     .SYNOPSIS
         Enumerate a JSON array like jq `.[]?`: null and non-arrays yield nothing.
@@ -301,7 +301,7 @@ function Get-AvmTriageItem {
     }
 }
 
-function Test-AvmTriageTruthy {
+function Test-AvmIssueTriageJsonTruthy {
     [CmdletBinding()]
     [OutputType([bool])]
     param([AllowNull()] [object] $Value)
@@ -309,7 +309,7 @@ function Test-AvmTriageTruthy {
     return -not ($null -eq $Value -or ($Value -is [bool] -and -not $Value))
 }
 
-function Get-AvmTriageAlternative {
+function Get-AvmIssueTriageJsonFallback {
     <#
     .SYNOPSIS
         Apply jq's `//` operator: return Fallback when Value is null or false.
@@ -317,11 +317,11 @@ function Get-AvmTriageAlternative {
     [CmdletBinding()]
     param([AllowNull()] [object] $Value, [AllowNull()] [object] $Fallback)
 
-    if (Test-AvmTriageTruthy -Value $Value) { return , $Value }
+    if (Test-AvmIssueTriageJsonTruthy -Value $Value) { return , $Value }
     return , $Fallback
 }
 
-function ConvertTo-AvmTriageNumberOrString {
+function ConvertTo-AvmIssueTriageIssueNumber {
     <#
     .SYNOPSIS
         Apply jq's `tonumber? // .` to an issue number string.
@@ -339,7 +339,7 @@ function ConvertTo-AvmTriageNumberOrString {
     return [string]$Value
 }
 
-function ConvertTo-AvmTriageAsciiCase {
+function ConvertTo-AvmIssueTriageAsciiCase {
     <#
     .SYNOPSIS
         Apply jq's ascii_downcase or ascii_upcase, leaving non-ASCII characters unchanged.
@@ -358,7 +358,7 @@ function ConvertTo-AvmTriageAsciiCase {
     return [regex]::Replace($Text, $pattern, { param($match) $match.Value.ToLowerInvariant() })
 }
 
-function Get-AvmTriageCodePointCount {
+function Measure-AvmIssueTriageCodePoint {
     <#
     .SYNOPSIS
         Count Unicode code points, matching jq string length.
@@ -377,7 +377,7 @@ function Get-AvmTriageCodePointCount {
     return $count
 }
 
-function Select-AvmTriagePrefix {
+function Select-AvmIssueTriageCodePointPrefix {
     <#
     .SYNOPSIS
         Return the first Count code points, matching jq `.[0:Count]` on strings.
@@ -402,7 +402,7 @@ function Select-AvmTriagePrefix {
     return $Text.Substring(0, $index)
 }
 
-function Get-AvmTriageSortedString {
+function Get-AvmIssueTriageSortedUniqueString {
     <#
     .SYNOPSIS
         Sort strings ordinally and remove duplicates, matching jq `unique` on strings.
@@ -412,13 +412,13 @@ function Get-AvmTriageSortedString {
     param([AllowNull()] [object] $InputObject)
 
     $set = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($item in @(Get-AvmTriageItem -InputObject $InputObject)) {
+    foreach ($item in @(Get-AvmIssueTriageJsonArrayItem -InputObject $InputObject)) {
         if ($null -ne $item) { [void]$set.Add([string]$item) }
     }
     return , [string[]]@($set)
 }
 
-function Get-AvmTriageSortedNumber {
+function Get-AvmIssueTriageSortedUniqueNumber {
     <#
     .SYNOPSIS
         Sort numbers ascending and remove duplicates, matching jq `unique` on numbers.
@@ -428,13 +428,13 @@ function Get-AvmTriageSortedNumber {
     param([AllowNull()] [object] $InputObject)
 
     $set = [Collections.Generic.SortedSet[long]]::new()
-    foreach ($item in @(Get-AvmTriageItem -InputObject $InputObject)) {
+    foreach ($item in @(Get-AvmIssueTriageJsonArrayItem -InputObject $InputObject)) {
         if ($null -ne $item) { [void]$set.Add([long]$item) }
     }
     return , [long[]]@($set)
 }
 
-function Get-AvmTriageToken {
+function Get-AvmIssueTriageLexicalToken {
     <#
     .SYNOPSIS
         Tokenize text exactly like the triage workflow's jq `tokens` definition.
@@ -451,7 +451,7 @@ function Get-AvmTriageToken {
     )
 
     $set = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
-    $normalized = [regex]::Replace((ConvertTo-AvmTriageAsciiCase -Text $Text), '[^a-z0-9_]+', ' ')
+    $normalized = [regex]::Replace((ConvertTo-AvmIssueTriageAsciiCase -Text $Text), '[^a-z0-9_]+', ' ')
     foreach ($raw in $normalized.Split(' ')) {
         $parts = [Collections.Generic.List[string]]::new()
         $parts.Add($raw)
@@ -468,7 +468,7 @@ function Get-AvmTriageToken {
     return , [string[]]@($set)
 }
 
-function Get-AvmTriageOverlap {
+function Get-AvmIssueTriageTokenOverlap {
     <#
     .SYNOPSIS
         Return the ordinal sorted tokens present in both lists.
@@ -481,10 +481,10 @@ function Get-AvmTriageOverlap {
     )
 
     $rightSet = [Collections.Generic.HashSet[string]]::new([string[]]@($Right), [StringComparer]::Ordinal)
-    return , (Get-AvmTriageSortedString -InputObject @($Left | Where-Object { $rightSet.Contains($_) }))
+    return , (Get-AvmIssueTriageSortedUniqueString -InputObject @($Left | Where-Object { $rightSet.Contains($_) }))
 }
 
-function Get-AvmTriageDifference {
+function Get-AvmIssueTriageTokenDifference {
     <#
     .SYNOPSIS
         Apply jq array subtraction to token lists, preserving order.
@@ -500,7 +500,7 @@ function Get-AvmTriageDifference {
     return , [string[]]@($Left | Where-Object { -not $rightSet.Contains($_) })
 }
 
-function Get-AvmTriageIssueProse {
+function Get-AvmIssueTriageBodyProse {
     <#
     .SYNOPSIS
         Drop issue-form headings, empty-answer markers, and fixed boilerplate lines.
@@ -523,7 +523,7 @@ function Get-AvmTriageIssueProse {
     return (@($kept) -join "`n")
 }
 
-function Split-AvmTriageText {
+function Split-AvmIssueTriageString {
     [CmdletBinding()]
     [OutputType([string[]])]
     param(
@@ -534,7 +534,7 @@ function Split-AvmTriageText {
     return , $Text.Split([string[]]@($Separator), [StringSplitOptions]::None)
 }
 
-function Get-AvmTriageErrorLine {
+function Get-AvmIssueTriageErrorLine {
     <#
     .SYNOPSIS
         Format recorded errors like `split("\n") | map(select(length > 0) | .[0:240]) | .[0:20]`.
@@ -545,13 +545,13 @@ function Get-AvmTriageErrorLine {
 
     $lines = foreach ($entry in $ErrorLog) {
         foreach ($line in $entry.Split("`n")) {
-            if ($line.Length -gt 0) { Select-AvmTriagePrefix -Text $line -Count 240 }
+            if ($line.Length -gt 0) { Select-AvmIssueTriageCodePointPrefix -Text $line -Count 240 }
         }
     }
     return , [string[]]@(@($lines) | Select-Object -First 20)
 }
 
-function Add-AvmTriageError {
+function Add-AvmIssueTriageError {
     <#
     .SYNOPSIS
         Record a failure in an evidence error log, preceded by any captured command error text.
@@ -569,7 +569,7 @@ function Add-AvmTriageError {
     $ErrorLog.Add($Message)
 }
 
-function Invoke-AvmTriageGitHub {
+function Invoke-AvmIssueTriageGitHubCli {
     <#
     .SYNOPSIS
         Run a read-only gh command and parse its JSON standard output.
@@ -605,10 +605,10 @@ function Invoke-AvmTriageGitHub {
         throw [AvmGitHubException]::new($detail, $statusCode)
     }
     if ($Raw) { return [string]$result.StdOut }
-    return , (ConvertFrom-AvmTriageJson -Json ([string]$result.StdOut))
+    return , (ConvertFrom-AvmIssueTriageJson -Json ([string]$result.StdOut))
 }
 
-function Get-AvmTriagePageItem {
+function Get-AvmIssueTriagePaginatedItem {
     <#
     .SYNOPSIS
         Flatten `gh api --paginate --slurp` output for array endpoints.
@@ -616,7 +616,7 @@ function Get-AvmTriagePageItem {
     [CmdletBinding()]
     param([AllowNull()] [object] $Pages)
 
-    foreach ($page in @(Get-AvmTriageItem -InputObject $Pages)) {
+    foreach ($page in @(Get-AvmIssueTriageJsonArrayItem -InputObject $Pages)) {
         if ($page -is [Collections.IDictionary] -or $page -is [string] -or $null -eq $page) {
             throw [IO.InvalidDataException]::new('Expected every page of a paginated collection to be an array.')
         }
@@ -624,7 +624,7 @@ function Get-AvmTriagePageItem {
     }
 }
 
-function Get-AvmTriageFileSystemEntry {
+function Get-AvmIssueTriageFileSystemEntry {
     <#
     .SYNOPSIS
         Enumerate entries below a directory like `find` without following symbolic links.
@@ -668,7 +668,7 @@ function Get-AvmTriageFileSystemEntry {
     }
 }
 
-function Compare-AvmTriageVersionText {
+function Compare-AvmIssueTriageVersionString {
     <#
     .SYNOPSIS
         Compare strings like GNU `sort -V`, breaking ties ordinally.
@@ -714,7 +714,7 @@ function Compare-AvmTriageVersionText {
     return [math]::Sign([string]::CompareOrdinal($Left, $Right))
 }
 
-function Get-AvmTriageVersionSorted {
+function Get-AvmIssueTriageSortedVersion {
     <#
     .SYNOPSIS
         Sort strings like GNU `sort -V`, optionally removing duplicates like `sort -uV`.
@@ -731,12 +731,12 @@ function Get-AvmTriageVersionSorted {
         if ($Unique -and $list.Contains($item)) { continue }
         $list.Add($item)
     }
-    $comparison = [Comparison[string]] { param($a, $b) Compare-AvmTriageVersionText -Left $a -Right $b }
+    $comparison = [Comparison[string]] { param($a, $b) Compare-AvmIssueTriageVersionString -Left $a -Right $b }
     $list.Sort($comparison)
     return , $list.ToArray()
 }
 
-function Get-AvmTriageStableSorted {
+function Get-AvmIssueTriageStableSortedItem {
     <#
     .SYNOPSIS
         Sort items with a comparison while keeping equal items in input order, like jq sort_by.
@@ -760,7 +760,7 @@ function Get-AvmTriageStableSorted {
     return , [object[]]@($indexed | ForEach-Object { $_.Item })
 }
 
-function Compare-AvmTriageJsonScalar {
+function Compare-AvmIssueTriageJsonScalar {
     <#
     .SYNOPSIS
         Order scalars the way jq sorts: null, false, true, numbers, then strings by code point.
