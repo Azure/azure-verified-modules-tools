@@ -121,6 +121,13 @@ does not permit routine retargets to unverified IDs.
 
 ### Subscription-vending billing scope handoff
 
+A bootstrap identity group can list `additionalFederatedModules` for exact
+main module roots. Sync adds one workflow-bound credential per listed root
+and verifies its configured group memberships on the bootstrap principal.
+The original module remains the sole group owner. This does not switch the
+listed modules' published client IDs, billing scope, or cleanup target.
+Removing a listed credential requires a separate reviewed removal.
+
 When the exact `avm/ptn/lz/sub-vending` selector remains configured and the
 complete bootstrap-owned vending identity tuple verifies, the variable sync
 publishes the repository variable `VALIDATE_MODULE_BILLING_SCOPES` in the

@@ -349,8 +349,20 @@ function Assert-AvmExternalBamiIdentityPlan {
         }
     }
 
-    $moduleMatch = [regex]::Match($ModuleAddress, '^module\.bicep\["([^"]+)"\]$')
-    $federationName = "$($Identity['name'])-$(if ($moduleMatch.Success) { 'bicep-sub-vending' } else { 'terraform-sub-vending' })"
+    $additional = [regex]::Match($ModuleAddress, '^module\.bicep_federation\["([^"]+)"\]$')
+    $federationKey = if ($additional.Success) {
+        $path = $additional.Groups[1].Value
+        $expectedWorkflow = "Azure/bicep-registry-modules/.github/workflows/$($path.Replace('/', '.')).yml@refs/heads/main"
+        if ($Identity['manage_entra_groups'] -or $BicepRegistryFederation -or $Repository -cne 'Azure/bicep-registry-modules' -or
+            $WorkflowRef -cne $expectedWorkflow -or $Environments.Count -ne 1 -or $Environments[0] -cne 'avm-validation') {
+            throw [System.InvalidOperationException]::new('Additional Bicep federation may manage only an exact main workflow credential.')
+        }
+        $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($path)))
+        "bicep-$($hash.Substring(0, 24).ToLowerInvariant())"
+    }
+    elseif ($ModuleAddress.StartsWith('module.bicep[', [StringComparison]::Ordinal)) { 'bicep-sub-vending' }
+    else { 'terraform-sub-vending' }
+    $federationName = "$($Identity['name'])-$federationKey"
     $resources = @(Get-AvmTerraformPlannedResource -Module $Plan['planned_values']['root_module'])
     $managed = @($resources | Where-Object { $_['mode'] -ceq 'managed' })
     $allowed = @()
@@ -410,12 +422,21 @@ function Assert-AvmExternalBamiIdentityPlan {
         $address = "$ModuleAddress.azapi_resource.federated_credentials[`"module-$environment`"]"
         $expectedName = "$federationName-fic-m-$environment"
         $credential = @($managed | Where-Object { $_['address'] -ceq $address })[0]
+        $expression = Get-AvmBamiModuleFederationExpression -RepositoryOwnerId $RepositoryOwnerId `
+            -RepositoryId $RepositoryId -Environment $environment -JobWorkflowPath $JobWorkflowPath -WorkflowRef $WorkflowRef
         if ($credential['values']['name'] -cne $expectedName -or $expectedName.Length -gt 120 -or
             $credential['values']['parent_id'] -ine $Identity['resource_id'] -or
-            -not (Test-AvmBamiModuleFederation -Values $credential['values'] -Expression (
-                Get-AvmBamiModuleFederationExpression -RepositoryOwnerId $RepositoryOwnerId `
-                    -RepositoryId $RepositoryId -Environment $environment -JobWorkflowPath $JobWorkflowPath -WorkflowRef $WorkflowRef))) {
+            -not (Test-AvmBamiModuleFederation -Values $credential['values'] -Expression $expression)) {
             throw [System.InvalidOperationException]::new('External identity federation must retain the configured reusable workflow boundary.')
+        }
+        if ($additional.Success) {
+            $change = $changes[$address]['change']
+            if ((@($change['actions']) -join ',') -cnotin @('create', 'no-op') -or
+                $changes[$address].Contains('previous_address') -or $null -ne $change['importing']) {
+                throw [System.InvalidOperationException]::new('Additional Bicep federation may only create or retain its exact workflow credential.')
+            }
+            Assert-AvmExternalFederatedCredential -Resource @{ type = 'azapi_resource'; values = $change['after'] } `
+                -Name $expectedName -ParentId $Identity['resource_id'] -Expression $expression
         }
     }
     if ($Identity['manage_entra_groups']) {
@@ -522,7 +543,7 @@ function Assert-AvmBamiIdentityPlan {
         [Parameter(Mandatory)] [string] $RepositorySyncRepositoryId,
         [Parameter(Mandatory)] [string] $JobWorkflowPath,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $EntraGroupNames,
-        [ValidatePattern('^module\.(azure|bami\[0\]|bicep\["avm/(res|ptn|utl)/[a-z0-9-]+/[a-z0-9-]+"\])$')]
+        [ValidatePattern('^module\.(azure|bami\[0\]|bicep(?:_federation)?\["avm/(res|ptn|utl)/[a-z0-9-]+/[a-z0-9-]+"\])$')]
         [string] $ModuleAddress = 'module.azure',
         [string] $IdentityName,
         [string] $WorkflowRef,
@@ -557,6 +578,9 @@ function Assert-AvmBamiIdentityPlan {
             -EntraGroupNames $EntraGroupNames -ModuleAddress $ModuleAddress -Identity $ExistingIdentity `
             -WorkflowRef $WorkflowRef -BicepRegistryFederation:$BicepRegistryFederation -Environments $Environments
         return
+    }
+    if ($ModuleAddress.StartsWith('module.bicep_federation[', [StringComparison]::Ordinal)) {
+        throw [System.InvalidOperationException]::new('Additional Bicep federation requires a verified existing identity.')
     }
     $moduleMatch = [regex]::Match($ModuleAddress, '^module\.bicep\["([^"]+)"\]$')
     if ($BicepRegistryFederation -and (-not $moduleMatch.Success -or $Repository -cne 'Azure/bicep-registry-modules' -or

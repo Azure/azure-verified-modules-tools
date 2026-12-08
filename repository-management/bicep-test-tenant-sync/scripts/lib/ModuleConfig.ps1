@@ -222,7 +222,7 @@ function Resolve-AvmBicepModuleSettings {
     $groups = @($Configuration['moduleGroups'])
     foreach ($entry in $groups) {
         $group = ConvertTo-AvmSettingDictionary -Value $entry
-        if (@($group.Keys | Where-Object { $_ -cnotin @('name', 'order', 'modules', 'entraGroups', 'testTenant', 'existingIdentity') }).Count -gt 0) {
+        if (@($group.Keys | Where-Object { $_ -cnotin @('name', 'order', 'modules', 'entraGroups', 'testTenant', 'existingIdentity', 'additionalFederatedModules') }).Count -gt 0) {
             throw [System.ArgumentException]::new('Bicep module groups contain unsupported settings.')
         }
         if ($group.Contains('existingIdentity')) {
@@ -278,6 +278,38 @@ function Resolve-AvmBicepModuleExistingIdentities {
         if ($null -ne $identity) { $result[$path] = $identity }
     }
     return $result
+}
+
+function Resolve-AvmBicepAdditionalFederatedModules {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Configuration,
+        [Parameter(Mandatory)] [string[]] $MainModulePaths,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.IDictionary] $ExistingIdentities
+    )
+
+    $bindings = [ordered]@{}
+    foreach ($entry in $Configuration['moduleGroups']) {
+        $group = ConvertTo-AvmSettingDictionary -Value $entry
+        if (-not $group.Contains('additionalFederatedModules')) { continue }
+        $owner = @($group['modules'])
+        $consumers = $group['additionalFederatedModules']
+        if ($owner.Count -ne 1 -or $owner[0] -cnotin $MainModulePaths -or
+            -not $group.Contains('existingIdentity') -or
+            -not $ExistingIdentities.Contains($owner[0]) -or
+            -not $ExistingIdentities[$owner[0]]['manageEntraGroups'] -or
+            $consumers -isnot [System.Collections.IList] -or $consumers.Count -eq 0) {
+            throw [System.ArgumentException]::new('Additional Bicep federation requires exactly one main bootstrap identity group owner and a list of consumer modules.')
+        }
+        foreach ($path in $consumers) {
+            if ($path -isnot [string] -or $path -cnotin $MainModulePaths -or
+                $ExistingIdentities.Contains($path) -or $bindings.Contains($path)) {
+                throw [System.ArgumentException]::new('Additional Bicep federation must select distinct, unbound main module roots.')
+            }
+            $bindings[$path] = $owner[0]
+        }
+    }
+    return $bindings
 }
 
 function Resolve-AvmBicepSubscriptionVendingBillingScopes {

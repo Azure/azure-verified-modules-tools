@@ -23,12 +23,10 @@
       },
       "modules": [
         "avm/ptn/lz/sub-vending"
+      ],
+      "additionalFederatedModules": [
+        "avm/ptn/mgmt-groups/subscription-placement"
       ]
-    },
-    {
-      "name": "subscription-placement-vending-permissions",
-      "entraGroups": ["avm-test-subscription-vending-owners"],
-      "modules": ["avm/ptn/mgmt-groups/subscription-placement"]
     },
     {
       "name": "privileged-role-assignment-tests",

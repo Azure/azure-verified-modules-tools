@@ -29,6 +29,25 @@ variable "existing_identities" {
   default     = {}
 }
 
+variable "additional_federated_modules" {
+  type        = map(string)
+  description = "Additional trusted-main Bicep modules keyed by consumer path, with their bootstrap identity owner path as the value."
+  default     = {}
+
+  validation {
+    condition = alltrue([
+      for consumer, owner in var.additional_federated_modules :
+      contains(keys(var.modules), consumer) &&
+      contains(keys(var.modules), owner) &&
+      !contains(keys(var.pull_request_numbers), owner) &&
+      !contains(keys(var.pull_request_numbers), consumer) &&
+      !contains(keys(var.existing_identities), consumer) &&
+      try(var.existing_identities[owner].manage_entra_groups, false)
+    ])
+    error_message = "Additional federation connects only previously unbound main modules to a configured existing identity group owner."
+  }
+}
+
 variable "pull_request_numbers" {
   type        = map(set(string))
   description = "Open same-repository pull requests that add each preview module."
