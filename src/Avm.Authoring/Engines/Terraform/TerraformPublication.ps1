@@ -1,3 +1,17 @@
+function Test-AvmTerraformImportMapping {
+    param([object] $Mapping, [string] $Version, [object] $SourceTag)
+
+    if ($Mapping -isnot [Collections.IDictionary] -or -not $SourceTag) { return $false }
+    $sha = '\A[0-9a-f]{40}\z'
+    foreach ($field in @('SourceObjectId', 'SourceCommit', 'LegacyCommit')) {
+        if ($Mapping[$field] -isnot [string] -or $Mapping[$field] -cnotmatch $sha) { return $false }
+    }
+    return ($Mapping['SourceObjectId'] -ceq $SourceTag.ObjectId -and
+        $Mapping['SourceCommit'] -ceq $SourceTag.Commit -and
+        $Mapping['SourceObjectId'] -cne $Mapping['SourceCommit'] -and
+        $Mapping['LegacyRef'] -is [string] -and $Mapping['LegacyRef'] -cin @($Version, "v$Version"))
+}
+
 function Select-AvmTerraformPublicationVersion {
     [CmdletBinding()]
     [OutputType([pscustomobject[]])]
@@ -77,10 +91,8 @@ function Select-AvmTerraformPublicationVersion {
         $key = $version.ToString()
         if ($ImportMappings.ContainsKey($key)) {
             $mapping = $ImportMappings[$key]
-            if ($tag -and $tag.IsOnMain -eq $true -and $tag.ObjectId -cmatch $sha -and
-                $tag.Commit -cmatch $sha -and $mapping.SourceObjectId -ceq $tag.ObjectId -and
-                $mapping.SourceCommit -ceq $tag.Commit -and
-                $mapping.LegacyRef -cin @($key, "v$key") -and $LegacyTags.Keys -ccontains $mapping.LegacyRef -and
+            if ((Test-AvmTerraformImportMapping -Mapping $mapping -Version $key -SourceTag $tag) -and
+                $tag.IsOnMain -eq $true -and $LegacyTags.Keys -ccontains $mapping.LegacyRef -and
                 $mapping.LegacyCommit -ceq $LegacyTags[$mapping.LegacyRef]) {
                 $historical[$key] = $true
                 $frontier = $version

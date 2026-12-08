@@ -45,13 +45,13 @@ function Assert-AvmTerraformReleaseTagCandidate {
     }
 }
 
-function Test-AvmTerraformReleaseImportedTag {
-    param([string] $Root, [string] $ModulePath, [string] $TargetCommit, [string] $Tag, [object] $Record)
+function Get-AvmTerraformReleaseImportMapping {
+    param([string] $Root, [string] $ModulePath, [string] $TargetCommit, [Collections.IDictionary] $Versions,
+        [Collections.IDictionary] $Tags)
 
-    if ($Record.ObjectId -ceq $Record.Commit) { return $false }
     $path = ".github/terraform-imports/$ModulePath.json"
     $file = Invoke-AvmReleaseGit -Root $Root -Arguments @('ls-tree', $TargetCommit, '--', $path)
-    if ([string]::IsNullOrWhiteSpace($file.StdOut)) { return $false }
+    if ([string]::IsNullOrWhiteSpace($file.StdOut)) { return @{} }
     $json = Invoke-AvmReleaseGit -Root $Root -Arguments @('show', "${TargetCommit}:$path")
     try {
         $imports = ConvertFrom-Json -InputObject $json.StdOut -AsHashtable -NoEnumerate -ErrorAction Stop
@@ -62,9 +62,13 @@ function Test-AvmTerraformReleaseImportedTag {
     if ($imports -isnot [Collections.IDictionary]) {
         throw [AvmConfigurationException]::new("Terraform import record '$path' must be a JSON object keyed by tag.")
     }
-    $entry = $imports[$Tag]
-    return ($entry -is [Collections.IDictionary] -and $entry['SourceObjectId'] -ceq $Record.ObjectId -and
-        $entry['SourceCommit'] -ceq $Record.Commit)
+    foreach ($tag in $imports.Keys) {
+        if ($Versions.Keys -cnotcontains $tag -or -not (Test-AvmTerraformImportMapping `
+                    -Mapping $imports[$tag] -Version $Versions[$tag].ToString() -SourceTag $Tags[$tag])) {
+            throw [AvmConfigurationException]::new("Terraform import record '$path' is incomplete or does not match source tag '$tag'.")
+        }
+    }
+    return $imports
 }
 
 function Get-AvmTerraformReleaseTagState {
@@ -94,6 +98,8 @@ function Get-AvmTerraformReleaseTagState {
         $versions[[string]$tag] = $version
     }
     $ordered = @($versions.Keys | Sort-Object { $versions[$_] } -Descending)
+    $imports = Get-AvmTerraformReleaseImportMapping -Root $Root -ModulePath $ModulePath `
+        -TargetCommit $TargetCommit -Versions $versions -Tags $Tags
     if ($ordered.Count -gt 0) {
         Assert-AvmTerraformReleaseTagCandidate -Root $Root -Tag $ordered[0] -Record $Tags[$ordered[0]]
     }
@@ -118,10 +124,9 @@ function Get-AvmTerraformReleaseTagState {
                 throw [InvalidOperationException]::new("Cannot verify Terraform release ancestry for '$tag': $($ancestor.StdErr)")
             }
         }
-        if ($laterTag -and -not (Test-AvmTerraformReleaseTreeChanged -Root $Root -ModulePath $ModulePath `
-                    -BaseCommit $commit -TargetCommit $laterCommit) -and
-            -not (Test-AvmTerraformReleaseImportedTag -Root $Root -ModulePath $ModulePath `
-                    -TargetCommit $TargetCommit -Tag $laterTag -Record $Tags[$laterTag])) {
+        if ($laterTag -and -not $imports.Contains($laterTag) -and
+            -not (Test-AvmTerraformReleaseTreeChanged -Root $Root -ModulePath $ModulePath `
+                    -BaseCommit $commit -TargetCommit $laterCommit)) {
             throw [AvmConfigurationException]::new("Terraform release tag '$laterTag' has no net module change since '$tag'.")
         }
         $laterCommit = $commit

@@ -235,25 +235,31 @@ Describe 'Terraform monorepo release planning' {
         }
     }
 
-    It 'requires an exact reviewed import for a tag with no net module change: <Case>' -ForEach @(
-        @{ Case = 'no mapping'; ObjectId = ''; Accepted = $false }
-        @{ Case = 'different tag object'; ObjectId = 'c' * 40; Accepted = $false }
-        @{ Case = 'reviewed import'; ObjectId = 'b' * 40; Accepted = $true }
+    It 'requires a complete reviewed import record: <Case>' -ForEach @(
+        @{ Case = 'no mapping for unchanged tree'; ObjectId = ''; LegacyRef = '';
+            ExpectedError = '*0.1.4*no net module change*0.1.3*' }
+        @{ Case = 'different tag object'; ObjectId = 'c' * 40; LegacyRef = 'v0.1.4';
+            ExpectedError = '*incomplete or does not match source tag*0.1.4*' }
+        @{ Case = 'missing legacy ref'; ObjectId = 'b' * 40; LegacyRef = '';
+            ExpectedError = '*incomplete or does not match source tag*0.1.4*' }
+        @{ Case = 'reviewed import'; ObjectId = 'b' * 40; LegacyRef = 'v0.1.4'; ExpectedError = '' }
     ) {
         $fixture = New-TerraformReleaseFixture
         & git -C $fixture.Root commit --quiet --allow-empty -m 'No module change'
         $unchanged = (& git -C $fixture.Root rev-parse HEAD).Trim()
         if ($ObjectId) {
             $imports = New-Item -ItemType Directory -Path (Join-Path $fixture.Root '.github' 'terraform-imports' 'tf' 'ptn') -Force
-            @{ 'tf/ptn/example-repo/0.1.4' = @{ SourceObjectId = $ObjectId; SourceCommit = $unchanged } } |
+            $record = @{ SourceObjectId = $ObjectId; SourceCommit = $unchanged; LegacyCommit = 'd' * 40 }
+            if ($LegacyRef) { $record.LegacyRef = $LegacyRef }
+            @{ 'tf/ptn/example-repo/0.1.4' = $record } |
                 ConvertTo-Json | Set-Content -LiteralPath (Join-Path $imports.FullName 'example-repo.json')
         }
         Add-Content -LiteralPath (Join-Path $fixture.Module 'main.tf') -Value '# Later module change'
         & git -C $fixture.Root add --all
         & git -C $fixture.Root commit --quiet -m 'Later module change'
         $head = (& git -C $fixture.Root rev-parse HEAD).Trim()
-        InModuleScope Avm.Authoring -Parameters @{ F = $fixture; Unchanged = $unchanged; Head = $head; Accepted = $Accepted } {
-            param($F, $Unchanged, $Head, $Accepted)
+        InModuleScope Avm.Authoring -Parameters @{ F = $fixture; Unchanged = $unchanged; Head = $head; ExpectedError = $ExpectedError } {
+            param($F, $Unchanged, $Head, $ExpectedError)
             Mock Get-AvmReleaseRemoteTags {
                 @{
                     'tf/ptn/example-repo/0.1.3' = @{ Commit = $F.Target }
@@ -264,12 +270,12 @@ Describe 'Terraform monorepo release planning' {
                 @{ Number = 42; Title = 'fix: test'; Bump = 'patch'; AdditionalNote = '' }
             }
             $planArgs = @{ Root = $F.Root; ModulePath = 'tf/ptn/example-repo'; TargetCommit = $Head; SkipModuleVersionCheck = $true }
-            if ($Accepted) {
+            if (-not $ExpectedError) {
                 (Initialize-AvmTerraformReleaseMatrix @planArgs).Version | Should -BeExactly '0.1.5'
                 Should -Invoke Get-AvmTerraformReleasePullRequest -Exactly 1 -ParameterFilter { $BaseCommit -ceq $Unchanged }
             }
             else {
-                { Initialize-AvmTerraformReleaseMatrix @planArgs } | Should -Throw '*0.1.4*no net module change*0.1.3*'
+                { Initialize-AvmTerraformReleaseMatrix @planArgs } | Should -Throw $ExpectedError
                 Should -Invoke Get-AvmTerraformReleasePullRequest -Exactly 0
             }
         }

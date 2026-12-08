@@ -440,11 +440,12 @@ Do not turn it into an always-running migration framework.
    legacy tag, annotate the new tag with its original repository and ref.
    Leave all legacy tags unchanged. Reject missing objects, collisions,
    divergent aliases, or annotation text that cannot be preserved byte-for-byte.
-   Commit the reviewed mapping to the monorepo at
+   The import PR must commit the reviewed mapping to `Azure/avm` at
    `.github/terraform-imports/<module-path>.json`, keyed by
    `<module-path>/X.Y.Z`. Record `SourceObjectId` (the annotated tag object's
    SHA) separately from `SourceCommit` (its peeled commit SHA), plus
-   `LegacyRef` and `LegacyCommit`. Only an exact mapped source tag may have
+   the original legacy tag name (`LegacyRef`) and peeled SHA (`LegacyCommit`).
+   Keep these records permanently. Only an exact mapped source tag may have
    the same module tree as its predecessor.
 1. After history import, inspect each module-root `_header.md` and editorially
    move only useful module-specific guidance into the optional root
@@ -461,7 +462,9 @@ Do not turn it into an always-running migration framework.
    marker, and synchronizes the protected environment/OIDC and policy state.
 1. Verify the marker, environment, federated credential, required
    `Report check status`, registry publication state, and absent
-   standalone writers before removing the temporary freeze. Publishing-only
+   standalone writers before removing the temporary freeze. Before enabling
+   the module, run the release planner against the actual imported tags and
+   committed records on `Azure/avm` main. Publishing-only
    sync preserves temporary repository rulesets; retry any policy commit
    blocked by the freeze only after its approved removal.
 

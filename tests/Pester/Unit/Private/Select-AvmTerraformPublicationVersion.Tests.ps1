@@ -101,6 +101,15 @@ Describe 'Terraform publication version selection' {
         $selection[2].Reason | Should -Match 'legacy tag has no matching import mapping'
     }
 
+    It 'holds an incomplete import record even when both tag targets exist' {
+        $mapping = New-PublicationMapping
+        $mapping.Remove('LegacyCommit')
+        $tags = @(New-PublicationTag '0.1.3' -Historical; New-PublicationTag '0.1.4')
+        $selection = @(Get-PublicationSelection -Tags $tags -Legacy @{ 'v0.1.3' = 'd' * 40 } `
+                -Mappings @{ '0.1.3' = $mapping })
+        $selection.Status | Should -Be @('Blocked', 'Blocked')
+    }
+
     It 'blocks a later version without forward ancestry and a changed module tree: <Case>' -ForEach @(
         @{ Case = 'same commit'; PriorAncestor = $false; SameCommit = $true; SameTree = $true }
         @{ Case = 'older commit'; PriorAncestor = $false; SameCommit = $false; SameTree = $false }
