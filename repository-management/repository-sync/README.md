@@ -317,7 +317,6 @@ jobs:
   initialize:
     name: "Select pending module releases"
     permissions:
-      actions: read
       contents: read
       pull-requests: read
     uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-release.yml@REVIEWED_TOOLS_SHA
