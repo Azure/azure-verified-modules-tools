@@ -296,6 +296,10 @@ commit and fails if main has moved. The workflow creates only the annotated
 monorepo tag; the future publisher creates the publishing repository's
 GitHub Release from that annotation.
 
+Both release jobs require `Avm.Authoring` with `TerraformMonorepoRelease = 6`.
+Publish a compatible package before updating the Azure/avm caller pins;
+Avm.Authoring 1.8.0 is not compatible with the tag-only workflow.
+
 ---
 
 ## 9. Publish to PSGallery by hand (break-glass only)
