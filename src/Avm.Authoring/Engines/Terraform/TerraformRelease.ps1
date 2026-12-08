@@ -24,12 +24,33 @@ function Assert-AvmTerraformReleaseContext {
     }
 }
 
+function Assert-AvmTerraformReleaseTagCandidate {
+    param([string] $Root, [string] $Tag, [object] $Record)
+
+    if ($Record.ObjectId -ceq $Record.Commit) {
+        throw [AvmConfigurationException]::new("Terraform release tag '$Tag' is occupied by an unverified lightweight tag.")
+    }
+    $available = Invoke-AvmReleaseGit -Root $Root `
+        -Arguments @('cat-file', '-e', $Record.ObjectId) -AllowFailure
+    if ($available.ExitCode -ne 0) {
+        $null = Invoke-AvmReleaseGit -Root $Root `
+            -Arguments @('fetch', '--no-tags', '--no-write-fetch-head', 'origin', "refs/tags/$Tag") -Remote
+    }
+    $object = Invoke-AvmReleaseGit -Root $Root -Arguments @('cat-file', 'tag', $Record.ObjectId)
+    $parts = $object.StdOut -split "`n`n", 2
+    if ($parts.Count -ne 2 -or [string]::IsNullOrWhiteSpace($parts[1]) -or
+        -not $parts[0].StartsWith("object $($Record.Commit)`ntype commit`ntag $Tag`n", [StringComparison]::Ordinal)) {
+        throw [AvmConfigurationException]::new("Terraform release tag '$Tag' does not annotate the expected commit.")
+    }
+}
+
 function Get-AvmTerraformReleaseTagState {
     param(
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $ModulePath,
         [Parameter(Mandatory)] [string] $TargetCommit,
-        [Parameter(Mandatory)] [Collections.IDictionary] $Tags
+        [Parameter(Mandatory)] [Collections.IDictionary] $Tags,
+        [string] $ExpectedTag
     )
 
     $prefix = "$ModulePath/"
@@ -40,22 +61,31 @@ function Get-AvmTerraformReleaseTagState {
         if (-not $tag.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
         $match = [regex]::Match([string]$tag, $pattern)
         $version = $null
-        if (-not $match.Success -or -not [version]::TryParse($match.Groups['version'].Value, [ref]$version)) {
+        if (-not $match.Success) {
             Write-Warning "Ignoring Terraform release tag '$tag': not a supported stable SemVer for '$ModulePath'."
             continue
+        }
+        if (-not [version]::TryParse($match.Groups['version'].Value, [ref]$version)) {
+            throw [AvmConfigurationException]::new("Terraform release tag '$tag' exceeds the supported version range.")
         }
         $versions[[string]$tag] = $version
     }
     $ordered = @($versions.Keys | Sort-Object { $versions[$_] } -Descending)
+    if ($ordered.Count -gt 0) {
+        Assert-AvmTerraformReleaseTagCandidate -Root $Root -Tag $ordered[0] -Record $Tags[$ordered[0]]
+    }
     $reusedTag = if ($ordered.Count -gt 0 -and
-        $Tags[$ordered[0]] -ceq $TargetCommit) {
+        $Tags[$ordered[0]].Commit -ceq $TargetCommit) {
         $ordered[0]
     }
     else { $null }
+    if ($reusedTag -and $reusedTag -cne $ExpectedTag) {
+        return [pscustomobject]@{ ReusedTag = $reusedTag }
+    }
     $baselineTag = @($ordered | Where-Object { $_ -cne $reusedTag } |
             Select-Object -First 1)
     $baseCommit = if ($baselineTag.Count -eq 0) { '' } else {
-        [string]$Tags[$baselineTag[0]]
+        [string]$Tags[$baselineTag[0]].Commit
     }
     $baseVersion = if ($baselineTag.Count -eq 0) {
         [version]'0.0.0'
@@ -64,6 +94,9 @@ function Get-AvmTerraformReleaseTagState {
         [version]$baselineTag[0].Substring($ModulePath.Length + 1)
     }
     if ($baseCommit) {
+        if ($reusedTag) {
+            Assert-AvmTerraformReleaseTagCandidate -Root $Root -Tag $baselineTag[0] -Record $Tags[$baselineTag[0]]
+        }
         $available = Invoke-AvmReleaseGit -Root $Root `
             -Arguments @('cat-file', '-e', "${baseCommit}^{commit}") -AllowFailure
         if ($available.ExitCode -ne 0) {
@@ -307,9 +340,9 @@ function Get-AvmTerraformReleasePlanInternal {
     $plan = [Collections.Generic.List[object]]::new()
     foreach ($entry in $entries) {
         $tags = Get-AvmReleaseRemoteTags -Root $resolvedRoot `
-            -Pattern "$($entry.ModulePath)/*"
+            -Pattern "$($entry.ModulePath)/*" -IncludeObjectId
         $state = Get-AvmTerraformReleaseTagState -Root $resolvedRoot `
-            -ModulePath $entry.ModulePath -TargetCommit $TargetCommit -Tags $tags
+            -ModulePath $entry.ModulePath -TargetCommit $TargetCommit -Tags $tags -ExpectedTag $ExpectedTag
         if ($state.ReusedTag -and $state.ReusedTag -cne $ExpectedTag) { continue }
         if (-not (Test-AvmTerraformReleaseTreeChanged `
                     -Root $resolvedRoot -ModulePath $entry.ModulePath `

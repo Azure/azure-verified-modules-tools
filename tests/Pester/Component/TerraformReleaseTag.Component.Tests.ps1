@@ -128,4 +128,65 @@ Describe 'Component: Terraform release tag identity' -Tag Component {
         }
     }
 
+    It 'leaves emergency tags alone, starts the next PR range after them, and verifies approved retries' {
+        $modulePath = 'tf/ptn/example-repo'
+        $origin = 'https://github.com/Azure/avm.git'
+        & git -C $script:root remote set-url origin $origin
+        & git -C $script:root config "url.$($script:remote).insteadOf" $origin
+        (& git -C $script:root remote get-url origin).Trim() | Should -BeExactly $script:remote
+        (& git -C $script:root remote get-url --push origin).Trim() | Should -BeExactly $script:remote
+        $module = New-Item -ItemType Directory -Path (Join-Path $script:root $modulePath) -Force
+        @{
+            '$schema' = 'https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/avm-module-metadata.schema.json'
+            moduleDisplayName = 'Example repository'
+            moduleDescription = 'Example repository.'
+            canonicalType = 'example/repository'
+            owners = @()
+            telemetryIdPrefix = '46d3xtrf.ptn.a1b2c3d'
+            moduleId = 'avm-ptn-example-repo'
+            repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+        } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $module.FullName 'metadata.json')
+        $moduleFile = Join-Path $module.FullName 'main.tf'
+        Set-Content -LiteralPath $moduleFile -Value 'terraform {}'
+        & git -C $script:root add --all
+        & git -C $script:root commit --quiet -m 'Emergency module change'
+        $emergency = (& git -C $script:root rev-parse HEAD).Trim()
+        Mock Invoke-AvmGitHubApiCollection -ModuleName Avm.Authoring {
+            $commit = ($Endpoint -split '/')[-2]
+            @{
+                number = if ($commit -eq $emergency) { 41 } else { 42 }
+                title = 'fix: fixture change'
+                body = ''
+                labels = @(@{ name = 'patch' })
+                merged_at = '2026-12-03T00:00:00Z'
+                merge_commit_sha = $commit
+            }
+        }
+        $planArgs = @{ Root = $script:root; ModulePath = $modulePath; TargetCommit = $emergency; SkipModuleVersionCheck = $true }
+        $approved = Initialize-AvmTerraformReleaseMatrix @planArgs
+        & git -C $script:root tag -a $approved.Tag -m 'Human-written emergency notes'
+        & git -C $script:root push --quiet origin main "refs/tags/$($approved.Tag)"
+        $manualObject = (& git --git-dir $script:remote rev-parse "refs/tags/$($approved.Tag)").Trim()
+
+        @(Initialize-AvmTerraformReleaseMatrix @planArgs) | Should -HaveCount 0
+        { Set-AvmTerraformReleaseTags @planArgs -ExpectedTag $approved.Tag `
+                -ExpectedProposalId $approved.ProposalId -Confirm:$false } | Should -Throw '*annotation differs*'
+        (& git --git-dir $script:remote rev-parse "refs/tags/$($approved.Tag)").Trim() | Should -BeExactly $manualObject
+
+        Set-Content -LiteralPath $moduleFile -Value 'terraform { required_version = ">= 1.5.0" }'
+        & git -C $script:root commit --quiet -am 'Later module change'
+        & git -C $script:root push --quiet origin main
+        $planArgs.TargetCommit = (& git -C $script:root rev-parse HEAD).Trim()
+        $next = Initialize-AvmTerraformReleaseMatrix @planArgs
+        $next.Version | Should -BeExactly '0.0.2'
+        $next.PullRequests | Should -Be @(42)
+        $publishArgs = @{ ExpectedTag = $next.Tag; ExpectedProposalId = $next.ProposalId; Confirm = $false }
+        (Set-AvmTerraformReleaseTags @planArgs @publishArgs).Created | Should -BeTrue
+        (Set-AvmTerraformReleaseTags @planArgs @publishArgs).Reused | Should -BeTrue
+
+        & git -C $script:root tag "$modulePath/0.0.3"
+        & git -C $script:root push --quiet origin "refs/tags/$modulePath/0.0.3"
+        { Initialize-AvmTerraformReleaseMatrix @planArgs } | Should -Throw '*occupied by an unverified lightweight tag*'
+    }
+
 }

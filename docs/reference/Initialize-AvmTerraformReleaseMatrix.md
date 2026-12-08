@@ -12,8 +12,9 @@ Validates the Azure/avm checkout, resolves module identity from root
 metadata, and derives releases from merged pull requests since each
 module's latest canonical monorepo tag. Exactly one major, minor, or
 patch label selects the bump. Temporarily, major increments the minor
-version. Unsupported version tags are warned about and ignored.
-A module whose latest canonical tag points at the target has no new release.
+version. Malformed version tags are warned about and ignored. A canonical
+version outside the supported range or an unverified baseline stops planning.
+A module whose latest valid tag points at the target has no new release.
 Fleet planning warns and skips changes above a v1+ baseline.
 Explicit requests to release changes above a v1+ baseline fail.
 Conventional-commit titles and optional Additional Release Notes

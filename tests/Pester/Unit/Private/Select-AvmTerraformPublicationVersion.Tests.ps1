@@ -3,17 +3,24 @@ BeforeAll {
     Import-Module (Join-Path $root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
 
     function New-PublicationTag {
-        param([string] $Version, [string] $Notes = 'Manual release notes', [switch] $Historical)
+        param([string] $Version, [string] $Notes = 'Manual release notes', [switch] $Historical,
+            [string] $Commit = ('a' * 40), [string[]] $Ancestors = @(), [string] $Tree = $Commit)
 
         [pscustomobject]@{
-            Ref        = "refs/tags/tf/ptn/example-repo/$Version"
-            ObjectId   = if ($Historical) { 'a' * 40 } else { 'b' * 40 }
-            Commit     = 'a' * 40
-            IsOnMain   = $true
-            Notes      = if ($Historical) { '' } else { $Notes }
-            ModuleId   = if (-not $Historical) { 'avm-ptn-example-repo' }
-            Repository = if (-not $Historical) { 'Azure/terraform-azurerm-avm-ptn-example-repo' }
+            Ref             = "refs/tags/tf/ptn/example-repo/$Version"
+            ObjectId        = if ($Historical) { $Commit } else { 'b' * 40 }
+            Commit          = $Commit
+            IsOnMain        = $true
+            AncestorCommits = $Ancestors
+            TreeId          = $Tree
+            Notes           = if ($Historical) { '' } else { $Notes }
+            ModuleId        = if (-not $Historical) { 'avm-ptn-example-repo' }
+            Repository      = if (-not $Historical) { 'Azure/terraform-azurerm-avm-ptn-example-repo' }
         }
+    }
+
+    function New-PublicationMapping {
+        @{ SourceObjectId = 'a' * 40; SourceCommit = 'a' * 40; LegacyRef = 'v0.1.3'; LegacyCommit = 'd' * 40 }
     }
 
     function Get-PublicationSelection {
@@ -37,7 +44,7 @@ AfterAll {
 Describe 'Terraform publication version selection' {
     It 'sorts numeric versions, accepts manual notes and excludes malformed refs from the pending list' {
         $tags = @(
-            New-PublicationTag '0.10.0' 'AVM Terraform release tf/ptn/example-repo/0.10.0'
+            New-PublicationTag '0.10.0' 'AVM Terraform release tf/ptn/example-repo/0.10.0' -Commit ('c' * 40) -Ancestors ('a' * 40)
             New-PublicationTag '0.099.0'
             New-PublicationTag '0.9.9'
         )
@@ -47,17 +54,59 @@ Describe 'Terraform publication version selection' {
     }
 
     It 'skips a verified lightweight import even when its source predates metadata' {
-        $tags = @(New-PublicationTag '0.1.3' -Historical; New-PublicationTag '0.1.4')
+        $tags = @(New-PublicationTag '0.1.3' -Historical
+            New-PublicationTag '0.1.4' -Commit ('c' * 40) -Ancestors ('a' * 40))
         $selection = @(Get-PublicationSelection -Tags $tags -Legacy @{ 'v0.1.3' = 'd' * 40 } `
-                -Mappings @{ '0.1.3' = @{ SourceCommit = 'a' * 40; LegacyCommit = 'd' * 40 } })
+                -Mappings @{ '0.1.3' = New-PublicationMapping })
         $selection.Status | Should -Be @('Historical', 'Pending')
     }
 
-    It 'never replaces a missing mapped tag, and later versions do not overtake it' {
-        $tags = @(New-PublicationTag '0.1.3' -Historical; New-PublicationTag '0.1.4')
-        $selection = @(Get-PublicationSelection -Tags $tags `
-                -Mappings @{ '0.1.3' = @{ SourceCommit = 'a' * 40; LegacyCommit = 'd' * 40 } })
+    It 'holds a missing or changed historical tag: <Case>' -ForEach @(
+        @{ Case = 'source missing'; Source = 'missing'; LegacyRef = 'v0.1.3' }
+        @{ Case = 'object changed at same commit'; Source = 'changed'; LegacyRef = 'v0.1.3' }
+        @{ Case = 'legacy missing'; Source = 'present'; LegacyRef = '' }
+        @{ Case = 'original legacy ref replaced by alias'; Source = 'present'; LegacyRef = '0.1.3' }
+    ) {
+        $historical = New-PublicationTag '0.1.3' -Historical
+        if ($Source -eq 'changed') { $historical.ObjectId = 'e' * 40 }
+        $tags = @(
+            if ($Source -ne 'missing') { $historical }
+            New-PublicationTag '0.1.4' -Commit ('c' * 40) -Ancestors ('a' * 40)
+        )
+        $legacy = @{}
+        if ($LegacyRef) { $legacy[$LegacyRef] = 'd' * 40 }
+        $selection = @(Get-PublicationSelection -Tags $tags -Legacy $legacy `
+                -Mappings @{ '0.1.3' = New-PublicationMapping })
         $selection.Status | Should -Be @('Blocked', 'Blocked')
+        $selection[0].Reason | Should -Match 'import mapping'
+    }
+
+    It 'holds the module for an unexplained legacy-only version without advancing the floor' {
+        $tags = @(
+            New-PublicationTag '0.1.3' -Historical
+            New-PublicationTag '0.1.4' -Commit ('c' * 40) -Ancestors ('a' * 40)
+            New-PublicationTag '0.1.6' -Commit ('e' * 40) -Ancestors ('c' * 40)
+        )
+        $selection = @(Get-PublicationSelection -Tags $tags -Legacy @{ 'v0.1.3' = 'd' * 40; 'v0.1.5' = 'f' * 40 } `
+                -Mappings @{ '0.1.3' = New-PublicationMapping })
+        $selection.Version | Should -Be @('0.1.3', '0.1.4', '0.1.5', '0.1.6')
+        $selection.Status | Should -Be @('Historical', 'Blocked', 'Blocked', 'Blocked')
+        $selection[2].Reason | Should -Match 'legacy tag has no matching import mapping'
+    }
+
+    It 'blocks a later version without forward ancestry and a changed module tree: <Case>' -ForEach @(
+        @{ Case = 'same commit'; PriorAncestor = $false; SameCommit = $true; SameTree = $true }
+        @{ Case = 'older commit'; PriorAncestor = $false; SameCommit = $false; SameTree = $false }
+        @{ Case = 'unchanged module tree'; PriorAncestor = $true; SameCommit = $false; SameTree = $true }
+    ) {
+        $first = New-PublicationTag '0.1.4'
+        $later = New-PublicationTag '0.1.5' -Commit ('c' * 40)
+        if ($PriorAncestor) { $later.AncestorCommits = @($first.Commit) }
+        if ($SameCommit) { $later.Commit = $first.Commit }
+        if ($SameTree) { $later.TreeId = $first.TreeId }
+        $selection = @(Get-PublicationSelection -Tags @($first, $later))
+        $selection.Status | Should -Be @('Pending', 'Blocked')
+        $selection[1].Reason | Should -Match 'forward commit'
     }
 
     It 'rejects a remapped source identity and holds later versions' {

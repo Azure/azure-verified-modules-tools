@@ -21,7 +21,7 @@ function Select-AvmTerraformPublicationVersion {
     $stableVersion = '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
     $sha = '\A[0-9a-f]{40}\z'
     $legacy = @{}
-    $frontier = $null
+    $versions = @{}
     foreach ($name in $LegacyTags.Keys) {
         $match = [regex]::Match($name, "\Av?(?<version>$stableVersion)\z")
         if (-not $match.Success) { continue }
@@ -35,11 +35,10 @@ function Select-AvmTerraformPublicationVersion {
             throw [AvmConfigurationException]::new("Conflicting legacy tag targets for '$Repository' version '$key'.")
         }
         $legacy[$key] = $commit
-        if (!$frontier -or $version -gt $frontier) { $frontier = $version }
+        $versions[$version] = $null
     }
 
     $prefix = "refs/tags/$ModulePath/"
-    $versions = @{}
     foreach ($tag in $SourceTags) {
         if (-not $tag.Ref.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
         $text = $tag.Ref.Substring($prefix.Length)
@@ -51,43 +50,69 @@ function Select-AvmTerraformPublicationVersion {
             }
             continue
         }
-        if ($versions.ContainsKey($version)) {
+        if ($versions[$version]) {
             throw [AvmConfigurationException]::new("Duplicate source tag record for '$($tag.Ref)'.")
         }
         $versions[$version] = $tag
     }
 
-    $held = $false
-    foreach ($version in @($versions.Keys | Sort-Object)) {
+    foreach ($key in $ImportMappings.Keys) {
+        $version = $null
+        if ($key -cnotmatch "\A$stableVersion\z" -or -not [version]::TryParse($key, [ref]$version)) {
+            throw [AvmConfigurationException]::new("Invalid historical version '$key' in '$Repository'.")
+        }
+        if (-not $versions.ContainsKey($version)) { $versions[$version] = $null }
+    }
+
+    $ordered = @($versions.Keys | Sort-Object)
+    $historical = @{}
+    $discrepancies = @{}
+    $frontier = $null
+    foreach ($version in $ordered) {
+        $tag = $versions[$version]
+        $key = $version.ToString()
+        if ($ImportMappings.ContainsKey($key)) {
+            $mapping = $ImportMappings[$key]
+            if ($tag -and $tag.IsOnMain -eq $true -and $tag.ObjectId -cmatch $sha -and
+                $tag.Commit -cmatch $sha -and $mapping.SourceObjectId -ceq $tag.ObjectId -and
+                $mapping.SourceCommit -ceq $tag.Commit -and
+                $mapping.LegacyRef -cin @($key, "v$key") -and $LegacyTags.Keys -ccontains $mapping.LegacyRef -and
+                $mapping.LegacyCommit -ceq $LegacyTags[$mapping.LegacyRef]) {
+                $historical[$key] = $true
+                $frontier = $version
+            }
+            else {
+                $discrepancies[$key] = 'Historical tag does not match the import mapping'
+            }
+        }
+        elseif ($legacy.ContainsKey($key)) {
+            $discrepancies[$key] = 'Existing legacy tag has no matching import mapping'
+        }
+    }
+
+    $held = $discrepancies.Count -gt 0
+    $previous = $null
+    # TreeId is the module subtree at Commit; AncestorCommits contains verified predecessors from the same snapshot.
+    foreach ($version in $ordered) {
         $tag = $versions[$version]
         $key = $version.ToString()
         $status = 'Pending'
         $reason = ''
-        if ($tag.ObjectId -cnotmatch $sha -or $tag.Commit -cnotmatch $sha -or $tag.IsOnMain -ne $true) {
-            $status = 'Rejected'
-            $reason = 'Invalid tag object or commit outside main'
+        if ($historical.ContainsKey($key)) {
+            $status = 'Historical'
+            $previous = $tag
         }
-        elseif ($ImportMappings.ContainsKey($key)) {
-            $mapping = $ImportMappings[$key]
-            if ($mapping.SourceCommit -ceq $tag.Commit -and $legacy.ContainsKey($key) -and
-                $mapping.LegacyCommit -ceq $legacy[$key]) {
-                $status = 'Historical'
-            }
-            else {
-                $status = 'Blocked'
-                $reason = 'Historical tag does not match the import mapping'
-            }
-        }
-        elseif ($legacy.ContainsKey($key)) {
+        elseif ($discrepancies.ContainsKey($key)) {
             $status = 'Blocked'
-            $reason = 'Existing legacy tag has no matching import mapping'
+            $reason = $discrepancies[$key]
         }
         elseif ($frontier -and $version -lt $frontier) {
-            [pscustomobject]@{
-                Ref = $tag.Ref; Version = $key; ObjectId = $tag.ObjectId; Commit = $tag.Commit
-                Status = 'Rejected'; Reason = 'Version is older than the legacy tag frontier'
-            }
-            continue
+            $status = 'Rejected'
+            $reason = 'Version is older than verified history'
+        }
+        elseif ($tag.ObjectId -cnotmatch $sha -or $tag.Commit -cnotmatch $sha -or $tag.IsOnMain -ne $true) {
+            $status = 'Rejected'
+            $reason = 'Invalid tag object or commit outside main'
         }
         elseif ($tag.ObjectId -ceq $tag.Commit -or [string]::IsNullOrWhiteSpace($tag.Notes) -or
             $tag.ModuleId -cne $ModuleId -or $tag.Repository -cne $Repository) {
@@ -96,15 +121,23 @@ function Select-AvmTerraformPublicationVersion {
         }
         elseif ($held) {
             $status = 'Blocked'
-            $reason = 'An earlier version needs reconciliation'
+            $reason = 'The module has an unresolved tag discrepancy'
+        }
+        elseif ($previous -and ($tag.Commit -ceq $previous.Commit -or
+                $tag.AncestorCommits -cnotcontains $previous.Commit -or
+                $tag.TreeId -cnotmatch $sha -or $previous.TreeId -cnotmatch $sha -or
+                $tag.TreeId -ceq $previous.TreeId)) {
+            $status = 'Blocked'
+            $reason = 'No evidence of a forward commit with a changed module tree'
         }
 
-        if ($status -in @('Blocked', 'Rejected')) { $held = $true }
+        if ($status -eq 'Pending') { $previous = $tag }
+        if ($status -in @('Blocked', 'Rejected') -and (-not $frontier -or $version -ge $frontier)) { $held = $true }
         [pscustomobject]@{
-            Ref      = $tag.Ref
+            Ref      = "$prefix$key"
             Version  = $key
-            ObjectId = $tag.ObjectId
-            Commit   = $tag.Commit
+            ObjectId = if ($tag) { $tag.ObjectId }
+            Commit   = if ($tag) { $tag.Commit }
             Status   = $status
             Reason   = $reason
         }
