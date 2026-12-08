@@ -377,6 +377,58 @@ Describe 'Shared AVM workflow reporting' {
     }
 }
 
+Describe 'Terraform monorepo caller aggregate' {
+    It 'posts one sticky blocking comment for a failed module matrix' {
+        $script:ecosystem = 'terraform'
+        $script:repository = 'Azure/avm'
+        $script:summaryPath = Join-Path $TestDrive "$([guid]::NewGuid()).md"
+        $script:event = @{ pull_request = @{
+                number = 42; head = @{ sha = 'current'; repo = @{ full_name = 'Azure/avm' } }; labels = @()
+            } }
+        $script:writes = [Collections.Generic.List[string]]::new()
+        Mock -ModuleName Avm.Authoring Invoke-AvmGitHubApi {
+            param($Endpoint, $Method = 'GET', $Body)
+            if ($Endpoint -like '*/pulls/*') { return @{ head = @{ sha = 'current' }; labels = @() } }
+            if ($Method -ceq 'GET') { return @() }
+            $script:writes.Add($Body.body)
+        }
+        $script:results = @{
+            initialize = @{ result = 'success'; outputs = @{
+                    hasModules = 'true'; requiredRequested = 'false'; optionalRequested = 'false'
+                } }
+            check = @{ result = 'failure' }
+            'check-fork' = @{ result = 'skipped' }
+        }
+        (Invoke-TestWorkflowReport).Passed | Should -BeFalse
+        $script:writes | Should -HaveCount 1
+        $script:writes[0] | Should -Match 'Merging is blocked'
+        $script:writes[0] | Should -Match 'PR: Run Required E2E Tests'
+    }
+
+    It 'reports <Case> as passed=<Passed> without requiring shard E2E outputs' -ForEach @(
+        @{ Case = 'a deliberate empty selection'; Init = 'success'; Modules = 'false'; Check = 'skipped'; Fork = 'skipped'; Passed = $true }
+        @{ Case = 'a successful module matrix'; Init = 'success'; Modules = 'true'; Check = 'success'; Fork = 'skipped'; Passed = $true }
+        @{ Case = 'a failed initializer'; Init = 'failure'; Modules = ''; Check = 'skipped'; Fork = 'skipped'; Passed = $false }
+        @{ Case = 'a failed module shard'; Init = 'success'; Modules = 'true'; Check = 'failure'; Fork = 'skipped'; Passed = $false }
+        @{ Case = 'a cancelled module matrix'; Init = 'success'; Modules = 'true'; Check = 'cancelled'; Fork = 'skipped'; Passed = $false }
+        @{ Case = 'two active routes'; Init = 'success'; Modules = 'true'; Check = 'success'; Fork = 'success'; Passed = $false }
+        @{ Case = 'an unexpected matrix'; Init = 'success'; Modules = 'false'; Check = 'success'; Fork = 'skipped'; Passed = $false }
+    ) {
+        $script:ecosystem = 'terraform'
+        $script:repository = 'Azure/avm'
+        $script:event = @{}
+        $script:summaryPath = Join-Path $TestDrive "$([guid]::NewGuid()).md"
+        $script:results = @{
+            initialize = @{ result = $Init; outputs = @{ hasModules = $Modules } }
+            check = @{ result = $Check }
+            'check-fork' = @{ result = $Fork }
+        }
+        $result = Invoke-TestWorkflowReport -EventName workflow_dispatch
+        $result.Passed | Should -Be $Passed
+        $result.RequiredLabelMissing | Should -BeFalse
+    }
+}
+
 Describe 'Shared reporting action trust boundary' {
     BeforeAll {
         Import-Module powershell-yaml -ErrorAction Stop

@@ -26,6 +26,7 @@
       clean       - Remove ./out.
       docs        - Generate docs/reference from public comment-based help.
       docs-check  - Fail when docs/reference is missing, stale, or has extra pages.
+      workflow-generate - Regenerate the Terraform monorepo workflows from the standalone runtime.
       pre-commit-fast - Local feedback gate: docs-check + layout + lint + unit tests.
       pre-commit  - Composite: docs-check + layout + lint + test + component.
       ci          - Full local CI gate: docs-check + layout + lint + coverage + component.
@@ -632,6 +633,10 @@ task docs {
 task 'docs-check' {
     & $script:cmdletDocsGenerator -Check
     Write-Build Green '  docs-check OK: generated reference is current'
+}
+
+task 'workflow-generate' {
+    & (Join-Path $PSScriptRoot 'Update-TerraformMonorepoWorkflows.ps1')
 }
 
 # Spec section 18 Component tier: real FS + real subprocess, stub binaries on

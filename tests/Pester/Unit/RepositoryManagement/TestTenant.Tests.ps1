@@ -44,7 +44,7 @@ Describe 'Central test tenant group resolution' {
         $settings.TerraformMonorepo.DefaultBranch |
             Should -BeExactly 'main'
         $settings.TerraformMonorepo.RequiredCheck |
-            Should -BeExactly 'Terraform monorepo PR check'
+            Should -BeExactly 'Report check status'
     }
 
     It 'keeps the example in legacy mode with policy exceptions but no monorepo metadata' {

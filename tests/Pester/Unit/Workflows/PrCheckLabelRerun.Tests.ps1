@@ -97,7 +97,8 @@ const github = {
     if (method === jobsEndpoint) {
       calls.push({ kind: 'jobs', options });
       if (fixture.apiErrorStage === 'jobs') throw new Error('jobs unavailable');
-      return clone(options.run_id === fixture.observerRunId ? fixture.jobs : (fixture.runJobs ?? []));
+      return clone(options.run_id === fixture.observerRunId ? fixture.jobs :
+        (fixture.runJobsById?.[options.run_id] ?? fixture.runJobs ?? []));
     }
     if (method === runsEndpoint) {
       calls.push({ kind: 'runs', options });
@@ -203,19 +204,87 @@ AfterAll {
 }
 
 Describe 'PR-check label observer reusable workflow' {
-    It 'keeps the observer read-only and limited to same-repository E2E signals' {
+    It 'keeps the observer read-only without checking out PR files' {
         @($script:observerWorkflow.on.Keys) | Should -Be @('workflow_call')
         $script:observerWorkflow.permissions.Keys | Should -BeNullOrEmpty
         $job = $script:observerWorkflow.jobs.observe
         $job.name | Should -BeExactly 'Observe E2E label event'
-        $job.if | Should -Match "github\.event_name == 'pull_request'"
-        $job.if | Should -Match 'head\.repo\.id == github\.event\.pull_request\.base\.repo\.id'
-        $job.if | Should -Match '"labeled","unlabeled"'
-        $job.if | Should -Match "'PR: Run Required E2E Tests'"
-        $job.if | Should -Match "'PR: Run All E2E Tests'"
         $job.permissions.Keys | Should -BeNullOrEmpty
         $job.steps | Should -HaveCount 1
         $job.steps[0].ContainsKey('uses') | Should -BeFalse
+    }
+
+    It 'observes Azure/avm bump label changes without authorizing fork reruns' {
+        $runner = @'
+const admits = Function('github', 'fromJSON', 'contains', `return (${process.env.AVM_OBSERVER_IF})`);
+const event = {
+  action: 'labeled', label: { name: 'patch' },
+  pull_request: { head: { repo: { id: 1 } }, base: { repo: { id: 1 } } }
+};
+const github = { event, event_name: 'pull_request', repository: 'Azure/avm' };
+const observe = () => admits(github, JSON.parse, (list, value) => list.includes(value));
+const added = observe();
+event.action = 'unlabeled';
+const removed = observe();
+github.repository = 'Azure/bicep-registry-modules';
+const otherRepo = observe();
+github.repository = 'Azure/avm';
+event.pull_request.head.repo.id = 2;
+const fork = observe();
+console.log(JSON.stringify({ added, removed, otherRepo, fork }));
+'@
+        $result = & $script:module {
+            param($Node, $Runner, $Condition)
+            Invoke-AvmProcess -FilePath $Node -ArgumentList @('-e', $Runner) `
+                -EnvVars @{ AVM_OBSERVER_IF = $Condition } -Label 'Evaluate label observer gate' -IgnoreExitCode
+        } $script:node $runner $script:observerWorkflow.jobs.observe.if
+        $result.ExitCode | Should -Be 0 -Because $result.StdErr
+        $output = $result.StdOut | ConvertFrom-Json
+        $output.added | Should -BeTrue
+        $output.removed | Should -BeTrue
+        $output.otherRepo | Should -BeFalse
+        $output.fork | Should -BeFalse
+    }
+
+    It 'refreshes both fork patch events on the same head without emitting a required check for ignored labels' {
+        $readme = Get-Content -Raw -LiteralPath (Join-Path $script:root 'repository-management' 'repository-sync' 'README.md')
+        $caller = ConvertFrom-Yaml ([regex]::Match($readme, '(?ms)^```yaml\n(name: "\.Module - PR Check"\n.*?)^```').Groups[1].Value)
+        $payload = @{
+            events = $caller.on.pull_request.types
+            initialize = $caller.jobs.initialize.if
+            gate = $caller.jobs.'module-gate'.if
+            reportName = $caller.jobs.'module-gate'.name
+        }
+        $runner = @'
+const { events, initialize, gate, reportName } = JSON.parse(process.env.AVM_CALLER);
+const evaluate = (source, github, needs) => Function('github', 'needs', 'fromJSON', 'contains', 'always',
+  `return (${source.replace(/^\$\{\{\s*|\s*\}\}$/g, '')})`
+)(github, needs, JSON.parse, (list, value) => list.includes(value), () => true);
+const sha = 'a'.repeat(40);
+const outcomes = [
+  ['labeled', 'patch', 20], ['unlabeled', 'patch', 20],
+  ['labeled', 'PR: Run Required E2E Tests', 10], ['unlabeled', 'PR: Run All E2E Tests', 20],
+  ['labeled', 'patch', 10]
+].map(([action, label, head]) => {
+  const event = { action, label: { name: label }, pull_request: {
+    head: { sha, repo: { id: head } }, base: { repo: { id: 10 } }
+  } };
+  const github = { event, event_name: 'pull_request' };
+  const runs = events.includes(action) && evaluate(initialize, github);
+  const needs = { initialize: { result: runs ? 'success' : 'skipped' } };
+  return [runs, evaluate(gate, github, needs), evaluate(reportName, github, needs), sha];
+});
+console.log(JSON.stringify(outcomes));
+'@
+        $result = & $script:module {
+            param($Node, $Runner, $Payload)
+            Invoke-AvmProcess -FilePath $Node -ArgumentList @('-e', $Runner) `
+                -EnvVars @{ AVM_CALLER = $Payload } -Label 'Evaluate fork and E2E caller routes' -IgnoreExitCode
+        } $script:node $runner (ConvertTo-Json $payload -Depth 6 -Compress)
+        $result.ExitCode | Should -Be 0 -Because $result.StdErr
+        $outcomes = ConvertFrom-Json -InputObject $result.StdOut -NoEnumerate
+        foreach ($i in 0..1) { $outcomes[$i] | Should -Be @($true, $true, 'Report check status', ('a' * 40)) }
+        foreach ($i in 2..4) { $outcomes[$i] | Should -Be @($false, $false, 'Ignore unrelated label change', ('a' * 40)) }
     }
 }
 
@@ -371,6 +440,10 @@ Describe 'PR-check label rerun action' {
         }
         @{
             Ecosystem = 'Terraform monorepo'; Repository = 'avm'
+            JobName = 'Initialize module checks'; StepName = 'Prepare module checks'
+        }
+        @{
+            Ecosystem = 'previous Terraform monorepo wrapper'; Repository = 'avm'
             JobName = 'Terraform monorepo PR check / Initialize module checks'; StepName = 'Read current pull request labels'
         }
     ) {
@@ -393,14 +466,18 @@ Describe 'PR-check label rerun action' {
         @($output.calls | Where-Object kind -EQ 'sleep') | Should -HaveCount 0
     }
 
-    It 'reruns Azure/avm when an unscoped E2E label was not observed by the monorepo initializer' {
+    It 'refreshes the same Azure/avm run once when an E2E label is <Change>' -ForEach @(
+        @{ Change = 'added'; Labels = @(@{ name = 'PR: Run Required E2E Tests' }) }
+        @{ Change = 'removed'; Labels = @() }
+    ) {
         $fixture = New-PrCheckRerunFixture
         $fixture.repository = 'avm'
         $fixture.observer.head_repository.full_name = 'Azure/avm'
+        $fixture.labels = $Labels
         $fixture.runJobs = @([pscustomobject]@{
-                name = 'Terraform monorepo PR check / Initialize module checks'
+                name = 'Initialize module checks'
                 steps = @([pscustomobject]@{
-                        name = 'Read current pull request labels'; status = 'completed'; conclusion = 'success'
+                        name = 'Prepare module checks'; status = 'completed'; conclusion = 'success'
                         started_at = '2026-11-26T09:59:59Z'
                     })
             })
@@ -408,7 +485,40 @@ Describe 'PR-check label rerun action' {
         $result = Invoke-PrCheckRerunScript -Fixture $fixture
 
         $result.ExitCode | Should -Be 0
-        ($result.StdOut | ConvertFrom-Json).outputs.outcome | Should -BeExactly 'rerun-requested'
+        $output = $result.StdOut | ConvertFrom-Json
+        $output.outputs.outcome | Should -BeExactly 'rerun-requested'
+        @($output.calls | Where-Object kind -EQ 'rerun').options.run_id | Should -Be @($fixture.runs[0].id)
+
+        $fixture.runJobs[0].steps[0].started_at = '2026-11-26T10:00:01Z'
+        $result = Invoke-PrCheckRerunScript -Fixture $fixture
+        $result.ExitCode | Should -Be 0
+        $output = $result.StdOut | ConvertFrom-Json
+        $output.outputs.outcome | Should -BeExactly 'already-observed'
+        @($output.calls | Where-Object kind -EQ 'rerun') | Should -BeNullOrEmpty
+    }
+
+    It 'reruns the real matrix when an ignored direct label event is <State> on the same head' -ForEach @(
+        @{ State = 'completed'; ActiveUntil = 0 }
+        @{ State = 'still running'; ActiveUntil = 1 }
+    ) {
+        $fixture = New-PrCheckRerunFixture
+        $fixture.repository = 'avm'
+        $fixture.observer.head_repository.full_name = 'Azure/avm'
+        $ignored = $fixture.runs[0].PSObject.Copy()
+        $ignored.id = 101
+        $ignored.created_at = '2026-11-26T10:00:05Z'
+        $ignored.run_started_at = '2026-11-26T10:00:06Z'
+        $fixture.runs = @($ignored, $fixture.runs[0])
+        if ($ActiveUntil) { $fixture.activeUntilCall = $ActiveUntil }
+        $fixture.runJobsById = @{
+            '101' = @(@{ name = 'Initialize module checks'; conclusion = 'skipped'; steps = @() })
+        }
+        $result = Invoke-PrCheckRerunScript -Fixture $fixture
+        $result.ExitCode | Should -Be 0 -Because $result.StdErr
+        $output = $result.StdOut | ConvertFrom-Json
+        $output.outputs.outcome | Should -BeExactly 'rerun-requested'
+        $output.outputs.runId | Should -BeExactly '100'
+        @($output.calls | Where-Object kind -EQ 'rerun').options.run_id | Should -Be @(100)
     }
 
     It 'reruns when the Bicep initializer cannot prove it read labels after the observer started' -ForEach @(

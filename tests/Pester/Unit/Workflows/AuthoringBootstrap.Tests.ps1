@@ -4,8 +4,8 @@
 BeforeAll {
     Import-Module -FullyQualifiedName @{ ModuleName = 'powershell-yaml'; RequiredVersion = '0.4.12' }
     $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
-    $workflow = ConvertFrom-Yaml (Get-Content -Raw (Join-Path $root '.github' 'workflows' 'authoring-bootstrap.yml'))
-    $script:validate = [scriptblock]::Create(($workflow.jobs.bootstrap.steps | Where-Object name -EQ 'Validate selection').run)
+    $action = ConvertFrom-Yaml (Get-Content -Raw (Join-Path $root '.github' 'actions' 'prepare-authoring' 'action.yml'))
+    $script:validate = [scriptblock]::Create(($action.runs.steps | Where-Object name -EQ 'Validate selection').run)
 }
 
 Describe 'Authoring bootstrap selection' {

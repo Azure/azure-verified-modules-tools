@@ -4,9 +4,9 @@
 BeforeAll {
     $script:root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..')).Path
     Import-Module -FullyQualifiedName @{ ModuleName = 'powershell-yaml'; RequiredVersion = '0.4.12' }
-    $workflow = ConvertFrom-Yaml (Get-Content -Raw (Join-Path $script:root '.github' 'workflows' 'authoring-bootstrap.yml'))
-    $script:resolve = ($workflow.jobs.bootstrap.steps | Where-Object name -EQ 'Resolve repository commit').with.script
-    $script:prepare = [scriptblock]::Create(($workflow.jobs.bootstrap.steps | Where-Object name -EQ 'Prepare module').run)
+    $action = ConvertFrom-Yaml (Get-Content -Raw (Join-Path $script:root '.github' 'actions' 'prepare-authoring' 'action.yml'))
+    $script:resolve = ($action.runs.steps | Where-Object name -EQ 'Resolve repository commit').with.script
+    $script:prepare = [scriptblock]::Create(($action.runs.steps | Where-Object name -EQ 'Prepare module').run)
     $script:module = Import-Module (Join-Path $script:root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -PassThru
     $script:node = (Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $script:harness = @'
@@ -109,7 +109,7 @@ Describe 'Repository authoring ref resolution' -Tag 'Component' {
             $env:SOURCE = 'repo'
             $env:RESOLVED_REF = 'candidate'
             $env:RESOLVED_SHA = 'faf10e96bc16002170addd1bcfe91b78bb897c02'
-            $source = Join-Path $env:GITHUB_WORKSPACE 'authoring-source'
+            $source = Join-Path $env:GITHUB_WORKSPACE '.avm-tools' 'authoring-source'
             New-Item -ItemType Directory -Path $source -Force | Out-Null
             foreach ($name in @('build.ps1', 'build', 'src')) {
                 Copy-Item -LiteralPath (Join-Path $script:root $name) -Destination $source -Recurse
