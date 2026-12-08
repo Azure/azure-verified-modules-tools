@@ -104,8 +104,8 @@ The merge-hold workflow must run for fork PRs and reevaluate the same commit
 when the hold label changes. Inbound fork PRs run through `check`; GitHub withholds
 secrets and the Terraform runtime does not admit Azure-backed tests.
 The initializer prepares one runtime for all modules. The module workflow
-groups required and optional E2E jobs by example, as Bicep does. The
-aggregate reports in its check and run summary, not a shared PR comment.
+groups required and optional E2E jobs by example, as Bicep does. The aggregate
+publishes one PR comment for same-repository runs; fork feedback stays in the run.
 After changing the shared Terraform runtime, run `.\build.ps1 workflow-generate`
 to refresh the two monorepo workflows. Workflow tests check that they are current.
 
@@ -213,6 +213,8 @@ jobs:
     if: always()
     needs: [initialize, check, check-fork]
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
     steps:
       - name: "Evaluate and report check status"
         uses: Azure/azure-verified-modules-tools/.github/actions/report-check-status@REVIEWED_TOOLS_SHA
@@ -223,10 +225,11 @@ jobs:
 
 #### `.github/workflows/pr-check-release-labels.yml`
 
-This check reads live labels and changed paths on same-repository and fork
-PRs. Changes to `tf/` require exactly one `major`, `minor`, or `patch` label;
-other PRs must have none. Label changes do not start a new
-`.Module - PR Check` suite. The release-label check context is
+This check reads live labels, changed paths, and release notes on same-repository
+and fork PRs. Changes to `tf/` require exactly one `major`, `minor`, or `patch`
+label; other PRs must have none. Edits and label changes do not start a new
+`.Module - PR Check` suite. The separate semantic-title workflow validates titles.
+The release-label check context is
 `Release labels / Validate release labels`.
 
 ```yaml
@@ -238,6 +241,7 @@ on:
       - opened
       - reopened
       - synchronize
+      - edited
       - labeled
       - unlabeled
 
@@ -247,6 +251,7 @@ jobs:
   release-labels:
     name: "Release labels"
     permissions:
+      contents: read
       pull-requests: read
     uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-pr-release-labels.yml@REVIEWED_TOOLS_SHA
 ```

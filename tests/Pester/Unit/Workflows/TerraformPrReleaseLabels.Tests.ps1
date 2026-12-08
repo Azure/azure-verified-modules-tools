@@ -1,6 +1,7 @@
 Describe 'Terraform pull request release labels' {
     BeforeAll {
-        $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
+        $script:root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
+        $root = $script:root
         Import-Module -FullyQualifiedName @{ ModuleName = 'powershell-yaml'; RequiredVersion = '0.4.12' }
         $script:module = Import-Module (Join-Path $root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -PassThru -Force
         $script:node = (Get-Command node -CommandType Application).Source
@@ -13,14 +14,15 @@ Describe 'Terraform pull request release labels' {
 const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
 const fixture = JSON.parse(process.env.AVM_FIXTURE);
 const script = process.env.AVM_SCRIPT;
-const { action, labels, files, count, fork, moved } = fixture;
+const { action, labels, files, count, fork, moved, body } = fixture;
 const calls = [];
 const base = { sha: 'b'.repeat(40) };
 const head = { sha: 'a'.repeat(40), repo: { fork } };
 const path = '.github/workflows/terraform-pr-release-labels.yml';
 const context = {
   repo: { owner: 'Azure', repo: 'avm' }, eventName: 'pull_request',
-  payload: { action, pull_request: { number: 42, head, base, labels: [{name: 'event-stale-label'}] } }
+  payload: { action, pull_request: { number: 42, head, base, labels: [{name: 'event-stale-label'}],
+    body: '# Additional Release Notes\n\n# Additional Release Notes' } }
 };
 const listFiles = () => {};
 let reads = 0;
@@ -32,7 +34,7 @@ const github = {
       if (options.pull_number !== 42) throw new Error('wrong pull request');
       return { data: {
         head, base: moved && ++reads === 2 ? { sha: 'c'.repeat(40) } : base,
-        changed_files: count, labels: labels.map(name => ({ name }))
+        changed_files: count, labels: labels.map(name => ({ name })), body
       } };
     }
   } },
@@ -46,7 +48,7 @@ const github = {
   if (!fixture.events.includes(action) || !fixture.workflow.endsWith(`/${path}@REVIEWED_TOOLS_SHA`)) {
     throw new Error('the caller did not schedule the release-label check');
   }
-  await new AsyncFunction('github', 'context', script)(github, context);
+  await new AsyncFunction('github', 'context', 'require', script)(github, context, require);
 })().then(
   () => console.log(JSON.stringify({ check: fixture.check, calls })),
   error => { console.error(error.message); process.exitCode = 1; }
@@ -58,22 +60,49 @@ const github = {
                 [string] $Action,
                 [object[]] $Files,
                 [string[]] $Labels = @(),
+                [string] $Body,
                 [switch] $Fork,
                 [switch] $Moved,
                 [int] $Count = $Files.Count
             )
             $callerJob = $script:caller.jobs['release-labels']
             $fixture = @{
-                action = $Action; files = $Files; labels = $Labels; count = $Count
+                action = $Action; files = $Files; labels = $Labels; count = $Count; body = $Body
                 fork = $Fork.IsPresent; moved = $Moved.IsPresent
                 events = $script:caller.on.pull_request.types; workflow = $callerJob.uses
                 check = "$($callerJob.name) / $($script:job.name)"
             }
-            & $script:module {
-                param($Node, $Harness, $Fixture, $Script)
+            $temp = New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid().ToString()))
+            $result = & $script:module {
+                param($Node, $Harness, $Fixture, $Script, $Temp)
                 Invoke-AvmProcess -FilePath $Node -ArgumentList @('-e', $Harness) `
-                    -EnvVars @{ AVM_FIXTURE = $Fixture; AVM_SCRIPT = $Script } -IgnoreExitCode
-            } $script:node $script:harness (ConvertTo-Json $fixture -Depth 8 -Compress) $script:job.steps[0].with.script
+                    -EnvVars @{ AVM_FIXTURE = $Fixture; AVM_SCRIPT = $Script; RUNNER_TEMP = $Temp } -IgnoreExitCode
+            } $script:node $script:harness (ConvertTo-Json $fixture -Depth 8 -Compress) $script:job.steps[0].with.script $temp.FullName
+            if ($result.ExitCode -eq 0) {
+                $runnerTemp = $env:RUNNER_TEMP
+                $toolsPath = $env:AVM_TOOLS_PATH
+                try {
+                    $env:RUNNER_TEMP = $temp.FullName
+                    $env:AVM_TOOLS_PATH = $script:root
+                    & ([scriptblock]::Create($script:job.steps[-1].run))
+                }
+                finally {
+                    $env:RUNNER_TEMP = $runnerTemp
+                    $env:AVM_TOOLS_PATH = $toolsPath
+                }
+            }
+            $result
+        }
+
+        function Get-ReleaseLabelConcurrencyGroup {
+            param([int] $Number, [string] $Head)
+
+            $context = @{ 'github.event.pull_request.number' = $Number; 'github.event.pull_request.head.sha' = $Head }
+            [regex]::Replace($script:job.concurrency.group, '\$\{\{\s*(.*?)\s*\}\}', {
+                    param($match)
+                    if (-not $context.ContainsKey($match.Groups[1].Value)) { throw 'Unexpected concurrency expression.' }
+                    $context[$match.Groups[1].Value]
+                })
         }
     }
 
@@ -114,5 +143,21 @@ const github = {
         $moved = Invoke-ReleaseLabelCheck -Action labeled -Files $files -Labels @('patch') -Moved
         $moved.ExitCode | Should -Be 1
         $moved.StdErr | Should -Match 'changed while reading its files'
+    }
+
+    It 'blocks edited duplicate headings and clears the same-head check after the notes are corrected' {
+        $parameters = @{ Action = 'edited'; Files = @(@{ filename = 'tf/ptn/example/main.tf' }); Labels = @('patch'); Fork = $true }
+        { Invoke-ReleaseLabelCheck @parameters -Body "# Additional Release Notes`nOld.`n`n# Additional Release Notes`nNew." } |
+            Should -Throw '*more than one Additional Release Notes heading*'
+        $result = Invoke-ReleaseLabelCheck @parameters -Body "<!--`n# Additional Release Notes`n-->`n`n# Additional Release Notes`nCorrected."
+        $result.ExitCode | Should -Be 0 -Because $result.StdErr
+    }
+
+    It 'allows a same-head edit to supersede a run without cancelling a different head or PR' {
+        $script:job.concurrency.'cancel-in-progress' | Should -BeTrue
+        $current = Get-ReleaseLabelConcurrencyGroup -Number 42 -Head ('b' * 40)
+        Get-ReleaseLabelConcurrencyGroup -Number 42 -Head ('b' * 40) | Should -BeExactly $current
+        Get-ReleaseLabelConcurrencyGroup -Number 42 -Head ('a' * 40) | Should -Not -Be $current
+        Get-ReleaseLabelConcurrencyGroup -Number 43 -Head ('b' * 40) | Should -Not -Be $current
     }
 }

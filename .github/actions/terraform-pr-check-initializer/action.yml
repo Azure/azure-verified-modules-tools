@@ -1,5 +1,5 @@
 name: Initialize Terraform module checks
-description: Select metadata-declared Terraform modules and validate pull request title and notes.
+description: Select metadata-declared Terraform modules and prepare their checks.
 inputs:
   tools-ref:
     description: Full Tools commit SHA used to pin this action.
@@ -72,8 +72,6 @@ runs:
         PR_HEAD: ${{ github.event.pull_request.head.sha }}
         PR_BASE: ${{ github.event.pull_request.base.sha }}
         PR_LABELS: ${{ steps.labels.outputs.names || '[]' }}
-        PR_TITLE: ${{ github.event.pull_request.title }}
-        PR_BODY: ${{ github.event.pull_request.body }}
         CREDENTIALS_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.head.repo.fork }}
         TARGET_COMMIT: ${{ github.sha }}
         TOOLS_REF: ${{ inputs.tools-ref }}
@@ -183,14 +181,7 @@ runs:
         )
         $labels = @()
         if ($env:EVENT_NAME -ceq 'pull_request') {
-            if ([string]$env:PR_TITLE -cnotmatch
-                '^(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^)]+\))?!?: \S.*$') {
-                throw 'The pull request title must use conventional-commit format.'
-            }
             $labels = @(ConvertFrom-Json -InputObject $env:PR_LABELS)
-            $null = & $authoring {
-                Read-AvmTerraformReleaseAdditionalNote -Body ([string]$env:PR_BODY)
-            }
             if ($selected.Count -gt 1) {
                 Write-Output ("::warning::Multi-module release PR: {0}." -f
                     (($selected.ModulePath | Sort-Object) -join ', '))

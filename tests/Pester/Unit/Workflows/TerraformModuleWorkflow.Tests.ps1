@@ -620,7 +620,7 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
         @{ Label = 'patch' }
         @{ Label = 'PR: Run Required E2E Tests' }
     ) {
-        foreach ($action in @('labeled', 'unlabeled')) {
+        foreach ($action in @('labeled', 'unlabeled', 'edited')) {
             foreach ($fork in @($false, $true)) {
                 $run = Invoke-TerraformGraphFixture -Action $action -Label $Label -Fork:$fork
                 $run.checks | Should -HaveCount 0
@@ -761,8 +761,6 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
         New-TerraformPrClassificationFixture `
             -Files @('tf/ptn/example-repo/main.tf') `
             -BaseFiles @('tf/ptn/unmapped/metadata.json')
-        $env:PR_BODY = "Prose mentioning Additional Release Notes.`n`n<!--`n# Additional Release Notes`n-->"
-
         { & $script:initializeScript } | Should -Not -Throw
         $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw |
             ConvertFrom-StringData
@@ -772,11 +770,13 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
             Should -BeNullOrEmpty
     }
 
-    It 'rejects duplicate real release note headings in a pull request' {
+    It 'still selects the module when title or notes fail their separate checks' {
         New-TerraformPrClassificationFixture `
             -Files @('tf/ptn/example-repo/main.tf')
+        $env:PR_TITLE = 'Not a conventional title'
         $env:PR_BODY = "# Additional Release Notes`nOne.`n`n# Additional Release Notes`nTwo."
-        { & $script:initializeScript } | Should -Throw '*more than one Additional Release Notes heading*'
+        & $script:initializeScript
+        (Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData).hasModules | Should -BeExactly 'true'
     }
 
     It 'enforces the 256-entry matrix boundary at <count>' -TestCases @(

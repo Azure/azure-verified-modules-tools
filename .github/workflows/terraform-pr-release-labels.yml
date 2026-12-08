@@ -10,9 +10,10 @@ jobs:
     name: Validate release labels
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pull-requests: read
     concurrency:
-      group: terraform-release-labels-${{ github.event.pull_request.number }}
+      group: terraform-release-labels-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
       cancel-in-progress: true
     steps:
       - name: Check live release labels
@@ -22,7 +23,7 @@ jobs:
             const { pull_request: eventPr, action } = context.payload;
             if (context.eventName !== 'pull_request' ||
                 context.repo.owner !== 'Azure' || context.repo.repo !== 'avm' ||
-                !['opened', 'reopened', 'synchronize', 'labeled', 'unlabeled'].includes(action) ||
+                !['opened', 'reopened', 'synchronize', 'edited', 'labeled', 'unlabeled'].includes(action) ||
                 !Number.isSafeInteger(eventPr?.number) || eventPr.number < 1) {
               throw new Error('Release-label validation requires an Azure/avm pull request event.');
             }
@@ -51,3 +52,23 @@ jobs:
                 ? 'A pull request that changes tf/ must have exactly one major, minor, or patch label.'
                 : 'A pull request without tf/ changes cannot have a major, minor, or patch label.');
             }
+
+            const { writeFileSync } = require('node:fs');
+            const { join } = require('node:path');
+            writeFileSync(join(process.env.RUNNER_TEMP, 'avm-release-notes.md'), current.body ?? '', { flag: 'wx' });
+      - name: Check out trusted Tools source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .avm-tools
+          persist-credentials: false
+      - name: Validate additional release notes
+        shell: pwsh
+        env:
+          AVM_TOOLS_PATH: ${{ github.workspace }}/.avm-tools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $module = Import-Module (Join-Path $env:AVM_TOOLS_PATH 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -PassThru
+          $body = [IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'avm-release-notes.md'))
+          $null = & $module { param($Body) Read-AvmTerraformReleaseAdditionalNote -Body $Body } $body
