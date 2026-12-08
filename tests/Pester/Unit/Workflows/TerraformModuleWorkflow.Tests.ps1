@@ -248,6 +248,9 @@ Describe 'Terraform monorepo PR classification' {
                 [hashtable] $InitializeOutputs,
                 [hashtable] $JobOutputs,
                 [string] $FailingJob,
+                [string] $Action = 'synchronize',
+                [string] $Label,
+                [string] $Head,
                 [switch] $Fork,
                 [switch] $Standalone,
                 [switch] $Child,
@@ -270,6 +273,10 @@ Describe 'Terraform monorepo PR classification' {
             }
             $fixture = @{
                 graphs = $graphs
+                events = $script:caller.on.pull_request.types
+                action = $Action
+                label = $Label
+                head = $Head
                 output = $JobOutputs
                 initialize = $InitializeOutputs
                 failingJob = $FailingJob
@@ -280,12 +287,12 @@ Describe 'Terraform monorepo PR classification' {
             }
             # Evaluate the conditions and matrix expressions used by these workflows, not the job payloads.
             $runner = @'
-const { graphs, output, initialize, failingJob, fork, standalone, child, otherRepository } = JSON.parse(process.env.AVM_GRAPH_FIXTURE);
+const { graphs, events, action, label, head, output, initialize, failingJob, fork, standalone, child, otherRepository } = JSON.parse(process.env.AVM_GRAPH_FIXTURE);
 const github = {
   repository: standalone || otherRepository ? 'Azure/terraform-azurerm-avm-ptn-example' : 'Azure/avm',
   event_name: 'pull_request',
-  event: { action: 'synchronize', repository: { fork: false, name: standalone ? 'terraform-azurerm-avm-ptn-example' : 'avm' },
-    pull_request: { head: { repo: { fork, id: fork ? 2 : 1 } }, base: { repo: { id: 1 } } } },
+  event: { action, label: { name: label }, repository: { fork: false, name: standalone ? 'terraform-azurerm-avm-ptn-example' : 'avm' },
+    pull_request: { head: { sha: head, repo: { fork, id: fork ? 2 : 1 } }, base: { repo: { id: 1 } } } },
 };
 const checks = [];
 const legs = [];
@@ -355,9 +362,10 @@ const execute = (graph, prefix = '', path = '', inputs = {}) => {
   return { result: Object.values(states).some(job => job.result === 'failure') ? 'failure' : 'success', states };
 };
 const graph = standalone ? graphs['terraform-module.yml'] : child ? graphs['terraform-monorepo-e2e.yml'] : graphs.caller;
-const result = execute(graph, standalone ? 'run managed workflow / ' : '', '',
-  { requiredExample: true, exampleName: 'default', subscriptionName: 'test' });
-console.log(JSON.stringify({ ...result, checks, legs }));
+const result = standalone || child || events.includes(action) ?
+  execute(graph, standalone ? 'run managed workflow / ' : '', '',
+    { requiredExample: true, exampleName: 'default', subscriptionName: 'test' }) : null;
+console.log(JSON.stringify({ ...result, checks, legs, head }));
 '@
             $process = & $script:classificationModule {
                 param($Node, $Runner, $Fixture)
@@ -602,14 +610,65 @@ console.log(JSON.stringify({ ...result, checks, legs }));
         @($failed.checks | Where-Object result -EQ failure) | Should -HaveCount 2
     }
 
-    It 'refreshes fork release intent when the only bump label is removed on the same head' {
-        New-TerraformPrClassificationFixture -Files @('tf/ptn/example-repo/main.tf')
-        & $script:initializeScript
-        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
-        $outputs.hasModules | Should -BeExactly 'true'
-        $outputs.requiredRequested | Should -BeExactly 'false'
-        $env:PR_LABELS = '[]'
-        { & $script:initializeScript } | Should -Throw '*exactly one major, minor, or patch label*'
+    It 'reports the authoritative result on the same head when <Case> is added and removed' -ForEach @(
+        @{ Case = 'an unrelated label'; Label = 'documentation'; Files = @('README.md')
+            Fork = $false; Added = 'success'; Removed = 'success' }
+        @{ Case = 'a same-repository bump label'; Label = 'patch'; Files = @('tf/ptn/example-repo/main.tf')
+            Fork = $false; Added = 'success'; Removed = 'failure' }
+        @{ Case = 'a fork bump label'; Label = 'patch'; Files = @('tf/ptn/example-repo/main.tf')
+            Fork = $true; Added = 'failure'; Removed = 'failure' }
+        @{ Case = 'an E2E label'; Label = 'PR: Run Required E2E Tests'; Files = @('tf/ptn/example-repo/main.tf')
+            Fork = $false; Added = 'success'; Removed = 'failure' }
+    ) {
+        $e2e = $Label -ceq 'PR: Run Required E2E Tests'
+        $baseLabels = if ($e2e) { @('patch') } else { @() }
+        New-TerraformPrClassificationFixture -Files $Files -Credentialed:(-not $Fork)
+        $head = $env:PR_HEAD
+        foreach ($event in @(
+                @{ Action = 'labeled'; Expected = $Added }
+                @{ Action = 'unlabeled'; Expected = $Removed }
+            )) {
+            $adding = $event.Action -ceq 'labeled'
+            $labels = @($baseLabels | Where-Object { $_ })
+            if ($adding) { $labels += $Label }
+            $env:PR_LABELS = ConvertTo-Json -InputObject $labels -Compress
+            Set-Content -LiteralPath $env:GITHUB_OUTPUT -Value '' -NoNewline -ErrorAction Stop
+            $outputs = @{}
+            $jobOutputs = @{
+                'discover-examples' = @{ requiredExamples = '[]'; runRequired = 'false'; runOptional = 'false' }
+            }
+            $failure = ''
+            if (-not $adding -and $Label -ceq 'patch') {
+                { & $script:initializeScript } | Should -Throw '*exactly one major, minor, or patch label*'
+                $failure = 'initialize'
+            }
+            else {
+                & $script:initializeScript
+                $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+                $outputs.authoringArtifact = 'avm-authoring-' + ('a' * 32)
+                $outputs.firstModule = 'tf/ptn/example-repo'
+                if ($Fork) { $failure = 'pr-check-fork' }
+                if ($e2e) {
+                    $outputs.requiredRequested | Should -BeExactly ($adding ? 'true' : 'false')
+                    $jobOutputs = @{
+                        'discover-examples' = @{ requiredExamples = '["default"]'; runRequired = $outputs.requiredRequested }
+                        'select-e2e-tests' = @{ deploymentMatrix = '[{"Name":"default","SubscriptionName":"test","SubscriptionIndex":0,"IsRequired":true}]' }
+                    }
+                    if (-not $adding) { $failure = 'select-e2e-tests' }
+                }
+            }
+            $latest = Invoke-TerraformGraphFixture -Action $event.Action -Label $Label -Head $env:PR_HEAD `
+                -InitializeOutputs $outputs -JobOutputs $jobOutputs -FailingJob $failure -Fork:$Fork
+            $latest.head | Should -BeExactly $head
+            $gate = @($latest.checks | Where-Object name -CEQ 'Report check status')
+            $gate | Should -HaveCount 1 -Because 'a new suite must carry the authoritative check'
+            $gate[0].result | Should -BeExactly $event.Expected -Because "$Label was $($event.Action) on the same head"
+            if ($Fork) {
+                $latest.legs | Should -HaveCount 0
+                $latest.checks.name | Should -Not -Contain 'Module checks: tf/ptn/example-repo / Integration tests'
+            }
+            if ($e2e) { $latest.legs | Should -HaveCount ($adding ? 1 : 0) }
+        }
     }
 
     It 'blocks a module with required examples without authorization and does not launch its nested E2E' {

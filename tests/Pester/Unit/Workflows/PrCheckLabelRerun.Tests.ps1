@@ -245,47 +245,6 @@ console.log(JSON.stringify({ added, removed, otherRepo, fork }));
         $output.otherRepo | Should -BeFalse
         $output.fork | Should -BeFalse
     }
-
-    It 'refreshes both fork patch events on the same head without emitting a required check for ignored labels' {
-        $readme = Get-Content -Raw -LiteralPath (Join-Path $script:root 'repository-management' 'repository-sync' 'README.md')
-        $caller = ConvertFrom-Yaml ([regex]::Match($readme, '(?ms)^```yaml\n(name: "\.Module - PR Check"\n.*?)^```').Groups[1].Value)
-        $payload = @{
-            events = $caller.on.pull_request.types
-            initialize = $caller.jobs.initialize.if
-            gate = $caller.jobs.'module-gate'.if
-            reportName = $caller.jobs.'module-gate'.name
-        }
-        $runner = @'
-const { events, initialize, gate, reportName } = JSON.parse(process.env.AVM_CALLER);
-const evaluate = (source, github, needs) => Function('github', 'needs', 'fromJSON', 'contains', 'always',
-  `return (${source.replace(/^\$\{\{\s*|\s*\}\}$/g, '')})`
-)(github, needs, JSON.parse, (list, value) => list.includes(value), () => true);
-const sha = 'a'.repeat(40);
-const outcomes = [
-  ['labeled', 'patch', 20], ['unlabeled', 'patch', 20],
-  ['labeled', 'PR: Run Required E2E Tests', 10], ['unlabeled', 'PR: Run All E2E Tests', 20],
-  ['labeled', 'patch', 10]
-].map(([action, label, head]) => {
-  const event = { action, label: { name: label }, pull_request: {
-    head: { sha, repo: { id: head } }, base: { repo: { id: 10 } }
-  } };
-  const github = { event, event_name: 'pull_request' };
-  const runs = events.includes(action) && evaluate(initialize, github);
-  const needs = { initialize: { result: runs ? 'success' : 'skipped' } };
-  return [runs, evaluate(gate, github, needs), evaluate(reportName, github, needs), sha];
-});
-console.log(JSON.stringify(outcomes));
-'@
-        $result = & $script:module {
-            param($Node, $Runner, $Payload)
-            Invoke-AvmProcess -FilePath $Node -ArgumentList @('-e', $Runner) `
-                -EnvVars @{ AVM_CALLER = $Payload } -Label 'Evaluate fork and E2E caller routes' -IgnoreExitCode
-        } $script:node $runner (ConvertTo-Json $payload -Depth 6 -Compress)
-        $result.ExitCode | Should -Be 0 -Because $result.StdErr
-        $outcomes = ConvertFrom-Json -InputObject $result.StdOut -NoEnumerate
-        foreach ($i in 0..1) { $outcomes[$i] | Should -Be @($true, $true, 'Report check status', ('a' * 40)) }
-        foreach ($i in 2..4) { $outcomes[$i] | Should -Be @($false, $false, 'Ignore unrelated label change', ('a' * 40)) }
-    }
 }
 
 Describe 'PR-check label rerun reusable workflow' {
