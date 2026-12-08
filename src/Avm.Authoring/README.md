@@ -416,8 +416,10 @@ An AI agent such as GitHub Copilot CLI can guide you through the whole setup
 with the
 [`avm-tf-module-repository-creation`](https://msft.ghe.com/azure-cloud-native/Azure-Verified-Modules-Docs/blob/main/.github/skills/avm-tf-module-repository-creation/SKILL.md)
 agent skill in Engineering Docs. The skill collects the approved values from
-the module proposal, runs `avm init`, relays the Open Source Portal steps, checks the result, and
-finishes with the Direct Owners step. It asks for your approval before it
+the module proposal, uses the Open Source Portal to create the repository after
+Partner approval, then runs `avm init` against the existing repository to add
+AVM files. It checks the result and finishes with the Direct Owners step.
+It asks for your approval before it
 creates the repository and before it changes anything in the portal for you.
 
 ## Local smoke test

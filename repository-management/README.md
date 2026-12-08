@@ -17,9 +17,10 @@ Tools repository variable. Enable it only after the Tools change is merged
 and the regions repository's legacy publisher is retired. No new Azure identity
 or GitHub environment is required.
 
-New Terraform repositories are created with `avm init` from
-[Avm.Authoring](../src/Avm.Authoring/README.md#initialize-a-terraform-module-repository),
-which publishes the module's own metadata in its first commit. Repository sync
+New Terraform repositories are created in the Open Source Portal after Partner
+approval. Then `avm init` from
+[Avm.Authoring](../src/Avm.Authoring/README.md#initialize-a-terraform-module-repository)
+adds AVM files to the existing repository, including the module's own metadata. Repository sync
 takes over once the AVM GitHub App is installed. No separate tooling inventory
 registration is required. Agents can follow the
 [`avm-tf-module-repository-creation`](https://msft.ghe.com/azure-cloud-native/Azure-Verified-Modules-Docs/blob/main/.github/skills/avm-tf-module-repository-creation/SKILL.md)
