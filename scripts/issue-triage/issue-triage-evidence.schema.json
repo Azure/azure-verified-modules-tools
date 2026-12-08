@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AVM issue triage evidence configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "stopWords", "ubiquitousFileTokens", "issueFormBoilerplate", "pullRequests", "duplicates", "release"],
+  "properties": {
+    "version": { "const": 1 },
+    "stopWords": { "$ref": "#/$defs/tokenList" },
+    "ubiquitousFileTokens": { "$ref": "#/$defs/tokenList" },
+    "issueFormBoilerplate": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "pullRequests": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scanMaxPages", "commitPagesPerPullRequest", "mergedLookbackDays", "mergedLimit", "plausibleScore", "plausibleTitleMatches", "plausibleFileMatches"],
+      "properties": {
+        "scanMaxPages": { "$ref": "#/$defs/positiveInteger" },
+        "commitPagesPerPullRequest": { "$ref": "#/$defs/positiveInteger" },
+        "mergedLookbackDays": { "$ref": "#/$defs/positiveInteger" },
+        "mergedLimit": { "$ref": "#/$defs/positiveInteger" },
+        "plausibleScore": { "$ref": "#/$defs/positiveInteger" },
+        "plausibleTitleMatches": { "$ref": "#/$defs/positiveInteger" },
+        "plausibleFileMatches": { "$ref": "#/$defs/positiveInteger" }
+      }
+    },
+    "duplicates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["searchDelaySeconds", "modulePages", "mustCompareScore", "mustCompareLimit", "sameModuleBoost"],
+      "properties": {
+        "searchDelaySeconds": { "type": "integer", "minimum": 0, "maximum": 60 },
+        "modulePages": { "$ref": "#/$defs/positiveInteger" },
+        "mustCompareScore": { "$ref": "#/$defs/positiveInteger" },
+        "mustCompareLimit": { "$ref": "#/$defs/positiveInteger" },
+        "sameModuleBoost": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "release": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestLimit", "deadlineSeconds", "requestTimeoutSeconds"],
+      "properties": {
+        "requestLimit": { "$ref": "#/$defs/positiveInteger" },
+        "deadlineSeconds": { "$ref": "#/$defs/positiveInteger" },
+        "requestTimeoutSeconds": { "$ref": "#/$defs/positiveInteger" }
+      }
+    }
+  },
+  "$defs": {
+    "positiveInteger": { "type": "integer", "minimum": 1 },
+    "tokenList": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z0-9_]{4,}$" },
+      "uniqueItems": true
+    }
+  }
+}

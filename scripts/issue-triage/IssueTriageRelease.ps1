@@ -1,0 +1,317 @@
+#Requires -Version 7.4
+
+function Get-AvmTriageReleaseBudget {
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [Parameter(Mandatory)] [string] $OutputDirectory,
+        [Parameter(Mandatory)] [hashtable] $Limits
+    )
+
+    return @{
+        Path            = Join-Path $OutputDirectory 'release-status.json'
+        Numbers         = [long[]]@()
+        HasRelease      = $null
+        LatestTag       = ''
+        RequestCount    = 0
+        RequestLimit    = [int]$Limits['requestLimit']
+        Deadline        = [Diagnostics.Stopwatch]::StartNew()
+        DeadlineSeconds = [int]$Limits['deadlineSeconds']
+        TimeoutSeconds  = [int]$Limits['requestTimeoutSeconds']
+        Exhausted       = $false
+    }
+}
+
+function Write-AvmTriageReleaseUnknown {
+    <#
+    .SYNOPSIS
+        Write release-status.json with every candidate PR marked unknown for one reason.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [hashtable] $State,
+        [Parameter(Mandatory)] [string] $Reason,
+        [bool] $Loaded = $false
+    )
+
+    if ($State.Exhausted) { $Reason = 'request_budget_exhausted' }
+    $prs = [Collections.Generic.List[object]]::new()
+    foreach ($number in $State.Numbers) {
+        $prs.Add([ordered]@{ number = $number; status = 'unknown'; reason = $Reason; release_tag = $null })
+    }
+    Write-AvmTriageJsonFile -Path $State.Path -InputObject ([ordered]@{
+            version             = 1
+            loaded              = $Loaded
+            has_release         = $State.HasRelease
+            latest_tag          = if ($State.LatestTag) { $State.LatestTag } else { $null }
+            latest_published_at = $null
+            reason              = $Reason
+            prs                 = $prs
+        })
+    Write-Host "Release evidence: $Reason"
+}
+
+function Invoke-AvmTriageBudgetedGitHub {
+    <#
+    .SYNOPSIS
+        Run one gh API read within the release lookup's request count and time budget.
+    .DESCRIPTION
+        Throws when the budget is exhausted and marks the state, so callers report unknown
+        evidence rather than a negative result.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [hashtable] $State,
+        [Parameter(Mandatory)] [string[]] $ArgumentList
+    )
+
+    if ($State.RequestCount -ge $State.RequestLimit -or $State.Deadline.Elapsed.TotalSeconds -ge $State.DeadlineSeconds) {
+        $State.Exhausted = $true
+        throw [TimeoutException]::new('The release lookup request budget is exhausted.')
+    }
+    $State.RequestCount++
+    return , (Invoke-AvmTriageGitHub -ArgumentList $ArgumentList -TimeoutSec $State.TimeoutSeconds)
+}
+
+function Resolve-AvmTriageCommit {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [hashtable] $State,
+        [Parameter(Mandatory)] [string] $Repository,
+        [Parameter(Mandatory)] [string] $Reference
+    )
+
+    $commit = Invoke-AvmTriageBudgetedGitHub -State $State -ArgumentList @(
+        'api', "repos/$Repository/commits/$([Uri]::EscapeDataString($Reference))")
+    $sha = Get-AvmTriageProperty -InputObject $commit -Path 'sha'
+    if ($sha -is [string] -and $sha -cmatch '^[0-9a-f]{40}$') { return $sha }
+    throw [IO.InvalidDataException]::new("GitHub returned no commit SHA for $Reference.")
+}
+
+function Get-AvmTriageCommitRelation {
+    <#
+    .SYNOPSIS
+        Return the verified ancestry status between two commits: identical, ahead, behind, or diverged.
+    .DESCRIPTION
+        Uses only the comparison summary. The commit list can be truncated, and commit-message
+        references are not proof of membership.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [hashtable] $State,
+        [Parameter(Mandatory)] [string] $Repository,
+        [Parameter(Mandatory)] [string] $Base,
+        [Parameter(Mandatory)] [string] $Head
+    )
+
+    $comparison = Invoke-AvmTriageBudgetedGitHub -State $State -ArgumentList @('api', "repos/$Repository/compare/$Base...$Head`?per_page=1")
+    $baseSha = Get-AvmTriageProperty -InputObject $comparison -Path 'base_commit', 'sha'
+    $mergeBase = Get-AvmTriageProperty -InputObject $comparison -Path 'merge_base_commit', 'sha'
+    $ahead = Get-AvmTriageProperty -InputObject $comparison -Path 'ahead_by'
+    $behind = Get-AvmTriageProperty -InputObject $comparison -Path 'behind_by'
+    $status = Get-AvmTriageProperty -InputObject $comparison -Path 'status'
+    $isCount = { param($Value) $Value -is [long] -and $Value -ge 0 }
+    $valid = $baseSha -ceq $Base -and $mergeBase -is [string] -and $mergeBase -cmatch '^[0-9a-f]{40}$' -and (& $isCount $ahead) -and (& $isCount $behind) -and (
+        ($status -ceq 'identical' -and $Base -ceq $Head -and $mergeBase -ceq $Base -and $ahead -eq 0 -and $behind -eq 0) -or
+        ($status -ceq 'ahead' -and $Base -cne $Head -and $mergeBase -ceq $Base -and $ahead -gt 0 -and $behind -eq 0) -or
+        ($status -ceq 'behind' -and $Base -cne $Head -and $mergeBase -ceq $Head -and $ahead -eq 0 -and $behind -gt 0) -or
+        ($status -ceq 'diverged' -and $Base -cne $Head -and $mergeBase -cne $Base -and $mergeBase -cne $Head -and $ahead -gt 0 -and $behind -gt 0))
+    if (-not $valid) { throw [IO.InvalidDataException]::new("GitHub returned an inconsistent comparison for $Base...$Head.") }
+    return $status
+}
+
+function Get-AvmTriageModuleReleaseTag {
+    <#
+    .SYNOPSIS
+        List a module's exact `<module>/<x.y.z>` tags, newest version first.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [hashtable] $State,
+        [Parameter(Mandatory)] [string] $Repository,
+        [Parameter(Mandatory)] [string] $ModulePath
+    )
+
+    $pages = Invoke-AvmTriageBudgetedGitHub -State $State -ArgumentList @(
+        'api', '--paginate', '--slurp', "repos/$Repository/git/matching-refs/tags/$ModulePath/")
+    $pageList = @(Get-AvmTriageItem -InputObject $pages)
+    if ($pageList.Count -eq 0 -or @($pageList | Where-Object { $_ -isnot [Collections.Generic.List[object]] }).Count -gt 0) {
+        throw [IO.InvalidDataException]::new('GitHub returned an invalid tag listing.')
+    }
+    $prefix = "refs/tags/$ModulePath/"
+    $versions = foreach ($page in $pageList) {
+        foreach ($reference in $page) {
+            $name = Get-AvmTriageProperty -InputObject $reference -Path 'ref'
+            if ($name -is [string] -and $name.StartsWith($prefix, [StringComparison]::Ordinal)) {
+                $version = $name.Substring($prefix.Length)
+                if ($version -cmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { $version }
+            }
+        }
+    }
+    $unique = Get-AvmTriageSortedString -InputObject @($versions)
+    $sorted = Get-AvmTriageStableSorted -InputObject $unique -Comparison {
+        param($a, $b)
+        $left = $a.Split('.') | ForEach-Object { [Numerics.BigInteger]::Parse($_) }
+        $right = $b.Split('.') | ForEach-Object { [Numerics.BigInteger]::Parse($_) }
+        for ($index = 0; $index -lt 3; $index++) {
+            $difference = $left[$index].CompareTo($right[$index])
+            if ($difference -ne 0) { return $difference }
+        }
+        return 0
+    }
+    [Array]::Reverse($sorted)
+    return , [string[]]@($sorted | ForEach-Object { "$ModulePath/$_" })
+}
+
+function Get-AvmTriagePullRequestReleaseStatus {
+    <#
+    .SYNOPSIS
+        Decide whether one PR's merge commit shipped in a published module tag.
+    .OUTPUTS
+        Ordered dictionary with number, status, reason, and release_tag.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [hashtable] $State,
+        [Parameter(Mandatory)] [string] $Repository,
+        [Parameter(Mandatory)] [string] $DefaultBranch,
+        [Parameter(Mandatory)] [string] $DefaultSha,
+        [Parameter(Mandatory)] [long] $Number,
+        [Parameter(Mandatory)] [string[]] $Tags,
+        [Parameter(Mandatory)] [hashtable] $TagCommits
+    )
+
+    $result = {
+        param([string] $Status, [string] $Reason, [string] $Tag)
+        if ($Status -ceq 'unknown' -and $State.Exhausted) { $Reason = 'request_budget_exhausted' }
+        return [ordered]@{ number = $Number; status = $Status; reason = $Reason; release_tag = if ($Tag) { $Tag } else { $null } }
+    }
+    if ($State.Exhausted) { return & $result 'unknown' 'request_budget_exhausted' }
+    try {
+        $pr = Invoke-AvmTriageBudgetedGitHub -State $State -ArgumentList @('api', "repos/$Repository/pulls/$Number")
+        if (-not ($pr -is [Collections.IDictionary] -and $pr['number'] -is [long] -and $pr['number'] -eq $Number -and
+                $pr['merged'] -is [bool] -and $pr['draft'] -is [bool])) { throw [IO.InvalidDataException]::new('Invalid pull request.') }
+    }
+    catch { return & $result 'unknown' 'pr_metadata_unavailable' }
+    if (-not ($pr['merged'] -and -not $pr['draft'])) { return & $result 'unknown' 'pr_not_merged' }
+    if ((Get-AvmTriageProperty -InputObject $pr -Path 'base', 'repo', 'full_name') -cne $Repository -or
+        (Get-AvmTriageProperty -InputObject $pr -Path 'base', 'ref') -cne $DefaultBranch) {
+        return & $result 'unknown' 'pr_not_targeting_default_branch'
+    }
+    $mergeSha = $pr['merge_commit_sha']
+    if ($mergeSha -isnot [string] -or $mergeSha -cnotmatch '^[0-9a-f]{40}$') { return & $result 'unknown' 'merge_commit_unavailable' }
+    try { $relation = Get-AvmTriageCommitRelation -State $State -Repository $Repository -Base $mergeSha -Head $DefaultSha }
+    catch { $relation = '' }
+    if ($relation -cne 'ahead' -and $relation -cne 'identical') { return & $result 'unknown' 'default_branch_membership_unverified' }
+
+    $status = 'awaiting_release'
+    $reason = 'all_releases_precede_merge_commit'
+    foreach ($tag in $Tags) {
+        if (-not $TagCommits.ContainsKey($tag)) {
+            try { $TagCommits[$tag] = Resolve-AvmTriageCommit -State $State -Repository $Repository -Reference "refs/tags/$tag" }
+            catch { $TagCommits[$tag] = '' }
+        }
+        if (-not $TagCommits[$tag]) {
+            $status = 'unknown'
+            $reason = 'release_tag_unavailable'
+            if ($State.Exhausted) { break }
+            continue
+        }
+        try { $relation = Get-AvmTriageCommitRelation -State $State -Repository $Repository -Base $mergeSha -Head $TagCommits[$tag] }
+        catch {
+            $status = 'unknown'
+            $reason = 'release_comparison_unavailable'
+            if ($State.Exhausted) { break }
+            continue
+        }
+        if ($relation -ceq 'ahead' -or $relation -ceq 'identical') { return & $result 'released' 'release_contains_merge_commit' $tag }
+        if ($relation -ceq 'diverged') {
+            $status = 'unknown'
+            $reason = 'release_history_diverged'
+        }
+    }
+    return & $result $status $reason
+}
+
+function Save-AvmTriageReleaseStatus {
+    <#
+    .SYNOPSIS
+        Write release-status.json with whether each candidate PR shipped in a published module version.
+    .DESCRIPTION
+        Bicep modules publish one Git tag per version (`<module_path>/<x.y.z>`), so membership is
+        checked against the resolved module's tags. Requests share a count and time budget.
+        Any lookup that cannot be proven is reported as unknown, never as unreleased.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $Repository,
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $DefaultBranch,
+        [Parameter(Mandatory)] [string] $OutputDirectory,
+        [Parameter(Mandatory)] [hashtable] $Configuration
+    )
+
+    $state = Get-AvmTriageReleaseBudget -OutputDirectory $OutputDirectory -Limits $Configuration['release']
+    Write-AvmTriageReleaseUnknown -State $state -Reason 'lookup_incomplete'
+    try {
+        $index = Read-AvmTriageJsonFile -Path (Join-Path $OutputDirectory 'pr-candidate-screening-index.json')
+        $entries = foreach ($name in @('required_inspection', 'open_inventory_screening')) {
+            $value = Get-AvmTriageProperty -InputObject $index -Path $name
+            if ($value -isnot [Collections.Generic.List[object]]) { throw [IO.InvalidDataException]::new("Missing $name.") }
+            Get-AvmTriageItem -InputObject $value
+        }
+        $numbers = ConvertFrom-AvmTriageJson -Json (Get-AvmTriageNumberList -Values @($entries | ForEach-Object { Get-AvmTriageProperty -InputObject $_ -Path 'number' }))
+        foreach ($number in $numbers) {
+            if ($number -isnot [long] -or $number -le 0) { throw [IO.InvalidDataException]::new('Candidate numbers must be positive integers.') }
+        }
+        $state.Numbers = [long[]]@($numbers)
+    }
+    catch {
+        Write-AvmTriageReleaseUnknown -State $state -Reason 'candidate_index_unavailable'
+        return
+    }
+    $validation = Read-AvmTriageJsonFile -Path (Join-Path $OutputDirectory 'pr-evidence-validation.json')
+    if ($validation -isnot [Collections.IDictionary] -or -not (Test-AvmTriageTrue $validation['valid'])) {
+        Write-AvmTriageReleaseUnknown -State $state -Reason 'incomplete_pr_evidence'
+        return
+    }
+    Write-AvmTriageReleaseUnknown -State $state -Reason 'lookup_incomplete'
+    if (-not $DefaultBranch) {
+        Write-AvmTriageReleaseUnknown -State $state -Reason 'default_branch_unavailable'
+        return
+    }
+    $modulePath = Get-AvmTriageResolvedModulePath -OutputDirectory $OutputDirectory
+    if (-not $modulePath) {
+        Write-AvmTriageReleaseUnknown -State $state -Reason 'module_unresolved'
+        return
+    }
+    try { $tags = Get-AvmTriageModuleReleaseTag -State $state -Repository $Repository -ModulePath $modulePath }
+    catch {
+        Write-AvmTriageReleaseUnknown -State $state -Reason 'release_list_unavailable'
+        return
+    }
+    if ($tags.Count -eq 0) {
+        $state.HasRelease = $false
+        Write-AvmTriageReleaseUnknown -State $state -Reason 'no_published_release' -Loaded $true
+        return
+    }
+    $state.HasRelease = $true
+    $state.LatestTag = $tags[0]
+    Write-AvmTriageReleaseUnknown -State $state -Reason 'lookup_incomplete'
+    try { $defaultSha = Resolve-AvmTriageCommit -State $state -Repository $Repository -Reference "refs/heads/$DefaultBranch" }
+    catch {
+        Write-AvmTriageReleaseUnknown -State $state -Reason 'default_branch_unavailable'
+        return
+    }
+    $tagCommits = @{}
+    $prs = [Collections.Generic.List[object]]::new()
+    foreach ($number in $state.Numbers) {
+        $prs.Add((Get-AvmTriagePullRequestReleaseStatus -State $state -Repository $Repository -DefaultBranch $DefaultBranch `
+                    -DefaultSha $defaultSha -Number $number -Tags $tags -TagCommits $tagCommits))
+    }
+    Write-AvmTriageJsonFile -Path $state.Path -InputObject ([ordered]@{
+            version = 1; loaded = $true; has_release = $true; latest_tag = $state.LatestTag
+            latest_published_at = $null; reason = $null; prs = $prs
+        })
+}

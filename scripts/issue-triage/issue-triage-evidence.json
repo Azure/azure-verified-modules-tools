@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "stopWords": [
+    "about", "above", "across", "after", "again", "against", "already", "also", "although", "always",
+    "among", "another", "appear", "applied", "apply", "available", "because", "before", "being", "below",
+    "between", "body", "branch", "change", "changes", "check", "checked", "clear", "code", "configuration",
+    "continue", "correlation", "could", "current", "default", "description", "details", "during", "each",
+    "error", "example", "existing", "fails", "from", "github", "have", "having", "include", "issue", "later",
+    "main", "make", "module", "more", "need", "needed", "other", "passes", "please", "provider", "request",
+    "resource", "should", "state", "still", "than", "that", "their", "then", "there", "these", "they", "this",
+    "through", "type", "update", "using", "value", "version", "when", "where", "which", "while", "with", "would"
+  ],
+  "ubiquitousFileTokens": [
+    "aligned", "bicep", "changelog", "default", "dependencie", "example", "json",
+    "license", "metadata", "readme", "test", "unit", "version"
+  ],
+  "issueFormBoilerplate": [
+    "I have checked for previous/existing GitHub issues"
+  ],
+  "pullRequests": {
+    "scanMaxPages": 100,
+    "commitPagesPerPullRequest": 20,
+    "mergedLookbackDays": 180,
+    "mergedLimit": 25,
+    "plausibleScore": 15,
+    "plausibleTitleMatches": 3,
+    "plausibleFileMatches": 2
+  },
+  "duplicates": {
+    "searchDelaySeconds": 2,
+    "modulePages": 3,
+    "mustCompareScore": 12,
+    "mustCompareLimit": 6,
+    "sameModuleBoost": 6
+  },
+  "release": {
+    "requestLimit": 200,
+    "deadlineSeconds": 180,
+    "requestTimeoutSeconds": 20
+  }
+}

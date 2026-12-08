@@ -1,0 +1,48 @@
+name: Gather issue triage evidence
+description: Write the deterministic evidence files that the AVM issue triage agent reads, without failing the job on lookup errors.
+inputs:
+  ecosystem:
+    description: Module ecosystem policy. Only bicep is supported.
+    required: true
+  issue-number:
+    description: Issue to triage.
+    required: true
+  repository:
+    description: Repository that owns the issue, in owner/name form.
+    default: ${{ github.repository }}
+  default-branch:
+    description: Repository default branch, used to verify that merged fixes reached it.
+    default: ${{ github.event.repository.default_branch }}
+  workspace:
+    description: Checkout of the repository's default branch.
+    default: ${{ github.workspace }}
+  output-directory:
+    description: Directory that receives the evidence files.
+    default: /tmp/gh-aw/agent
+  github-token:
+    description: Read-only token with issues, pull-requests, and contents read access.
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - name: Gather issue triage evidence
+      shell: pwsh
+      env:
+        TRIAGE_ECOSYSTEM: ${{ inputs.ecosystem }}
+        TRIAGE_ISSUE_NUMBER: ${{ inputs.issue-number }}
+        TRIAGE_REPOSITORY: ${{ inputs.repository }}
+        TRIAGE_DEFAULT_BRANCH: ${{ inputs.default-branch }}
+        TRIAGE_WORKSPACE: ${{ inputs.workspace }}
+        TRIAGE_OUTPUT_DIRECTORY: ${{ inputs.output-directory }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $root = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_ACTION_PATH '..' '..' '..'))
+        $module = Import-Module (Join-Path $root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -PassThru
+        & $module {
+          param($Root)
+          . (Join-Path $Root 'scripts' 'issue-triage' 'Invoke-AvmIssueTriageEvidence.ps1')
+          Invoke-AvmIssueTriageEvidence -Ecosystem $env:TRIAGE_ECOSYSTEM -Repository $env:TRIAGE_REPOSITORY `
+            -IssueNumber $env:TRIAGE_ISSUE_NUMBER -WorkspacePath $env:TRIAGE_WORKSPACE `
+            -OutputDirectory $env:TRIAGE_OUTPUT_DIRECTORY -DefaultBranch $env:TRIAGE_DEFAULT_BRANCH
+        } $root
