@@ -17,6 +17,13 @@ function Get-AvmBicepRejectedSubmissionResult {
     if ($null -eq $response) {
         return [pscustomobject]@{ ConfirmedAbsent = $false; RetryKind = 'None' }
     }
+    $submissionError = Get-AvmPropertyValue -InputObject $response -Name 'error' -NoEnumerate
+    if ($null -eq $submissionError) { $submissionError = $response }
+    $submissionCode = Get-AvmPropertyValue -InputObject $submissionError -Name 'code' -NoEnumerate
+    if ($submissionCode -isnot [string] -or
+        $submissionCode -cnotin @('InvalidTemplateDeployment', 'RequestDisallowedByAzure')) {
+        return [pscustomobject]@{ ConfirmedAbsent = $false; RetryKind = 'None' }
+    }
     $profileOptions = @{}
     if ($PSBoundParameters.ContainsKey('DefaultProfile')) { $profileOptions.DefaultProfile = $DefaultProfile }
     $read = Invoke-AvmBicepRead -Activity 'Confirm rejected deployment absence' -RetryAuthorizationPropagation -Read {
