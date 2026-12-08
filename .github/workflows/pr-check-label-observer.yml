@@ -17,15 +17,11 @@ jobs:
       contains(fromJSON('["labeled","unlabeled"]'), github.event.action) &&
       (
         github.event.label.name == 'PR: Run Required E2E Tests' ||
-        github.event.label.name == 'PR: Run All E2E Tests' ||
-        (
-          github.repository == 'Azure/avm' &&
-          contains(fromJSON('["major","minor","patch","no-release"]'), github.event.label.name)
-        )
+        github.event.label.name == 'PR: Run All E2E Tests'
       )
     runs-on: ubuntu-latest
     permissions: {}
     steps:
       - name: Emit E2E label signal
         shell: pwsh
-        run: Write-Output 'Observed a check label change; the trusted handler will revalidate live state.'
+        run: Write-Output 'Observed an E2E label change; the trusted handler will revalidate live state.'

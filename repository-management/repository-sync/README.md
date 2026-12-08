@@ -97,29 +97,19 @@ is separate from standalone repo sync. The publishing workflow is deferred.
 
 Replace each `REVIEWED_TOOLS_SHA` with the same reviewed Tools commit SHA.
 Require the top-level **Report check status** and
-**label-check (Status: Do Not Merge :no_entry:)** check contexts from GitHub
-Actions. No path filters: the aggregate must report even for an empty matrix.
+**Release labels / Validate release labels** from GitHub Actions, plus
+**label-check (Status: Do Not Merge :no_entry:)**. No path filters: the
+aggregate must report even for an empty matrix.
 The merge-hold workflow must run for fork PRs and reevaluate the same commit
 when the hold label changes. Inbound fork PRs run through `check`; GitHub withholds
 secrets and the Terraform runtime does not admit Azure-backed tests.
-The initializer prepares one runtime for all modules. The caller posts the
-only PR check comment. The module workflow groups required and optional E2E
-jobs by example, as Bicep does.
+The initializer prepares one runtime for all modules. The module workflow
+groups required and optional E2E jobs by example, as Bicep does. The
+aggregate reports in its check and run summary, not a shared PR comment.
 After changing the shared Terraform runtime, run `.\build.ps1 workflow-generate`
 to refresh the two monorepo workflows. Workflow tests check that they are current.
 
 #### `.github/workflows/pr-check.yml`
-
-Unlike Bicep, Terraform validates bump labels on fork PRs as well as
-same-repository PRs. Every PR label change runs this workflow and reports the
-real aggregate, even on the same head SHA or when no modules are selected.
-Do not skip the initializer or aggregate for unrelated labels: a newer suite
-without the required result can mask the previous result.
-
-Remove the Azure/avm `pr-check-label-observer.yml` and
-`pr-check-label-rerun.yml` callers when updating this file. Label events now
-run the checks directly; keeping those callers would also request reruns.
-Bicep and standalone module callers are unchanged.
 
 ```yaml
 name: ".Module - PR Check"
@@ -148,9 +138,6 @@ on:
       - opened
       - reopened
       - synchronize
-      - edited
-      - labeled
-      - unlabeled
 
 permissions: {}
 
@@ -226,14 +213,91 @@ jobs:
     if: always()
     needs: [initialize, check, check-fork]
     runs-on: ubuntu-latest
-    permissions:
-      pull-requests: write
     steps:
       - name: "Evaluate and report check status"
         uses: Azure/azure-verified-modules-tools/.github/actions/report-check-status@REVIEWED_TOOLS_SHA
         with:
           ecosystem: terraform
           results: ${{ toJSON(needs) }}
+```
+
+#### `.github/workflows/pr-check-release-labels.yml`
+
+This check reads live labels and changed paths on same-repository and fork
+PRs. Changes to `tf/` require exactly one `major`, `minor`, or `patch` label;
+other PRs must have none. Label changes do not start a new
+`.Module - PR Check` suite. The release-label check context is
+`Release labels / Validate release labels`.
+
+```yaml
+name: ".Module - Release Labels"
+
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - labeled
+      - unlabeled
+
+permissions: {}
+
+jobs:
+  release-labels:
+    name: "Release labels"
+    permissions:
+      pull-requests: read
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-pr-release-labels.yml@REVIEWED_TOOLS_SHA
+```
+
+#### `.github/workflows/pr-check-label-observer.yml`
+
+As in Bicep, the E2E observer requests a rerun of the existing same-repository
+PR-check suite. Bump and unrelated labels do not request a rerun.
+
+```yaml
+name: ".Module - PR Check Label Observer"
+
+on:
+  pull_request:
+    types:
+      - labeled
+      - unlabeled
+
+permissions: {}
+
+jobs:
+  observe-labels:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    uses: Azure/azure-verified-modules-tools/.github/workflows/pr-check-label-observer.yml@REVIEWED_TOOLS_SHA
+```
+
+#### `.github/workflows/pr-check-label-rerun.yml`
+
+```yaml
+name: ".Module - PR Check Label Rerun"
+
+on:
+  workflow_run:
+    workflows:
+      - ".Module - PR Check Label Observer"
+    types:
+      - completed
+
+permissions: {}
+
+jobs:
+  rerun-pr-check:
+    permissions:
+      actions: write
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: Azure/azure-verified-modules-tools/.github/workflows/pr-check-label-rerun.yml@REVIEWED_TOOLS_SHA
+    with:
+      tools-ref: REVIEWED_TOOLS_SHA
+      observer-workflow-path: ".github/workflows/pr-check-label-observer.yml"
 ```
 
 #### `.github/workflows/release.yml`

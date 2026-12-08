@@ -1,0 +1,53 @@
+name: 'Reusable: Terraform release labels'
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  validate:
+    name: Validate release labels
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    concurrency:
+      group: terraform-release-labels-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Check live release labels
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const { pull_request: eventPr, action } = context.payload;
+            if (context.eventName !== 'pull_request' ||
+                context.repo.owner !== 'Azure' || context.repo.repo !== 'avm' ||
+                !['opened', 'reopened', 'synchronize', 'labeled', 'unlabeled'].includes(action) ||
+                !Number.isSafeInteger(eventPr?.number) || eventPr.number < 1) {
+              throw new Error('Release-label validation requires an Azure/avm pull request event.');
+            }
+
+            const params = { ...context.repo, pull_number: eventPr.number };
+            const { data: before } = await github.rest.pulls.get(params);
+            if (before.head.sha !== eventPr.head.sha) {
+              throw new Error('The pull request head moved; use the check for its latest commit.');
+            }
+            // shortcut: the pull request files API only returns 3,000 files; split larger changes.
+            const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100 });
+            const { data: current } = await github.rest.pulls.get(params);
+            if (before.head.sha !== current.head.sha || before.base.sha !== current.base.sha ||
+                before.changed_files !== current.changed_files) {
+              throw new Error('The pull request changed while reading its files; rerun release-label validation.');
+            }
+            if (files.length !== current.changed_files) {
+              throw new Error(`GitHub returned ${files.length} of ${current.changed_files} changed files. Split the pull request or retry.`);
+            }
+
+            const isTerraform = path => path === 'tf' || path?.startsWith('tf/');
+            const changesTerraform = files.some(file => isTerraform(file.filename) || isTerraform(file.previous_filename));
+            const bumpLabels = current.labels.filter(label => ['major', 'minor', 'patch'].includes(label.name));
+            if (changesTerraform ? bumpLabels.length !== 1 : bumpLabels.length !== 0) {
+              throw new Error(changesTerraform
+                ? 'A pull request that changes tf/ must have exactly one major, minor, or patch label.'
+                : 'A pull request without tf/ changes cannot have a major, minor, or patch label.');
+            }

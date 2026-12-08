@@ -142,7 +142,8 @@ function Invoke-AvmWorkflowReport {
         Runs in the trusted Tools action's Avm.Authoring module scope. Keeps
         ecosystem gate policy separate from shared summaries and sticky comments.
         Forks never call the comment API. Live head and label checks prevent stale
-        comments; only bot-owned ecosystem markers are updated. HTTP 403 leaves
+        comments; Terraform monorepo matrix results stay in their run summary.
+        Only bot-owned ecosystem markers are updated. HTTP 403 leaves
         visible feedback without changing the gate; other API failures propagate.
     .PARAMETER Ecosystem
         Bicep or Terraform gate policy.
@@ -261,7 +262,7 @@ function Invoke-AvmWorkflowReport {
         [IO.File]::AppendAllText($SummaryPath, ($summary -join "`n`n") + "`n", [Text.UTF8Encoding]::new($false))
     }
     $report = [pscustomobject]@{ Passed = $state.Failures.Count -eq 0; RequiredLabelMissing = $missing; CommentPublished = $false }
-    if ($EventName -cne 'pull_request' -or -not $state.Applicable -or $WhatIfPreference) { return $report }
+    if ($terraformMatrix -or $EventName -cne 'pull_request' -or -not $state.Applicable -or $WhatIfPreference) { return $report }
     if ($null -eq $Event) { $Event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json -AsHashtable }
     $pr = $Event['pull_request']
     if ($pr['head']['repo']['full_name'] -cne $Repository) {
@@ -301,7 +302,7 @@ function Invoke-AvmWorkflowReport {
                 $report.CommentPublished = $true
             }
         }
-        elseif (($missing -or $noRequired -or ($terraformMatrix -and -not $report.Passed)) -and
+        elseif (($missing -or $noRequired) -and
             $PSCmdlet.ShouldProcess("$Repository PR $number", 'Create E2E feedback')) {
             $null = Invoke-AvmGitHubApi -Endpoint "repos/$Repository/issues/$number/comments" -Method POST -Body @{ body = $body }
             $report.CommentPublished = $true

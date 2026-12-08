@@ -1,5 +1,5 @@
 name: Initialize Terraform module checks
-description: Select metadata-declared Terraform modules and validate pull request release intent.
+description: Select metadata-declared Terraform modules and validate pull request title and notes.
 inputs:
   tools-ref:
     description: Full Tools commit SHA used to pin this action.
@@ -181,7 +181,6 @@ runs:
                     $module
             }
         )
-        $changedTerraform = $env:EVENT_NAME -ceq 'pull_request' -and $selected.Count -gt 0
         $labels = @()
         if ($env:EVENT_NAME -ceq 'pull_request') {
             if ([string]$env:PR_TITLE -cnotmatch
@@ -189,18 +188,6 @@ runs:
                 throw 'The pull request title must use conventional-commit format.'
             }
             $labels = @(ConvertFrom-Json -InputObject $env:PR_LABELS)
-            $bumpLabels = @($labels | Where-Object {
-                    $_ -cin @('major', 'minor', 'patch')
-                })
-            if ($changedTerraform -and (
-                    $bumpLabels.Count -ne 1 -or $labels -contains 'no-release')) {
-                throw 'A pull request that changes tf/ must have exactly one major, minor, or patch label.'
-            }
-            if (-not $changedTerraform -and @($labels | Where-Object {
-                    $_ -cin @('major', 'minor', 'patch', 'no-release')
-                }).Count -gt 0) {
-                throw 'A pull request without tf/ changes cannot have a release label.'
-            }
             $null = & $authoring {
                 Read-AvmTerraformReleaseAdditionalNote -Body ([string]$env:PR_BODY)
             }

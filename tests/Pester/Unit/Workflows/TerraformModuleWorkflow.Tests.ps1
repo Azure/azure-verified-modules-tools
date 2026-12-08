@@ -532,13 +532,18 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
             Should -Throw '*outside a metadata-declared module*'
     }
 
-    It 'rejects patch and no-release labels on a module change' {
+    It 'selects a module independently of its <Case> bump labels' -ForEach @(
+        @{ Case = 'missing'; Labels = @() }
+        @{ Case = 'multiple'; Labels = @('major', 'patch') }
+    ) {
         New-TerraformPrClassificationFixture `
             -Files @('tf/ptn/example-repo/main.tf') `
-            -Labels @('patch', 'no-release')
+            -Labels ($Labels + 'PR: Run Required E2E Tests')
 
-        { & $script:initializeScript } |
-            Should -Throw '*exactly one major, minor, or patch label*'
+        & $script:initializeScript
+        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+        $outputs.hasModules | Should -BeExactly 'true'
+        $outputs.requiredRequested | Should -BeExactly 'true'
     }
 
     It 'exports a deliberate empty matrix and the exact execution target through composite outputs' {
@@ -610,64 +615,16 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
         @($failed.checks | Where-Object result -EQ failure) | Should -HaveCount 2
     }
 
-    It 'reports the authoritative result on the same head when <Case> is added and removed' -ForEach @(
-        @{ Case = 'an unrelated label'; Label = 'documentation'; Files = @('README.md')
-            Fork = $false; Added = 'success'; Removed = 'success' }
-        @{ Case = 'a same-repository bump label'; Label = 'patch'; Files = @('tf/ptn/example-repo/main.tf')
-            Fork = $false; Added = 'success'; Removed = 'failure' }
-        @{ Case = 'a fork bump label'; Label = 'patch'; Files = @('tf/ptn/example-repo/main.tf')
-            Fork = $true; Added = 'failure'; Removed = 'failure' }
-        @{ Case = 'an E2E label'; Label = 'PR: Run Required E2E Tests'; Files = @('tf/ptn/example-repo/main.tf')
-            Fork = $false; Added = 'success'; Removed = 'failure' }
+    It 'never starts a new module-check suite when <Label> is added or removed' -ForEach @(
+        @{ Label = 'documentation' }
+        @{ Label = 'patch' }
+        @{ Label = 'PR: Run Required E2E Tests' }
     ) {
-        $e2e = $Label -ceq 'PR: Run Required E2E Tests'
-        $baseLabels = if ($e2e) { @('patch') } else { @() }
-        New-TerraformPrClassificationFixture -Files $Files -Credentialed:(-not $Fork)
-        $head = $env:PR_HEAD
-        foreach ($event in @(
-                @{ Action = 'labeled'; Expected = $Added }
-                @{ Action = 'unlabeled'; Expected = $Removed }
-            )) {
-            $adding = $event.Action -ceq 'labeled'
-            $labels = @($baseLabels | Where-Object { $_ })
-            if ($adding) { $labels += $Label }
-            $env:PR_LABELS = ConvertTo-Json -InputObject $labels -Compress
-            Set-Content -LiteralPath $env:GITHUB_OUTPUT -Value '' -NoNewline -ErrorAction Stop
-            $outputs = @{}
-            $jobOutputs = @{
-                'discover-examples' = @{ requiredExamples = '[]'; runRequired = 'false'; runOptional = 'false' }
+        foreach ($action in @('labeled', 'unlabeled')) {
+            foreach ($fork in @($false, $true)) {
+                $run = Invoke-TerraformGraphFixture -Action $action -Label $Label -Fork:$fork
+                $run.checks | Should -HaveCount 0
             }
-            $failure = ''
-            if (-not $adding -and $Label -ceq 'patch') {
-                { & $script:initializeScript } | Should -Throw '*exactly one major, minor, or patch label*'
-                $failure = 'initialize'
-            }
-            else {
-                & $script:initializeScript
-                $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
-                $outputs.authoringArtifact = 'avm-authoring-' + ('a' * 32)
-                $outputs.firstModule = 'tf/ptn/example-repo'
-                if ($Fork) { $failure = 'pr-check-fork' }
-                if ($e2e) {
-                    $outputs.requiredRequested | Should -BeExactly ($adding ? 'true' : 'false')
-                    $jobOutputs = @{
-                        'discover-examples' = @{ requiredExamples = '["default"]'; runRequired = $outputs.requiredRequested }
-                        'select-e2e-tests' = @{ deploymentMatrix = '[{"Name":"default","SubscriptionName":"test","SubscriptionIndex":0,"IsRequired":true}]' }
-                    }
-                    if (-not $adding) { $failure = 'select-e2e-tests' }
-                }
-            }
-            $latest = Invoke-TerraformGraphFixture -Action $event.Action -Label $Label -Head $env:PR_HEAD `
-                -InitializeOutputs $outputs -JobOutputs $jobOutputs -FailingJob $failure -Fork:$Fork
-            $latest.head | Should -BeExactly $head
-            $gate = @($latest.checks | Where-Object name -CEQ 'Report check status')
-            $gate | Should -HaveCount 1 -Because 'a new suite must carry the authoritative check'
-            $gate[0].result | Should -BeExactly $event.Expected -Because "$Label was $($event.Action) on the same head"
-            if ($Fork) {
-                $latest.legs | Should -HaveCount 0
-                $latest.checks.name | Should -Not -Contain 'Module checks: tf/ptn/example-repo / Integration tests'
-            }
-            if ($e2e) { $latest.legs | Should -HaveCount ($adding ? 1 : 0) }
         }
     }
 

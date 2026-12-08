@@ -378,31 +378,39 @@ Describe 'Shared AVM workflow reporting' {
 }
 
 Describe 'Terraform monorepo caller aggregate' {
-    It 'posts one sticky blocking comment for a failed module matrix' {
+    It 'keeps results in their own summaries when <First> reports first' -ForEach @(
+        @{ First = 'success'; Last = 'failure' }
+        @{ First = 'failure'; Last = 'success' }
+    ) {
         $script:ecosystem = 'terraform'
         $script:repository = 'Azure/avm'
         $script:summaryPath = Join-Path $TestDrive "$([guid]::NewGuid()).md"
         $script:event = @{ pull_request = @{
                 number = 42; head = @{ sha = 'current'; repo = @{ full_name = 'Azure/avm' } }; labels = @()
             } }
-        $script:writes = [Collections.Generic.List[string]]::new()
         Mock -ModuleName Avm.Authoring Invoke-AvmGitHubApi {
-            param($Endpoint, $Method = 'GET', $Body)
-            if ($Endpoint -like '*/pulls/*') { return @{ head = @{ sha = 'current' }; labels = @() } }
-            if ($Method -ceq 'GET') { return @() }
-            $script:writes.Add($Body.body)
+            throw 'Monorepo aggregate must not read or write a shared PR comment.'
         }
         $script:results = @{
             initialize = @{ result = 'success'; outputs = @{
                     hasModules = 'true'; requiredRequested = 'false'; optionalRequested = 'false'
                 } }
-            check = @{ result = 'failure' }
+            check = @{ result = $First }
             'check-fork' = @{ result = 'skipped' }
         }
-        (Invoke-TestWorkflowReport).Passed | Should -BeFalse
-        $script:writes | Should -HaveCount 1
-        $script:writes[0] | Should -Match 'Merging is blocked'
-        $script:writes[0] | Should -Match 'PR: Run Required E2E Tests'
+        $firstSummary = $script:summaryPath
+        $report = Invoke-TestWorkflowReport
+        $report.Passed | Should -Be ($First -ceq 'success')
+        $report.CommentPublished | Should -BeFalse
+        $script:summaryPath = Join-Path $TestDrive "$([guid]::NewGuid()).md"
+        $script:results.check.result = $Last
+        $report = Invoke-TestWorkflowReport
+        $report.Passed | Should -Be ($Last -ceq 'success')
+        $report.CommentPublished | Should -BeFalse
+        $passed = 'Applicable merge checks passed'
+        $failed = 'Merging is blocked'
+        Get-Content -LiteralPath $firstSummary -Raw | Should -Match ($First -ceq 'success' ? $passed : $failed)
+        Get-Content -LiteralPath $script:summaryPath -Raw | Should -Match ($Last -ceq 'success' ? $passed : $failed)
     }
 
     It 'reports <Case> as passed=<Passed> without requiring shard E2E outputs' -ForEach @(

@@ -214,11 +214,11 @@ Describe 'PR-check label observer reusable workflow' {
         $job.steps[0].ContainsKey('uses') | Should -BeFalse
     }
 
-    It 'observes Azure/avm bump label changes without authorizing fork reruns' {
+    It 'observes only E2E changes and only on same-repository pull requests' {
         $runner = @'
 const admits = Function('github', 'fromJSON', 'contains', `return (${process.env.AVM_OBSERVER_IF})`);
 const event = {
-  action: 'labeled', label: { name: 'patch' },
+  action: 'labeled', label: { name: 'PR: Run Required E2E Tests' },
   pull_request: { head: { repo: { id: 1 } }, base: { repo: { id: 1 } } }
 };
 const github = { event, event_name: 'pull_request', repository: 'Azure/avm' };
@@ -226,12 +226,14 @@ const observe = () => admits(github, JSON.parse, (list, value) => list.includes(
 const added = observe();
 event.action = 'unlabeled';
 const removed = observe();
-github.repository = 'Azure/bicep-registry-modules';
-const otherRepo = observe();
-github.repository = 'Azure/avm';
+event.label.name = 'patch';
+const bump = observe();
+event.label.name = 'documentation';
+const unrelated = observe();
+event.label.name = 'PR: Run All E2E Tests';
 event.pull_request.head.repo.id = 2;
 const fork = observe();
-console.log(JSON.stringify({ added, removed, otherRepo, fork }));
+console.log(JSON.stringify({ added, removed, bump, unrelated, fork }));
 '@
         $result = & $script:module {
             param($Node, $Runner, $Condition)
@@ -242,7 +244,8 @@ console.log(JSON.stringify({ added, removed, otherRepo, fork }));
         $output = $result.StdOut | ConvertFrom-Json
         $output.added | Should -BeTrue
         $output.removed | Should -BeTrue
-        $output.otherRepo | Should -BeFalse
+        $output.bump | Should -BeFalse
+        $output.unrelated | Should -BeFalse
         $output.fork | Should -BeFalse
     }
 }
