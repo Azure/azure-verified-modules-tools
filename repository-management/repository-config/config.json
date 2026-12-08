@@ -4,7 +4,7 @@
     "repositoryId": 1480483029,
     "ownerId": 6844498,
     "defaultBranch": "main",
-    "requiredCheck": "Terraform monorepo PR check",
+    "requiredCheck": "Report check status",
     "testEnvironmentModules": {
       "avm-ptn-example-repo": "tf/ptn/example-repo"
     }

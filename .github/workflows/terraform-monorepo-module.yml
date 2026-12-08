@@ -1,0 +1,820 @@
+# Generated from terraform-module.yml by ./build.ps1 workflow-generate.
+name: 'Reusable: Terraform Monorepo Module'
+
+on:
+  workflow_call:
+    inputs:
+      moduleId:
+        required: true
+        type: string
+      modulePath:
+        required: true
+        type: string
+      moduleType:
+        required: true
+        type: string
+      approvedModuleSha:
+        required: true
+        type: string
+      toolsRef:
+        required: true
+        type: string
+      environmentName:
+        required: true
+        type: string
+      authoringArtifact:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  # terraform automation defaults (parity with the governance template).
+  ARM_USE_OIDC: 'true'
+  TF_IN_AUTOMATION: '1'
+  TF_VAR_enable_telemetry: 'false'
+  NO_COLOR: '1'
+  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+jobs:
+  validate-inputs:
+    name: Validate module context
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check out protected Tools configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .avm-tools
+          persist-credentials: false
+      - name: Validate trusted module identity
+        shell: pwsh
+        env:
+          MODULE_ID: ${{ inputs.moduleId }}
+          MODULE_PATH: ${{ inputs.modulePath }}
+          MODULE_TYPE: ${{ inputs.moduleType }}
+          APPROVED_MODULE_SHA: ${{ inputs.approvedModuleSha }}
+          EVENT_TARGET_SHA: ${{ github.sha }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+          TOOLS_REF: ${{ inputs.toolsRef }}
+          ENVIRONMENT_NAME: ${{ inputs.environmentName }}
+          AUTHORING_ARTIFACT: ${{ inputs.authoringArtifact }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          EVENT_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.event.pull_request.head.repo.fork == false)) }}
+          CREDENTIALS_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false) }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $values = @($env:MODULE_ID, $env:MODULE_PATH, $env:MODULE_TYPE)
+          if ($env:GITHUB_REPOSITORY -cne 'Azure/avm' -or $env:EVENT_ALLOWED -cne 'true') {
+              throw 'Terraform monorepo checks support only Azure/avm pull requests and workflow dispatch.'
+          }
+          if ($env:AUTHORING_ARTIFACT -cnotmatch '^avm-authoring-[0-9a-f]{32}$') {
+              throw 'Azure/avm checks require the initializer authoring artifact.'
+          }
+          if (@($values | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -ne 0) {
+              throw 'Azure/avm calls must provide moduleId, modulePath, and moduleType.'
+          }
+          if ($env:TOOLS_REF -cne $env:WORKFLOW_SHA -or $env:TOOLS_REF -cnotmatch '^[0-9a-f]{40}$' -or
+              (& git -C (Join-Path $env:GITHUB_WORKSPACE '.avm-tools') rev-parse HEAD).Trim() -cne $env:TOOLS_REF) {
+              throw 'Azure/avm credentialed checks require the exact protected Tools SHA.'
+          }
+          if ($env:APPROVED_MODULE_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:APPROVED_MODULE_SHA -cne $env:EVENT_TARGET_SHA -or
+              (& git rev-parse HEAD).Trim() -cne $env:APPROVED_MODULE_SHA) {
+              throw 'Azure/avm credentialed checks require the exact approved caller merge SHA.'
+          }
+          if ($env:MODULE_TYPE -cnotin @('res', 'ptn', 'utl') -or
+              $env:MODULE_ID -cnotmatch "^avm-$($env:MODULE_TYPE)-[a-z0-9]+(?:-[a-z0-9]+)*$") {
+              throw 'The module ID and type do not describe a valid AVM Terraform module.'
+          }
+          $pathPattern = if ($env:MODULE_TYPE -ceq 'res') {
+              '^tf/res/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*$'
+          } else {
+              "^tf/$($env:MODULE_TYPE)/[a-z0-9]+(?:-[a-z0-9]+)*$"
+          }
+          if ($env:MODULE_PATH -cnotmatch $pathPattern) {
+              throw 'The module path does not match the selected AVM Terraform module type.'
+          }
+          $authoring = Import-Module (Join-Path $env:GITHUB_WORKSPACE '.avm-tools' 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') `
+              -Force -ErrorAction Stop -PassThru
+          $metadata = & $authoring {
+              param($Path)
+              Get-AvmTerraformMonorepoModule -Path $Path
+          } (Join-Path $env:GITHUB_WORKSPACE $env:MODULE_PATH)
+          if ($null -eq $metadata -or $metadata.ModuleId -cne $env:MODULE_ID -or
+              $metadata.ModulePath -cne $env:MODULE_PATH -or $metadata.ModuleType -cne $env:MODULE_TYPE) {
+              throw 'The workflow module identity does not match the approved module metadata.'
+          }
+          $protectedConfig = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE `
+              '.avm-tools' 'repository-management' 'repository-config' 'config.json') -Raw |
+              ConvertFrom-Json -AsHashtable
+          $monorepo = $protectedConfig.terraformMonorepo
+          if ($monorepo.repository -cne $env:GITHUB_REPOSITORY -or
+              [string]$monorepo.repositoryId -cne $env:REPOSITORY_ID -or
+              $monorepo.requiredCheck -cne 'Report check status') {
+              throw 'Protected Tools configuration does not describe this monorepo and aggregate check.'
+          }
+          if ($env:CREDENTIALS_ALLOWED -cne 'true') { return }
+          $testEnvironments = $monorepo['testEnvironmentModules']
+          if (-not $testEnvironments -or $testEnvironments[$metadata.ModuleId] -cne $metadata.ModulePath -or
+              $env:ENVIRONMENT_NAME -cne "tf-$($metadata.ModuleId)") {
+              throw "Missing or mismatched protected test-environment configuration for '$($metadata.ModulePath)'."
+          }
+
+  subscriptions:
+    name: Select test subscription
+    needs: validate-inputs
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false)
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environmentName }}
+    outputs:
+      subscriptionOrder: ${{ steps.pick.outputs.subscriptionOrder }}
+    steps:
+      - name: Shuffle and select a test subscription
+        id: pick
+        shell: pwsh
+        env:
+          TEST_SUBSCRIPTION_IDS: ${{ vars.TEST_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS }}
+          FALLBACK_SUBSCRIPTION_ID_SECRET: ${{ secrets.ARM_SUBSCRIPTION_ID }}
+          FALLBACK_SUBSCRIPTION_ID_VAR: ${{ vars.ARM_SUBSCRIPTION_ID }}
+        run: &select-test-subscription |
+          $ErrorActionPreference = 'Stop'
+
+          $raw = $env:TEST_SUBSCRIPTION_IDS
+          if (-not [string]::IsNullOrEmpty($raw) -and [string]::IsNullOrWhiteSpace($raw)) {
+              throw [System.ArgumentException]::new('TEST_SUBSCRIPTION_IDS must not contain only whitespace.')
+          }
+          if (-not [string]::IsNullOrWhiteSpace($raw)) {
+              $document = [System.Text.Json.JsonDocument]::Parse($raw)
+              try {
+                  if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Array) {
+                      throw [System.ArgumentException]::new('TEST_SUBSCRIPTION_IDS must be a JSON array.')
+                  }
+                  foreach ($entry in $document.RootElement.EnumerateArray()) {
+                      if ($entry.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) {
+                          throw [System.ArgumentException]::new('Test subscription entries must be objects.')
+                      }
+                      $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                      foreach ($property in $entry.EnumerateObject()) {
+                          if (-not $names.Add($property.Name)) {
+                              throw [System.ArgumentException]::new('Test subscription entries must not contain duplicate properties.')
+                          }
+                          if ($property.Name -ieq 'tag' -and $property.Name -cne 'tag') {
+                              throw [System.ArgumentException]::new('The optional test subscription tag field must use lowercase tag.')
+                          }
+                          if ($property.Name -cnotin @('id', 'name', 'tag')) {
+                              throw [System.ArgumentException]::new('Test subscription entries support only id, name, and optional tag properties.')
+                          }
+                      }
+                  }
+              }
+              finally {
+                  $document.Dispose()
+              }
+              $subs = ConvertFrom-Json -InputObject $raw -AsHashtable -NoEnumerate
+              $identifiers = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+              foreach ($entry in $subs) {
+                  $identifier = [guid]::Empty
+                  if ($entry['id'] -isnot [string] -or
+                      -not [guid]::TryParseExact($entry['id'], 'D', [ref]$identifier) -or
+                      $identifier -eq [guid]::Empty -or -not $identifiers.Add($identifier.ToString('D')) -or
+                      $entry['name'] -isnot [string] -or [string]::IsNullOrWhiteSpace($entry['name']) -or
+                      $entry['name'] -match '[\x00-\x1f\x7f]') {
+                      throw [System.ArgumentException]::new('Test subscriptions must have distinct nonempty GUIDs and nonempty names without control characters.')
+                  }
+                  if ($entry.Contains('tag') -and (
+                      $entry['tag'] -isnot [string] -or $entry['tag'].Length -gt 64 -or
+                      $entry['tag'] -cnotmatch '\A[A-Za-z0-9]+(?:[ -][A-Za-z0-9]+)*\z')) {
+                      throw [System.ArgumentException]::new('A test subscription tag must be a string of at most 64 alphanumeric characters separated by single spaces or hyphens.')
+                  }
+              }
+              $subs = @($subs | Where-Object { -not $_.Contains('tag') -or $_['tag'] -ceq 'General' })
+              if ($subs.Count -eq 0) {
+                  throw [System.ArgumentException]::new('TEST_SUBSCRIPTION_IDS must contain at least one General subscription; a configured pool never falls back to ARM_SUBSCRIPTION_ID.')
+              }
+          }
+          else {
+              $fallback = $env:FALLBACK_SUBSCRIPTION_ID_SECRET
+              if ([string]::IsNullOrWhiteSpace($fallback)) {
+                  $fallback = $env:FALLBACK_SUBSCRIPTION_ID_VAR
+              }
+              if ([string]::IsNullOrWhiteSpace($fallback)) {
+                  throw 'No test subscriptions configured. Set the TEST_SUBSCRIPTION_IDS variable (JSON array of { id, name }), its legacy secret, or an ARM_SUBSCRIPTION_ID secret/variable.'
+              }
+              $subs = @([pscustomobject]@{ id = $fallback; name = $fallback })
+          }
+
+          if ([string]::IsNullOrWhiteSpace($env:SUBSCRIPTION_ORDER)) {
+              if (-not [string]::IsNullOrWhiteSpace($env:JOB_INDEX)) {
+                  throw [System.InvalidOperationException]::new('No subscription order was published by the subscriptions job.')
+              }
+              $order = @(0..($subs.Count - 1) | Get-Random -Shuffle)
+          }
+          else {
+              $order = @($env:SUBSCRIPTION_ORDER.Split(','))
+              if ($order.Count -ne $subs.Count -or
+                  @($order | Select-Object -Unique).Count -ne $subs.Count) {
+                  throw [System.ArgumentException]::new('The subscription order must contain every General pool index exactly once.')
+              }
+              foreach ($index in $order) {
+                  $parsed = 0
+                  if ($index -cnotmatch '\A(?:0|[1-9][0-9]*)\z' -or
+                      -not [int]::TryParse($index, [ref]$parsed) -or $parsed -ge $subs.Count) {
+                      throw [System.ArgumentException]::new('The subscription order contains an invalid General pool index.')
+                  }
+              }
+              $order = @($order | ForEach-Object { [int] $_ })
+          }
+          $subs = @($order | ForEach-Object { $subs[$_] })
+          $jobIndex = 0
+          if (-not [string]::IsNullOrWhiteSpace($env:JOB_INDEX) -and (
+              -not [int]::TryParse($env:JOB_INDEX, [ref]$jobIndex) -or $jobIndex -lt 0)) {
+              throw [System.ArgumentException]::new('JOB_INDEX must be a nonnegative integer.')
+          }
+          $chosen = $subs[$jobIndex % $subs.Count]
+          if ([string]::IsNullOrWhiteSpace([string]$chosen.id)) {
+              throw "Selected subscription entry has no 'id' property."
+          }
+
+          # Keep IDs within each job; GitHub can suppress the secret JSON pool.
+          $ordered = '[{0}]' -f (($subs | ForEach-Object {
+                  ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ id = [string]$_.id; name = [string]$_.name })
+              }) -join ',')
+
+          "subscriptionId=$($chosen.id)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "subscriptionName=$($chosen.name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "subscriptionIds=$ordered" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "subscriptionOrder=$($order -join ',')" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Selected test subscription '$($chosen.name)' ($($subs.Count) available)."
+
+  unit-test:
+    name: Unit tests
+    needs: validate-inputs
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.modulePath }}
+    permissions:
+      contents: read
+    env: &unprivileged-environment
+      SECRETS_CONTEXT: '{}'
+      VARS_CONTEXT: '{}'
+      ARM_USE_OIDC: 'false'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Configure AVM tool cache
+        shell: pwsh
+        run: &configure-avm-tool-cache |
+          $ErrorActionPreference = 'Stop'
+          $avmHome = Join-Path $env:RUNNER_TEMP 'avm-home'
+          $cache = Join-Path $env:RUNNER_TEMP 'tf-plugin-cache'
+          New-Item -ItemType Directory -Force -Path $avmHome, $cache | Out-Null
+          "AVM_HOME=$avmHome" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TF_PLUGIN_CACHE_DIR=$cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Download prepared authoring runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.authoringArtifact }}
+          path: ${{ runner.temp }}/avm-authoring
+
+      - name: Unit tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          Remove-Item -LiteralPath 'Env:\TF_VAR_enable_telemetry'
+          avm -SkipModuleVersionCheck test unit
+
+  pr-check-fork:
+    name: PR check (fork)
+    if: github.event.pull_request.head.repo.fork == true
+    needs: validate-inputs
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.modulePath }}
+    permissions:
+      contents: read
+    env: *unprivileged-environment
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Configure AVM tool cache
+        shell: pwsh
+        run: *configure-avm-tool-cache
+
+      - name: Download prepared authoring runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.authoringArtifact }}
+          path: ${{ runner.temp }}/avm-authoring
+
+      - name: Run PR check without policy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          if (-not (Get-Command Invoke-AvmPrCheck).Parameters.ContainsKey('ExcludeSteps')) {
+              throw 'Fork checks require an Avm.Authoring release with -ExcludeSteps. Update avm-authoring-version to a compatible release.'
+          }
+          avm -SkipModuleVersionCheck pr-check -ExcludeSteps 'check policy'
+
+      - name: Require trusted branch checks
+        shell: pwsh
+        run: |
+          $message = 'Fork checks cannot run authenticated validation. Move the change to a branch in Azure/avm.'
+          $message | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          throw [InvalidOperationException]::new($message)
+
+  pr-check:
+    name: PR check
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false)
+    needs: subscriptions
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.modulePath }}
+    environment: ${{ inputs.environmentName }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Configure AVM tool cache
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $avmHome = Join-Path $env:RUNNER_TEMP 'avm-home'
+          $cache = Join-Path $env:RUNNER_TEMP 'tf-plugin-cache'
+          New-Item -ItemType Directory -Force -Path $avmHome, $cache | Out-Null
+          "AVM_HOME=$avmHome" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TF_PLUGIN_CACHE_DIR=$cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Select test subscription
+        id: pick
+        shell: pwsh
+        env:
+          TEST_SUBSCRIPTION_IDS: ${{ vars.TEST_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS }}
+          FALLBACK_SUBSCRIPTION_ID_SECRET: ${{ secrets.ARM_SUBSCRIPTION_ID }}
+          FALLBACK_SUBSCRIPTION_ID_VAR: ${{ vars.ARM_SUBSCRIPTION_ID }}
+          SUBSCRIPTION_ORDER: ${{ needs.subscriptions.outputs.subscriptionOrder }}
+          JOB_INDEX: '0'
+        run: *select-test-subscription
+
+      - name: Prepare test environment
+        id: test-environment
+        shell: pwsh
+        env:
+          SECRETS_CONTEXT: ${{ toJson(secrets) }}
+          VARS_CONTEXT: ${{ toJson(vars) }}
+          SELECTED_SUBSCRIPTION_ID: ${{ steps.pick.outputs.subscriptionId }}
+          SUBSCRIPTION_IDS: ${{ steps.pick.outputs.subscriptionIds }}
+        run: &prepare-standard-test-environment |
+          $ErrorActionPreference = 'Stop'
+
+          $protected = @(
+              'PATH','HOME','USER','PWD','SHELL','LANG','LC_ALL','TMPDIR','TEMP','TMP',
+              'CI','GITHUB_ACTIONS','GITHUB_ENV','GITHUB_PATH','GITHUB_OUTPUT',
+              'GITHUB_STATE','GITHUB_STEP_SUMMARY','GITHUB_WORKSPACE','GITHUB_TOKEN',
+              'RUNNER_TEMP','RUNNER_TOOL_CACHE','RUNNER_WORKSPACE','RUNNER_OS',
+              'RUNNER_ARCH','RUNNER_NAME','RUNNER_DEBUG',
+              'ACTIONS_ID_TOKEN_REQUEST_TOKEN','ACTIONS_ID_TOKEN_REQUEST_URL',
+              'ACTIONS_RUNTIME_TOKEN','ACTIONS_RUNTIME_URL','ACTIONS_CACHE_URL',
+              'AVM_HOME','TF_PLUGIN_CACHE_DIR'
+          )
+
+          function ConvertFrom-Context {
+              param([string] $Json)
+              if ([string]::IsNullOrWhiteSpace($Json)) { return @{} }
+              return ($Json | ConvertFrom-Json -AsHashtable)
+          }
+
+          $secretsMap = ConvertFrom-Context $env:SECRETS_CONTEXT
+          $varsMap = ConvertFrom-Context $env:VARS_CONTEXT
+
+          $combined = @{}
+          foreach ($k in $varsMap.Keys) { $combined[$k] = $varsMap[$k] }
+          foreach ($k in $secretsMap.Keys) { $combined[$k] = $secretsMap[$k] }
+          foreach ($name in 'ARM_CLIENT_ID', 'ARM_TENANT_ID', 'TEST_SUBSCRIPTION_IDS') {
+              if (-not [string]::IsNullOrEmpty([string] $varsMap[$name])) {
+                  $combined[$name] = $varsMap[$name]
+              }
+          }
+
+          $allowedSubscriptions = @($env:SUBSCRIPTION_IDS | ConvertFrom-Json)
+          if ($allowedSubscriptions.Count -eq 0 -or
+              $env:SELECTED_SUBSCRIPTION_ID -notin @($allowedSubscriptions.id)) {
+              throw [System.InvalidOperationException]::new('The selected subscription must belong to the published General test pool.')
+          }
+          $combined['TEST_SUBSCRIPTION_IDS'] = $env:SUBSCRIPTION_IDS
+
+          foreach ($key in $combined.Keys) {
+              if ($key -eq 'github_token') { continue }
+              if ($key -match '^(?:TF_VAR_)?ARM_(?:CLIENT_ID|TENANT_ID|SUBSCRIPTION_ID)_OVERRIDE$') { continue }
+              if ($protected -contains $key.ToUpperInvariant()) {
+                  Write-Host "Skipping protected name '$key'."
+                  continue
+              }
+              $value = [string] $combined[$key]
+              $delim = "AVM_ENV_$([guid]::NewGuid().ToString('N'))"
+              "$key<<$delim`n$value`n$delim" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+              if ($key -match '^TF_VAR_(.+)$') {
+                  $terraformName = "TF_VAR_$($Matches[1].ToLowerInvariant())"
+                  if ($terraformName -cne $key) {
+                      "$terraformName<<$delim`n$value`n$delim" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+                  }
+              }
+          }
+
+          # Azure OIDC plumbing for terraform (ARM_USE_OIDC=true).
+          if (-not [string]::IsNullOrWhiteSpace($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)) {
+              "ARM_OIDC_REQUEST_TOKEN=$($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:ACTIONS_ID_TOKEN_REQUEST_URL)) {
+              "ARM_OIDC_REQUEST_URL=$($env:ACTIONS_ID_TOKEN_REQUEST_URL)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
+          'SECRETS_CONTEXT={}' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          'VARS_CONTEXT={}' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ARM_SUBSCRIPTION_ID=$($env:SELECTED_SUBSCRIPTION_ID)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TF_VAR_subscription_id=$($env:SELECTED_SUBSCRIPTION_ID)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "subscriptionId=$($env:SELECTED_SUBSCRIPTION_ID)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Download prepared authoring runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.authoringArtifact }}
+          path: ${{ runner.temp }}/avm-authoring
+
+      - name: PR check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          avm -SkipModuleVersionCheck pr-check
+
+  integration-test:
+    name: Integration tests
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false)
+    needs: subscriptions
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.modulePath }}
+    environment: ${{ inputs.environmentName }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Configure AVM tool cache
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $avmHome = Join-Path $env:RUNNER_TEMP 'avm-home'
+          $cache = Join-Path $env:RUNNER_TEMP 'tf-plugin-cache'
+          New-Item -ItemType Directory -Force -Path $avmHome, $cache | Out-Null
+          "AVM_HOME=$avmHome" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TF_PLUGIN_CACHE_DIR=$cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Select test subscription
+        id: pick
+        shell: pwsh
+        env:
+          TEST_SUBSCRIPTION_IDS: ${{ vars.TEST_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS }}
+          FALLBACK_SUBSCRIPTION_ID_SECRET: ${{ secrets.ARM_SUBSCRIPTION_ID }}
+          FALLBACK_SUBSCRIPTION_ID_VAR: ${{ vars.ARM_SUBSCRIPTION_ID }}
+          SUBSCRIPTION_ORDER: ${{ needs.subscriptions.outputs.subscriptionOrder }}
+          JOB_INDEX: '0'
+        run: *select-test-subscription
+
+      - name: Prepare test environment
+        id: test-environment
+        shell: pwsh
+        env:
+          SECRETS_CONTEXT: ${{ toJson(secrets) }}
+          VARS_CONTEXT: ${{ toJson(vars) }}
+          SELECTED_SUBSCRIPTION_ID: ${{ steps.pick.outputs.subscriptionId }}
+          SUBSCRIPTION_IDS: ${{ steps.pick.outputs.subscriptionIds }}
+        run: *prepare-standard-test-environment
+
+      - name: Download prepared authoring runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.authoringArtifact }}
+          path: ${{ runner.temp }}/avm-authoring
+
+      - name: Validate required features offline
+        id: required-features
+        shell: pwsh
+        env:
+          SELECTED_SUBSCRIPTION_ID: ${{ steps.test-environment.outputs.subscriptionId }}
+        run: &check-required-features |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path -LiteralPath '.required-features.json' -PathType Leaf)) {
+              Write-Host 'No .required-features.json found; feature-specific Azure login and registration will be skipped.'
+              return
+          }
+
+          $features = ConvertFrom-Json -InputObject (Get-Content -LiteralPath '.required-features.json' -Raw) -NoEnumerate
+          if ($features -isnot [array]) { throw '.required-features.json must be a JSON array.' }
+          if ($features.Count -eq 0) {
+              Write-Host '.required-features.json declares no features; feature-specific Azure login and registration will be skipped.'
+              return
+          }
+
+          $selected = [guid]::Empty
+          $effective = [guid]::Empty
+          if (-not [guid]::TryParseExact($env:SELECTED_SUBSCRIPTION_ID, 'D', [ref]$selected) -or
+              -not [guid]::TryParseExact($env:ARM_SUBSCRIPTION_ID, 'D', [ref]$effective) -or
+              $selected -eq [guid]::Empty -or $selected -ne $effective) {
+              throw 'The effective ARM_SUBSCRIPTION_ID does not match the selected test subscription; refusing feature registration.'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:ARM_CLIENT_ID) -or
+              [string]::IsNullOrWhiteSpace($env:ARM_TENANT_ID)) {
+              throw 'Feature registration requires the effective ARM_CLIENT_ID and ARM_TENANT_ID used by the tests.'
+          }
+
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          $preview = Register-AvmFeature -SubscriptionId $env:SELECTED_SUBSCRIPTION_ID -SkipModuleVersionCheck -WhatIf
+          if ($preview.FeaturesTotal -ne $features.Count) {
+              throw '.required-features.json changed during feature preflight.'
+          }
+          'required=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Validated all $($preview.FeaturesTotal) required Azure feature(s) in .required-features.json and the effective selected test subscription $selected. No Azure calls or feature registration occurred; Azure login and registration run in the following steps."
+
+      - name: Azure login for required features
+        if: steps.required-features.outputs.required == 'true'
+        uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c # v3.0.2
+        with:
+          client-id: ${{ env.ARM_CLIENT_ID }}
+          tenant-id: ${{ env.ARM_TENANT_ID }}
+          subscription-id: ${{ steps.test-environment.outputs.subscriptionId }}
+
+      - name: Register required features
+        if: steps.required-features.outputs.required == 'true'
+        shell: pwsh
+        env:
+          SELECTED_SUBSCRIPTION_ID: ${{ steps.test-environment.outputs.subscriptionId }}
+        run: &register-required-features |
+          $ErrorActionPreference = 'Stop'
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          avm -SkipModuleVersionCheck register-features --subscription-id $env:SELECTED_SUBSCRIPTION_ID
+
+      - name: Integration tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          avm -SkipModuleVersionCheck test integration
+
+  discover-examples:
+    name: Discover E2E tests
+    needs: validate-inputs
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.modulePath }}
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      examples: ${{ steps.list.outputs.examples }}
+      hasExamples: ${{ steps.list.outputs.hasExamples }}
+      requiredExamples: ${{ steps.list.outputs.requiredExamples }}
+      optionalExamples: ${{ steps.list.outputs.optionalExamples }}
+      runRequired: ${{ steps.list.outputs.runRequired }}
+      runOptional: ${{ steps.list.outputs.runOptional }}
+    steps:
+      - name: Read current pull request labels
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false
+        id: labels
+        uses: Azure/azure-verified-modules-tools/.github/actions/pull-request-labels@f336012d8b69f57ae65193f8a5c79141660078c5
+        with:
+          pullRequestNumber: ${{ github.event.pull_request.number }}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download prepared authoring runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.authoringArtifact }}
+          path: ${{ runner.temp }}/avm-authoring
+
+      - name: List runnable examples
+        id: list
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_LABELS: ${{ steps.labels.outputs.names || '[]' }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork == true }}
+          MODULE_TYPE: ${{ inputs.moduleType }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          $examples = (avm -SkipModuleVersionCheck test e2e --list | Out-String).Trim()
+          if ([string]::IsNullOrWhiteSpace($examples)) {
+              throw [System.IO.InvalidDataException]::new('E2E discovery returned no JSON array.')
+          }
+
+          $parsed = ConvertFrom-Json -InputObject $examples -NoEnumerate
+          if ($parsed -isnot [array] -or @($parsed | Where-Object { $_ -isnot [string] -or [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
+              throw [System.IO.InvalidDataException]::new('E2E discovery must return an array of nonempty example names.')
+          }
+          $moduleType = $env:MODULE_TYPE
+          if ([string]::IsNullOrWhiteSpace($moduleType)) {
+              $repositoryName = ($env:GITHUB_REPOSITORY -split '/')[-1]
+              $moduleTypeMatch = [regex]::Match($repositoryName, '^terraform-[a-z0-9]+-avm-(?<type>res|ptn|utl)-')
+              if (-not $moduleTypeMatch.Success) {
+                  throw [System.IO.InvalidDataException]::new("Could not determine AVM module type from repository '$repositoryName'.")
+              }
+              $moduleType = $moduleTypeMatch.Groups['type'].Value
+          }
+          $selection = Get-AvmE2eScenarioSelection -ModuleType $moduleType -Names $parsed -SkipModuleVersionCheck
+          $existingNames = @()
+          if (Test-Path -LiteralPath 'examples' -PathType Container) {
+              $existingNames = @(Get-ChildItem -LiteralPath 'examples' -Directory -Force |
+                  Where-Object { -not (Test-Path -LiteralPath (Join-Path $_.FullName '.e2eignore')) } |
+                  ForEach-Object Name)
+          }
+          $existingSelection = Get-AvmE2eScenarioSelection -ModuleType $moduleType `
+              -Names $existingNames -SkipModuleVersionCheck
+          foreach ($name in $existingSelection.Required) {
+              if ($parsed -cnotcontains $name) {
+                  throw [System.InvalidOperationException]::new("Required E2E example '$name' exists but is not runnable; repair the example.")
+              }
+          }
+          $required = @($selection.Required)
+          $optional = @($selection.Optional)
+          $labels = @()
+          if ($env:PR_LABELS -and $env:PR_LABELS -ne 'null') {
+              $labels = @(ConvertFrom-Json -InputObject $env:PR_LABELS)
+          }
+          $trusted = $env:EVENT_NAME -eq 'workflow_dispatch' -or (
+              $env:EVENT_NAME -eq 'pull_request' -and $env:IS_FORK -eq 'false'
+          )
+          $runRequired = $trusted -and (
+              $env:EVENT_NAME -eq 'workflow_dispatch' -or
+              $labels -ccontains 'PR: Run Required E2E Tests' -or $labels -ccontains 'PR: Run All E2E Tests'
+          )
+          $runOptional = $trusted -and (
+              $env:EVENT_NAME -eq 'workflow_dispatch' -or $labels -ccontains 'PR: Run All E2E Tests'
+          )
+          $hasExamples = if ($parsed.Count -gt 0) { 'true' } else { 'false' }
+
+          "examples=$examples" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "hasExamples=$hasExamples" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "requiredExamples=$(ConvertTo-Json -InputObject $required -Compress)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "optionalExamples=$(ConvertTo-Json -InputObject $optional -Compress)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "runRequired=$($runRequired.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "runOptional=$($runOptional.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Required E2E examples: $($required -join ', '); optional E2E examples: $($optional -join ', ')."
+          foreach ($missingScenario in $selection.MissingRequiredScenarios) {
+              Write-Host "Required '$missingScenario' E2E scenario for the $($selection.ModuleTypeDisplayName) module is absent; existence is not yet enforced."
+          }
+
+  select-e2e-tests:
+    name: Select E2E tests and subscriptions
+    if: >-
+      needs.discover-examples.outputs.requiredExamples != '[]' ||
+      needs.discover-examples.outputs.runRequired == 'true' ||
+      needs.discover-examples.outputs.runOptional == 'true'
+    needs: [subscriptions, discover-examples]
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environmentName }}
+    permissions: {}
+    outputs:
+      deploymentMatrix: ${{ steps.matrix.outputs.deploymentMatrix }}
+    steps:
+      - name: Require E2E authorization
+        shell: pwsh
+        env:
+          RUN_REQUIRED: ${{ needs.discover-examples.outputs.runRequired }}
+        run: |
+          if ($env:RUN_REQUIRED -cne 'true') {
+              $message = 'Required E2E examples must run. Add the "PR: Run Required E2E Tests" or "PR: Run All E2E Tests" label and rerun the checks.'
+              $message | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+              throw [InvalidOperationException]::new($message)
+          }
+
+      - name: Select E2E subscriptions
+        id: pool
+        shell: pwsh
+        env:
+          TEST_SUBSCRIPTION_IDS: ${{ vars.TEST_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS }}
+          FALLBACK_SUBSCRIPTION_ID_SECRET: ${{ secrets.ARM_SUBSCRIPTION_ID }}
+          FALLBACK_SUBSCRIPTION_ID_VAR: ${{ vars.ARM_SUBSCRIPTION_ID }}
+          SUBSCRIPTION_ORDER: ${{ needs.subscriptions.outputs.subscriptionOrder }}
+          JOB_INDEX: '0'
+        run: *select-test-subscription
+
+      - name: Build E2E matrix
+        id: matrix
+        shell: pwsh
+        env:
+          SUBSCRIPTIONS: ${{ steps.pool.outputs.subscriptionIds }}
+          SUBSCRIPTION_OVERRIDE: ${{ secrets.ARM_SUBSCRIPTION_ID_OVERRIDE || vars.ARM_SUBSCRIPTION_ID_OVERRIDE }}
+          REQUIRED_EXAMPLES: ${{ needs.discover-examples.outputs.requiredExamples }}
+          OPTIONAL_EXAMPLES: ${{ needs.discover-examples.outputs.optionalExamples }}
+          RUN_OPTIONAL: ${{ needs.discover-examples.outputs.runOptional }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $subscriptions = @(ConvertFrom-Json -InputObject $env:SUBSCRIPTIONS)
+          if ($subscriptions.Count -eq 0) {
+              throw [System.InvalidOperationException]::new('E2E selection requires a nonempty General subscription pool.')
+          }
+          $overrideName = ''
+          if (-not [string]::IsNullOrWhiteSpace($env:SUBSCRIPTION_OVERRIDE)) {
+              $identifier = [guid]::Empty
+              if (-not [guid]::TryParseExact($env:SUBSCRIPTION_OVERRIDE, 'D', [ref]$identifier) -or $identifier -eq [guid]::Empty) {
+                  throw [System.ArgumentException]::new('ARM_SUBSCRIPTION_ID_OVERRIDE must be a nonempty subscription GUID.')
+              }
+              $override = @($subscriptions | Where-Object { $_.id -eq $env:SUBSCRIPTION_OVERRIDE })
+              $overrideName = if ($override.Count -eq 1 -and $override[0].name -ne $override[0].id) { $override[0].name } else { 'subscription override' }
+          }
+          $required = ConvertFrom-Json -InputObject $env:REQUIRED_EXAMPLES -NoEnumerate
+          $optional = ConvertFrom-Json -InputObject $env:OPTIONAL_EXAMPLES -NoEnumerate
+          if ($required -isnot [array] -or $optional -isnot [array] -or $env:RUN_OPTIONAL -cnotin @('true', 'false')) {
+              throw [System.IO.InvalidDataException]::new('E2E matrix selection requires example arrays and a Boolean optional selection.')
+          }
+          $examples = @($required)
+          if ($env:RUN_OPTIONAL -ceq 'true') { $examples += $optional }
+          $matrix = @(
+              for ($index = 0; $index -lt $examples.Count; $index++) {
+                  $subscription = $subscriptions[$index % $subscriptions.Count]
+                  $name = if ($overrideName) { $overrideName } elseif ($subscription.name -ne $subscription.id) { $subscription.name } else { 'subscription' }
+                  [pscustomobject]@{
+                      Name = $examples[$index]
+                      SubscriptionIndex = $index
+                      SubscriptionName = $name
+                      IsRequired = $required -ccontains $examples[$index]
+                  }
+              }
+          )
+          "deploymentMatrix=$(ConvertTo-Json -InputObject $matrix -Compress)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+  e2e-test:
+    name: "Run ${{ matrix.testCase.IsRequired && 'Required' || 'Optional' }} E2E test: ${{ matrix.testCase.Name }}"
+    needs: [subscriptions, select-e2e-tests]
+    if: >-
+      !failure() && !cancelled() &&
+      needs.subscriptions.result == 'success' &&
+      needs.select-e2e-tests.result == 'success' &&
+      needs.select-e2e-tests.outputs.deploymentMatrix != '[]'
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      # Every failing example must be reported, and every deployed example must
+      # be destroyed - not just the first one to fail.
+      fail-fast: false
+      max-parallel: ${{ vars.AVM_AZURE_LOCAL_ENVIRONMENT_LOCK != '' && vars.AVM_AZURE_LOCAL_ENVIRONMENT_MODE == 'consumer' && 1 || 256 }}
+      matrix:
+        testCase: ${{ fromJson(needs.select-e2e-tests.outputs.deploymentMatrix) }}
+    uses: ./.github/workflows/terraform-monorepo-e2e.yml
+    secrets: inherit
+    with:
+      moduleId: ${{ inputs.moduleId }}
+      modulePath: ${{ inputs.modulePath }}
+      moduleType: ${{ inputs.moduleType }}
+      toolsRef: ${{ inputs.toolsRef }}
+      approvedModuleSha: ${{ inputs.approvedModuleSha }}
+      environmentName: ${{ inputs.environmentName }}
+      authoringArtifact: ${{ inputs.authoringArtifact }}
+      subscriptionOrder: ${{ needs.subscriptions.outputs.subscriptionOrder }}
+      subscriptionIndex: ${{ matrix.testCase.SubscriptionIndex }}
+      subscriptionName: ${{ matrix.testCase.SubscriptionName }}
+      exampleName: ${{ matrix.testCase.Name }}
+      requiredExample: ${{ matrix.testCase.IsRequired }}

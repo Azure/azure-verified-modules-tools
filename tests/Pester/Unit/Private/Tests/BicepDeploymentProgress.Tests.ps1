@@ -100,6 +100,27 @@ Describe 'Bicep deployment progress logging' {
         }
     }
 
+    It 'returns the exact flattened Az What-If rejection as regional retry evidence' {
+        InModuleScope Avm.Authoring {
+            $options = @{
+                Scope = 'sub'; DeploymentName = 'test'; TemplatePath = 'fixture'
+                MetadataLocation = 'westcentralus'; Parameters = @{}
+            }
+            $message = "InvalidTemplateDeployment - The template deployment failed because of policy violation. " +
+                "RequestDisallowedByAzure - Resource 'dep-dwr-msi-miuaimax' was disallowed by Azure: " +
+                "The selected region is currently not accepting new customers: https://aka.ms/locationineligible."
+            Mock Get-AzSubscriptionDeploymentWhatIfResult {
+                Write-Error -Exception ([InvalidOperationException]::new($message)) -ErrorAction Stop
+            }
+
+            $failure = Write-AvmBicepWhatIf -DeploymentInput $options
+
+            $failure | Should -BeOfType [System.Management.Automation.ErrorRecord]
+            Test-AvmBicepRegionalValidationError -ErrorRecord $failure `
+                -ResourceLocation 'westcentralus' | Should -BeTrue
+        }
+    }
+
     It 'renders deployment identity and elapsed time without key-value dumps' {
         InModuleScope Avm.Authoring {
             Mock Invoke-AzRestMethod {
@@ -633,6 +654,32 @@ Describe 'Bicep asynchronous deployment submission' {
             $pending.Pending.Count | Should -Be 0
             Should -Invoke Invoke-AzRestMethod -Exactly 1
             Should -Invoke Write-AvmBicepDeploymentSummary -Exactly 0
+        }
+    }
+
+    It 'changes the deployment region from flattened What-If evidence before submission' {
+        InModuleScope Avm.Authoring {
+            $message = "InvalidTemplateDeployment - The template deployment failed with multiple errors. " +
+                "RequestDisallowedByAzure - Resource 'wzqmiuaiwaf001' was disallowed by Azure: " +
+                "The selected region is currently not accepting new customers: https://aka.ms/locationineligible."
+            $failure = [Management.Automation.ErrorRecord]::new(
+                [InvalidOperationException]::new($message),
+                'NativeDeploymentError', [Management.Automation.ErrorCategory]::InvalidResult, $null)
+            Mock Write-AvmBicepWhatIf { $failure }.GetNewClosure()
+            Mock Start-AvmBicepNativeDeploymentJob { throw 'Regional What-If evidence must skip submission.' }
+            Mock Invoke-AzRestMethod { throw 'Regional What-If evidence must not read a deployment.' }
+            $script:options.MetadataLocation = 'centralus'
+
+            $result = New-AvmBicepNativeDeployment -State $script:state -StatePath 'unused' `
+                -DeploymentInput $script:options -ShowProgress -ClassifyRetry -ResourceLocation 'koreacentral'
+
+            $result.Outcome | Should -BeExactly 'NotSubmitted'
+            $result.RetryMode | Should -BeExactly 'Fresh'
+            $result.RejectedRegion | Should -BeExactly 'centralus'
+            $script:state.deployments.Count | Should -Be 1
+            $script:state.deployments[0].status | Should -BeExactly 'NotSubmitted'
+            Should -Invoke Start-AvmBicepNativeDeploymentJob -Exactly 0
+            Should -Invoke Invoke-AzRestMethod -Exactly 0
         }
     }
 

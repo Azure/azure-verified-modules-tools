@@ -29,7 +29,7 @@ Describe 'Repository sync unified driver' -Tag Component {
                 repositoryId = 1480483029
                 ownerId = 6844498
                 defaultBranch = 'main'
-                requiredCheck = 'Terraform monorepo PR check'
+                requiredCheck = 'Report check status'
             }
             repositoryGroups = @(@{
                     name = 'default'; order = -1; repositories = @('*'); testTenant = 'bami'

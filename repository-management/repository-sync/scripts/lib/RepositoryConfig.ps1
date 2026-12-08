@@ -37,7 +37,7 @@ function Resolve-AvmTerraformMonorepoConfiguration {
     }
     if ($value.repository -cne 'Azure/avm' -or
         $value.defaultBranch -cne 'main' -or
-        $value.requiredCheck -cne 'Terraform monorepo PR check') {
+        $value.requiredCheck -cne 'Report check status') {
         throw [System.ArgumentException]::new(
             'terraformMonorepo must describe Azure/avm main and the Terraform monorepo aggregate check.')
     }

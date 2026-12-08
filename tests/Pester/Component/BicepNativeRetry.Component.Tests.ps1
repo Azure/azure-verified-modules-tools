@@ -242,6 +242,34 @@ Describe 'Component: Bicep native attempt contexts and finalization' -Tag Compon
         (Get-Content -LiteralPath (Join-Path $script:fixture.Directory 'main.test.bicep') -Raw) | Should -BeExactly $before
     }
 
+    It 'rotates the rejected deployment location, not only the validated resource location' {
+        $script:options.Location = 'westcentralus'
+        $script:fixture.RetrySequence.Clear()
+        InModuleScope Avm.Authoring {
+            Mock Write-AvmBicepWhatIf {
+                if ($DeploymentInput.MetadataLocation -cne 'westcentralus') { return }
+                $message = "InvalidTemplateDeployment - The template deployment failed because of policy violation. " +
+                    "RequestDisallowedByAzure - Resource 'dep-dwr-msi-miuaimax' was disallowed by Azure: " +
+                    "The selected region is currently not accepting new customers: https://aka.ms/locationineligible."
+                [Management.Automation.ErrorRecord]::new(
+                    [InvalidOperationException]::new($message),
+                    'NativeDeploymentError', [Management.Automation.ErrorCategory]::InvalidResult, $null)
+            }
+        }
+
+        $result = Invoke-AvmTestE2e @script:options
+
+        $result.Status | Should -BeExactly 'pass'
+        $creates = @($script:fixture.NativeInputs | Where-Object Operation -eq 'Create')
+        $creates | Should -HaveCount 1
+        $creates[0].Location | Should -BeExactly 'eastus'
+        $creates[0].Parameters.resourceLocation | Should -BeExactly 'centralus'
+        $stored = Get-Content -LiteralPath $script:fixture.StatePath -Raw | ConvertFrom-Json
+        $stored.attempts.mode | Should -Be @('Initial', 'Fresh')
+        $stored.deployments | Should -HaveCount 2
+        $stored.deployments.status | Should -Be @('NotSubmitted', 'Succeeded')
+    }
+
     It 'preserves <FixedNames> rather than pretending Bicep-authored or caller names are isolated' -ForEach @(
         @{ FixedNames = 'Bicep-authored names' }, @{ FixedNames = 'explicit caller prefix' }
     ) {
