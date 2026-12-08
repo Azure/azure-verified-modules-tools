@@ -125,7 +125,10 @@ function Invoke-AvmTerraformTestE2e {
         [switch] $List,
 
         [ValidateRange(0, 10)]
-        [int] $MaxRetry = 2
+        [int] $MaxRetry = 2,
+
+        [ValidateSet('All', 'Cleanup')]
+        [string] $Phase = 'All'
     )
 
     Set-StrictMode -Version 3.0
@@ -203,7 +206,10 @@ function Invoke-AvmTerraformTestE2e {
         Write-AvmLog ('example {0}/{1}: {2} (started {3})' -f $exampleIndex, $exampleDirs.Count, $rel, (Format-AvmTimestamp -Timestamp $exampleStart)) -Level Info
 
         $preOk = $true
-        $preHook = Invoke-AvmE2eHook -PwshPath $pwshPath -HookPath (Join-Path $exampleDir 'pre.ps1') -WorkingDirectory $exampleDir -Label ('{0}: pre.ps1' -f $rel) -StreamOutput
+        $preHook = if ($Phase -eq 'All') {
+            Invoke-AvmE2eHook -PwshPath $pwshPath -HookPath (Join-Path $exampleDir 'pre.ps1') -WorkingDirectory $exampleDir -Label ('{0}: pre.ps1' -f $rel) -StreamOutput
+        }
+        else { $null }
         if ($null -ne $preHook -and $preHook.ExitCode -ne 0) {
             $detail = if ($preHook.StdErr) { $preHook.StdErr.Trim() } elseif ($preHook.StdOut) { $preHook.StdOut.Trim() } else { '' }
             $issues.Add((New-AvmE2eIssue -File ('{0}/pre.ps1' -f $rel) -Message ('pre.ps1 hook failed (exit {0}): {1}' -f $preHook.ExitCode, $detail)))
@@ -218,6 +224,53 @@ function Invoke-AvmTerraformTestE2e {
             catch [AvmConfigurationException] {
                 $issues.Add((New-AvmE2eIssue -File $rel -Message $_.Exception.Message))
                 $preOk = $false
+            }
+        }
+
+        $originPath = Join-Path $exampleDir '.avm-e2e-origin-tags.json'
+        if ($preOk) {
+            $modulePath = if ($env:GITHUB_WORKSPACE) {
+                [IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $Context.Root).Replace('\', '/')
+            }
+            else { $Context.Root }
+            $resourceTags = if ($Phase -eq 'Cleanup' -and (Test-Path -LiteralPath $originPath -PathType Leaf)) {
+                ConvertFrom-Json -InputObject (Get-Content -LiteralPath $originPath -Raw -ErrorAction Stop) `
+                    -AsHashtable -ErrorAction Stop
+            }
+            else {
+                Get-AvmTestResourceGroupTag -ModulePath $modulePath -TestName $exampleInfo.Name
+            }
+            if ($Phase -eq 'All') {
+                [IO.File]::WriteAllText(
+                    $originPath,
+                    (ConvertTo-Json -InputObject $resourceTags -Depth 3 -Compress),
+                    [Text.UTF8Encoding]::new($false)
+                )
+            }
+            if ($Phase -eq 'Cleanup') {
+                try {
+                    $cleanup = Invoke-AvmTerraformE2eCleanup -ToolPath $tool.Path `
+                        -WorkingDirectory $exampleDir -Environment $envVars -ResourceTags $resourceTags -Label $rel `
+                        -SkipWhenStateAbsent
+                    if ($cleanup.TagErrors.Count -gt 0) {
+                        $message = 'resource-group origin tagging was incomplete: {0}' -f ($cleanup.TagErrors -join '; ')
+                        $issues.Add((New-AvmE2eIssue -File $rel -Message $message))
+                    }
+                    if ($cleanup.DestroyResult -and $cleanup.DestroyResult.ExitCode -ne 0) {
+                        $detail = if ($cleanup.DestroyResult.StdErr) { $cleanup.DestroyResult.StdErr.Trim() }
+                        else { $cleanup.DestroyResult.StdOut.Trim() }
+                        $message = 'terraform cancellation cleanup failed (exit {0}): {1}' -f $cleanup.DestroyResult.ExitCode, $detail
+                        $issues.Add((New-AvmE2eIssue -File $rel -Message $message))
+                    }
+                    elseif (Test-Path -LiteralPath $originPath -PathType Leaf) {
+                        Remove-Item -LiteralPath $originPath -Force -ErrorAction Stop
+                    }
+                }
+                catch {
+                    $message = 'terraform cancellation cleanup failed: {0}' -f $_.Exception.Message
+                    $issues.Add((New-AvmE2eIssue -File $rel -Message $message))
+                }
+                continue
             }
         }
 
@@ -400,23 +453,35 @@ function Invoke-AvmTerraformTestE2e {
                     }
                 }
 
-                $destroy = Invoke-AvmProcess `
-                    -FilePath $tool.Path `
-                    -ArgumentList @('destroy', '-auto-approve', '-input=false', '-no-color') `
-                    -Label ('{0}: terraform destroy' -f $rel) `
-                    -WorkingDirectory $exampleDir `
-                    -EnvVars $envVars `
-                    -StreamOutput `
-                    -IgnoreExitCode
-
-                if ($destroy.ExitCode -ne 0) {
-                    $detail = if ($destroy.StdErr) { $destroy.StdErr.Trim() } elseif ($destroy.StdOut) { $destroy.StdOut.Trim() } else { '' }
-                    $issues.Add((New-AvmE2eIssue -File $rel -Message ('terraform destroy failed (exit {0}): {1}' -f $destroy.ExitCode, $detail)))
+                try {
+                    $cleanup = Invoke-AvmTerraformE2eCleanup -ToolPath $tool.Path `
+                        -WorkingDirectory $exampleDir -Environment $envVars -ResourceTags $resourceTags -Label $rel
+                    if ($cleanup.TagErrors.Count -gt 0) {
+                        $message = 'resource-group origin tagging was incomplete: {0}' -f ($cleanup.TagErrors -join '; ')
+                        $issues.Add((New-AvmE2eIssue -File $rel -Message $message))
+                    }
+                    if ($cleanup.DestroyResult.ExitCode -ne 0) {
+                        $detail = if ($cleanup.DestroyResult.StdErr) { $cleanup.DestroyResult.StdErr.Trim() }
+                        elseif ($cleanup.DestroyResult.StdOut) { $cleanup.DestroyResult.StdOut.Trim() }
+                        else { '' }
+                        $message = 'terraform destroy failed (exit {0}): {1}' -f $cleanup.DestroyResult.ExitCode, $detail
+                        $issues.Add((New-AvmE2eIssue -File $rel -Message $message))
+                    }
+                    elseif (Test-Path -LiteralPath $originPath -PathType Leaf) {
+                        Remove-Item -LiteralPath $originPath -Force -ErrorAction Stop
+                    }
+                }
+                catch {
+                    $message = 'terraform cleanup preparation failed: {0}' -f $_.Exception.Message
+                    $issues.Add((New-AvmE2eIssue -File $rel -Message $message))
                 }
             }
         }
 
-        $postHook = Invoke-AvmE2eHook -PwshPath $pwshPath -HookPath (Join-Path $exampleDir 'post.ps1') -WorkingDirectory $exampleDir -Label ('{0}: post.ps1' -f $rel) -StreamOutput
+        $postHook = if ($Phase -eq 'All') {
+            Invoke-AvmE2eHook -PwshPath $pwshPath -HookPath (Join-Path $exampleDir 'post.ps1') -WorkingDirectory $exampleDir -Label ('{0}: post.ps1' -f $rel) -StreamOutput
+        }
+        else { $null }
         if ($null -ne $postHook -and $postHook.ExitCode -ne 0) {
             $detail = if ($postHook.StdErr) { $postHook.StdErr.Trim() } elseif ($postHook.StdOut) { $postHook.StdOut.Trim() } else { '' }
             $issues.Add((New-AvmE2eIssue -File ('{0}/post.ps1' -f $rel) -Message ('post.ps1 hook failed (exit {0}): {1}' -f $postHook.ExitCode, $detail)))

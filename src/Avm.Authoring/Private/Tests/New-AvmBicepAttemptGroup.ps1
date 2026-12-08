@@ -4,7 +4,8 @@ function New-AvmBicepAttemptGroup {
         [Parameter(Mandatory)] [System.Collections.IDictionary] $State,
         [Parameter(Mandatory)] [string] $StatePath,
         [Parameter(Mandatory)] [string] $Name,
-        [Parameter(Mandatory)] [string] $Location
+        [Parameter(Mandatory)] [string] $Location,
+        [System.Collections.IDictionary] $OriginTags = @{}
     )
 
     Set-StrictMode -Version 3.0
@@ -17,12 +18,17 @@ function New-AvmBicepAttemptGroup {
     $State['ownedResourceGroups'] = @($State['ownedResourceGroups']) + @{ id = $groupId; runId = $State['runId'] }
     Save-AvmBicepCleanupState -State $State -Path $StatePath -Confirm:$false
     $ownerTag = (Get-AvmBicepConfiguration)['e2e']['ownershipTag']
-    $group = New-AzResourceGroup -Name $Name -Location $Location -Tag @{ $ownerTag = $State['runId'] } -ErrorAction Stop
+    $tags = [ordered]@{ $ownerTag = $State['runId'] }
+    foreach ($tagName in $OriginTags.Keys) { $tags[$tagName] = $OriginTags[$tagName] }
+    $group = New-AzResourceGroup -Name $Name -Location $Location -Tag $tags -ErrorAction Stop
     $actualId = Get-AvmPropertyValue -InputObject $group -Name 'ResourceId' -NoEnumerate
     $tags = Get-AvmPropertyValue -InputObject $group -Name 'Tags' -NoEnumerate
     $actualOwner = Get-AvmPropertyValue -InputObject $tags -Name $ownerTag -NoEnumerate
+    $originTagsMatch = @($OriginTags.Keys | Where-Object {
+            (Get-AvmPropertyValue -InputObject $tags -Name $_ -NoEnumerate) -cne $OriginTags[$_]
+        }).Count -eq 0
     if ($group -is [System.Collections.IList] -or $actualId -isnot [string] -or $actualId -ine $groupId -or
-        $actualOwner -isnot [string] -or $actualOwner -cne $State['runId']) {
+        $actualOwner -isnot [string] -or $actualOwner -cne $State['runId'] -or -not $originTagsMatch) {
         throw [AvmProcessException]::new('The new resource group identity and ownership tag could not be verified.')
     }
 }

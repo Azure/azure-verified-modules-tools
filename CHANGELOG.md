@@ -462,6 +462,11 @@ section when cutting a release.
 
 ### Fixed
 
+- Managed Bicep and Terraform E2E jobs now renew sign-in and attempt bounded
+  cleanup after cancellation. Framework-created Bicep groups are tagged at
+  creation, while Terraform tags resource groups from local state before
+  destroy. Origin tags include repository, module, test, run, attempt, PR and
+  creation time so runner-loss leftovers can be identified by the reaper.
 - Bicep E2E deployment submissions rejected synchronously for region-ineligible
   errors now confirm that no deployment exists, classify nested structured
   details through the retry policy, and retry fresh in another region without

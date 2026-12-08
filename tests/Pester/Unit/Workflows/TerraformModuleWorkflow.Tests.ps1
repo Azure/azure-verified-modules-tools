@@ -192,6 +192,27 @@ Describe 'terraform-module reusable workflow' {
         $script:workflow | Should -Match 'avm -SkipModuleVersionCheck test e2e --example'
     }
 
+    It 'cleans up initialized Terraform state after cancellation in standalone and monorepo workflows' {
+        foreach ($path in @(
+                $script:workflowPath,
+                (Join-Path (Split-Path $script:workflowPath -Parent) 'terraform-monorepo-e2e.yml')
+            )) {
+            $job = (ConvertFrom-Yaml (Get-Content -LiteralPath $path -Raw)).jobs['e2e-test']
+            $e2e = @($job.steps | Where-Object { $_['id'] -ceq 'e2e' })[0]
+            $auth = @($job.steps | Where-Object { $_['id'] -ceq 'cancel-auth' })[0]
+            $cleanup = @($job.steps | Where-Object { $_['name'] -ceq 'Clean up Terraform E2E after cancellation' })[0]
+            $e2e.env.AVM_TEST_MODULE_PATH | Should -Not -BeNullOrEmpty
+            $auth.if | Should -Match 'always\(\)'
+            $auth.if | Should -Match 'cancelled\(\)'
+            $auth.uses | Should -Match '^azure/login@'
+            $cleanup.if | Should -Match 'always\(\)'
+            $cleanup.if | Should -Match 'cancelled\(\)'
+            $cleanup.if | Should -Match "steps\.cancel-auth\.outcome == 'success'"
+            $cleanup.'timeout-minutes' | Should -Be 20
+            $cleanup.run | Should -Match '--phase Cleanup'
+        }
+    }
+
     It 'skips the e2e matrix when no runnable examples were discovered' {
         $script:e2eJob | Should -Match "needs\.select-e2e-tests\.outputs\.deploymentMatrix != '\[\]'"
     }
@@ -2063,7 +2084,7 @@ Describe 'terraform-module required Azure feature registration' {
 
     It 'adds pinned Azure login only to the protected deployment test jobs' {
         ([regex]::Matches($script:workflow, 'uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c')).Count |
-            Should -Be 4
+            Should -Be 5
         $script:jobs['integration-test'] |
             Should -Match 'environment:.*inputs\.environmentName.*integration-test'
         $script:jobs['e2e-test'] |

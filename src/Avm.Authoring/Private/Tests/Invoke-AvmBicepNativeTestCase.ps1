@@ -45,7 +45,11 @@ function Invoke-AvmBicepNativeTestCase {
         DeploymentRetryLimit                     = $DeploymentRetryLimit; ValidationRetryLimit = $ValidationRetryLimit
         KeepResources                            = [bool]$KeepResources
         RecoveryDeadlineUtc                      = (Get-Date -AsUTC).AddSeconds($Item.RetryPolicy['observation']['coordinatorTimeoutSeconds'])
+        OriginTags                               = @(
+            Get-AvmPropertyValue -InputObject $Item -Name 'OriginTags' -NoEnumerate
+        )[-1]
     }
+    if ($null -eq $executionOptions.OriginTags) { $executionOptions.OriginTags = @{} }
     Invoke-AvmBicepAzureContext -SubscriptionId $Item.SubscriptionId -TenantId $TenantId -ScriptBlock {
         Assert-AvmBicepAzureIdentity -AzPath $executionOptions.AzPath -SubscriptionId $Item.SubscriptionId -TenantId $TenantId
         Write-AvmLog -Level Info -Message (
@@ -174,7 +178,7 @@ function Invoke-AvmBicepNativeTestCase {
                             $groupCanRelocate = -not $selection.IsGlobal
                         }
                         New-AvmBicepAttemptGroup -State $state -StatePath $handle.Path -Name $groupName `
-                            -Location $selectedLocation -Confirm:$false
+                            -Location $selectedLocation -OriginTags $executionOptions.OriginTags -Confirm:$false
                     }
                     $options = @{
                         Scope = $Item.Scope; TemplatePath = $Item.TemplatePath; MetadataLocation = $executionOptions.Location

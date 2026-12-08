@@ -174,6 +174,7 @@ function Invoke-AvmTestE2e {
         Nonnegative initial case index for round-robin subscription selection.
     .PARAMETER Phase
         Bicep All (default), Deploy, or Complete for caller-owned sign-in renewal.
+        Terraform Cleanup destroys initialized example state after workflow cancellation.
     .PARAMETER CleanupStatePath
         Optional new state file for one selected case. Complete requires an
         existing file and the matching resolved subscription and tenant.
@@ -252,7 +253,7 @@ function Invoke-AvmTestE2e {
         [int] $SubscriptionSelectionSeed = 0,
         [ValidateRange(0, [int]::MaxValue)]
         [int] $SubscriptionJobIndex = 0,
-        [ValidateSet('All', 'Deploy', 'Complete')]
+        [ValidateSet('All', 'Deploy', 'Complete', 'Cleanup')]
         [string] $Phase = 'All',
         [string] $CleanupStatePath,
         [switch] $KeepResources,
@@ -309,7 +310,12 @@ function Invoke-AvmTestE2e {
             }
         }
         'terraform' {
-            foreach ($name in $bicepOptions + @('WhatIf', 'Confirm')) {
+            if ($Phase -notin @('All', 'Cleanup')) {
+                throw [AvmConfigurationException]::new(
+                    'The selected Phase is not supported for Terraform e2e; use All or Cleanup.')
+            }
+            $unsupported = @($bicepOptions + @('WhatIf', 'Confirm') | Where-Object { $_ -cne 'Phase' })
+            foreach ($name in $unsupported) {
                 if ($name -eq 'Recurse' -and -not $Recurse) { continue }
                 if ($PSBoundParameters.ContainsKey($name)) {
                     throw [AvmConfigurationException]::new(
@@ -317,7 +323,7 @@ function Invoke-AvmTestE2e {
                 }
             }
             Invoke-AvmTerraformTestE2e -Context $context -AllowPathFallback:$AllowPathFallback `
-                -Example $Example -List:$List -MaxRetry $MaxRetry
+                -Example $Example -List:$List -MaxRetry $MaxRetry -Phase $Phase
         }
         default {
             throw [AvmContextException]::new("Cannot run e2e tests: unknown ecosystem '$($context.Ecosystem)'.")

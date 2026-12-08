@@ -361,7 +361,7 @@ Describe 'Invoke-AvmTestE2e native workflow options' {
         @{ Option = 'TestSubscriptionIds'; Value = '[]' }
         @{ Option = 'SubscriptionSelectionSeed'; Value = 0 }
         @{ Option = 'SubscriptionJobIndex'; Value = 0 }
-        @{ Option = 'Phase'; Value = 'All' }
+        @{ Option = 'Phase'; Value = 'Deploy' }
         @{ Option = 'CleanupStatePath'; Value = 'cleanup.json' }
         @{ Option = 'KeepResources'; Value = $false }
         @{ Option = 'DeploymentRetryLimit'; Value = 3 }
@@ -374,6 +374,13 @@ Describe 'Invoke-AvmTestE2e native workflow options' {
             { Invoke-AvmTestE2e @options } | Should -Throw -ExpectedMessage '*not supported for Terraform*'
             Should -Invoke Invoke-AvmBicepTestE2e -Exactly 0
             Should -Invoke Invoke-AvmTerraformTestE2e -Exactly 0
+        }
+    }
+
+    It 'forwards the Terraform Cleanup phase without Bicep-only inputs' {
+        InModuleScope Avm.Authoring {
+            Invoke-AvmTestE2e -Ecosystem terraform -Phase Cleanup
+            Should -Invoke Invoke-AvmTerraformTestE2e -Exactly 1 -ParameterFilter { $Phase -ceq 'Cleanup' }
         }
     }
 

@@ -15,7 +15,103 @@ AfterAll {
     Remove-Module Avm.Authoring -Force -ErrorAction SilentlyContinue
 }
 
+Describe 'Managed test resource-group origin tags' {
+    It 'derives source, module, test, run, attempt, PR and creation time from GitHub context' {
+        $previous = @{}
+        foreach ($name in @(
+                'GITHUB_ACTIONS', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT',
+                'GITHUB_SERVER_URL', 'GITHUB_REF', 'AVM_TEST_MODULE_PATH'
+            )) {
+            $previous[$name] = [Environment]::GetEnvironmentVariable($name)
+        }
+        try {
+            $env:GITHUB_ACTIONS = 'true'
+            $env:GITHUB_REPOSITORY = 'Azure/bicep-registry-modules'
+            $env:GITHUB_RUN_ID = '1234'
+            $env:GITHUB_RUN_ATTEMPT = '2'
+            $env:GITHUB_SERVER_URL = 'https://github.com'
+            $env:GITHUB_REF = 'refs/pull/42/merge'
+            $env:AVM_TEST_MODULE_PATH = 'avm/res/example/widget'
+            $tags = InModuleScope Avm.Authoring {
+                Get-AvmTestResourceGroupTag -ModulePath 'ignored' -TestName 'tests/e2e/defaults'
+            }
+            $tags['avm-source-repo'] | Should -BeExactly 'Azure/bicep-registry-modules'
+            $tags['avm-module'] | Should -BeExactly 'avm/res/example/widget'
+            $tags['avm-test'] | Should -BeExactly 'tests/e2e/defaults'
+            $tags['avm-run-id'] | Should -BeExactly '1234'
+            $tags['avm-run-attempt'] | Should -BeExactly '2'
+            $tags['avm-run-url'] | Should -BeExactly 'https://github.com/Azure/bicep-registry-modules/actions/runs/1234'
+            $tags['avm-pr'] | Should -BeExactly '42'
+            [datetime]::Parse($tags['avm-created']) | Should -BeOfType [datetime]
+        }
+        finally {
+            foreach ($name in $previous.Keys) {
+                [Environment]::SetEnvironmentVariable(
+                    $name,
+                    ($null -eq $previous[$name] ? [NullString]::Value : $previous[$name]),
+                    'Process'
+                )
+            }
+        }
+    }
+
+    It 'tags framework-created Bicep attempt groups with ownership and origin values' {
+        InModuleScope Avm.Authoring -Parameters @{ RunId = $script:runId; Subscription = $script:subscription } {
+            param($RunId, $Subscription)
+            $origin = [ordered]@{
+                'avm-source-repo' = 'Azure/bicep-registry-modules'
+                'avm-module' = 'avm/res/example/widget'
+                'avm-test' = 'tests/e2e/defaults'
+            }
+            $state = @{
+                subscriptionId = $Subscription; runId = $RunId; ownedResourceGroups = @()
+            }
+            Mock Invoke-AvmBicepCleanupLookup { $null }
+            Mock Save-AvmBicepCleanupState {}
+            Mock New-AzResourceGroup {
+                [pscustomobject]@{
+                    ResourceId = "/subscriptions/$Subscription/resourceGroups/fixture"
+                    Tags = $Tag
+                }
+            }
+            New-AvmBicepAttemptGroup -State $state -StatePath 'state.json' -Name 'fixture' `
+                -Location 'eastus' -OriginTags $origin
+            Should -Invoke New-AzResourceGroup -Exactly 1 -ParameterFilter {
+                $Tag['avm-e2e-run-id'] -ceq $RunId -and
+                $Tag['avm-source-repo'] -ceq 'Azure/bicep-registry-modules' -and
+                $Tag['avm-module'] -ceq 'avm/res/example/widget' -and
+                $Tag['avm-test'] -ceq 'tests/e2e/defaults'
+            }
+        }
+    }
+}
+
 Describe 'Bicep subscription-to-owned-group static safety' {
+    It 'adds complete origin tags without replacing authored values' {
+        $template = Get-Content -LiteralPath $script:fixturePath -Raw -Encoding utf8 |
+            ConvertFrom-Json -AsHashtable
+        InModuleScope 'Avm.Authoring' -Parameters @{
+            Template = $template; RunId = $script:runId
+        } {
+            param($Template, $RunId)
+            $origin = [ordered]@{
+                'avm-source-repo' = 'Azure/bicep-registry-modules'
+                'avm-module' = 'avm/res/example/widget'
+                'avm-test' = 'tests/e2e/defaults'
+                'avm-run-id' = '1234'
+                'avm-run-attempt' = '1'
+                'avm-run-url' = 'https://github.com/Azure/bicep-registry-modules/actions/runs/1234'
+                'avm-pr' = '42'
+                'avm-created' = '2026-11-11T19:00:00.0000000Z'
+            }
+            Set-AvmBicepTestGroupOwnership -Template $Template -RunId $RunId `
+                -SourcePath 'origin-route-table.bicep' -OriginTags $origin
+            foreach ($name in $origin.Keys) {
+                $Template.resources[0].tags[$name] | Should -BeExactly $origin[$name]
+            }
+        }
+    }
+
     It 'recognizes the pinned real compiler shape but refuses its conditional authorization effects' {
         $template = Get-Content -LiteralPath $script:fixturePath -Raw -Encoding utf8 |
             ConvertFrom-Json -AsHashtable
