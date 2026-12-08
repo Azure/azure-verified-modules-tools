@@ -95,7 +95,7 @@ function Set-AvmBicepTestGroupOwnership {
         }
     }
     if ($tags.Contains($ownerTag)) {
-        if ($tags[$ownerTag] -cne $RunId) {
+        if ($tags[$ownerTag] -cne $RunId -and $OriginTags.Count -eq 0) {
             throw [AvmConfigurationException]::new(
                 "Bicep e2e test '$SourcePath' already declares a different group ownership tag.")
         }
