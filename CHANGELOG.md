@@ -465,7 +465,9 @@ section when cutting a release.
 - Managed Bicep and Terraform E2E jobs now renew sign-in and attempt bounded
   cleanup after cancellation. Framework-created Bicep groups are tagged at
   creation, while Terraform tags resource groups from local state before
-  destroy. Origin tags include repository, module, test, run, attempt, PR and
+  destroy. Managed Terraform jobs authenticate Azure CLI with the same OIDC
+  identity, and tag-write failures remain warnings rather than blocking
+  teardown. Origin tags include repository, module, test, run, attempt, PR and
   creation time so runner-loss leftovers can be identified by the reaper.
 - Bicep E2E deployment submissions rejected synchronously for region-ineligible
   errors now confirm that no deployment exists, classify nested structured

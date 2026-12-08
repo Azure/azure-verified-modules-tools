@@ -175,7 +175,9 @@ Managed workflows renew sign-in and run bounded cleanup after cancellation.
 Bicep groups are tagged at creation; the Bicep deployment record and saved
 state provide exact recovery after a canceled job. Terraform cancellation
 cleanup reopens local state, tags all resource groups already recorded by
-Terraform, and runs `terraform destroy`. A workflow cannot resume cleanup if
+Terraform, and runs `terraform destroy`. Managed Terraform jobs also log Azure
+CLI in with the same OIDC identity; tag-write failures remain warnings and
+never prevent teardown. A workflow cannot resume cleanup if
 the runner itself is lost before the post-cancel step; origin tags make the
 external reaper a reliable fallback for resources whose creation completed.
 

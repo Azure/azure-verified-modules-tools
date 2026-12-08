@@ -56,24 +56,29 @@ function Invoke-AvmTerraformE2eCleanup {
 
     $tagErrors = [System.Collections.Generic.List[string]]::new()
     if ($resourceGroups.Count -gt 0) {
-        $cli = Resolve-AvmAzureCli
-        $cliEnvironment = $Environment.Clone()
-        foreach ($name in $cli.EnvVars.Keys) { $cliEnvironment[$name] = $cli.EnvVars[$name] }
-        $tagArguments = @()
-        foreach ($name in $ResourceTags.Keys | Sort-Object) {
-            $tagArguments += "$name=$($ResourceTags[$name])"
+        try {
+            $cli = Resolve-AvmAzureCli
+            $cliEnvironment = $Environment.Clone()
+            foreach ($name in $cli.EnvVars.Keys) { $cliEnvironment[$name] = $cli.EnvVars[$name] }
+            $tagArguments = @()
+            foreach ($name in $ResourceTags.Keys | Sort-Object) {
+                $tagArguments += "$name=$($ResourceTags[$name])"
+            }
+            foreach ($resourceId in $resourceGroups) {
+                $arguments = @($cli.ArgumentPrefix) + @(
+                    'tag', 'update', '--resource-id', $resourceId, '--operation', 'Merge', '--tags'
+                ) + @($tagArguments) + @('--only-show-errors')
+                try {
+                    $null = Invoke-AvmProcess -FilePath $cli.Path -ArgumentList $arguments `
+                        -WorkingDirectory $WorkingDirectory -EnvVars $cliEnvironment -Label "$Label tag $resourceId"
+                }
+                catch {
+                    $tagErrors.Add("$resourceId`: $($_.Exception.Message)")
+                }
+            }
         }
-        foreach ($resourceId in $resourceGroups) {
-            $arguments = @($cli.ArgumentPrefix) + @(
-                'tag', 'update', '--resource-id', $resourceId, '--operation', 'Merge', '--tags'
-            ) + @($tagArguments) + @('--only-show-errors')
-            try {
-                $null = Invoke-AvmProcess -FilePath $cli.Path -ArgumentList $arguments `
-                    -WorkingDirectory $WorkingDirectory -EnvVars $cliEnvironment -Label "$Label tag $resourceId"
-            }
-            catch {
-                $tagErrors.Add("$resourceId`: $($_.Exception.Message)")
-            }
+        catch {
+            $tagErrors.Add("Azure CLI unavailable: $($_.Exception.Message)")
         }
     }
 

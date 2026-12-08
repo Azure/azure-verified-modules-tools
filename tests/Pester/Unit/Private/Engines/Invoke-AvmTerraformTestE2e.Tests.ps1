@@ -248,8 +248,10 @@ Describe 'Invoke-AvmTerraformTestE2e' {
             }
             Invoke-AvmTerraformTestE2e -Context $C -Example default -Phase Cleanup
         }
-        $result.Status | Should -BeExactly 'fail'
-        $result.Issues.Message | Should -Match 'origin tagging was incomplete'
+        $result.Status | Should -BeExactly 'pass'
+        $result.Issues | Should -HaveCount 1
+        $result.Issues[0].Severity | Should -BeExactly 'warning'
+        $result.Issues[0].Message | Should -Match 'origin tagging was incomplete'
         InModuleScope Avm.Authoring {
             Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter { $ArgumentList[0] -eq 'destroy' }
         }
