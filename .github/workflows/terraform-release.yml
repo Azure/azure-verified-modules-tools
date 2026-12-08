@@ -52,7 +52,6 @@ jobs:
     if: needs.bootstrap.result == 'success'
     runs-on: ubuntu-latest
     permissions:
-      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -156,21 +155,3 @@ jobs:
           $hasModules = ($plan.Count -gt 0).ToString().ToLowerInvariant()
           "hasModules=$hasModules" |
               Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-      - name: Verify publish approval is configured
-        if: steps.initialize.outputs.hasModules == 'true'
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
-        with:
-          script: |
-            const prerequisite = 'Configure required reviewers on the publish-approval environment before dispatching a write run.';
-            let environment;
-            try {
-              ({ data: environment } = await github.rest.repos.getEnvironment({
-                ...context.repo, environment_name: 'publish-approval'
-              }));
-            } catch (error) {
-              if (error.status === 404) throw new Error(prerequisite);
-              throw error;
-            }
-            if (!environment.protection_rules.some(rule => rule.type === 'required_reviewers' && rule.reviewers.length)) {
-              throw new Error(prerequisite);
-            }

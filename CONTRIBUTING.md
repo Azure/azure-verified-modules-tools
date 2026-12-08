@@ -262,7 +262,7 @@ Version stamping and release-note extraction happen in the pipeline, so the stag
 
 Note that `build` produces an **unsigned** staged module. Only the ADO pipeline can sign, so a locally built module is for inspection and break-glass publishing, never for a normal release.
 
-### Approve Terraform monorepo releases
+### Release Terraform monorepo modules
 
 Use the [Azure/avm caller YAML](repository-management/repository-sync/README.md#azureavm-workflow-callers)
 for the Bicep-style PR check, label rerun, manual release, and Do Not Merge
@@ -281,20 +281,20 @@ manages standalone module rulesets, not the monorepo's settings.
 
 The pattern matches nested module tags such as `tf/res/network/foo/1.2.3`
 but not `tf/res/network/foo/0.2.3`. Verify effective protection before the
-canary, including a separate no-bypass rule for tag updates/deletions.
+canary, including a separate no-bypass rule for tag updates/deletions. As in
+standalone repositories, write-access actors can also create 0.x tags.
 
 For now, a `major` label increments the minor version. Fleet release runs
 report skipped v1+ proposals in the summary and continue with eligible 0.x
 modules. Explicit v1+ requests fail. This is enforced at release time, not
 by an extra PR approval.
 
-Also configure the existing Bicep-style
-`publish-approval` environment with required reviewers, no self-review or
-administrator bypass, and deployments from `main` only. Review the complete
-proposal in the workflow summary before approving. A blank target uses the
-dispatched commit and fails if main has moved. Approval creates only the
-annotated monorepo tag; the future publisher creates the publishing
-repository's GitHub Release from that annotation.
+The writer runs in `publish-approval`, with no required reviewers, as in
+Bicep. The workflow shows the proposal in the selector's summary and
+revalidates its digest before writing. A blank target uses the dispatched
+commit and fails if main has moved. The workflow creates only the annotated
+monorepo tag; the future publisher creates the publishing repository's
+GitHub Release from that annotation.
 
 ---
 
