@@ -22,7 +22,7 @@ New Terraform repositories are created with `avm init` from
 which publishes the module's own metadata in its first commit. Repository sync
 takes over once the AVM GitHub App is installed. No separate tooling inventory
 registration is required. Agents can follow the
-[`avm-tf-module-repository-creation`](../.github/skills/avm-tf-module-repository-creation/SKILL.md)
+[`avm-tf-module-repository-creation`](https://msft.ghe.com/azure-cloud-native/Azure-Verified-Modules-Docs/blob/main/.github/skills/avm-tf-module-repository-creation/SKILL.md)
 skill, which covers the inputs to ask for and the Open Source Portal steps.
 
 [State infrastructure and TME cutover](repository-sync/README.md) documents
