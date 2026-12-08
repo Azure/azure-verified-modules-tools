@@ -33,17 +33,18 @@ function Get-AvmTerraformReleaseTagState {
     )
 
     $prefix = "$ModulePath/"
-    $versionPattern = '(?<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$'
+    $versionPattern = '(?<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\z'
     $pattern = '^' + [regex]::Escape($prefix) + $versionPattern
     $versions = @{}
     foreach ($tag in @($Tags.Keys)) {
         if (-not $tag.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
         $match = [regex]::Match([string]$tag, $pattern)
-        if (-not $match.Success) {
-            throw [AvmConfigurationException]::new(
-                "Terraform release tag '$tag' is not stable SemVer for '$ModulePath'.")
+        $version = $null
+        if (-not $match.Success -or -not [version]::TryParse($match.Groups['version'].Value, [ref]$version)) {
+            Write-Warning "Ignoring Terraform release tag '$tag': not a supported stable SemVer for '$ModulePath'."
+            continue
         }
-        $versions[[string]$tag] = [version]$match.Groups['version'].Value
+        $versions[[string]$tag] = $version
     }
     $ordered = @($versions.Keys | Sort-Object { $versions[$_] } -Descending)
     $reusedTag = if ($ordered.Count -gt 0 -and
@@ -289,7 +290,8 @@ function Get-AvmTerraformReleasePlanInternal {
     param(
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $TargetCommit,
-        [AllowEmptyString()] [string] $ModulePath = ''
+        [AllowEmptyString()] [string] $ModulePath = '',
+        [string] $ExpectedTag
     )
 
     Assert-AvmTerraformReleaseContext -Root $Root -TargetCommit $TargetCommit
@@ -308,6 +310,7 @@ function Get-AvmTerraformReleasePlanInternal {
             -Pattern "$($entry.ModulePath)/*"
         $state = Get-AvmTerraformReleaseTagState -Root $resolvedRoot `
             -ModulePath $entry.ModulePath -TargetCommit $TargetCommit -Tags $tags
+        if ($state.ReusedTag -and $state.ReusedTag -cne $ExpectedTag) { continue }
         if (-not (Test-AvmTerraformReleaseTreeChanged `
                     -Root $resolvedRoot -ModulePath $entry.ModulePath `
                     -BaseCommit $state.BaseCommit -TargetCommit $TargetCommit)) {
@@ -368,7 +371,7 @@ function Set-AvmTerraformReleaseTagsInternal {
 
     $plan = @(
         Get-AvmTerraformReleasePlanInternal -Root $Root `
-            -ModulePath $ModulePath -TargetCommit $TargetCommit
+            -ModulePath $ModulePath -TargetCommit $TargetCommit -ExpectedTag $ExpectedTag
     )
     if ($plan.Count -ne 1 -or $plan[0].Tag -cne $ExpectedTag -or
         $plan[0].ProposalId -cne $ExpectedProposalId) {

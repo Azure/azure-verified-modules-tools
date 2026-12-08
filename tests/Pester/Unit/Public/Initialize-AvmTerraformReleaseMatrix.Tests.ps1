@@ -180,18 +180,16 @@ Describe 'Terraform monorepo release planning' {
                 @{ Number = 42; Title = 'fix: test'; Bump = 'patch'; AdditionalNote = '' }
             }
             $plan = @(Initialize-AvmTerraformReleaseMatrix -Root $F.Root -TargetCommit $F.Target `
-                    -SkipModuleVersionCheck -WarningVariable skipped)
+                    -SkipModuleVersionCheck)
             $plan.Tag | Should -BeExactly 'tf/ptn/example-repo/0.1.4'
-            $skipped | Should -HaveCount 1
-            [string]$skipped[0] | Should -Match 'tf/ptn/advanced/1\.0\.0'
-            {
+            @(
                 Initialize-AvmTerraformReleaseMatrix -Root $F.Root -TargetCommit $F.Target `
                     -ModulePath 'tf/ptn/advanced' -SkipModuleVersionCheck
-            } | Should -Throw '*tf/ptn/advanced/1.0.0*automated releases are limited to 0.x*'
+            ) | Should -HaveCount 0
         }
     }
 
-    It 'rejects a zero-padded source tag instead of normalizing it' {
+    It 'warns about a zero-padded source tag without using it as a baseline' {
         $fixture = New-TerraformReleaseFixture
         InModuleScope Avm.Authoring -Parameters @{
             F = $fixture
@@ -199,14 +197,13 @@ Describe 'Terraform monorepo release planning' {
         } {
             param($F, $Request)
             Mock Get-AvmReleaseRemoteTags {
-                @{ 'tf/ptn/example-repo/0.01.0' = $F.Base }
+                @{ 'tf/ptn/example-repo/0.1.3' = $F.Base; 'tf/ptn/example-repo/0.09.0' = $F.Target }
             }
             Mock Get-AvmTerraformReleasePullRequest { @($Request) }
-            {
-                Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
-                    -TargetCommit $F.Target `
-                    -SkipModuleVersionCheck
-            } | Should -Throw '*stable SemVer*'
+            $plan = Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
+                -TargetCommit $F.Target -SkipModuleVersionCheck -WarningVariable rejected
+            $plan.Tag | Should -BeExactly 'tf/ptn/example-repo/0.1.4'
+            [string]$rejected[0] | Should -Match '0\.09\.0.*stable SemVer'
         }
     }
 
@@ -250,27 +247,68 @@ Describe 'Terraform monorepo release planning' {
         $plan | Should -HaveCount 0
     }
 
-    It 'reuses a canonical tag already pointing at the target' {
+    It 'plans nothing when an emergency tag already points at the target' {
         $fixture = New-TerraformReleaseFixture
+        & git -C $fixture.Root tag -a 'tf/ptn/example-repo/0.1.1' -m 'Manual emergency notes'
         $plan = InModuleScope Avm.Authoring -Parameters @{
             F = $fixture
-            Request = (Get-TestTerraformReleasePullRequest)
         } {
-            param($F, $Request)
+            param($F)
             Mock Get-AvmReleaseRemoteTags {
                 @{
                     'tf/ptn/example-repo/0.1.0' = $F.Base
                     'tf/ptn/example-repo/0.1.1' = $F.Target
                 }
             }
-            Mock Get-AvmTerraformReleasePullRequest { @($Request) }
+            Mock Get-AvmTerraformReleasePullRequest { throw 'Unexpected PR reconstruction' }
             @(Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
                     -TargetCommit $F.Target `
                     -SkipModuleVersionCheck)
         }
 
-        $plan[0].Tag | Should -BeExactly 'tf/ptn/example-repo/0.1.1'
-        $plan[0].Reused | Should -BeTrue
+        $plan | Should -HaveCount 0
+        (& git -C $fixture.Root tag -l 'tf/ptn/example-repo/0.1.1' --format='%(contents:subject)') |
+            Should -BeExactly 'Manual emergency notes'
+    }
+
+    It 'uses an emergency tag as the baseline for the next module change' {
+        $fixture = New-TerraformReleaseFixture
+        $emergency = $fixture.Target
+        Add-Content -LiteralPath (Join-Path $fixture.Module 'main.tf') -Value '# Later module change'
+        & git -C $fixture.Root commit --quiet -am 'Later module change'
+        $fixture.Target = (& git -C $fixture.Root rev-parse HEAD).Trim()
+        InModuleScope Avm.Authoring -Parameters @{
+            F = $fixture; Emergency = $emergency; Request = (Get-TestTerraformReleasePullRequest)
+        } {
+            param($F, $Emergency, $Request)
+            Mock Get-AvmReleaseRemoteTags {
+                @{ 'tf/ptn/example-repo/0.1.0' = $F.Base; 'tf/ptn/example-repo/0.1.1' = $Emergency }
+            }
+            Mock Get-AvmTerraformReleasePullRequest { @($Request) }
+            $plan = Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
+                -TargetCommit $F.Target -SkipModuleVersionCheck
+            $plan.Tag | Should -BeExactly 'tf/ptn/example-repo/0.1.2'
+        }
+    }
+
+    It 'still reconciles the same tag when retrying an already approved writer job' {
+        $fixture = New-TerraformReleaseFixture
+        InModuleScope Avm.Authoring -Parameters @{ F = $fixture; Request = (Get-TestTerraformReleasePullRequest) } {
+            param($F, $Request)
+            Mock Get-AvmReleaseRemoteTags { @{ 'tf/ptn/example-repo/0.1.0' = $F.Base } }
+            Mock Get-AvmTerraformReleasePullRequest { @($Request) }
+            $proposal = Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
+                -TargetCommit $F.Target -SkipModuleVersionCheck
+
+            Mock Get-AvmReleaseRemoteTags {
+                @{ 'tf/ptn/example-repo/0.1.0' = $F.Base; 'tf/ptn/example-repo/0.1.1' = $F.Target }
+            }
+            Mock Set-AvmReleaseTagProposalsInternal { $Proposal }
+            $result = Set-AvmTerraformReleaseTags -Root $F.Root -ModulePath 'tf/ptn/example-repo' `
+                -ExpectedTag $proposal.Tag -ExpectedProposalId $proposal.ProposalId `
+                -TargetCommit $F.Target -SkipModuleVersionCheck -Confirm:$false
+            $result.Reused | Should -BeTrue
+        }
     }
 
     It 'rejects edited PR notes after proposal approval before tag creation' {
