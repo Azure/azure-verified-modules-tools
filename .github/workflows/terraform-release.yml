@@ -111,8 +111,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
           $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
-          if ($capabilities.TerraformMonorepoRelease -ne 5) {
-              throw 'Avm.Authoring does not provide TerraformMonorepoRelease = 5.'
+          if ($capabilities.TerraformMonorepoRelease -ne 6) {
+              throw 'Tag-only releases require Avm.Authoring with TerraformMonorepoRelease = 6.'
           }
           $skipped = @()
           $plan = @(

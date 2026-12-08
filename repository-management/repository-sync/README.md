@@ -308,6 +308,10 @@ jobs:
 
 #### `.github/workflows/release.yml`
 
+The selector and tag writer both require `TerraformMonorepoRelease = 6`.
+Update the caller pins after a compatible Avm.Authoring package is available
+in the configured source. Avm.Authoring 1.8.0 is rejected.
+
 ```yaml
 name: ".Module - Release"
 
