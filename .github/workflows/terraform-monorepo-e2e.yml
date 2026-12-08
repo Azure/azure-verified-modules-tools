@@ -700,6 +700,7 @@ jobs:
         shell: pwsh
         env:
           E2E_EXAMPLE: ${{ inputs.exampleName }}
+          AVM_TEST_MODULE_PATH: ${{ inputs.modulePath }}
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
@@ -707,6 +708,27 @@ jobs:
           if ($result.Status -cne 'pass' -or $result.FilesProcessed -ne 1) {
               throw [System.InvalidOperationException]::new("E2E example '$env:E2E_EXAMPLE' did not execute successfully.")
           }
+
+      - name: Renew Azure sign-in after E2E cancellation
+        id: cancel-auth
+        if: ${{ always() && cancelled() && steps.e2e.outcome != 'skipped' }}
+        uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c # v3.0.2
+        with:
+          client-id: ${{ env.ARM_CLIENT_ID }}
+          tenant-id: ${{ env.ARM_TENANT_ID }}
+          subscription-id: ${{ steps.azure-local-lock.outputs.enabled == 'true' && steps.azure-local-lock.outputs.subscriptionId || steps.test-environment.outputs.subscriptionId }}
+
+      - name: Clean up Terraform E2E after cancellation
+        if: ${{ always() && cancelled() && steps.cancel-auth.outcome == 'success' }}
+        timeout-minutes: 20
+        shell: pwsh
+        env:
+          E2E_EXAMPLE: ${{ inputs.exampleName }}
+          AVM_TEST_MODULE_PATH: ${{ inputs.modulePath }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          avm -SkipModuleVersionCheck test e2e --example $env:E2E_EXAMPLE --phase Cleanup --passthru
 
       - name: Renew Azure Local lease session
         id: azure-local-renew

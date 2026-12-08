@@ -592,6 +592,7 @@ Describe 'Bicep reusable workflow ownership and syntax' {
         $renew | Should -Not -BeNullOrEmpty
         $deploy.env.METADATA_LOCATION | Should -BeExactly 'WestEurope'
         $deploy.env.RESOURCE_GROUP_PREFIX | Should -BeExactly 'avm'
+        $deploy.env.AVM_TEST_MODULE_PATH | Should -BeExactly '${{ steps.context.outputs.ModulePath }}'
         $deploy.env.RESOURCE_LOCATION | Should -BeExactly '${{ fromJSON(inputs.workflowInput).customLocation }}'
         $deploy.env.NAME_PREFIX | Should -BeExactly '${{ steps.context.outputs.NamePrefix }}'
         $deploy.run | Should -Match '\[string\]::IsNullOrWhiteSpace\(\$env:NAME_PREFIX\)'
@@ -615,6 +616,9 @@ Describe 'Bicep reusable workflow ownership and syntax' {
         $upload = $steps | Where-Object { $_['name'] -eq 'Upload clean-up state for later recovery' }
         $upload.if | Should -BeExactly "always() && steps.context.outcome == 'success'"
         $upload.with.path | Should -Match 'avm-bicep-state/\*\.json'
+        $renew.if | Should -Match 'always\(\)'
+        $recover.if | Should -Match 'cancelled\(\)'
+        $recover.'timeout-minutes' | Should -Be 20
     }
 
     It 'keeps generic validation and nested deployment on the same explicit target commit' {
@@ -1021,7 +1025,8 @@ Describe 'Bicep required checks and deployment guards' {
                 $step.id | Should -BeIn @('auth', 'deploy', 'hci-preflight', 'hci-consumer')
             }
             if ($step['id'] -in @('renew_oidc', 'complete') -or $step.name -eq 'Retry deleting leftover test resources (only if an earlier step failed)') {
-                $step.if | Should -Match '!cancelled\(\)'
+                if ($step['id'] -ceq 'complete') { $step.if | Should -Match '!cancelled\(\)' }
+                else { $step.if | Should -Match 'always\(\)' }
             }
         }
         $steps[-1].if | Should -Match 'always\(\)'
@@ -1141,8 +1146,8 @@ Describe 'Bicep required checks and deployment guards' {
         @{ Scenario = 'failed renewal'; Deploy = 'failure'; Renew = 'failure'; Complete = 'skipped'; Remove = 'true'; Cancelled = $false; Expected = @($true, $false, $false) }
         @{ Scenario = 'failed completion'; Deploy = 'success'; Renew = 'success'; Complete = 'failure'; Remove = 'true'; Cancelled = $false; Expected = @($true, $true, $true) }
         @{ Scenario = 'failed retained completion'; Deploy = 'success'; Renew = 'success'; Complete = 'failure'; Remove = 'false'; Cancelled = $false; Expected = @($true, $true, $false) }
-        @{ Scenario = 'cancelled deployment'; Deploy = 'cancelled'; Renew = 'skipped'; Complete = 'skipped'; Remove = 'true'; Cancelled = $true; Expected = @($false, $false, $false) }
-        @{ Scenario = 'cancellation after deployment'; Deploy = 'success'; Renew = 'skipped'; Complete = 'skipped'; Remove = 'true'; Cancelled = $true; Expected = @($false, $false, $false) }
+        @{ Scenario = 'cancelled deployment'; Deploy = 'cancelled'; Renew = 'success'; Complete = 'skipped'; Remove = 'true'; Cancelled = $true; Expected = @($true, $false, $true) }
+        @{ Scenario = 'cancellation after deployment'; Deploy = 'success'; Renew = 'success'; Complete = 'skipped'; Remove = 'true'; Cancelled = $true; Expected = @($true, $false, $true) }
     ) {
         foreach ($steps in $script:actions['bicep-deployment'].runs.steps, $script:workflows['bicep-module-runtime-deployment'].jobs.deploy.steps) {
             $selected = @(
@@ -1156,6 +1161,7 @@ Describe 'Bicep required checks and deployment guards' {
                 $Succeeded = -not $Cancelled -and -not $priorOutcomes.Contains('failure')
                 $Failed = -not $Cancelled -and $priorOutcomes.Contains('failure')
                 $condition = $selected[$index].if.Replace('${{', '').Replace('}}', '').
+                    Replace('always()', '$true').
                     Replace('cancelled()', '$Cancelled').Replace('success()', '$Succeeded').Replace('failure()', '$Failed').
                     Replace('steps.deploy.outcome', '$Deploy').Replace('steps.renew_oidc.outcome', '$Renew').
                     Replace('fromJSON(inputs.workflowInput).removeDeployment', '$Remove').

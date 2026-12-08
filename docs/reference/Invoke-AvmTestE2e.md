@@ -293,6 +293,7 @@ key in the root .required-resource-providers.json, without inheritance.
 ### -Phase
 
 Bicep All (default), Deploy, or Complete for caller-owned sign-in renewal.
+Terraform Cleanup destroys initialized example state after workflow cancellation.
 
 | Property | Value |
 | --- | --- |

@@ -252,9 +252,16 @@ function Invoke-AvmBicepTestE2e {
                     -TokenFile $TokenFile -Tokens $Tokens -DefaultTokens $ci.Tokens
                 $tokenLocation = if ($tokenMap.ContainsKey('resourceLocation')) { $tokenMap['resourceLocation'] } else { '' }
                 $null = $tokenMap.Remove('resourceLocation')
+                $modulePath = if ($env:GITHUB_WORKSPACE) {
+                    [IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $case.ModuleRoot).Replace('\', '/')
+                }
+                else { [IO.Path]::GetRelativePath($Context.Root, $case.ModuleRoot).Replace('\', '/') }
+                $originTags = Get-AvmTestResourceGroupTag `
+                    -ModulePath $modulePath -TestName $case.RelativeDirectory
                 $templatePath = Join-Path $runDirectory ("$index.json")
                 $template = New-AvmBicepTestTemplate -SourcePath $case.Path -DestinationPath $templatePath `
-                    -BicepPath $bicep.Path -Tokens $tokenMap -DeferTokens -Confirm:$false
+                    -BicepPath $bicep.Path -Tokens $tokenMap -DeferTokens -OwnedGroupRunId $runId `
+                    -SourceRoot $case.ModuleRoot -OriginTags $originTags -Confirm:$false
                 $boundary = ''
                 if ($RequireResourceIsolation) {
                     $boundary = Assert-AvmBicepResourceIsolationTemplate -Template $template.Template
@@ -316,6 +323,7 @@ function Invoke-AvmBicepTestE2e {
                         Tokens = $tokenMap; TokenResourceLocation = $tokenLocation; ResourceType = $resourceType
                         SourceHash        = Get-AvmBicepTestSourceHash -Case $case
                         AssertionFiles    = [string[]]@(Get-AvmBicepE2eAssertionFile -CasePath $case.Path)
+                        OriginTags        = $originTags
                     })
             }
             $registeredFeatures = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)

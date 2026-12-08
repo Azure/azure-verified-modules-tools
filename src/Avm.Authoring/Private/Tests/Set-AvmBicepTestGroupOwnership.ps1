@@ -9,7 +9,9 @@ function Set-AvmBicepTestGroupOwnership {
         [string] $RunId,
 
         [Parameter(Mandatory)]
-        [string] $SourcePath
+        [string] $SourcePath,
+
+        [System.Collections.IDictionary] $OriginTags = @{}
     )
 
     Set-StrictMode -Version 3.0
@@ -107,6 +109,13 @@ function Set-AvmBicepTestGroupOwnership {
     }
     if (-not $tags.Contains($ownerTag)) {
         $tags[$ownerTag] = $RunId
+    }
+    foreach ($name in $OriginTags.Keys) {
+        if ($tags.Contains($name) -and $tags[$name] -cne $OriginTags[$name]) {
+            throw [AvmConfigurationException]::new(
+                "Bicep e2e test '$SourcePath' declares a different origin tag '$name'.")
+        }
+        if (-not $tags.Contains($name)) { $tags[$name] = $OriginTags[$name] }
     }
     return [pscustomobject]@{
         Tagged             = $true

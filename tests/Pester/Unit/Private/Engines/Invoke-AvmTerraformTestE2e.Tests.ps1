@@ -139,6 +139,122 @@ Describe 'Invoke-AvmTerraformTestE2e' {
         }
     }
 
+    It 'tags state resource groups and destroys only during explicit cancellation cleanup' {
+        $example = Join-Path $script:moduleDir 'examples' 'default'
+        $null = New-Item -ItemType Directory -Path (Join-Path $example '.terraform') -Force
+        Set-Content -LiteralPath (Join-Path $example 'main.tf') -Value '# example' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $example 'terraform.tfstate') -Value '{}' -Encoding utf8
+        $ctx = $script:context
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ C = $ctx } {
+            param($C)
+            $script:tagCalls = [Collections.Generic.List[object]]::new()
+            Mock Resolve-AvmTool {
+                [pscustomobject]@{
+                    Name = 'terraform'; Version = 'test'; Platform = 'linux-amd64'
+                    Source = 'cache'; Path = '/fake/terraform'
+                }
+            }
+            Mock Resolve-AvmAzureCli {
+                [pscustomobject]@{ Path = '/fake/az'; ArgumentPrefix = @(); EnvVars = @{} }
+            }
+            Mock Invoke-AvmE2eHook {}
+            Mock Invoke-AvmProcess {
+                if ($FilePath -eq '/fake/az') {
+                    $script:tagCalls.Add(@($ArgumentList))
+                    return [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+                }
+                if ($ArgumentList[0] -ceq 'show') {
+                    return [pscustomobject]@{
+                        ExitCode = 0; StdErr = ''
+                        StdOut = ConvertTo-Json -Depth 20 -Compress -InputObject @{
+                            values = @{
+                                root_module = @{
+                                    resources = @(@{
+                                            mode = 'managed'; type = 'azurerm_resource_group'
+                                            values = @{ id = '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/azurerm-group' }
+                                        })
+                                    child_modules = @(@{
+                                            resources = @(@{
+                                                    mode = 'managed'; type = 'azapi_resource'
+                                                    values = @{
+                                                        type = 'Microsoft.Resources/resourceGroups@2024-03-01'
+                                                        id = '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/azapi-group'
+                                                    }
+                                                })
+                                        })
+                                }
+                            }
+                        }
+                    }
+                }
+                [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+            }
+            $previousModulePath = $env:AVM_TEST_MODULE_PATH
+            $env:AVM_TEST_MODULE_PATH = 'test'
+            try {
+                $cleanup = Invoke-AvmTerraformTestE2e -Context $C -Example default -Phase Cleanup
+            }
+            finally {
+                $env:AVM_TEST_MODULE_PATH = $previousModulePath
+            }
+            $cleanup.Status | Should -BeExactly 'pass'
+            $script:tagCalls | Should -HaveCount 2
+            foreach ($arguments in $script:tagCalls) {
+                $arguments | Should -Contain '--operation'
+                $arguments | Should -Contain 'Merge'
+                $arguments | Should -Contain 'avm-module=test'
+                $arguments | Should -Contain 'avm-test=default'
+                ($arguments | Where-Object { $_ -like 'avm-created=*' }) | Should -HaveCount 1
+            }
+            $cleanup
+        }
+        $result.Status | Should -BeExactly 'pass'
+        InModuleScope Avm.Authoring {
+            Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter { $ArgumentList[0] -eq 'destroy' }
+            Should -Invoke Invoke-AvmProcess -Exactly 0 -ParameterFilter { $ArgumentList[0] -in @('init', 'apply', 'plan') }
+            Should -Invoke Invoke-AvmE2eHook -Exactly 0
+        }
+    }
+
+    It 'still destroys after a resource-group tag write fails and reports the incomplete lineage' {
+        $example = Join-Path $script:moduleDir 'examples' 'default'
+        $null = New-Item -ItemType Directory -Path $example -Force
+        Set-Content -LiteralPath (Join-Path $example 'main.tf') -Value '# example' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $example 'terraform.tfstate') -Value '{}' -Encoding utf8
+        $ctx = $script:context
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ C = $ctx } {
+            param($C)
+            Mock Resolve-AvmTool {
+                [pscustomobject]@{ Name = 'terraform'; Version = 'test'; Source = 'cache'; Path = '/fake/terraform' }
+            }
+            Mock Resolve-AvmAzureCli {
+                [pscustomobject]@{ Path = '/fake/az'; ArgumentPrefix = @(); EnvVars = @{} }
+            }
+            Mock Invoke-AvmE2eHook {}
+            Mock Invoke-AvmProcess {
+                if ($FilePath -eq '/fake/az') { throw [IO.IOException]::new('Tag write failed.') }
+                if ($ArgumentList[0] -ceq 'show') {
+                    return [pscustomobject]@{
+                        ExitCode = 0; StdErr = ''
+                        StdOut = ConvertTo-Json -Depth 10 -Compress -InputObject @{
+                            values = @{ root_module = @{ resources = @(@{
+                                mode = 'managed'; type = 'azurerm_resource_group'
+                                values = @{ id = '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/fixture' }
+                            }) } }
+                        }
+                    }
+                }
+                [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+            }
+            Invoke-AvmTerraformTestE2e -Context $C -Example default -Phase Cleanup
+        }
+        $result.Status | Should -BeExactly 'fail'
+        $result.Issues.Message | Should -Match 'origin tagging was incomplete'
+        InModuleScope Avm.Authoring {
+            Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter { $ArgumentList[0] -eq 'destroy' }
+        }
+    }
+
     It 'skips example directories carrying a .e2eignore marker' {
         New-Item -ItemType Directory -Path (Join-Path $script:moduleDir 'examples' 'keep') -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $script:moduleDir 'examples' 'keep' 'main.tf') -Value '# keep' -Encoding utf8
