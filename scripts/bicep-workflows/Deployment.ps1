@@ -164,7 +164,7 @@ function Get-AvmWorkflowModuleIdentity {
 
     try {
         $mapping = ConvertFrom-AvmTestTenantJson -Json $ModuleClientIds
-        $null = ConvertTo-AvmBicepModuleClientIdJson -ClientIds $mapping
+        $null = ConvertTo-AvmBicepModuleClientIdJson -ClientIds $mapping -PublishedMapping
     }
     catch {
         throw [ArgumentException]::new("VALIDATE_MODULE_CLIENT_IDS: $($_.Exception.Message)", $_.Exception)

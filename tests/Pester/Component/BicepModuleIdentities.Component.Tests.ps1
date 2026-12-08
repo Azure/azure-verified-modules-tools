@@ -70,10 +70,6 @@ Describe 'Bicep module identity entry points with real files and mocked services
             $null = New-Item -ItemType Directory -Path $directory -Force
             [IO.File]::WriteAllText((Join-Path $directory 'main.bicep'), "targetScope = 'resourceGroup'`n")
         }
-        $configPath = Join-Path $script:toolsRoot 'repository-management' 'bicep-config' 'config.json'
-        $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -AsHashtable
-        foreach ($group in $config.moduleGroups) { $group.Remove('additionalFederatedModules') }
-        [IO.File]::WriteAllText($configPath, (ConvertTo-Json -InputObject $config -Depth 10))
         foreach ($name in $script:values.Keys) { [Environment]::SetEnvironmentVariable($name, $script:values[$name]) }
         foreach ($name in $script:backendValues.Keys) { [Environment]::SetEnvironmentVariable($name, $script:backendValues[$name]) }
         $env:GITHUB_ACTIONS = 'true'

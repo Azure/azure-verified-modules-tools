@@ -196,14 +196,21 @@ Describe 'Bicep module identity configuration' {
         $selected[$paths[3]] | Should -Not -Contain 'avm-test-subscription-persistent-readers'
     }
 
-    It 'selects the bootstrap subscription-vending identity only for its exact root' {
-        $identities = Resolve-AvmBicepModuleExistingIdentities -ModulePaths @(
-            'avm/ptn/lz/sub-vending', 'avm/res/storage/storage-account'
-        ) -Configuration $script:configuration
-        @($identities.Keys) | Should -Be @('avm/ptn/lz/sub-vending')
+    It 'shares the bootstrap identity with placement without adding a second group owner' {
+        $placement = 'avm/ptn/mgmt-groups/subscription-placement'
+        $paths = @('avm/ptn/lz/sub-vending', $placement, 'avm/res/storage/storage-account')
+        (Resolve-AvmBicepModuleSettings -ModulePaths $paths -Configuration $script:configuration)[$placement] |
+            Should -Be @('avm-test-entra-readers', 'avm-test-management-group-owners')
+        $identities = Resolve-AvmBicepModuleExistingIdentities -ModulePaths $paths -Configuration $script:configuration
+        @($identities.Keys) | Should -Be @('avm/ptn/lz/sub-vending', $placement)
         $identities['avm/ptn/lz/sub-vending'].name | Should -BeExactly 'id-avm-subscription-vending'
         $identities['avm/ptn/lz/sub-vending'].resourceGroupName | Should -BeExactly 'rg-avm-managed-identities'
         $identities['avm/ptn/lz/sub-vending'].manageEntraGroups | Should -BeTrue
+        $identities[$placement].name | Should -BeExactly $identities['avm/ptn/lz/sub-vending'].name
+        $identities[$placement].resourceGroupName | Should -BeExactly $identities['avm/ptn/lz/sub-vending'].resourceGroupName
+        $identities[$placement].manageEntraGroups | Should -BeFalse
+        (Get-AvmBicepExistingIdentityFederationKey -ModulePath $placement -ManageEntraGroups $false) |
+            Should -Not -Be (Get-AvmBicepExistingIdentityFederationKey -ModulePath $paths[0] -ManageEntraGroups $true)
     }
 
     It 'binds the billing scope only to the configured vending root with complete bootstrap evidence' {
@@ -225,21 +232,6 @@ Describe 'Bicep module identity configuration' {
         $settings.Remove('TEST_BAMI_SUBSCRIPTION_VENDING_BILLING_SCOPE')
         { Resolve-AvmBicepSubscriptionVendingBillingScopes -Configuration $script:configuration -Values $settings } |
             Should -Throw '*invoice-section*'
-    }
-
-    It 'binds placement federation separately from the existing identity and group owner' {
-        $owner = 'avm/ptn/lz/sub-vending'
-        $consumer = 'avm/ptn/mgmt-groups/subscription-placement'
-        $paths = @($owner, $consumer)
-        $identities = Resolve-AvmBicepModuleExistingIdentities -ModulePaths $paths -Configuration $script:configuration
-        $bindings = Resolve-AvmBicepAdditionalFederatedModules -MainModulePaths $paths `
-            -ExistingIdentities $identities -Configuration $script:configuration
-        @($bindings.Keys) | Should -Be @($consumer)
-        $bindings[$consumer] | Should -BeExactly $owner
-        $identities[$owner]['manageEntraGroups'] | Should -BeTrue
-        $identities.Contains($consumer) | Should -BeFalse
-        { Resolve-AvmBicepAdditionalFederatedModules -MainModulePaths @($owner) `
-                -ExistingIdentities $identities -Configuration $script:configuration } | Should -Throw '*main module roots*'
     }
 
     It 'publishes an empty billing scope map only when the vending selector is absent' {
@@ -435,6 +427,15 @@ Describe 'Bicep module client-ID mapping' {
         $script:settings = Get-AvmBamiSettings -Values (New-AvmTestBamiSettings)
         $script:modules = New-AvmTestBicepIdentityModules
         $script:identities = New-AvmTestBicepIdentityOutputs
+    }
+
+    It 'publishes a shared client only for two explicitly configured roots' {
+        $client = '10000000-0000-4000-8000-000000000006'
+        $mapping = @{ 'avm/ptn/lz/sub-vending' = $client; 'avm/ptn/mgmt-groups/subscription-placement' = $client }
+        { ConvertTo-AvmBicepModuleClientIdJson -ClientIds $mapping `
+                -ExistingIdentityClientIds @{ 'avm/ptn/lz/sub-vending' = $client } } | Should -Throw '*explicitly configured*'
+        $json = ConvertTo-AvmBicepModuleClientIdJson -ClientIds $mapping -ExistingIdentityClientIds $mapping
+        (ConvertFrom-AvmTestTenantJson -Json $json).Count | Should -Be 2
     }
 
     It 'returns only a compact, sorted root-path-to-client-ID object from complete applied output' {
@@ -722,52 +723,63 @@ Describe 'Bicep identity saved-plan ownership guard' {
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
     }
 
-    It 'requires the exact additional Bicep credential in both the planned values and saved change' {
-        $address = 'module.bicep_federation["avm/res/storage/storage-account"]'
-        $workflow = 'Azure/bicep-registry-modules/.github/workflows/avm.res.storage.storage-account.yml@refs/heads/main'
-        $identity = @{
-            name = 'id-avm-subscription-vending'; manage_entra_groups = $false
+    It 'rebinds a dedicated identity while only the original bootstrap consumer owns memberships' {
+        $paths = @($script:modules.Keys)
+        $bootstrap = @{
+            name = 'id-avm-subscription-vending'
             resource_id = "/subscriptions/$($script:settings.TEST_BAMI_ADMIN_SUBSCRIPTION_ID)/resourceGroups/rg-avm-managed-identities/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-avm-subscription-vending"
-            client_id = '10000000-0000-4000-8000-000000000026'
-            principal_id = '10000000-0000-4000-8000-000000000027'
+            client_id = '10000000-0000-4000-8000-000000000036'
+            principal_id = '10000000-0000-4000-8000-000000000037'
         }
-        $expectedExpression = Get-AvmBamiModuleFederationExpression -RepositoryOwnerId $script:context.OrganizationId `
-            -RepositoryId $script:context.RepositoryId -Environment 'avm-validation' `
-            -JobWorkflowPath $script:guard.JobWorkflowPath -WorkflowRef $workflow
-        $values = @{
-            name = 'id-avm-subscription-vending-bicep-3ecbb5ba0edd0ea98ad98e97-fic-m-avm-validation'
-            type = 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2025-01-31-preview'
-            parent_id = $identity.resource_id
-            body = @{ properties = @{
-                issuer = 'https://token.actions.githubusercontent.com'; audiences = @('api://AzureADTokenExchange')
-                claimsMatchingExpression = @{ languageVersion = 1; value = $expectedExpression }
-            } }
+        $script:guard.ExistingIdentities = @{
+            $paths[0] = $bootstrap + @{ manage_entra_groups = $true }
+            $paths[1] = $bootstrap + @{ manage_entra_groups = $false }
         }
-        $credential = @{
-            address = "$address.azapi_resource.federated_credentials[`"module-avm-validation`"]"
-            mode = 'managed'; type = 'azapi_resource'; provider_name = 'registry.terraform.io/azure/azapi'
-        }
-        $after = $values.Clone()
-        $plan = @{
-            resource_changes = @($credential + @{ change = @{ actions = @('create'); after = $after } })
-            planned_values = @{ root_module = @{ resources = @($credential + @{ values = $values }) } }
-            prior_state = @{ values = @{ root_module = @{ resources = @(@{
-                address = "$address.data.azapi_resource.existing_identity[0]"; mode = 'data'; type = 'azapi_resource'
-                values = @{ id = $identity.resource_id; output = @{ properties = @{
-                    tenantId = $script:settings.TEST_BAMI_TENANT_ID; clientId = $identity.client_id; principalId = $identity.principal_id
+        for ($i = 0; $i -lt $paths.Count; $i++) {
+            $path = $paths[$i]
+            $module = $script:plan.planned_values.root_module.child_modules[$i]
+            $data = $script:plan.prior_state.values.root_module.child_modules[$i]
+            $data.resources += @{
+                address = "$($module.address).data.azapi_resource.existing_identity[0]"; mode = 'data'; type = 'azapi_resource'
+                values = @{ id = $bootstrap.resource_id; output = @{ properties = @{
+                    tenantId = $script:settings.TEST_BAMI_TENANT_ID
+                    clientId = $bootstrap.client_id; principalId = $bootstrap.principal_id
                 } } }
-            }) } } }
+            }
+            $key = Get-AvmBicepExistingIdentityFederationKey -ModulePath $path -ManageEntraGroups ($i -eq 0)
+            $module.resources = @(
+                foreach ($resource in $module.resources) {
+                    $change = @($script:plan.resource_changes | Where-Object address -CEQ $resource.address)[0]
+                    $old = $change.change.after
+                    $isWorkflow = $resource.address.EndsWith('["module-avm-validation"]', [StringComparison]::Ordinal)
+                    if ($resource.address.EndsWith('.identity[0]', [StringComparison]::Ordinal) -or ($i -eq 1 -and -not $isWorkflow)) {
+                        if ($i -eq 0) {
+                            $script:plan.resource_changes = @($script:plan.resource_changes | Where-Object address -CNE $resource.address)
+                        }
+                        else {
+                            $change.change = @{ actions = @('delete'); before = $old; after = $null }
+                        }
+                        continue
+                    }
+                    $new = $old.Clone()
+                    if ($resource.type -ceq 'azapi_resource') {
+                        $new.parent_id = $bootstrap.resource_id
+                        $new.name = $old.name.Replace((Get-AvmBicepModuleIdentityName -ModulePath $path), "$($bootstrap.name)-$key")
+                        $new.id = "$($bootstrap.resource_id)/federatedIdentityCredentials/$($new.name)"
+                    }
+                    else {
+                        $new.member_object_id = $bootstrap.principal_id
+                    }
+                    $change.change = if ($i -eq 0) { @{ actions = @('no-op'); before = $new; after = $new } }
+                    else { @{ actions = @('delete', 'create'); before = $old; after = $new } }
+                    $resource.values = $new
+                    $resource
+                }
+            )
         }
-        $arguments = @{
-            Plan = $plan; Settings = $script:settings; Repository = 'Azure/bicep-registry-modules'
-            RepositoryId = $script:context.RepositoryId; RepositoryOwnerId = $script:context.OrganizationId
-            RepositorySyncRepositoryId = $script:context.ToolsRepositoryId; JobWorkflowPath = $script:guard.JobWorkflowPath
-            EntraGroupNames = @(); ModuleAddress = $address; Environments = @('avm-validation')
-            WorkflowRef = $workflow; ExistingIdentity = $identity
-        }
-        { Assert-AvmBamiIdentityPlan @arguments } | Should -Not -Throw
-        $after.name = 'id-avm-subscription-vending-bicep-sub-vending-fic-m-avm-validation'
-        { Assert-AvmBamiIdentityPlan @arguments } | Should -Throw '*exact disjoint child name*'
+        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
+        $script:guard.ExistingIdentities[$paths[1]].manage_entra_groups = $true
+        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw '*exactly one group owner*'
     }
 
     It 'accepts a preview identity with only its exact pull-request workflow federation' {

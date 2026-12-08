@@ -210,7 +210,8 @@ function Invoke-AvmBicepTestTenantSync {
     $moduleJson = $null
     $forbidden = @($bundle.TEST_BAMI_CONTROLLER_CLIENT_ID, $bundle.TEST_BAMI_BICEP_CLIENT_ID)
     if ($PSBoundParameters.ContainsKey('ModuleClientIds')) {
-        $moduleJson = ConvertTo-AvmBicepModuleClientIdJson -ClientIds $ModuleClientIds -ForbiddenClientIds $forbidden
+        $moduleJson = ConvertTo-AvmBicepModuleClientIdJson -ClientIds $ModuleClientIds -ForbiddenClientIds $forbidden `
+            -ExistingIdentityClientIds $ExistingIdentityClientIds
     }
     if ($PSBoundParameters.ContainsKey('IdentityMigration')) {
         if (-not $PSBoundParameters.ContainsKey('ModuleClientIds') -or $null -eq $IdentityMigration) {

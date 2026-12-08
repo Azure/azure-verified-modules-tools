@@ -91,23 +91,31 @@ function ConvertTo-AvmBicepModuleClientIdJson {
     [OutputType([string])]
     param(
         [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.IDictionary] $ClientIds,
-        [string[]] $ForbiddenClientIds = @()
+        [string[]] $ForbiddenClientIds = @(),
+        [System.Collections.IDictionary] $ExistingIdentityClientIds = @{},
+        [switch] $PublishedMapping
     )
 
     if ($ClientIds.Count -eq 0) {
         throw [System.ArgumentException]::new('The module client-ID mapping must not be empty.')
     }
     $normalized = [ordered]@{}
-    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $seen = @{}
     foreach ($path in @($ClientIds.Keys | Sort-Object -CaseSensitive)) {
         if ($path -isnot [string]) { throw [System.ArgumentException]::new('Module mapping keys must be canonical path strings.') }
         Assert-AvmBicepModulePath -Path $path
         $id = [guid]::Empty
         if ($ClientIds[$path] -isnot [string] -or -not [guid]::TryParseExact($ClientIds[$path], 'D', [ref]$id) -or
-            $id -eq [guid]::Empty -or $id.ToString() -in $ForbiddenClientIds -or -not $seen.Add($id.ToString())) {
-            throw [System.ArgumentException]::new('Each module must have its own nonempty client ID, never a shared or controller identity.')
+            $id -eq [guid]::Empty -or $id.ToString() -in $ForbiddenClientIds) {
+            throw [System.ArgumentException]::new('Each module must have a nonempty client ID, never the legacy Bicep or controller identity.')
         }
-        $normalized[$path] = $id.ToString()
+        $client = $id.ToString()
+        if (-not $PublishedMapping -and $seen.ContainsKey($client) -and
+            ($ExistingIdentityClientIds[$seen[$client]] -ine $client -or $ExistingIdentityClientIds[$path] -ine $client)) {
+            throw [System.ArgumentException]::new('Bicep modules may share client IDs only through explicitly configured existing identities.')
+        }
+        $seen[$client] = $path
+        $normalized[$path] = $client
     }
     $json = ConvertTo-Json -InputObject $normalized -Compress -Depth 3
     if ([System.Text.Encoding]::UTF8.GetByteCount($json) -gt 48KB) {

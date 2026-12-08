@@ -222,7 +222,7 @@ function Resolve-AvmBicepModuleSettings {
     $groups = @($Configuration['moduleGroups'])
     foreach ($entry in $groups) {
         $group = ConvertTo-AvmSettingDictionary -Value $entry
-        if (@($group.Keys | Where-Object { $_ -cnotin @('name', 'order', 'modules', 'entraGroups', 'testTenant', 'existingIdentity', 'additionalFederatedModules') }).Count -gt 0) {
+        if (@($group.Keys | Where-Object { $_ -cnotin @('name', 'order', 'modules', 'entraGroups', 'testTenant', 'existingIdentity') }).Count -gt 0) {
             throw [System.ArgumentException]::new('Bicep module groups contain unsupported settings.')
         }
         if ($group.Contains('existingIdentity')) {
@@ -280,38 +280,6 @@ function Resolve-AvmBicepModuleExistingIdentities {
     return $result
 }
 
-function Resolve-AvmBicepAdditionalFederatedModules {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)] [System.Collections.IDictionary] $Configuration,
-        [Parameter(Mandatory)] [string[]] $MainModulePaths,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.IDictionary] $ExistingIdentities
-    )
-
-    $bindings = [ordered]@{}
-    foreach ($entry in $Configuration['moduleGroups']) {
-        $group = ConvertTo-AvmSettingDictionary -Value $entry
-        if (-not $group.Contains('additionalFederatedModules')) { continue }
-        $owner = @($group['modules'])
-        $consumers = $group['additionalFederatedModules']
-        if ($owner.Count -ne 1 -or $owner[0] -cnotin $MainModulePaths -or
-            -not $group.Contains('existingIdentity') -or
-            -not $ExistingIdentities.Contains($owner[0]) -or
-            -not $ExistingIdentities[$owner[0]]['manageEntraGroups'] -or
-            $consumers -isnot [System.Collections.IList] -or $consumers.Count -eq 0) {
-            throw [System.ArgumentException]::new('Additional Bicep federation requires exactly one main bootstrap identity group owner and a list of consumer modules.')
-        }
-        foreach ($path in $consumers) {
-            if ($path -isnot [string] -or $path -cnotin $MainModulePaths -or
-                $ExistingIdentities.Contains($path) -or $bindings.Contains($path)) {
-                throw [System.ArgumentException]::new('Additional Bicep federation must select distinct, unbound main module roots.')
-            }
-            $bindings[$path] = $owner[0]
-        }
-    }
-    return $bindings
-}
-
 function Resolve-AvmBicepSubscriptionVendingBillingScopes {
     [CmdletBinding()]
     [OutputType([System.Collections.IDictionary])]
@@ -339,11 +307,21 @@ function Resolve-AvmBicepExistingIdentityClientIds {
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Values
     )
 
-    $selector = 'avm/ptn/lz/sub-vending'
-    $identities = Resolve-AvmBicepModuleExistingIdentities -ModulePaths @($selector) -Configuration $Configuration
+    $paths = @(
+        foreach ($entry in $Configuration['moduleGroups']) {
+            $group = ConvertTo-AvmSettingDictionary -Value $entry
+            if ($group.Contains('existingIdentity')) {
+                foreach ($path in $group['modules']) {
+                    Assert-AvmBicepModulePath -Path $path
+                    $path
+                }
+            }
+        }
+    )
+    $identities = Resolve-AvmBicepModuleExistingIdentities -ModulePaths $paths -Configuration $Configuration
     $result = [ordered]@{}
-    if ($identities.Contains($selector)) {
-        $result[$selector] = (Resolve-AvmSubscriptionVendingIdentity -ExistingIdentity $identities[$selector] -Values $Values)['client_id']
+    foreach ($path in $identities.Keys) {
+        $result[$path] = (Resolve-AvmSubscriptionVendingIdentity -ExistingIdentity $identities[$path] -Values $Values)['client_id']
     }
     return $result
 }
@@ -426,22 +404,26 @@ function ConvertTo-AvmBicepIdentityMapping {
         throw [System.IO.InvalidDataException]::new('Applied identity output must cover exactly the discovered root modules.')
     }
     $mapping = [ordered]@{}
+    $existingClients = @{}
     foreach ($path in $ModulePaths) {
         $identity = $Identities[$path]
         $name = Get-AvmTestIdentityName -ModulePath $path -Legacy:$Legacy
         $expectedId = "/subscriptions/$($settings.TEST_BAMI_ADMIN_SUBSCRIPTION_ID)/resourceGroups/$($settings.TEST_BAMI_IDENTITY_RESOURCE_GROUP_NAME)/providers/Microsoft.ManagedIdentity/userAssignedIdentities/$name"
         if (-not $Legacy -and $ExistingIdentities.Contains($path)) {
             $expectedId = $ExistingIdentities[$path]['resource_id']
+            $existingClients[$path] = $ExistingIdentities[$path]['client_id']
         }
         if ($identity -isnot [System.Collections.IDictionary] -or $identity.Count -ne 3 -or
             $identity['tenant_id'] -ine $settings.TEST_BAMI_TENANT_ID -or
-            $identity['identity_resource_id'] -ine $expectedId) {
+            $identity['identity_resource_id'] -ine $expectedId -or
+            ($existingClients.ContainsKey($path) -and $identity['client_id'] -ine $existingClients[$path])) {
             throw [System.IO.InvalidDataException]::new('Applied identity output does not belong to its expected module and BAMI resource group.')
         }
         $mapping[$path] = $identity['client_id']
     }
     $null = ConvertTo-AvmBicepModuleClientIdJson -ClientIds $mapping `
-        -ForbiddenClientIds @($settings.TEST_BAMI_CONTROLLER_CLIENT_ID, $settings.TEST_BAMI_BICEP_CLIENT_ID)
+        -ForbiddenClientIds @($settings.TEST_BAMI_CONTROLLER_CLIENT_ID, $settings.TEST_BAMI_BICEP_CLIENT_ID) `
+        -ExistingIdentityClientIds $existingClients
     return $mapping
 }
 
@@ -672,7 +654,8 @@ function Assert-AvmBicepModuleMappingExtension {
         throw [System.IO.InvalidDataException]::new('The existing module client-ID mapping must be a JSON object.')
     }
     if ($existing.Count -gt 0) {
-        $null = ConvertTo-AvmBicepModuleClientIdJson -ClientIds $existing -ForbiddenClientIds $ForbiddenClientIds
+        $null = ConvertTo-AvmBicepModuleClientIdJson -ClientIds $existing -ForbiddenClientIds $ForbiddenClientIds `
+            -ExistingIdentityClientIds $ExistingIdentityClientIds
     }
     $previous = if ($null -ne $IdentityMigration) {
         ConvertFrom-AvmBicepIdentityMigration -Migration $IdentityMigration -ClientIds $ClientIds -Settings $Settings

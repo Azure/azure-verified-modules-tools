@@ -636,18 +636,17 @@ function Get-AvmBicepWorkflowModuleIdentityInternal {
         $mapping = ConvertFrom-AvmStrictJson -Json $ModuleClientIds -RejectCaseInsensitiveDuplicates
     }
     catch [System.Exception] {
-        throw [ArgumentException]::new('ModuleClientIds is invalid; require unique canonical root paths and distinct nonempty client GUIDs.', $_.Exception)
+        throw [ArgumentException]::new('ModuleClientIds is invalid; require unique canonical root paths and nonempty client GUIDs.', $_.Exception)
     }
     if ($mapping -isnot [Collections.IDictionary]) {
         throw [ArgumentException]::new('ModuleClientIds must be a JSON object.')
     }
-    $clients = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($key in $mapping.Keys) {
         $id = [guid]::Empty
         if ($key -cnotmatch '^avm/(?:res|ptn|utl)/[a-z0-9-]+/[a-z0-9-]+$' -or
             $mapping[$key] -isnot [string] -or -not [guid]::TryParseExact($mapping[$key], 'D', [ref]$id) -or
-            $id -eq [guid]::Empty -or -not $clients.Add($id.ToString('D'))) {
-            throw [ArgumentException]::new('ModuleClientIds is invalid; require unique canonical root paths and distinct nonempty client GUIDs.')
+            $id -eq [guid]::Empty) {
+            throw [ArgumentException]::new('ModuleClientIds is invalid; require unique canonical root paths and nonempty client GUIDs.')
         }
     }
     $path = Resolve-AvmBicepWorkflowPath -Root $Root -RelativePath $ModulePath
