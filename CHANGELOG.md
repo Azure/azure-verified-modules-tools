@@ -462,10 +462,19 @@ section when cutting a release.
 
 ### Fixed
 
+- Managed Bicep and Terraform E2E jobs now renew sign-in and attempt bounded
+  cleanup after cancellation. Framework-created Bicep groups are tagged at
+  creation, while Terraform tags resource groups from local state before
+  destroy. Origin tags include repository, module, test, run, attempt, PR and
+  creation time so runner-loss leftovers can be identified by the reaper.
 - Bicep E2E deployment submissions rejected synchronously for region-ineligible
   errors now confirm that no deployment exists, classify nested structured
   details through the retry policy, and retry fresh in another region without
   polling a never-submitted deployment during cleanup.
+- Bicep E2E recognizes the flattened AzPowerShell What-If and synchronous
+  submission diagnostics used for policy rejections. Regional evidence now
+  rotates the deployment location itself, while an exact
+  `DeploymentNotFound` read prevents cleanup from waiting on absent records.
 - Local Terraform calls forward the parent's telemetry decision even when the
   child exposes `enable_telemetry` without a location input. Freshly instrumented
   direct and nested children explicitly inherit the root opt-out on the first

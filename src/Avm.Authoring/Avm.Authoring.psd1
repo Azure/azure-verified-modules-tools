@@ -68,7 +68,7 @@
             PowerShellModuleArchiveRecovery = 1
             BicepWorkflowOrchestration      = 1
             BicepReleaseSelection           = 1
-            TerraformMonorepoRelease        = 5
+            TerraformMonorepoRelease        = 6
             BicepAzureDependencyInventory   = 1
             PublicProviderRegistration      = 1
         }

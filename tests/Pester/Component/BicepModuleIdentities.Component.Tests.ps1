@@ -10,6 +10,9 @@ BeforeAll {
     . (Join-Path $script:root 'tests' 'fixtures' 'BicepIdentities.ps1')
     $script:originalEnvironment = @{}
     $script:values = Get-AvmBamiSettings -Values (New-AvmTestBamiSettings)
+    $pool = ConvertFrom-AvmTestTenantJson -Json $script:values.TEST_BAMI_SUBSCRIPTION_IDS
+    $pool[0]['tag'] = 'Azure Local'
+    $script:values.TEST_BAMI_SUBSCRIPTION_IDS = ConvertTo-Json -InputObject $pool -Depth 5 -Compress
     $script:values.TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_RESOURCE_ID =
         '/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-avm-managed-identities/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-avm-subscription-vending'
     $script:values.TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_CLIENT_ID = '10000000-0000-4000-8000-000000000006'
@@ -116,6 +119,13 @@ Describe 'Bicep module identity entry points with real files and mocked services
                 name = $name; value = $script:values[$sources[$name]]
                 created_at = '2026-10-01T00:00:00Z'; updated_at = '2026-10-01T00:00:00Z'
             }
+        }
+        $hciReceiptName = Get-AvmHciImageReceiptStorageAccount -Settings $script:values
+        $script:state.Variables.HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT = @{
+            name = 'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT'
+            value = $hciReceiptName
+            created_at = '2026-10-01T00:00:00Z'
+            updated_at = '2026-10-01T00:00:00Z'
         }
         $script:beforeVariables = ConvertTo-Json -InputObject $script:state.Variables -Depth 5 -Compress
         $state = $script:state

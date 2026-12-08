@@ -1,4 +1,4 @@
-name: 'Reusable: Terraform release'
+name: 'Reusable: Terraform release selector'
 
 on:
   workflow_call:
@@ -12,11 +12,7 @@ on:
         type: string
         required: true
       targetCommit:
-        description: Full lowercase manual target SHA on Azure/avm main.
-        type: string
-        default: ''
-      repairTag:
-        description: Existing module tag whose missing GitHub Release should be repaired.
+        description: Full lowercase manual target SHA on Azure/avm main (blank = dispatched SHA).
         type: string
         default: ''
       modulePath:
@@ -24,16 +20,24 @@ on:
         type: string
         default: ''
       initializeOnly:
-        description: Return the selected release plan without creating tags.
+        description: The caller owns release execution and must select initialization only.
         type: boolean
-        default: false
+        required: true
+    outputs:
+      hasModules:
+        value: ${{ jobs.initialize.outputs.hasModules }}
+      moduleMatrix:
+        value: ${{ jobs.initialize.outputs.moduleMatrix }}
+      targetCommit:
+        value: ${{ jobs.initialize.outputs.targetCommit }}
+      authoringArtifact:
+        value: ${{ jobs.bootstrap.outputs.artifact }}
 
 permissions: {}
 
 jobs:
   bootstrap:
     name: Prepare authoring runtime
-    if: github.repository == 'Azure/avm' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
       pull-requests: read
@@ -43,12 +47,11 @@ jobs:
       authoringRef: ${{ inputs.authoringRef }}
 
   initialize:
-    name: Select Terraform release requests
+    name: Select pending module releases
     needs: bootstrap
     if: needs.bootstrap.result == 'success'
     runs-on: ubuntu-latest
     permissions:
-      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -61,61 +64,29 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           REQUESTED_COMMIT: ${{ inputs.targetCommit }}
-          REPAIR_TAG: ${{ inputs.repairTag }}
-          MODULE_PATH: ${{ inputs.modulePath }}
+          INITIALIZE_ONLY: ${{ inputs.initializeOnly }}
         with:
           script: |
+            if (process.env.INITIALIZE_ONLY !== 'true') {
+              throw new Error('Terraform release selection requires initializeOnly: true; the caller owns release execution.');
+            }
             if (context.repo.owner !== 'Azure' || context.repo.repo !== 'avm' ||
                 context.ref !== 'refs/heads/main') {
               throw new Error('Terraform releases are restricted to Azure/avm main.');
             }
             const requested = process.env.REQUESTED_COMMIT || '';
-            const repairTag = process.env.REPAIR_TAG || '';
-            const modulePath = process.env.MODULE_PATH || '';
             if (context.eventName !== 'workflow_dispatch') {
               throw new Error('Terraform releases are manual only.');
             }
             const main = await github.rest.repos.getBranch({
               owner: 'Azure', repo: 'avm', branch: 'main'
             });
-            let target = requested || main.data.commit.sha;
-            if (repairTag) {
-              if (!/^tf\/(res\/[a-z0-9-]+\/[a-z0-9-]+|(ptn|utl)\/[a-z0-9-]+)\/(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(repairTag) ||
-                  (modulePath && modulePath !== repairTag.slice(0, repairTag.lastIndexOf('/')))) {
-                throw new Error('repairTag must be the exact stable tag for the selected modulePath.');
-              }
-              const ref = await github.rest.git.getRef({
-                owner: 'Azure', repo: 'avm',
-                ref: `tags/${repairTag}`
-              });
-              if (ref.data.object.type !== 'tag') {
-                throw new Error('repairTag must be annotated.');
-              }
-              const tag = await github.rest.git.getTag({
-                owner: 'Azure', repo: 'avm', tag_sha: ref.data.object.sha
-              });
-              const object = tag.data.object;
-              if (object.type !== 'commit' || !/^[0-9a-f]{40}$/.test(object.sha)) {
-                throw new Error('repairTag must peel to an exact commit.');
-              }
-              target = object.sha;
-              if (requested && requested !== target) {
-                throw new Error('targetCommit does not match the repaired tag target.');
-              }
-            }
+            const target = requested || context.sha;
             if (!/^[0-9a-f]{40}$/.test(target)) {
               throw new Error('targetCommit must be a full lowercase SHA-1 commit identifier.');
             }
-            if (!repairTag && target !== main.data.commit.sha) {
-              throw new Error('A normal release target must be the current upstream main SHA.');
-            }
-            if (repairTag) {
-              const comparison = await github.rest.repos.compareCommits({
-                owner: 'Azure', repo: 'avm', base: target, head: main.data.commit.sha, per_page: 1
-              });
-              if (comparison.data.merge_base_commit.sha !== target) {
-                throw new Error('The repaired tag target must be an ancestor of current upstream main.');
-              }
+            if (target !== main.data.commit.sha) {
+              throw new Error('Terraform release target must be the current upstream main SHA; upstream main has advanced or the dispatched SHA is off-main.');
             }
             core.setOutput('sha', target);
       - name: Check out caller
@@ -135,28 +106,19 @@ jobs:
         env:
           TARGET_COMMIT: ${{ steps.target.outputs.sha }}
           MODULE_PATH: ${{ inputs.modulePath }}
-          REPAIR_TAG: ${{ inputs.repairTag }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
           $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
-          if ($capabilities.TerraformMonorepoRelease -ne 5) {
-              throw 'Avm.Authoring does not provide TerraformMonorepoRelease = 5.'
+          if ($capabilities.TerraformMonorepoRelease -ne 6) {
+              throw 'Tag-only releases require Avm.Authoring with TerraformMonorepoRelease = 6.'
           }
           $skipped = @()
           $plan = @(
-              if ($env:REPAIR_TAG) {
-                  & (Get-Module Avm.Authoring) {
-                      Get-AvmTerraformReleaseRepairPlan -Root $env:GITHUB_WORKSPACE `
-                          -TargetCommit $env:TARGET_COMMIT -Tag $env:REPAIR_TAG
-                  }
-              }
-              else {
-                  Initialize-AvmTerraformReleaseMatrix -Root $env:GITHUB_WORKSPACE `
-                      -ModulePath $env:MODULE_PATH -TargetCommit $env:TARGET_COMMIT `
-                      -SkipModuleVersionCheck -WarningVariable skipped
-              }
+              Initialize-AvmTerraformReleaseMatrix -Root $env:GITHUB_WORKSPACE `
+                  -ModulePath $env:MODULE_PATH -TargetCommit $env:TARGET_COMMIT `
+                  -SkipModuleVersionCheck -WarningVariable skipped
           )
           $matrix = @{ include = @($plan | ForEach-Object {
               @{
@@ -166,10 +128,9 @@ jobs:
               }
           }) }
           $summary = @(
+              "Target commit: ``$($env:TARGET_COMMIT)``"
               if ($plan.Count -eq 0) { 'No eligible Terraform release requests were found.' }
               else {
-                  if ($env:REPAIR_TAG) { 'Repair only: no Git refs will be written.' }
-                  "Target commit: ``$($env:TARGET_COMMIT)``"
                   $plan | ForEach-Object {
                       ''
                       "### ``$($_.ModulePath)``"
@@ -181,11 +142,11 @@ jobs:
                       '- Proposed annotation:'
                       "<pre>$([Net.WebUtility]::HtmlEncode([string]$_.Annotation))</pre>"
                   }
-                  if ($skipped.Count -gt 0) {
-                      ''
-                      '### Skipped releases'
-                      $skipped | ForEach-Object { "- $([Net.WebUtility]::HtmlEncode([string]$_))" }
-                  }
+              }
+              if ($skipped.Count -gt 0) {
+                  ''
+                  '### Skipped releases'
+                  $skipped | ForEach-Object { "- $([Net.WebUtility]::HtmlEncode([string]$_))" }
               }
           )
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($summary -join "`n") -Encoding utf8
@@ -194,41 +155,3 @@ jobs:
           $hasModules = ($plan.Count -gt 0).ToString().ToLowerInvariant()
           "hasModules=$hasModules" |
               Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-      - name: Verify publish approval is configured
-        if: ${{ !inputs.initializeOnly && steps.initialize.outputs.hasModules == 'true' }}
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
-        with:
-          script: |
-            const prerequisite = 'Configure required reviewers on the publish-approval environment before dispatching a write run.';
-            let environment;
-            try {
-              ({ data: environment } = await github.rest.repos.getEnvironment({
-                ...context.repo, environment_name: 'publish-approval'
-              }));
-            } catch (error) {
-              if (error.status === 404) throw new Error(prerequisite);
-              throw error;
-            }
-            if (!environment.protection_rules.some(rule => rule.type === 'required_reviewers' && rule.reviewers.length)) {
-              throw new Error(prerequisite);
-            }
-
-  release:
-    name: '${{ matrix.modulePath }}'
-    needs: [bootstrap, initialize]
-    if: ${{ !inputs.initializeOnly && needs.initialize.result == 'success' && needs.initialize.outputs.hasModules == 'true' }}
-    permissions:
-      contents: write
-      actions: read
-      pull-requests: read
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
-    uses: ./.github/workflows/terraform-module-runtime-release.yml
-    with:
-      modulePath: ${{ matrix.modulePath }}
-      expectedTag: ${{ matrix.expectedTag }}
-      expectedProposalId: ${{ matrix.proposalId }}
-      targetCommit: ${{ needs.initialize.outputs.targetCommit }}
-      repair: ${{ inputs.repairTag != '' }}
-      authoringArtifact: ${{ needs.bootstrap.outputs.artifact }}

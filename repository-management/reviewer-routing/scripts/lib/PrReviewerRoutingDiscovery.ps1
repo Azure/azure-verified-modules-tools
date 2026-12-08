@@ -74,17 +74,18 @@ function Get-AvmTerraformMonorepoRoutingPath {
     [OutputType([string[]])]
     param()
 
-    $configPath = Join-Path $PSScriptRoot '..' '..' '..' `
-        'repository-config' 'config.json'
-    $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
-    return @(
-        $config.repositoryGroups |
-            Where-Object {
-                $_.PSObject.Properties['migration']
-            } |
-            ForEach-Object { [string]$_.migration.modulePath } |
-            Sort-Object -Unique
-    )
+    $tree = Invoke-RepositoryGitHubApi -Endpoint 'repos/Azure/avm/git/trees/main?recursive=1'
+    if ($tree.truncated -isnot [bool] -or $tree.truncated -or $tree.tree -isnot [array]) {
+        throw [System.IO.InvalidDataException]::new('GitHub did not return the complete Azure/avm main tree.')
+    }
+    foreach ($entry in $tree.tree) {
+        if ($entry.type -cne 'blob' -or $entry.mode -cnotin @('100644', '100755') -or
+            $entry.path -cnotlike 'tf/*/metadata.json') {
+            continue
+        }
+        $root = Get-AvmTerraformMonorepoTopLevelModulePath -Path $entry.path
+        if ($root -and $entry.path -ceq "$root/metadata.json") { $root }
+    }
 }
 
 function Get-AvmPrReviewerRoutingSearchCandidates {
@@ -204,7 +205,7 @@ function Invoke-AvmPrReviewerRoutingSweep {
                 WhatIf               = $WhatIfPreference
             }
             if ($name -ieq 'Azure/avm') {
-                $parameters.TerraformMonorepoModulePath = Get-AvmTerraformMonorepoRoutingPath
+                $parameters.TerraformMonorepoModulePath = @(Get-AvmTerraformMonorepoRoutingPath)
             }
             if ($useSearch -and $ecosystems[$name] -ceq 'terraform') {
                 $parameters.PullRequests = @($searchCandidates | Where-Object { $_.Repository -ieq $name })

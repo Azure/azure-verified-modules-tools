@@ -34,7 +34,17 @@ locals {
       "monorepo-${environment}" => {
         name                    = "${local.federation_identity_name}-fic-mm-${environment}"
         subject_pattern         = subject_pattern
-        job_workflow_pattern    = "${var.github_job_workflow_path}@*"
+        job_workflow_pattern    = "Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-module.yml@*"
+        caller_subject_patterns = local.caller_subject_patterns
+        repository_id           = var.github_monorepo_repository_id
+      }
+    },
+    {
+      for environment, subject_pattern in local.monorepo_module_subject_patterns :
+      "monorepo-e2e-${environment}" => {
+        name                    = "${local.federation_identity_name}-fic-me-${environment}"
+        subject_pattern         = subject_pattern
+        job_workflow_pattern    = "Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-e2e.yml@*"
         caller_subject_patterns = local.caller_subject_patterns
         repository_id           = var.github_monorepo_repository_id
       }

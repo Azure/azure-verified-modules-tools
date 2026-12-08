@@ -77,6 +77,25 @@ HCI credentials and persistent HSM/network dependencies still require separate
 readiness checks before the consumer cutover; these groups do not claim to
 make those tests deployable.
 
+## HCI receipt storage binding
+
+Bicep test-tenant sync publishes `HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT` from the
+same complete BAMI bundle as the execution identity and subscription inventory.
+The source must contain exactly one subscription whose case-sensitive tag is
+`Azure Local`. Tools canonicalize the tenant and selected subscription GUIDs to
+their `D` representations and publish:
+
+```text
+sthcircp + first 13 lowercase hex characters of SHA256("<tenant>|<subscription>")
+```
+
+The derived value is an Actions Variable in the Bicep Registry, not a storage
+resource declaration or migration instruction. A routine, operator-approved
+sync may replace only this exact existing variable with the newly derived name.
+It never adopts a foreign name, deletes an old account, checks ownership by
+DNS/global uniqueness, copies receipts, or migrates lease state. Existing
+resources in the previous tenant remain untouched.
+
 ## Mapping and safety
 
 After applying one verified saved plan, the job validates every output's
@@ -113,6 +132,13 @@ The Bicep Registry workflow must select this variable only by the canonical
 `avm/ptn/lz/sub-vending` root, then fall back to its legacy Key Vault lookup.
 No generic management-group selector or CI Key Vault/permission change is
 part of this handoff.
+
+To share the bootstrap identity, use a separate module group with the same
+`existingIdentity` and `manageEntraGroups: false`. The original group remains
+the only Entra membership and registry credential owner. Each secondary
+module adds an exact main workflow credential with a name derived from its
+module path. Publish shared client IDs only after the registry's workflow
+pin and Authoring package both support them.
 
 The plan guard rejects foreign state, unrelated identity deletion or replacement, direct
 role assignments, moved/imported identities, widened federation and incomplete

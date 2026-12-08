@@ -112,10 +112,10 @@ Describe 'Public: Bicep workflow package APIs' -Tag Unit {
         $release.Parameters['PendingRelease'].SwitchParameter | Should -BeTrue
     }
 
-    It 'builds and revalidates package-only E2E context with empty CI maps' {
+    It 'builds and revalidates package-only E2E context with a published shared client and empty CI maps' {
         $subscription = '11111111-2222-4333-8444-555555555555'
         $tenant = '11111111-2222-4333-8444-666666666666'
-        $mapping = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006"}'
+        $mapping = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006","avm/res/mock/other":"10000000-0000-4000-8000-000000000006"}'
         $savedVariables = $env:AVM_CI_VARIABLES
         $savedSecrets = $env:AVM_CI_SECRETS
         $env:AVM_CI_VARIABLES = '{}'

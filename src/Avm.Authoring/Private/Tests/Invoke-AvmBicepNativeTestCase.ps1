@@ -45,7 +45,11 @@ function Invoke-AvmBicepNativeTestCase {
         DeploymentRetryLimit                     = $DeploymentRetryLimit; ValidationRetryLimit = $ValidationRetryLimit
         KeepResources                            = [bool]$KeepResources
         RecoveryDeadlineUtc                      = (Get-Date -AsUTC).AddSeconds($Item.RetryPolicy['observation']['coordinatorTimeoutSeconds'])
+        OriginTags                               = @(
+            Get-AvmPropertyValue -InputObject $Item -Name 'OriginTags' -NoEnumerate
+        )[-1]
     }
+    if ($null -eq $executionOptions.OriginTags) { $executionOptions.OriginTags = @{} }
     Invoke-AvmBicepAzureContext -SubscriptionId $Item.SubscriptionId -TenantId $TenantId -ScriptBlock {
         Assert-AvmBicepAzureIdentity -AzPath $executionOptions.AzPath -SubscriptionId $Item.SubscriptionId -TenantId $TenantId
         Write-AvmLog -Level Info -Message (
@@ -125,6 +129,7 @@ function Invoke-AvmBicepNativeTestCase {
                 -KeyVaultName $executionOptions.CiInput.KeyVaultName -ModulePath $Item.Case.ModuleRoot
             $baseTime = [datetime]::UtcNow.ToString('u', [cultureinfo]::InvariantCulture)
             $unavailableRegions = @()
+            $unavailableDeploymentRegions = @()
             $mode = 'Initial'
             $namingIndex = -1
             $retryBlocked = $false
@@ -173,12 +178,18 @@ function Invoke-AvmBicepNativeTestCase {
                             $groupCanRelocate = -not $selection.IsGlobal
                         }
                         New-AvmBicepAttemptGroup -State $state -StatePath $handle.Path -Name $groupName `
-                            -Location $selectedLocation -Confirm:$false
+                            -Location $selectedLocation -OriginTags $executionOptions.OriginTags -Confirm:$false
                     }
                     $options = @{
                         Scope = $Item.Scope; TemplatePath = $Item.TemplatePath; MetadataLocation = $executionOptions.Location
                         DeploymentName = 'avm-e2e-{0}-t{1}' -f $Item.RunId, $attempt
                         Parameters = $parameters; ResourceGroupName = $groupName; ManagementGroupId = $executionOptions.ManagementGroupId
+                    }
+                    if ($mode -eq 'Fresh' -and $freshChangesRegion -and $unavailableDeploymentRegions.Count -gt 0) {
+                        $deploymentSelection = Get-AvmBicepResourceLocation `
+                            -MetadataLocation $executionOptions.Location `
+                            -UnavailableRegions $unavailableDeploymentRegions
+                        $options.MetadataLocation = $deploymentSelection.Location
                     }
                     $validatingDeployment = $true
                     $validated = Test-AvmBicepNativeDeployment -DeploymentInput $options -SubscriptionId $Item.SubscriptionId `
@@ -203,23 +214,37 @@ function Invoke-AvmBicepNativeTestCase {
                         -SecretInputs $executionOptions.CiInput.Secrets) `
                     -ClassifyRetry:($attempt -lt $attemptLimit) -ShowProgress -ResourceLocation $validated.Location -Confirm:$false
                 Write-AvmLog -Level Info -Message "Finished deployment attempt $attempt with '$($deployed.Outcome)'."
+                $rejectedDeploymentRegion = if ($deployed.PSObject.Properties.Name -contains 'RejectedRegion') {
+                    $deployed.RejectedRegion
+                }
+                else { $null }
+                $needsDeploymentRegionRetry = -not [string]::IsNullOrWhiteSpace([string]$rejectedDeploymentRegion)
                 if ($deployed.Status -eq 'pass' -or $attempt -eq $attemptLimit -or -not $deployed.RetryMode -or
-                    ($deployed.RetryMode -eq 'Fresh' -and -not $canFresh)) { break }
+                    ($deployed.RetryMode -eq 'Fresh' -and -not $canFresh -and -not $needsDeploymentRegionRetry)) { break }
 
                 # ARM can overwrite nested operation history even when the next root name changes.
-                $snapshot = Get-AvmBicepDeploymentCleanupTarget -DeploymentIds @($deployed.DeploymentId) `
-                    -RequireCompleteRemoval -SearchRetryLimit 1 -SearchRetryInterval 0 -IsolationState $state
-                $state['resources'] = @(Get-AvmBicepCleanupResourceRecord -Existing $state['resources'] -ResourceIds $snapshot.ResourceIds)
-                Save-AvmBicepCleanupState -State $state -Path $handle.Path -Confirm:$false
-                if ($snapshot.Issues.Count -gt 0) {
-                    foreach ($issue in $snapshot.Issues) { Write-AvmLog -Level Warning -Message $issue.Message }
-                    Add-AvmBicepTestIssue -Issues $issues -File $Item.Case.RelativePath -Code 'retry-evidence-incomplete' `
-                        -Message "The failed attempt's resource history could not be preserved completely; retry stopped. Cleanup state: '$($handle.Path)'."
-                    $retryBlocked = $true
-                    break
+                if ($deployed.Outcome -cne 'NotSubmitted') {
+                    $snapshot = Get-AvmBicepDeploymentCleanupTarget -DeploymentIds @($deployed.DeploymentId) `
+                        -RequireCompleteRemoval -SearchRetryLimit 1 -SearchRetryInterval 0 -IsolationState $state
+                    $state['resources'] = @(Get-AvmBicepCleanupResourceRecord -Existing $state['resources'] -ResourceIds $snapshot.ResourceIds)
+                    Save-AvmBicepCleanupState -State $state -Path $handle.Path -Confirm:$false
+                    if ($snapshot.Issues.Count -gt 0) {
+                        foreach ($issue in $snapshot.Issues) { Write-AvmLog -Level Warning -Message $issue.Message }
+                        Add-AvmBicepTestIssue -Issues $issues -File $Item.Case.RelativePath -Code 'retry-evidence-incomplete' `
+                            -Message "The failed attempt's resource history could not be preserved completely; retry stopped. Cleanup state: '$($handle.Path)'."
+                        $retryBlocked = $true
+                        break
+                    }
                 }
                 $mode = $deployed.RetryMode
                 if ($mode -eq 'Fresh' -and $freshChangesRegion) { $unavailableRegions = $validated.AttemptedRegions }
+                if ($mode -eq 'Fresh' -and $freshChangesRegion -and
+                    -not [string]::IsNullOrWhiteSpace([string]$rejectedDeploymentRegion)) {
+                    $deploymentRegions = @($unavailableDeploymentRegions) + @($rejectedDeploymentRegion)
+                    $unavailableDeploymentRegions = @(
+                        $deploymentRegions | ForEach-Object { ($_ -replace '\s', '').ToLowerInvariant() } | Sort-Object -Unique
+                    )
+                }
                 $delay = $Item.RetryPolicy['limits']['delaySeconds']
                 if ($mode -eq 'InPlace') {
                     $delays = $Item.RetryPolicy['modes']['InPlace']['delaySeconds']

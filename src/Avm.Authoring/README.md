@@ -171,6 +171,14 @@ In Actions, retain state even when deployment fails, and upload it as an
 artifact for recovery after the runner exits. Recovery is possible only
 after that upload finishes.
 
+Managed workflows renew sign-in and run bounded cleanup after cancellation.
+Bicep groups are tagged at creation; the Bicep deployment record and saved
+state provide exact recovery after a canceled job. Terraform cancellation
+cleanup reopens local state, tags all resource groups already recorded by
+Terraform, and runs `terraform destroy`. A workflow cannot resume cleanup if
+the runner itself is lost before the post-cancel step; origin tags make the
+external reaper a reliable fallback for resources whose creation completed.
+
 To resume cleanup without replaying assertions or hooks, pass a trusted
 state file and its explicit target identity:
 
@@ -183,6 +191,14 @@ state for recovery. `--keep-resources` runs assertions but skips both the
 post hook and cleanup. `--use-ci-inputs` opts into typed CI values and token
 inputs; explicit parameters override them. See
 `Get-Help Invoke-AvmTestE2e -Full` for inputs, retries and phase options.
+
+Managed Bicep and Terraform resource groups receive `avm-source-repo`,
+`avm-module`, `avm-test`, `avm-run-id`, `avm-run-url`, `avm-run-attempt`,
+`avm-pr` when applicable, and `avm-created` tags. Bicep also retains its
+run-ownership tag. Terraform examples own their configuration, so tagging is
+performed from Terraform state before destroy rather than by injecting provider
+configuration or policy. A process terminated before any state is written
+cannot be tagged by that process.
 
 ## Module metadata
 

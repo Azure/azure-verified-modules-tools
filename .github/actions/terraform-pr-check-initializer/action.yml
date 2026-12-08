@@ -1,0 +1,222 @@
+name: Initialize Terraform module checks
+description: Select metadata-declared Terraform modules and prepare their checks.
+inputs:
+  tools-ref:
+    description: Full Tools commit SHA used to pin this action.
+    required: true
+  modulePaths:
+    description: Comma-separated module paths for a manual replay.
+    required: false
+    default: ''
+  authoringSource:
+    description: Gallery package or reviewed Tools repository source.
+    default: gallery
+  authoringRef:
+    description: Gallery version or Tools repository reference.
+    default: ''
+outputs:
+  moduleMatrix:
+    description: JSON matrix of selected module identities and environments.
+    value: ${{ steps.initialize.outputs.moduleMatrix }}
+  hasModules:
+    description: Whether the matrix contains any modules.
+    value: ${{ steps.initialize.outputs.hasModules }}
+  targetCommit:
+    description: Exact checkout SHA for the selected checks.
+    value: ${{ steps.initialize.outputs.targetCommit }}
+  authoringArtifact:
+    description: Prepared Avm.Authoring runtime for all selected modules.
+    value: ${{ steps.authoring.outputs.artifact }}
+  requiredRequested:
+    description: Whether a live pull request label requests required E2E tests.
+    value: ${{ steps.initialize.outputs.requiredRequested }}
+  optionalRequested:
+    description: Whether a live pull request label requests optional E2E tests.
+    value: ${{ steps.initialize.outputs.optionalRequested }}
+runs:
+  using: composite
+  steps:
+    - name: Validate tools revision
+      shell: pwsh
+      env:
+        TOOLS_REF: ${{ inputs.tools-ref }}
+      run: |
+        if ($env:TOOLS_REF -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'tools-ref must be the full immutable SHA used by the caller.'
+        }
+    - name: Check out caller
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      with:
+        ref: ${{ github.sha }}
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Check out workflow support
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      with:
+        repository: Azure/azure-verified-modules-tools
+        ref: ${{ inputs.tools-ref }}
+        path: .avm-tools
+        persist-credentials: false
+    - name: Read current pull request labels
+      if: github.event_name == 'pull_request'
+      id: labels
+      uses: Azure/azure-verified-modules-tools/.github/actions/pull-request-labels@f336012d8b69f57ae65193f8a5c79141660078c5
+      with:
+        pullRequestNumber: ${{ github.event.pull_request.number }}
+    - name: Select cutover modules
+      id: initialize
+      shell: pwsh
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        MODULE_PATHS: ${{ inputs.modulePaths }}
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+        PR_LABELS: ${{ steps.labels.outputs.names || '[]' }}
+        CREDENTIALS_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.head.repo.fork }}
+        TARGET_COMMIT: ${{ github.sha }}
+        TOOLS_REF: ${{ inputs.tools-ref }}
+        REPOSITORY_ID: ${{ github.repository_id }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        if ($env:GITHUB_REPOSITORY -cne 'Azure/avm' -or
+            $env:EVENT_NAME -cnotin @('pull_request', 'workflow_dispatch')) {
+            throw 'Terraform monorepo PR checks are restricted to Azure/avm pull requests and manual dispatches.'
+        }
+        if ((& git -C (Join-Path $env:GITHUB_WORKSPACE '.avm-tools') rev-parse HEAD).Trim() -cne
+            $env:TOOLS_REF) {
+            throw 'The protected Tools configuration must be the exact workflow revision.'
+        }
+        Import-Module (Join-Path $env:GITHUB_WORKSPACE '.avm-tools' 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') `
+            -Force -ErrorAction Stop
+        $config = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE `
+            '.avm-tools' 'repository-management' 'repository-config' 'config.json') -Raw |
+            ConvertFrom-Json -AsHashtable
+        $monorepo = $config.terraformMonorepo
+        if ($monorepo.repository -cne $env:GITHUB_REPOSITORY -or
+            [string]$monorepo.repositoryId -cne $env:REPOSITORY_ID -or
+            $monorepo.requiredCheck -cne 'Report check status' -or
+            $monorepo.defaultBranch -cne 'main') {
+            throw 'Protected Tools configuration does not describe this monorepo and aggregate check.'
+        }
+        if ($env:TARGET_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or
+            (& git rev-parse HEAD).Trim() -cne $env:TARGET_COMMIT) {
+            throw 'The checkout must match the selected test target SHA.'
+        }
+        if ($env:EVENT_NAME -ceq 'pull_request') {
+            $history = & git rev-list --parents -n 1 $env:TARGET_COMMIT --
+            if ($LASTEXITCODE -ne 0) {
+                throw 'The tested pull request merge commit is unavailable.'
+            }
+            $parents = @(([string]$history).Split(
+                ' ', [StringSplitOptions]::RemoveEmptyEntries))
+            if ($parents.Count -ne 3 -or $parents[0] -cne $env:TARGET_COMMIT -or
+                $parents[1] -cne $env:PR_BASE -or $parents[2] -cne $env:PR_HEAD) {
+                throw 'The selected target must be the pull request merge commit with the approved base and head parents.'
+            }
+        }
+        $requested = @(
+            $env:MODULE_PATHS -split ',' |
+                ForEach-Object { $_.Trim() } |
+                Where-Object { $_ }
+        )
+        $changed = @(
+            if ($env:EVENT_NAME -ceq 'pull_request') {
+                $mergeBase = @(& git merge-base $env:PR_BASE $env:PR_HEAD)
+                if ($LASTEXITCODE -ne 0 -or $mergeBase.Count -ne 1 -or
+                    [string]$mergeBase[0] -cnotmatch '^[0-9a-f]{40}$') {
+                    throw 'The pull request merge base could not be read.'
+                }
+                $output = @(& git diff --no-renames --name-only -z `
+                        ([string]$mergeBase[0]) $env:PR_HEAD)
+                if ($LASTEXITCODE -ne 0) {
+                    throw 'The pull request base/head change set could not be read.'
+                }
+                $output | ForEach-Object { $_ -split "`0" } |
+                    Where-Object { $_ }
+            }
+        )
+        if ($requested.Count -gt 0 -and $env:EVENT_NAME -cne 'workflow_dispatch') {
+            throw 'Requested module paths are supported only on manual dispatch.'
+        }
+        $component = '[a-z0-9]+(?:-[a-z0-9]+)*'
+        $rootPattern = "tf/(?:res/$component/$component|(?:ptn|utl)/$component)"
+        $roots = @(
+            if ($env:EVENT_NAME -ceq 'pull_request') {
+                    foreach ($path in $changed) {
+                        if ($path -cmatch "^($rootPattern)(?:/|$)") {
+                            $Matches[1]
+                        }
+                        elseif ($path -ceq 'tf' -or $path.StartsWith('tf/', [StringComparison]::Ordinal)) {
+                            throw "Terraform changes outside a metadata-declared module are not a releasable PR: $path"
+                        }
+                    }
+            }
+            else {
+                    foreach ($path in $requested) {
+                        if ($path -cnotmatch "^$rootPattern$") { throw "Invalid requested Terraform module path: $path" }
+                        $path
+                    }
+            }
+        ) | Sort-Object -CaseSensitive -Unique
+        $roots = @($roots | Where-Object { $_ })
+        # shortcut: GitHub Actions limits a matrix to 256 jobs; shard when a run needs more.
+        if ($roots.Count -gt 256) {
+            throw "Selected $($roots.Count) Terraform modules; the matrix limit is 256. Split the change or dispatch smaller batches."
+        }
+        $authoring = Get-Module Avm.Authoring -ErrorAction Stop
+        $selected = @(
+            foreach ($path in $roots) {
+                    $location = Join-Path $env:GITHUB_WORKSPACE $path
+                    $module = if (Test-Path -LiteralPath $location -PathType Container) {
+                        & $authoring {
+                            param($Path)
+                            Get-AvmTerraformMonorepoModule -Path $Path
+                        } $location
+                    }
+                    if ($null -eq $module -or $module.ModulePath -cne $path) {
+                        throw "Terraform changes outside a metadata-declared module are not a releasable PR: $path has no valid root metadata."
+                    }
+                    $module
+            }
+        )
+        $labels = @()
+        if ($env:EVENT_NAME -ceq 'pull_request') {
+            $labels = @(ConvertFrom-Json -InputObject $env:PR_LABELS)
+            if ($selected.Count -gt 1) {
+                Write-Output ("::warning::Multi-module release PR: {0}." -f
+                    (($selected.ModulePath | Sort-Object) -join ', '))
+            }
+        }
+        $testEnvironments = $monorepo['testEnvironmentModules']
+        $matrix = @(
+            $selected | Sort-Object ModulePath | ForEach-Object {
+                $module = $_
+                $environment = if ($env:CREDENTIALS_ALLOWED -ceq 'true' -and
+                    $testEnvironments -and $testEnvironments[$module.ModuleId] -ceq $module.ModulePath) {
+                    "tf-$($module.ModuleId)"
+                }
+                @{
+                    moduleId = $_.ModuleId
+                    modulePath = $_.ModulePath
+                    moduleType = $_.ModuleType
+                    environmentName = [string]$environment
+                }
+            }
+        )
+        "moduleMatrix=$(ConvertTo-Json -InputObject @{ include = $matrix } -Depth 10 -Compress)" |
+            Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        "hasModules=$(([bool]($matrix.Count -gt 0)).ToString().ToLowerInvariant())" |
+            Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        "targetCommit=$env:TARGET_COMMIT" |
+            Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        $optional = $labels -ccontains 'PR: Run All E2E Tests'
+        $required = $optional -or $labels -ccontains 'PR: Run Required E2E Tests'
+        "requiredRequested=$($required.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+        "optionalRequested=$($optional.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+    - name: Prepare authoring runtime
+      id: authoring
+      if: steps.initialize.outputs.hasModules == 'true'
+      uses: ./.avm-tools/.github/actions/prepare-authoring
+      with:
+        authoringSource: ${{ inputs.authoringSource }}
+        authoringRef: ${{ inputs.authoringRef }}

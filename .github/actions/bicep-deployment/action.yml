@@ -120,6 +120,7 @@ runs:
       env:
         AVM_ACTION_PATH: ${{ github.action_path }}
         MODULE_PATH: ${{ steps.auth.outputs.modulePath }}
+        AVM_TEST_MODULE_PATH: ${{ steps.auth.outputs.modulePath }}
       run: |
         $root = [IO.Path]::GetFullPath((Join-Path $env:AVM_ACTION_PATH '..' '..' '..'))
         . (Join-Path $root 'scripts' 'bicep-workflows' 'Common.ps1')
@@ -185,7 +186,7 @@ runs:
         Invoke-AvmWorkflowE2e @parameters -Confirm:$false
     - name: Sign in to Azure again before tests and clean-up
       id: renew_oidc
-      if: ${{ !cancelled() && (success() || failure()) && steps.deploy.outcome != 'skipped' }}
+      if: ${{ always() && steps.deploy.outcome != 'skipped' }}
       uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
       with:
         client-id: ${{ steps.auth.outputs.clientId }}
@@ -217,7 +218,8 @@ runs:
         }
         Invoke-AvmWorkflowE2e @parameters -Confirm:$false
     - name: Retry deleting leftover test resources (only if an earlier step failed)
-      if: ${{ !cancelled() && failure() && steps.deploy.outcome != 'skipped' && fromJSON(inputs.workflowInput).removeDeployment == 'true' && steps.renew_oidc.outcome == 'success' }}
+      if: ${{ always() && (failure() || cancelled()) && steps.deploy.outcome != 'skipped' && fromJSON(inputs.workflowInput).removeDeployment == 'true' && steps.renew_oidc.outcome == 'success' }}
+      timeout-minutes: 20
       shell: pwsh
       env:
         AVM_ACTION_PATH: ${{ github.action_path }}

@@ -1,5 +1,6 @@
 function Write-AvmBicepWhatIf {
     [CmdletBinding()]
+    [OutputType([System.Management.Automation.ErrorRecord])]
     param(
         [Parameter(Mandatory)] [hashtable] $DeploymentInput,
         [AllowEmptyCollection()] [string[]] $SensitiveValues = @()
@@ -58,5 +59,6 @@ function Write-AvmBicepWhatIf {
         if ((Get-AvmBicepDeploymentErrorKind -ErrorRecord $_) -eq 'Cancellation') { throw }
         $detail = Protect-AvmBicepDiagnosticText -Text $_.Exception.Message -SensitiveValues $SensitiveValues
         Write-AvmLog -Level Warning -Message "What-If could not be completed; validation and deployment continue. $detail"
+        return $_
     }
 }

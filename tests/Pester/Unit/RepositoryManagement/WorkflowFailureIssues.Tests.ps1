@@ -66,6 +66,21 @@ Describe 'Get-AvmWorkflowFailureWorkflows' {
         }
         $workflows.name | Should -Be @('avm.res.storage.storage-account', '.Module - Check and Publish')
     }
+
+    It 'selects Terraform platform workflows from Azure/avm' {
+        Mock Invoke-RepositoryGitHub {
+            @([pscustomobject]@{
+                    workflows = @(
+                        [pscustomobject]@{ id = 1; name = 'Terraform: PR check'; state = 'active' }
+                        [pscustomobject]@{ id = 2; name = 'Terraform: Publish'; state = 'active' }
+                        [pscustomobject]@{ id = 3; name = 'Other automation'; state = 'active' }
+                    )
+                })
+        }
+
+        $workflows = @(Get-AvmWorkflowFailureWorkflows -Repository 'Azure/avm')
+        $workflows.name | Should -Be @('Terraform: PR check', 'Terraform: Publish')
+    }
 }
 
 Describe 'Get-AvmWorkflowFailureRunHistory' {

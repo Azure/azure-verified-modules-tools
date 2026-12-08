@@ -110,16 +110,21 @@ function Test-AvmTerraformReleaseTreeChanged {
     return $diff.ExitCode -eq 1
 }
 
+function Assert-AvmTerraformReleaseTitle {
+    param([long] $PullRequestNumber, [string] $Title)
+
+    if ([string]::IsNullOrWhiteSpace($Title) -or $Title -cnotmatch
+        '^(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^)]+\))?!?: \S.*$') {
+        throw [AvmConfigurationException]::new(
+            "Pull request #$PullRequestNumber must have a conventional-commit title.")
+    }
+}
+
 function Assert-AvmTerraformReleasePullRequest {
     param([Parameter(Mandatory)] [object] $PullRequest)
 
     $number = [long]$PullRequest.number
-    $title = [string]$PullRequest.title
-    if ([string]::IsNullOrWhiteSpace($title) -or $title -cnotmatch
-        '^(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^)]+\))?!?: \S.*$') {
-        throw [AvmConfigurationException]::new(
-            "Pull request #$number must have a conventional-commit title.")
-    }
+    Assert-AvmTerraformReleaseTitle -PullRequestNumber $number -Title ([string]$PullRequest.title)
     $labels = @($PullRequest.labels | ForEach-Object { [string]$_.name })
     $bumpLabels = @($labels | Where-Object {
             $_ -cin @('major', 'minor', 'patch')
@@ -421,98 +426,4 @@ function Add-AvmTerraformReleaseProvenance {
             ''
             $Proposal.Notes
         ) -join "`n")
-}
-
-function Get-AvmTerraformReleaseRepairPlan {
-    param(
-        [Parameter(Mandatory)] [string] $Root,
-        [Parameter(Mandatory)] [string] $TargetCommit,
-        [Parameter(Mandatory)] [string] $Tag
-    )
-
-    Assert-AvmTerraformReleaseContext -Root $Root -TargetCommit $TargetCommit
-    if ($Tag -cnotmatch '^(?<path>tf/(?:res/[a-z0-9-]+/[a-z0-9-]+|(?:ptn|utl)/[a-z0-9-]+))/(?<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))$') {
-        throw [ArgumentException]::new('Repair requires an exact Terraform release tag.')
-    }
-    $modulePath = $Matches.path
-    $version = $Matches.version
-    $entry = Get-AvmTerraformMonorepoModule -Path (Join-Path $Root $modulePath)
-    if ($null -eq $entry -or $entry.ModulePath -cne $modulePath) {
-        throw [InvalidOperationException]::new("Repair tag '$Tag' does not match target metadata.")
-    }
-    $ref = Invoke-AvmGitHubApi -Endpoint "repos/Azure/avm/git/ref/tags/$Tag"
-    if ($ref.ref -cne "refs/tags/$Tag" -or $ref.object.type -cne 'tag' -or
-        $ref.object.sha -cnotmatch '^[0-9a-f]{40}$') {
-        throw [InvalidOperationException]::new("Repair tag '$Tag' must be an exact annotated tag.")
-    }
-    $object = Invoke-AvmGitHubApi -Endpoint "repos/Azure/avm/git/tags/$($ref.object.sha)"
-    if ($object.sha -cne $ref.object.sha -or $object.tag -cne $Tag -or
-        $object.object.type -cne 'commit' -or $object.object.sha -cne $TargetCommit) {
-        throw [InvalidOperationException]::new("Repair tag '$Tag' does not annotate the selected commit.")
-    }
-    $escapedTag = [regex]::Escape($Tag)
-    $pattern = '\AAVM Terraform release ' + $escapedTag + '\nBump: (?<bump>major|minor|patch)\nPull requests: (?<requests>#[1-9][0-9]*(?:, #[1-9][0-9]*)*)\nProposal digest: [0-9a-f]{64}\n\n(?<notes>[\s\S]+)\z'
-    if ($object.message -cnotmatch $pattern) {
-        throw [InvalidOperationException]::new("Repair tag '$Tag' lacks Terraform release provenance.")
-    }
-    $proposal = [pscustomobject]@{
-        ModuleId     = $entry.ModuleId
-        ModulePath   = $modulePath
-        Repository   = $entry.Repository
-        Version      = $version
-        Tag          = $Tag
-        Bump         = $Matches.bump
-        PullRequests = @($Matches.requests -split ', ' | ForEach-Object { [long]$_.Substring(1) })
-        Notes        = $Matches.notes
-        TargetCommit = $TargetCommit
-    }
-    Add-AvmTerraformReleaseProvenance -Proposal $proposal
-    if ($object.tagger.name -cne $proposal.TaggerName -or
-        $object.tagger.email -cne $proposal.TaggerEmail -or
-        $object.message -cne $proposal.Annotation) {
-        throw [InvalidOperationException]::new("Repair tag '$Tag' has unexpected tagger identity or provenance.")
-    }
-    return $proposal
-}
-
-function Set-AvmTerraformSourceReleaseInternal {
-    [CmdletBinding(SupportsShouldProcess)]
-    param(
-        [Parameter(Mandatory)] [string] $Tag,
-        [Parameter(Mandatory)] [string] $Body
-    )
-
-    $existing = Invoke-AvmGitHubApi `
-        -Endpoint "repos/Azure/avm/releases/tags/$Tag" -AllowNotFound
-    if ($null -eq $existing) {
-        $release = @{
-            tag_name = $Tag
-            name     = $Tag
-            body     = $Body
-        }
-        if ($PSCmdlet.ShouldProcess($Tag, 'Create missing source GitHub Release')) {
-            Invoke-AvmGitHubApi -Method POST `
-                -Endpoint 'repos/Azure/avm/releases' -Body $release | Out-Null
-        }
-        return
-    }
-    Assert-AvmReleaseBodyInternal -Body ([string]$existing.body) -Expected $Body
-}
-
-function Repair-AvmTerraformSourceRelease {
-    [CmdletBinding(SupportsShouldProcess)]
-    param(
-        [Parameter(Mandatory)] [string] $Root,
-        [Parameter(Mandatory)] [string] $TargetCommit,
-        [Parameter(Mandatory)] [string] $Tag,
-        [Parameter(Mandatory)] [string] $ExpectedProposalId
-    )
-
-    $plan = Get-AvmTerraformReleaseRepairPlan -Root $Root -TargetCommit $TargetCommit -Tag $Tag
-    if ($plan.ProposalId -cne $ExpectedProposalId) {
-        throw [InvalidOperationException]::new('The release repair proposal changed after approval.')
-    }
-    if ($PSCmdlet.ShouldProcess($Tag, 'Repair the source GitHub Release')) {
-        Set-AvmTerraformSourceReleaseInternal -Tag $Tag -Body $plan.Annotation
-    }
 }
