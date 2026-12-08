@@ -45,6 +45,28 @@ function Assert-AvmTerraformReleaseTagCandidate {
     }
 }
 
+function Test-AvmTerraformReleaseImportedTag {
+    param([string] $Root, [string] $ModulePath, [string] $TargetCommit, [string] $Tag, [object] $Record)
+
+    if ($Record.ObjectId -ceq $Record.Commit) { return $false }
+    $path = ".github/terraform-imports/$ModulePath.json"
+    $file = Invoke-AvmReleaseGit -Root $Root -Arguments @('ls-tree', $TargetCommit, '--', $path)
+    if ([string]::IsNullOrWhiteSpace($file.StdOut)) { return $false }
+    $json = Invoke-AvmReleaseGit -Root $Root -Arguments @('show', "${TargetCommit}:$path")
+    try {
+        $imports = ConvertFrom-Json -InputObject $json.StdOut -AsHashtable -NoEnumerate -ErrorAction Stop
+    }
+    catch [ArgumentException] {
+        throw [AvmConfigurationException]::new("Terraform import record '$path' contains invalid JSON.", $_.Exception)
+    }
+    if ($imports -isnot [Collections.IDictionary]) {
+        throw [AvmConfigurationException]::new("Terraform import record '$path' must be a JSON object keyed by tag.")
+    }
+    $entry = $imports[$Tag]
+    return ($entry -is [Collections.IDictionary] -and $entry['SourceObjectId'] -ceq $Record.ObjectId -and
+        $entry['SourceCommit'] -ceq $Record.Commit)
+}
+
 function Get-AvmTerraformReleaseTagState {
     param(
         [Parameter(Mandatory)] [string] $Root,
@@ -77,6 +99,7 @@ function Get-AvmTerraformReleaseTagState {
     }
     $laterCommit = $TargetCommit
     $laterRef = 'the release target'
+    $laterTag = $null
     foreach ($tag in $ordered) {
         $commit = $Tags[$tag].Commit
         if ($commit -cne $laterCommit) {
@@ -95,8 +118,15 @@ function Get-AvmTerraformReleaseTagState {
                 throw [InvalidOperationException]::new("Cannot verify Terraform release ancestry for '$tag': $($ancestor.StdErr)")
             }
         }
+        if ($laterTag -and -not (Test-AvmTerraformReleaseTreeChanged -Root $Root -ModulePath $ModulePath `
+                    -BaseCommit $commit -TargetCommit $laterCommit) -and
+            -not (Test-AvmTerraformReleaseImportedTag -Root $Root -ModulePath $ModulePath `
+                    -TargetCommit $TargetCommit -Tag $laterTag -Record $Tags[$laterTag])) {
+            throw [AvmConfigurationException]::new("Terraform release tag '$laterTag' has no net module change since '$tag'.")
+        }
         $laterCommit = $commit
         $laterRef = "'$tag'"
+        $laterTag = $tag
     }
     $reusedTag = if ($ordered.Count -gt 0 -and
         $Tags[$ordered[0]].Commit -ceq $TargetCommit) {

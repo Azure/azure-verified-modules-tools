@@ -440,6 +440,12 @@ Do not turn it into an always-running migration framework.
    legacy tag, annotate the new tag with its original repository and ref.
    Leave all legacy tags unchanged. Reject missing objects, collisions,
    divergent aliases, or annotation text that cannot be preserved byte-for-byte.
+   Commit the reviewed mapping to the monorepo at
+   `.github/terraform-imports/<module-path>.json`, keyed by
+   `<module-path>/X.Y.Z`. Record `SourceObjectId` (the annotated tag object's
+   SHA) separately from `SourceCommit` (its peeled commit SHA), plus
+   `LegacyRef` and `LegacyCommit`. Only an exact mapped source tag may have
+   the same module tree as its predecessor.
 1. After history import, inspect each module-root `_header.md` and editorially
    move only useful module-specific guidance into the optional root
    `README.notes.md`. Omit headings, descriptions, and boilerplate already

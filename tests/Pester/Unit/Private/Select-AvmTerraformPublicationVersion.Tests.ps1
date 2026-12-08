@@ -8,7 +8,7 @@ BeforeAll {
 
         [pscustomobject]@{
             Ref             = "refs/tags/tf/ptn/example-repo/$Version"
-            ObjectId        = if ($Historical) { $Commit } else { 'b' * 40 }
+            ObjectId        = if ($Historical) { 'f' * 40 } else { 'b' * 40 }
             Commit          = $Commit
             IsOnMain        = $true
             AncestorCommits = $Ancestors
@@ -20,7 +20,7 @@ BeforeAll {
     }
 
     function New-PublicationMapping {
-        @{ SourceObjectId = 'a' * 40; SourceCommit = 'a' * 40; LegacyRef = 'v0.1.3'; LegacyCommit = 'd' * 40 }
+        @{ SourceObjectId = 'f' * 40; SourceCommit = 'a' * 40; LegacyRef = 'v0.1.3'; LegacyCommit = 'd' * 40 }
     }
 
     function Get-PublicationSelection {
@@ -60,7 +60,7 @@ Describe 'Terraform publication version selection' {
         $selection[0].Reason | Should -Match 'supported range'
     }
 
-    It 'skips a verified lightweight import even when its source predates metadata' {
+    It 'skips an annotated source import mapped to a lightweight legacy tag before source metadata' {
         $tags = @(New-PublicationTag '0.1.3' -Historical
             New-PublicationTag '0.1.4' -Commit ('c' * 40) -Ancestors ('a' * 40))
         $selection = @(Get-PublicationSelection -Tags $tags -Legacy @{ 'v0.1.3' = 'd' * 40 } `
