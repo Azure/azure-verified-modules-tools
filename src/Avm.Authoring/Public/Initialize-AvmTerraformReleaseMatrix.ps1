@@ -9,7 +9,8 @@ function Initialize-AvmTerraformReleaseMatrix {
         module's latest canonical monorepo tag. Exactly one major, minor, or
         patch label selects the bump. Temporarily, major increments the minor
         version. Malformed version tags are warned about and ignored. A canonical
-        version outside the supported range or an unverified baseline stops planning.
+        version outside the supported range, an unverified baseline, or out-of-order
+        tag ancestry blocks the module. Fleet planning warns and continues.
         A module whose latest valid tag points at the target has no new release.
         Fleet planning warns and skips changes above a v1+ baseline.
         Explicit requests to release changes above a v1+ baseline fail.

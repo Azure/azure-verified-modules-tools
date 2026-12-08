@@ -435,10 +435,11 @@ Do not turn it into an always-running migration framework.
 1. Disable Actions and let in-flight runs drain. Capture final refs only after
    the queue is empty.
 1. Import the reviewed history into the exact mapped module path. Resolve every
-   existing standalone release to the canonical
-   `<module-path>/X.Y.Z` tag; reject missing objects, collisions, divergent
-   aliases, and annotations that cannot be preserved byte-for-byte. Record
-   anomalies instead of normalizing them silently.
+   existing standalone release to an annotated `<module-path>/X.Y.Z` tag
+   in the monorepo. Preserve existing annotation text; for a lightweight
+   legacy tag, annotate the new tag with its original repository and ref.
+   Leave all legacy tags unchanged. Reject missing objects, collisions,
+   divergent aliases, or annotation text that cannot be preserved byte-for-byte.
 1. After history import, inspect each module-root `_header.md` and editorially
    move only useful module-specific guidance into the optional root
    `README.notes.md`. Omit headings, descriptions, and boilerplate already

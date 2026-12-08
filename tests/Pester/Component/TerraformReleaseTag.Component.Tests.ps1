@@ -135,6 +135,9 @@ Describe 'Component: Terraform release tag identity' -Tag Component {
         & git -C $script:root config "url.$($script:remote).insteadOf" $origin
         (& git -C $script:root remote get-url origin).Trim() | Should -BeExactly $script:remote
         (& git -C $script:root remote get-url --push origin).Trim() | Should -BeExactly $script:remote
+        & git -C $script:root tag 'v0.1.3' $script:target
+        & git -C $script:root tag -a "$modulePath/0.1.3" -m 'Imported from Azure/terraform-azurerm-avm-ptn-example-repo v0.1.3' $script:target
+        & git -C $script:root push --quiet origin "refs/tags/$modulePath/0.1.3"
         $module = New-Item -ItemType Directory -Path (Join-Path $script:root $modulePath) -Force
         @{
             '$schema' = 'https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/avm-module-metadata.schema.json'
@@ -164,6 +167,8 @@ Describe 'Component: Terraform release tag identity' -Tag Component {
         }
         $planArgs = @{ Root = $script:root; ModulePath = $modulePath; TargetCommit = $emergency; SkipModuleVersionCheck = $true }
         $approved = Initialize-AvmTerraformReleaseMatrix @planArgs
+        $approved.Version | Should -BeExactly '0.1.4'
+        (& git -C $script:root cat-file -t 'v0.1.3').Trim() | Should -BeExactly 'commit'
         & git -C $script:root tag -a $approved.Tag -m 'Human-written emergency notes'
         & git -C $script:root push --quiet origin main "refs/tags/$($approved.Tag)"
         $manualObject = (& git --git-dir $script:remote rev-parse "refs/tags/$($approved.Tag)").Trim()
@@ -178,15 +183,15 @@ Describe 'Component: Terraform release tag identity' -Tag Component {
         & git -C $script:root push --quiet origin main
         $planArgs.TargetCommit = (& git -C $script:root rev-parse HEAD).Trim()
         $next = Initialize-AvmTerraformReleaseMatrix @planArgs
-        $next.Version | Should -BeExactly '0.0.2'
+        $next.Version | Should -BeExactly '0.1.5'
         $next.PullRequests | Should -Be @(42)
         $publishArgs = @{ ExpectedTag = $next.Tag; ExpectedProposalId = $next.ProposalId; Confirm = $false }
         (Set-AvmTerraformReleaseTags @planArgs @publishArgs).Created | Should -BeTrue
         (Set-AvmTerraformReleaseTags @planArgs @publishArgs).Reused | Should -BeTrue
 
-        & git -C $script:root tag "$modulePath/0.0.3"
-        & git -C $script:root push --quiet origin "refs/tags/$modulePath/0.0.3"
-        { Initialize-AvmTerraformReleaseMatrix @planArgs } | Should -Throw '*occupied by an unverified lightweight tag*'
+        & git -C $script:root tag "$modulePath/0.1.6"
+        & git -C $script:root push --quiet origin "refs/tags/$modulePath/0.1.6"
+        { Initialize-AvmTerraformReleaseMatrix @planArgs } | Should -Throw '*Import tags must be annotated in the monorepo*'
     }
 
 }

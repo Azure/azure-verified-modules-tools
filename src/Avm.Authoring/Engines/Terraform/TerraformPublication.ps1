@@ -39,14 +39,18 @@ function Select-AvmTerraformPublicationVersion {
     }
 
     $prefix = "refs/tags/$ModulePath/"
+    $held = $false
     foreach ($tag in $SourceTags) {
         if (-not $tag.Ref.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
         $text = $tag.Ref.Substring($prefix.Length)
         $version = $null
-        if ($text -cnotmatch "\A$stableVersion\z" -or -not [version]::TryParse($text, [ref]$version)) {
+        $canonical = $text -cmatch "\A$stableVersion\z"
+        if (-not $canonical -or -not [version]::TryParse($text, [ref]$version)) {
+            if ($canonical) { $held = $true }
             [pscustomobject]@{
                 Ref = $tag.Ref; Version = $text; ObjectId = $tag.ObjectId; Commit = $tag.Commit
-                Status = 'Rejected'; Reason = 'Invalid version'
+                Status = if ($canonical) { 'Blocked' } else { 'Rejected' }
+                Reason = if ($canonical) { 'Version exceeds the supported range' } else { 'Invalid version' }
             }
             continue
         }
@@ -90,7 +94,7 @@ function Select-AvmTerraformPublicationVersion {
         }
     }
 
-    $held = $discrepancies.Count -gt 0
+    $held = $held -or $discrepancies.Count -gt 0
     $previous = $null
     # TreeId is the module subtree at Commit; AncestorCommits contains verified predecessors from the same snapshot.
     foreach ($version in $ordered) {

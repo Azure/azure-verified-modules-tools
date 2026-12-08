@@ -154,13 +154,14 @@ Describe 'Terraform monorepo release planning' {
         }
     }
 
-    It 'skips a same-target v1 tag without losing 0.x releases when encountered <Order>' -ForEach @(
-        @{ Order = 'first'; Names = @('advanced', 'example-repo') }
-        @{ Order = 'last'; Names = @('example-repo', 'advanced') }
+    It 'keeps healthy fleet releases when another module has <Case>' -ForEach @(
+        @{ Case = 'a same-target v1 tag first'; Names = @('advanced', 'example-repo'); BadTag = $false }
+        @{ Case = 'a same-target v1 tag last'; Names = @('example-repo', 'advanced'); BadTag = $false }
+        @{ Case = 'an out-of-range tag'; Names = @('advanced', 'example-repo'); BadTag = $true }
     ) {
         $fixture = New-TerraformReleaseFixture
-        InModuleScope Avm.Authoring -Parameters @{ Names = $Names; F = $fixture } {
-            param($Names, $F)
+        InModuleScope Avm.Authoring -Parameters @{ Names = $Names; F = $fixture; BadTag = $BadTag } {
+            param($Names, $F, $BadTag)
             Mock Get-AvmTerraformMonorepoIndex {
                 foreach ($name in $Names) {
                     @{
@@ -173,7 +174,8 @@ Describe 'Terraform monorepo release planning' {
             }
             Mock Get-AvmReleaseRemoteTags {
                 if ($Pattern -ceq 'tf/ptn/advanced/*') {
-                    @{ 'tf/ptn/advanced/0.9.0' = @{ Commit = $F.Base }; 'tf/ptn/advanced/1.0.0' = @{ Commit = $F.Target } }
+                    $version = if ($BadTag) { '2147483648.0.0' } else { '1.0.0' }
+                    @{ 'tf/ptn/advanced/0.9.0' = @{ Commit = $F.Base }; "tf/ptn/advanced/$version" = @{ Commit = $F.Target } }
                 }
                 else {
                     @{ 'tf/ptn/example-repo/0.1.3' = @{ Commit = $F.Base } }
@@ -184,12 +186,19 @@ Describe 'Terraform monorepo release planning' {
                 @{ Number = 42; Title = 'fix: test'; Bump = 'patch'; AdditionalNote = '' }
             }
             $plan = @(Initialize-AvmTerraformReleaseMatrix -Root $F.Root -TargetCommit $F.Target `
-                    -SkipModuleVersionCheck)
+                    -SkipModuleVersionCheck -WarningVariable skipped)
             $plan.Tag | Should -BeExactly 'tf/ptn/example-repo/0.1.4'
-            @(
+            if ($BadTag) {
+                [string]$skipped[0] | Should -Match 'Skipping Terraform release.*advanced.*supported version range'
+                {
+                    Initialize-AvmTerraformReleaseMatrix -Root $F.Root -TargetCommit $F.Target `
+                        -ModulePath 'tf/ptn/advanced' -SkipModuleVersionCheck
+                } | Should -Throw '*exceeds the supported version range*'
+            }
+            else {
                 Initialize-AvmTerraformReleaseMatrix -Root $F.Root -TargetCommit $F.Target `
-                    -ModulePath 'tf/ptn/advanced' -SkipModuleVersionCheck
-            ) | Should -HaveCount 0
+                    -ModulePath 'tf/ptn/advanced' -SkipModuleVersionCheck | Should -BeNullOrEmpty
+            }
         }
     }
 
@@ -211,18 +220,18 @@ Describe 'Terraform monorepo release planning' {
         }
     }
 
-    It 'fails closed for a canonical tag outside the supported version range' {
+    It 'does not use a newer version that points behind the previous release' {
         $fixture = New-TerraformReleaseFixture
         InModuleScope Avm.Authoring -Parameters @{ F = $fixture } {
             param($F)
             Mock Get-AvmReleaseRemoteTags {
-                @{ 'tf/ptn/example-repo/2147483648.0.0' = @{ Commit = $F.Target } }
+                @{ 'tf/ptn/example-repo/0.1.3' = @{ Commit = $F.Target }; 'tf/ptn/example-repo/0.1.4' = @{ Commit = $F.Base } }
             }
             Mock Get-AvmTerraformReleasePullRequest { throw 'Unexpected PR lookup' }
             {
                 Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
-                    -TargetCommit $F.Target -SkipModuleVersionCheck
-            } | Should -Throw '*2147483648.0.0*exceeds the supported version range*'
+                    -ModulePath 'tf/ptn/example-repo' -TargetCommit $F.Target -SkipModuleVersionCheck
+            } | Should -Throw '*0.1.3*not an ancestor*0.1.4*'
         }
     }
 

@@ -53,6 +53,13 @@ Describe 'Terraform publication version selection' {
         @($selection | Where-Object Status -eq Rejected).Version | Should -Be @('0.099.0')
     }
 
+    It 'blocks the module when a canonical source version exceeds the supported range' {
+        $tags = @(New-PublicationTag '0.0.2147483648'; New-PublicationTag '0.1.0')
+        $selection = @(Get-PublicationSelection -Tags $tags)
+        $selection.Status | Should -Be @('Blocked', 'Blocked')
+        $selection[0].Reason | Should -Match 'supported range'
+    }
+
     It 'skips a verified lightweight import even when its source predates metadata' {
         $tags = @(New-PublicationTag '0.1.3' -Historical
             New-PublicationTag '0.1.4' -Commit ('c' * 40) -Ancestors ('a' * 40))

@@ -28,7 +28,8 @@ function Assert-AvmTerraformReleaseTagCandidate {
     param([string] $Root, [string] $Tag, [object] $Record)
 
     if ($Record.ObjectId -ceq $Record.Commit) {
-        throw [AvmConfigurationException]::new("Terraform release tag '$Tag' is occupied by an unverified lightweight tag.")
+        throw [AvmConfigurationException]::new(
+            "Terraform release tag '$Tag' is occupied by a lightweight tag. Import tags must be annotated in the monorepo; legacy tags can stay lightweight.")
     }
     $available = Invoke-AvmReleaseGit -Root $Root `
         -Arguments @('cat-file', '-e', $Record.ObjectId) -AllowFailure
@@ -74,6 +75,29 @@ function Get-AvmTerraformReleaseTagState {
     if ($ordered.Count -gt 0) {
         Assert-AvmTerraformReleaseTagCandidate -Root $Root -Tag $ordered[0] -Record $Tags[$ordered[0]]
     }
+    $laterCommit = $TargetCommit
+    $laterRef = 'the release target'
+    foreach ($tag in $ordered) {
+        $commit = $Tags[$tag].Commit
+        if ($commit -cne $laterCommit) {
+            $available = Invoke-AvmReleaseGit -Root $Root `
+                -Arguments @('cat-file', '-e', "${commit}^{commit}") -AllowFailure
+            if ($available.ExitCode -ne 0) {
+                $null = Invoke-AvmReleaseGit -Root $Root `
+                    -Arguments @('fetch', '--no-tags', 'origin', $commit) -Remote
+            }
+            $ancestor = Invoke-AvmReleaseGit -Root $Root `
+                -Arguments @('merge-base', '--is-ancestor', $commit, $laterCommit) -AllowFailure
+            if ($ancestor.ExitCode -eq 1) {
+                throw [AvmConfigurationException]::new("Terraform release tag '$tag' is not an ancestor of $laterRef.")
+            }
+            if ($ancestor.ExitCode -ne 0) {
+                throw [InvalidOperationException]::new("Cannot verify Terraform release ancestry for '$tag': $($ancestor.StdErr)")
+            }
+        }
+        $laterCommit = $commit
+        $laterRef = "'$tag'"
+    }
     $reusedTag = if ($ordered.Count -gt 0 -and
         $Tags[$ordered[0]].Commit -ceq $TargetCommit) {
         $ordered[0]
@@ -93,23 +117,8 @@ function Get-AvmTerraformReleaseTagState {
     else {
         [version]$baselineTag[0].Substring($ModulePath.Length + 1)
     }
-    if ($baseCommit) {
-        if ($reusedTag) {
-            Assert-AvmTerraformReleaseTagCandidate -Root $Root -Tag $baselineTag[0] -Record $Tags[$baselineTag[0]]
-        }
-        $available = Invoke-AvmReleaseGit -Root $Root `
-            -Arguments @('cat-file', '-e', "${baseCommit}^{commit}") -AllowFailure
-        if ($available.ExitCode -ne 0) {
-            $null = Invoke-AvmReleaseGit -Root $Root `
-                -Arguments @('fetch', '--no-tags', 'origin', $baseCommit) -Remote
-        }
-        $ancestor = Invoke-AvmReleaseGit -Root $Root `
-            -Arguments @('merge-base', '--is-ancestor', $baseCommit, $TargetCommit) `
-            -AllowFailure
-        if ($ancestor.ExitCode -ne 0) {
-            throw [InvalidOperationException]::new(
-                "The latest release tag for $ModulePath is not an ancestor of the release target.")
-        }
+    if ($baseCommit -and $reusedTag) {
+        Assert-AvmTerraformReleaseTagCandidate -Root $Root -Tag $baselineTag[0] -Record $Tags[$baselineTag[0]]
     }
     return [pscustomobject]@{
         BaseCommit     = $baseCommit
@@ -341,8 +350,15 @@ function Get-AvmTerraformReleasePlanInternal {
     foreach ($entry in $entries) {
         $tags = Get-AvmReleaseRemoteTags -Root $resolvedRoot `
             -Pattern "$($entry.ModulePath)/*" -IncludeObjectId
-        $state = Get-AvmTerraformReleaseTagState -Root $resolvedRoot `
-            -ModulePath $entry.ModulePath -TargetCommit $TargetCommit -Tags $tags -ExpectedTag $ExpectedTag
+        try {
+            $state = Get-AvmTerraformReleaseTagState -Root $resolvedRoot `
+                -ModulePath $entry.ModulePath -TargetCommit $TargetCommit -Tags $tags -ExpectedTag $ExpectedTag
+        }
+        catch [AvmConfigurationException] {
+            if ($ModulePath) { throw }
+            Write-Warning "Skipping Terraform release for '$($entry.ModulePath)': $($_.Exception.Message)"
+            continue
+        }
         if ($state.ReusedTag -and $state.ReusedTag -cne $ExpectedTag) { continue }
         if (-not (Test-AvmTerraformReleaseTreeChanged `
                     -Root $resolvedRoot -ModulePath $entry.ModulePath `
