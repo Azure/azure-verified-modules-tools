@@ -151,9 +151,24 @@ function Export-AvmTerraformModule {
         Write-AvmTerraformExport -Git $git -RepositoryRoot $repositoryRoot -ModulePath $ModulePath `
             -StageRoot $scratch -Expected $expected -ToolRoot $toolRoot -AllowPathFallback:$AllowPathFallback
         if ([IO.Directory]::Exists($destinationFull)) {
-            [IO.Directory]::Delete($destinationFull)
+            $destinationInfo = [IO.DirectoryInfo]::new($destinationFull)
+            if ($destinationInfo.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+                @($destinationInfo.EnumerateFileSystemInfos()).Count) {
+                throw [IO.IOException]::new('The Terraform module export destination must be an empty regular directory.')
+            }
+            foreach ($item in Get-ChildItem -LiteralPath $scratch -Force) {
+                $target = Join-Path $destinationFull $item.Name
+                if ($item.PSIsContainer) {
+                    [IO.Directory]::Move($item.FullName, $target)
+                }
+                else {
+                    [IO.File]::Move($item.FullName, $target)
+                }
+            }
         }
-        [IO.Directory]::Move($scratch, $destinationFull)
+        else {
+            [IO.Directory]::Move($scratch, $destinationFull)
+        }
     }
     finally {
         if ([IO.Directory]::Exists($scratch)) {
@@ -248,13 +263,18 @@ function Write-AvmTerraformExport {
                         $call.source -isnot [string]) {
                         throw [AvmConfigurationException]::new("Module declarations in '$directory' require a static source.")
                     }
-                    $moduleSource = $call.source.Replace('\', '/') -ireplace '^[a-z][a-z0-9+.-]*::', ''
-                    if ($moduleSource -imatch '^(?:/|[a-z]:|~/|file:)') {
+                    $moduleSource = $call.source.Replace('\', '/')
+                    $sourceUrl = $moduleSource -ireplace '^[a-z][a-z0-9+.-]*::', ''
+                    if ($sourceUrl -imatch '^(?:/|[a-z]:|~/|file:)') {
                         throw [AvmConfigurationException]::new(
                             "Terraform configuration in '$directory' references unsupported absolute local module source '$moduleSource'.")
                     }
-                    if ($moduleSource -cnotmatch '^\.\.?/') { continue }
-                    $local = [IO.Path]::GetFullPath((Join-Path $directory $moduleSource))
+                    if ($sourceUrl -cnotmatch '^\.\.?/') { continue }
+                    if ($moduleSource -cne $sourceUrl) {
+                        throw [AvmConfigurationException]::new(
+                            "Terraform configuration in '$directory' references unsupported getter-prefixed local module source '$moduleSource'.")
+                    }
+                    $local = [IO.Path]::GetFullPath((Join-Path $directory $sourceUrl))
                     $relative = [IO.Path]::GetRelativePath($StageRoot, $local).Replace('\', '/').TrimEnd('/')
                     if ($relative -cne '.' -and -not @($expected.Keys | Where-Object {
                                 $_.StartsWith("$relative/", [StringComparison]::Ordinal)

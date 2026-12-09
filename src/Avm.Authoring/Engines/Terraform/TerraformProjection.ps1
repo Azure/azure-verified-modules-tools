@@ -82,13 +82,16 @@ function Get-AvmTerraformProjectionCredit {
     foreach ($line in $history.StdOut -split '\r?\n') {
         if ($line -notmatch '\A(?:(?<credit>Co-authored-by):[ \t]+)?(?<name>[^<>\p{C}]+) <(?<email>[^<>\s]+@[^<>\s]+)>\z') { continue }
         $name, $email, $isCoAuthor = $Matches['name'], $Matches['email'], $Matches['credit']
+        $emailShapedName = $name -match '\S+@\S+'
         if ($email -match '\A(?:(?<id>[1-9][0-9]*)\+)?(?<login>[a-z0-9][a-z0-9-]{0,38})@users\.noreply\.github\.com\z') {
             $login = $Matches.login
             if (-not $credits.ContainsKey($login) -or $Matches['id']) {
+                if ($emailShapedName) { $name = $login }
                 $credits[$login] = "$name <$email>"
             }
         }
         elseif ($isCoAuthor) {
+            if ($emailShapedName) { $name = 'Unidentified co-author' }
             $unresolved[$email] = $name
         }
     }
@@ -152,7 +155,12 @@ function New-AvmTerraformPublicationProjection {
         -not $parts[0].StartsWith("object $Commit`ntype commit`ntag $Tag`n", [StringComparison]::Ordinal)) {
         throw [AvmConfigurationException]::new("Terraform publication tag '$Tag' does not annotate '$Commit'.")
     }
-    $annotation = $parts[1] -creplace '(?m)^-----BEGIN (?<kind>PGP SIGNATURE|PGP MESSAGE|SSH SIGNATURE|SIGNED MESSAGE)-----\r?\n[\s\S]*?\r?\n-----END \k<kind>-----\r?\n?\z', ''
+    $annotation = $parts[1]
+    $signature = [regex]::Match($annotation, '(?m)^-----BEGIN (?<kind>PGP SIGNATURE|PGP MESSAGE|SSH SIGNATURE|SIGNED MESSAGE)-----\r?$', 'RightToLeft')
+    if ($signature.Success -and $annotation.Substring($signature.Index + $signature.Length) -cmatch
+        "(?m)^-----END $($signature.Groups['kind'].Value)-----\r?\n?\z") {
+        $annotation = $annotation.Substring(0, $signature.Index)
+    }
     if ([string]::IsNullOrWhiteSpace($annotation)) {
         throw [AvmConfigurationException]::new("Terraform publication tag '$Tag' has no release notes.")
     }

@@ -98,13 +98,30 @@ module "child" {
         New-ExportGitCommit -Root $script:source -Message 'Initial module'
     }
 
-    It 'exports one clean module and keeps local child modules' {
+    It 'exports into the existing directory and keeps a plain relative child module' {
         $destination = Join-Path $TestDrive 'export'
+        $null = [IO.Directory]::CreateDirectory($destination)
+        if ($IsWindows) {
+            [IO.File]::SetAttributes($destination, [IO.FileAttributes]::Hidden)
+        }
+        else {
+            [IO.File]::SetUnixFileMode($destination, [IO.UnixFileMode]'UserRead,UserWrite,UserExecute')
+        }
+        Mock Read-AvmTerraformConfigurationDocument -ModuleName Avm.Authoring {
+            [pscustomobject]@{ Documents = @(@{ module = @{ child = @{ source = './modules/child' } } }) }
+        } -ParameterFilter { $Path -ceq $StageRoot }
 
         $result = Export-AvmTerraformModule -Root $script:source `
             -ModulePath 'tf/ptn/example-repo' -Destination $destination -SkipModuleVersionCheck
 
         $result.ModuleId | Should -Be 'avm-ptn-example-repo'
+        if ($IsWindows) {
+            [IO.File]::GetAttributes($destination).HasFlag([IO.FileAttributes]::Hidden) | Should -BeTrue
+        }
+        else {
+            [IO.File]::GetUnixFileMode($destination) |
+                Should -Be ([IO.UnixFileMode]'UserRead,UserWrite,UserExecute')
+        }
         Test-Path -LiteralPath (Join-Path $destination 'modules' 'child' 'main.tf') | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $destination '.github' 'workflows' 'ci.yml') | Should -BeFalse
         $readme = Get-Content -LiteralPath (Join-Path $destination 'README.md') -Raw
@@ -136,17 +153,20 @@ module "child" {
                 'Co-authored-by: Contributor <contributor@users.noreply.github.com>'
                 'Co-authored-by: Another <99+another@users.noreply.github.com>'
                 'Co-authored-by: Unlinked Contributor <unlinked@example.invalid>'
+                'Co-authored-by: private-name@example.invalid <private-name@example.invalid>'
+                'Co-authored-by: other-private@example.invalid <100+known-author@users.noreply.github.com>'
             ) -join "`n")
 
+        $signature = "-----BEGIN SSH SIGNATURE-----`nZml4dHVyZQ==`n-----END SSH SIGNATURE-----`n"
         $notes = if ($Automated) { "## Frozen notes`n`nPreserve trailing space. `n`n" } else {
-            "## Frozen notes`n`nPreserve trailing space and literal `u{FFFD}. `n`n"
+            "## Frozen notes`n`nPreserve trailing space and literal `u{FFFD}. `n`n${signature}`nKeep this after the pasted signature.`n`n"
         }
         $annotation = if ($Automated) {
             "AVM Terraform release tf/ptn/example-repo/0.1.4`nBump: patch`nPull requests: #1`nProposal digest: $('a' * 64)`n`n$notes"
         } else { $notes }
         # A Git tag object with SSH armor tests message extraction without relying on a signing tool.
         $tagMessage = if ($Automated) { $annotation } else {
-            $annotation + "-----BEGIN SSH SIGNATURE-----`nZml4dHVyZQ==`n-----END SSH SIGNATURE-----`n"
+            $annotation + $signature
         }
         $legacy = @([pscustomobject]@{
                 Path = 'SUPPORT.md'; Mode = '100644'; Object = '72a727815a03b8da373793c414e379f6fada4296'
@@ -157,9 +177,10 @@ module "child" {
         $projection.Trailers | Should -Be @(
             'Co-authored-by: Another <99+another@users.noreply.github.com>'
             'Co-authored-by: contributor <42+contributor@users.noreply.github.com>'
+            'Co-authored-by: known-author <100+known-author@users.noreply.github.com>'
         )
         $projection.ContributorLinks | Should -Contain 'https://github.com/linked-only'
-        $projection.UnresolvedCoAuthors | Should -Be @('Unlinked Contributor')
+        $projection.UnresolvedCoAuthors | Should -Be @('Unidentified co-author', 'Unlinked Contributor')
         (& git -C $projection.ObjectRepository ls-tree $projection.Tree -- 'asset.bin') |
             Should -BeExactly "100755 blob $blob`tasset.bin"
         foreach ($path in @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md')) {
@@ -206,6 +227,15 @@ module "child" {
 
     It 'rejects malformed UTF-8 rather than rewriting the frozen notes' {
         { Invoke-ProjectionFixture -Notes 'Manual release' -InvalidEncoding } | Should -Throw '*not valid UTF-8*'
+    }
+
+    It 'rejects a getter prefix on an otherwise valid relative child module' {
+        Mock Read-AvmTerraformConfigurationDocument -ModuleName Avm.Authoring {
+            [pscustomobject]@{ Documents = @(@{ module = @{ child = @{ source = 'git::./modules/child' } } }) }
+        } -ParameterFilter { $Path -ceq $StageRoot }
+        { Export-AvmTerraformModule -Root $script:source -ModulePath 'tf/ptn/example-repo' `
+                -Destination (Join-Path $TestDrive 'forced-local') -SkipModuleVersionCheck } |
+            Should -Throw '*getter-prefixed local module source*'
     }
 
     It 'stops on an unknown <Side> policy collision' -ForEach @(
