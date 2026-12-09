@@ -160,6 +160,22 @@ Describe 'Bicep workflow CI parameter inputs' {
             [System.Net.NetworkCredential]::new('', $actual['subscriptionBillingScope']).Password | Should -BeExactly $scope
         }
     }
+
+    It 'routes the vending billing scope to the exact placement root, not other modules' {
+        InModuleScope Avm.Authoring {
+            $scope = '/providers/Microsoft.Billing/billingAccounts/ABC:123/billingProfiles/profile/invoiceSections/section'
+            $parameters = @{
+                TemplateParameters = @{ subscriptionBillingScope = @{ type = 'secureString' } }
+                Variables = @{ VALIDATE_MODULE_BILLING_SCOPES = "{`"avm/ptn/lz/sub-vending`":`"$scope`"}" }
+                Secrets = @{ CI_SUBSCRIPTION_BILLING_SCOPE = 'legacy-scope' }
+            }
+            $placement = Get-AvmBicepCiParameter @parameters -ModulePath 'avm/ptn/mgmt-groups/subscription-placement'
+            $other = Get-AvmBicepCiParameter @parameters -ModulePath 'avm/ptn/mgmt-groups/subscription-placement-extra'
+            [System.Net.NetworkCredential]::new('', $placement['subscriptionBillingScope']).Password | Should -BeExactly $scope
+            [System.Net.NetworkCredential]::new('', $other['subscriptionBillingScope']).Password | Should -BeExactly 'legacy-scope'
+        }
+    }
+
     It 'rejects malformed canonical billing-scope input without exposing its value' {
         InModuleScope Avm.Authoring {
             $failure = $null

@@ -84,7 +84,7 @@ function Get-AvmBicepCiParameter {
             ))) {
             throw [AvmConfigurationException]::new('The module billing-scope map must contain only the canonical invoice-section scope.')
         }
-        if ($ModulePath -ceq $root) {
+        if ($ModulePath -cin @($root, 'avm/ptn/mgmt-groups/subscription-placement')) {
             if (-not $names.ContainsKey('subscriptionBillingScope')) {
                 throw [AvmConfigurationException]::new('The subscription-vending billing scope requires a subscriptionBillingScope parameter.')
             }
