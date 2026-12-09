@@ -79,9 +79,9 @@ Terraform publication preparation overlays the same reviewed policy files and
 verifies the projected Git tree before Terraform initialization. Validation
 must use a disposable copy, not the candidate tree.
 
-Publishing-only sync also writes the `tf-<moduleId>` monorepo environment's
-OIDC subjects and the persistent migration marker through
-repository Terraform. Settings and policy work keep `repository-sync-state-<moduleId>`.
+Publishing-only sync retains federation to the `tf-<moduleId>` monorepo
+environment and writes the persistent migration marker through repository
+Terraform. Settings and policy work keep `repository-sync-state-<moduleId>`.
 When a live publisher is introduced, drain queued and running jobs under the
 old key before switching either workflow to a shared key.
 
@@ -412,8 +412,9 @@ jobs:
 `terraformMonorepo.testEnvironmentModules` binds a reviewed module path to
 its `tf-<moduleId>` credentialed test environment. It is not used for cutover,
 release identity, or routing.
-The planned monorepo federations separately bind that environment to
-`terraform-monorepo-module.yml` and `terraform-monorepo-e2e.yml`.
+One flexible credential binds that environment to the
+`terraform-monorepo-*.yml` workflow family in Tools and the default immutable
+GitHub OIDC subject. Do not customize the Azure/avm subject template.
 Standalone module federations remain bound to their existing workflow.
 
 Reviewer routing can request owners from validated import PR-head metadata.
@@ -431,6 +432,14 @@ Do not turn it into an always-running migration framework.
    out of fleet matrices. Let its in-flight jobs finish and account for reruns from old
    workflow revisions before freezing. Snapshot repository settings, rulesets,
    Actions, environments, variables, default branch, HEAD, and tags.
+1. Set `createMonorepoFederation: true` on the paused group. Run the allowed
+   single-repository manual preview from Tools `main`. Review the one FIC
+   create on the dedicated BAMI identity and any other ordinary legacy sync
+   changes before approving a manual apply. Verify the state binding and
+   unchanged legacy trust. Then configure the `Azure/avm` environment,
+   leaving the OIDC template unchanged. Do not import state or set the
+   publishing-only marker. After cutover, the same repository and environment
+   are used for the same Terraform credential, even after unpausing.
 1. Apply the temporary branch and tag freeze. It must prevent create, update,
    and delete for ordinary identities without adding a broad bypass. Before
    using the intended rule JSON, verify in the live repository API that the
@@ -463,7 +472,9 @@ Do not turn it into an always-running migration framework.
    environment/OIDC plan. A failed check stops the batch before merge.
 1. Submit and merge the import only with approval. Repository sync then derives
    publishing-only from the merged metadata, writes the persistent migration
-   marker, and synchronizes the protected environment/OIDC and policy state.
+   marker, and synchronizes policy state without changing monorepo GitHub
+   environment or OIDC settings.
+   Confirm the existing FIC plans as a no-op.
 1. Verify the marker, environment, federated credential, required
    `Report check status`, registry publication state, and absent
    standalone writers before removing the temporary freeze. Before enabling

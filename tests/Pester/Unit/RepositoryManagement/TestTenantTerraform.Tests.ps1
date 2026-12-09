@@ -328,6 +328,73 @@ Describe 'Candidate plan and output safety' {
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*incomplete*'
     }
 
+    It 'permits the exact monorepo FIC create and its subsequent no-op only when configured' {
+        $plan = New-AvmTestRepositorySyncPlan -KnownClient
+        $module = $plan.planned_values.root_module.child_modules | Where-Object address -CEQ 'module.bami[0]'
+        $identity = $module.resources | Where-Object address -CEQ 'module.bami[0].azapi_resource.identity[0]'
+        $environment = 'tf-avm-ptn-example-repo'
+        $fic = ($module.resources | Where-Object address -Like '*"module-pr-check"*') |
+            ConvertTo-Json -Depth 100 | ConvertFrom-Json -AsHashtable
+        $fic['address'] = "module.bami[0].azapi_resource.federated_credentials[`"monorepo-$environment`"]"
+        $fic['values']['name'] = "$($identity.values.name)-fic-mm-$environment"
+        $fic['values']['id'] = "$($identity.values.id)/federatedIdentityCredentials/$($fic.values.name)"
+        $fic['values']['body']['properties']['claimsMatchingExpression']['value'] =
+            "claims['sub'] eq 'repo:Azure@6844498/avm@1480483029:environment:$environment' and " +
+            "claims['job_workflow_ref'] matches 'Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-*.yml@*' and " +
+            "claims['repository_id'] eq '1480483029' and claims['repository_owner_id'] eq '6844498'"
+        $module['resources'] += $fic
+        $plan['resource_changes'] += @{
+            address = $fic.address; mode = $fic.mode; type = $fic.type; provider_name = 'registry.terraform.io/azure/azapi'
+            change = @{ actions = @('create'); before = $null; after = $fic.values }
+        }
+        $arguments = @{
+            Plan = $plan; Settings = $script:settings; Repository = $script:repository
+            RepositorySyncRepositoryId = '1239632211'; JobWorkflowPath = $script:planArguments.JobWorkflowPath
+            EntraGroupNames = $script:planArguments.EntraGroupNames
+        }
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*complete dedicated repository identity*'
+        $arguments['MonorepoModuleId'] = 'avm-ptn-example-repo'
+        $arguments['TerraformMonorepo'] = [pscustomobject]@{
+            Repository = 'Azure/avm'; DefaultBranch = 'main'; OwnerId = 6844498; RepositoryId = 1480483029
+        }
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
+        $plan.resource_changes[-1].change['actions'] = @('no-op')
+        $plan.resource_changes[-1].change['before'] = $fic.values
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
+        $plan.resource_changes[-1].change['importing'] = @{ id = $fic.values.id }
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw
+        $plan.resource_changes[-1].change.Remove('importing')
+        $expression = $fic.values.body.properties.claimsMatchingExpression
+        $expected = $expression.value
+        foreach ($candidate in @(
+                $expected.Replace('1480483029', '1234')
+                $expected.Replace($environment, "${environment}:workflow_ref:extra")
+                $expected.Replace('repo:Azure@6844498/avm@1480483029', 'repository_owner_id:6844498:repository_id:1480483029')
+            )) {
+            $expression.value = $candidate
+            { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*exact repository, environment, workflow, and identity binding*'
+        }
+    }
+
+    It 'matches both monorepo workflows but not unrelated workflows, repositories or environments' {
+        $expression = (Get-AvmTerraformMonorepoFederation -ModuleId 'avm-ptn-example-repo' `
+                -IdentityName 'example' -Repository 'Azure/avm' -RepositoryId '1480483029' -OwnerId '6844498').Expression
+        $subject = [regex]::Match($expression, "claims\['sub'\] eq '([^']+)'").Groups[1].Value
+        $workflow = [regex]::Match($expression, "claims\['job_workflow_ref'\] matches '([^']+)'").Groups[1].Value
+        $prefix = 'Azure/azure-verified-modules-tools/.github/workflows'
+        "$prefix/terraform-monorepo-module.yml@refs/heads/main" | Should -BeLikeExactly $workflow
+        "$prefix/terraform-monorepo-e2e.yml@refs/heads/main" | Should -BeLikeExactly $workflow
+        "$prefix/terraform-module.yml@refs/heads/main" | Should -Not -BeLikeExactly $workflow
+        'Other/azure-verified-modules-tools/.github/workflows/terraform-monorepo-module.yml@refs/heads/main' |
+            Should -Not -BeLikeExactly $workflow
+        $subject | Should -BeExactly 'repo:Azure@6844498/avm@1480483029:environment:tf-avm-ptn-example-repo'
+        @(
+            'repo:Azure@6844498/avm@1234:environment:tf-avm-ptn-example-repo'
+            'repo:Azure@6844498/avm@1480483029:environment:tf-avm-ptn-other'
+            'repository_owner_id:6844498:repository_id:1480483029:environment:tf-avm-ptn-example-repo'
+        ) | Should -Not -Contain $subject
+    }
+
     It 'accepts the corrected windowsagent name for <Case> without changing repository trust' -ForEach @(
         @{ Case = 'missing identity after partial apply'; NamingMigration = $false; KnownClient = $false }
         @{ Case = 'verified legacy replacement'; NamingMigration = $true; KnownClient = $false }
@@ -1222,8 +1289,6 @@ Describe 'Terraform effective contract and state wiring' {
         $locals | Should -Match 'job_workflow_pattern\s*=\s*"\$\{var\.github_job_workflow_path\}@\*"'
         $locals | Should -Match 'caller_subject_patterns\s*=\s*var\.github_workflow_ref == null \? \[\] : \['
         $locals | Should -Match 'caller_subject_patterns\s*=\s*local\.caller_subject_patterns'
-        $locals | Should -Match 'monorepo_module_subject_patterns'
-        $locals | Should -Match 'repository_owner_id:\$\{var\.github_organization_id\}:repository_id:\$\{var\.github_monorepo_repository_id\}:environment:'
         $locals | Should -Match '"monorepo-\$\{environment\}"'
         $locals | Should -Match 'repository_id\s*=\s*var.github_monorepo_repository_id'
         $locals | Should -Match "claims\['job_workflow_ref'\] matches"

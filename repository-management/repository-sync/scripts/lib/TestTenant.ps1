@@ -530,6 +530,38 @@ function Assert-AvmExternalFederatedCredential {
     }
 }
 
+function Get-AvmTerraformMonorepoFederation {
+    param(
+        [Parameter(Mandatory)] [string] $ModuleId,
+        [Parameter(Mandatory)] [string] $IdentityName,
+        [Parameter(Mandatory)] [ValidatePattern('^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$')] [string] $Repository,
+        [Parameter(Mandatory)] [string] $RepositoryId,
+        [Parameter(Mandatory)] [string] $OwnerId
+    )
+
+    if ($ModuleId -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$' -or
+        $RepositoryId -cnotmatch '^[1-9][0-9]*$' -or $OwnerId -cnotmatch '^[1-9][0-9]*$') {
+        throw [System.ArgumentException]::new('Monorepo federation requires the exact module and immutable GitHub IDs.')
+    }
+    $environment = "tf-$ModuleId"
+    $name = "$IdentityName-fic-mm-$environment"
+    $owner, $repoName = $Repository.Split('/')
+    $subject = "repo:$owner@$OwnerId/$repoName@${RepositoryId}:environment:$environment"
+    return @{
+        Address = "module.bami[0].azapi_resource.federated_credentials[`"monorepo-$environment`"]"
+        Kind = 'monorepo'
+        Name = $name
+        LegacyName = $name
+        LegacySubjectPattern = ''
+        Expression = @(
+            "claims['sub'] eq '$subject'"
+            "claims['job_workflow_ref'] matches 'Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-*.yml@*'"
+            "claims['repository_id'] eq '$RepositoryId'"
+            "claims['repository_owner_id'] eq '$OwnerId'"
+        ) -join ' and '
+    }
+}
+
 function Assert-AvmBamiIdentityPlan {
     [CmdletBinding()]
     param(
@@ -551,6 +583,7 @@ function Assert-AvmBamiIdentityPlan {
         [AllowNull()] [System.Collections.IDictionary] $ExistingIdentity,
         [ValidatePattern('^[a-z][a-z0-9-]*$')]
         [string[]] $Environments = @('pr-check', 'integration-test', 'examples-test-execution'),
+        [object[]] $TerraformMonorepoFederation = @(),
         [switch] $PassThru
     )
 
@@ -570,6 +603,9 @@ function Assert-AvmBamiIdentityPlan {
         throw [System.ArgumentException]::new('Pull request federation is restricted to exact Bicep module workflows and positive pull request numbers.')
     }
     if ($null -ne $ExistingIdentity) {
+        if ($TerraformMonorepoFederation.Count -gt 0) {
+            throw [System.ArgumentException]::new('Terraform monorepo federation requires a dedicated repository identity.')
+        }
         Assert-AvmExternalBamiIdentityPlan -Plan $Plan -Settings $Settings -Repository $Repository `
             -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId `
             -RepositorySyncRepositoryId $RepositorySyncRepositoryId -JobWorkflowPath $JobWorkflowPath `
@@ -604,6 +640,7 @@ function Assert-AvmBamiIdentityPlan {
         $membershipNames["$ModuleAddress.azuread_group_member.test_permissions[$key]"] = $groupName
     }
     $allowed = @($identityAddress, $validationCredentialAddress)
+    $allowed += @($TerraformMonorepoFederation | ForEach-Object { $_.Address })
     if ($BicepRegistryFederation) { $allowed += $registryCredentialAddress }
     if ($IncludeMainWorkflow) {
         foreach ($environment in $Environments) {
@@ -813,6 +850,7 @@ function Assert-AvmBamiIdentityPlan {
         }
     }
     $federation = [ordered]@{}
+    foreach ($entry in $TerraformMonorepoFederation) { $federation[$entry.Address] = $entry }
     if ($IncludeMainWorkflow) {
         foreach ($environment in $Environments) {
             $address = "$ModuleAddress.azapi_resource.federated_credentials[`"module-$environment`"]"
@@ -914,7 +952,8 @@ function Assert-AvmBamiIdentityPlan {
             $values = $side.Values
             $isValidModuleFederation = Test-AvmBamiModuleFederation -Values $values `
                 -Expression $federation[$address].Expression `
-                -LegacySubjectPattern $federation[$address].LegacySubjectPattern -WorkflowRef $WorkflowRef -AllowLegacy:$side.Previous
+                -LegacySubjectPattern $federation[$address].LegacySubjectPattern -WorkflowRef $WorkflowRef `
+                -AllowLegacy:($side.Previous -and $federation[$address].Kind -cne 'monorepo')
             $validName = $values -is [System.Collections.IDictionary] -and $values['name'] -cin $side.Names
             if ($values -isnot [System.Collections.IDictionary] -or
                 -not $validName -or $values['name'].Length -gt 120 -or
@@ -1197,6 +1236,8 @@ function Assert-AvmRepositorySyncPlan {
         [string] $RepositorySyncRepositoryId,
         [string[]] $EntraGroupNames = @(),
         [AllowNull()] [System.Collections.IDictionary] $ExistingIdentity,
+        [string] $MonorepoModuleId,
+        [AllowNull()] [object] $TerraformMonorepo,
         [Parameter(Mandatory)] [string] $JobWorkflowPath,
         [string[]] $ResourceTypesThatCannotBeDestroyed = @('github_repository')
     )
@@ -1279,9 +1320,21 @@ function Assert-AvmRepositorySyncPlan {
         planned_values = @{ root_module = @{ resources = @($resources | Where-Object { $_['address'].StartsWith('module.bami[0].', [StringComparison]::Ordinal) }) } }
         prior_state = $Plan['prior_state']
     }
+    $monorepoFederation = @()
+    if ($MonorepoModuleId) {
+        if ($null -eq $TerraformMonorepo -or $TerraformMonorepo.Repository -cne 'Azure/avm' -or
+            $TerraformMonorepo.DefaultBranch -cne 'main' -or [string]$TerraformMonorepo.OwnerId -cne [string]$Repository.owner.id -or
+            $Repository.full_name -cnotin @("Azure/terraform-azure-$MonorepoModuleId", "Azure/terraform-azurerm-$MonorepoModuleId")) {
+            throw [System.InvalidOperationException]::new('Monorepo federation requires verified Terraform repository configuration.')
+        }
+        $monorepoFederation = @(Get-AvmTerraformMonorepoFederation -ModuleId $MonorepoModuleId `
+                -IdentityName (Get-AvmTestIdentityName -Repository $Repository.full_name) `
+                -Repository $TerraformMonorepo.Repository -RepositoryId $TerraformMonorepo.RepositoryId `
+                -OwnerId $TerraformMonorepo.OwnerId)
+    }
     Assert-AvmBamiIdentityPlan -Plan $identityPlan -Settings $Settings -Repository $Repository.full_name `
         -RepositoryId ([string]$Repository.id) -RepositoryOwnerId ([string]$Repository.owner.id) `
         -RepositorySyncRepositoryId $RepositorySyncRepositoryId `
         -EntraGroupNames $EntraGroupNames -ExistingIdentity $ExistingIdentity -JobWorkflowPath $JobWorkflowPath `
-        -ModuleAddress 'module.bami[0]'
+        -ModuleAddress 'module.bami[0]' -TerraformMonorepoFederation $monorepoFederation
 }

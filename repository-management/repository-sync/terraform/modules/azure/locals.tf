@@ -14,9 +14,10 @@ locals {
     for environment in var.github_repository_environment_names :
     environment => "repository_owner_id:${var.github_organization_id}:repository_id:${var.github_repository_id}:environment:${environment}:*"
   }
-  monorepo_module_subject_patterns = var.github_monorepo_repository_id == null ? {} : {
+  monorepo_subject_prefix = var.github_monorepo_repository_id == null || var.github_monorepo_repository_name == null ? null : "repo:${var.github_repository_owner}@${var.github_organization_id}/${var.github_monorepo_repository_name}@${var.github_monorepo_repository_id}"
+  monorepo_module_subjects = local.monorepo_subject_prefix == null ? {} : {
     for environment in var.github_monorepo_environment_names :
-    environment => "repository_owner_id:${var.github_organization_id}:repository_id:${var.github_monorepo_repository_id}:environment:${environment}:*"
+    environment => "${local.monorepo_subject_prefix}:environment:${environment}"
   }
   module_federated_credentials = merge(
     var.github_module_federation_enabled ? {
@@ -30,23 +31,13 @@ locals {
       }
     } : {},
     {
-      for environment, subject_pattern in local.monorepo_module_subject_patterns :
+      for environment, subject in local.monorepo_module_subjects :
       "monorepo-${environment}" => {
-        name                    = "${local.federation_identity_name}-fic-mm-${environment}"
-        subject_pattern         = subject_pattern
-        job_workflow_pattern    = "Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-module.yml@*"
-        caller_subject_patterns = local.caller_subject_patterns
-        repository_id           = var.github_monorepo_repository_id
-      }
-    },
-    {
-      for environment, subject_pattern in local.monorepo_module_subject_patterns :
-      "monorepo-e2e-${environment}" => {
-        name                    = "${local.federation_identity_name}-fic-me-${environment}"
-        subject_pattern         = subject_pattern
-        job_workflow_pattern    = "Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-e2e.yml@*"
-        caller_subject_patterns = local.caller_subject_patterns
-        repository_id           = var.github_monorepo_repository_id
+        name                 = "${local.federation_identity_name}-fic-mm-${environment}"
+        subject_pattern      = subject
+        subject_operator     = "eq"
+        job_workflow_pattern = "Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-*.yml@*"
+        repository_id        = var.github_monorepo_repository_id
       }
     },
     {
@@ -94,7 +85,7 @@ locals {
   federated_credential_claim_clauses = {
     for key, credential in local.federated_credentials :
     key => concat(
-      ["claims['sub'] matches '${credential.subject_pattern}'"],
+      ["claims['sub'] ${try(credential.subject_operator, "matches")} '${credential.subject_pattern}'"],
       try(credential.job_workflow_pattern, null) == null ? [] : ["claims['job_workflow_ref'] matches '${credential.job_workflow_pattern}'"],
       [for pattern in try(credential.caller_subject_patterns, []) : "claims['sub'] matches '${pattern}'"],
       [
