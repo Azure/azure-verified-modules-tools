@@ -16,7 +16,7 @@ An earlier name-reservation placeholder release exported a single function, `Get
 | `Public/Update-AvmAuthoring.ps1`                  | `avm upgrade` -> update the CurrentUser installation from PowerShell Gallery. |
 | `Public/Invoke-AvmDoctor.ps1`                     | `avm doctor` -> local environment diagnosis.                                       |
 | `Public/Get-AvmModuleContext.ps1`                 | `avm context` -> classify the current directory as a Bicep or Terraform module.    |
-| `Public/Initialize-AvmModule.ps1`                 | `avm init` -> local Bicep scaffolding, or resumable Terraform repository creation and setup; Bicep `-Proposed` creates only metadata.json. |
+| `Public/Initialize-AvmModule.ps1`                 | `avm init` -> local Bicep scaffolding, or resumable setup of an existing Terraform repository; Bicep `-Proposed` creates only metadata.json. |
 | `Public/Test-AvmModuleMetadata.ps1`                | `avm metadata validate` -> validate root or child metadata using the packaged schema. |
 | `Public/Get-AvmModuleMetadata.ps1`                 | `avm metadata show` -> read and validate an existing metadata.json file. |
 | `Public/Initialize-AvmModuleMetadata.ps1`          | `avm metadata initialize` -> create metadata.json without overwriting an existing file. |
@@ -331,12 +331,12 @@ rerunning either check.
 
 ## Initialize a Terraform module repository
 
-`avm init` initializes an existing public Terraform module repository in the
-`Azure` GitHub organization. It never creates a repository or changes its
-visibility. Before running it, create the private repository through the Open
-Source Portal after Partner approval and start the separate review. An
-authorized operator must assign the shared JIT v2 tie, elevate, and, under
-the confirmed AVM exception, make the repository public directly in GitHub.
+`avm init` initializes an existing accessible Terraform module repository in the
+`Azure` GitHub organization. Public, private, and internal repositories are
+accepted; it never creates a repository or changes visibility. Before running
+it, create the repository through the Open Source Portal after Partner approval
+and start the separate review. An authorized operator must assign the shared
+JIT v2 tie. Elevate when initialization requires administrator access.
 Install Git and the GitHub CLI, sign in with
 `gh auth login` (the token needs the `repo`, `read:org`, and `workflow`
 scopes), then run:
@@ -356,9 +356,8 @@ Each stage checks what already exists, so rerunning the command after an
 interruption continues where it stopped. A failed stage is reported and
 stops the run:
 
-1. Verify that the repository exists, is accessible, and is public. Missing,
-   inaccessible, or private repositories fail before any local or remote write,
-   including under `-WhatIf`.
+1. Verify that the repository exists and is accessible. Missing or inaccessible
+   repositories fail before any local or remote write, including under `-WhatIf`.
 1. Write `metadata.json` to the folder, which keeps the answers for later runs.
 1. Wait for just-in-time (JIT) administrator elevation if the remaining changes
    need it. A non-interactive session stops with instructions to elevate and
@@ -420,9 +419,9 @@ with the
 [`avm-tf-module-repository-creation`](https://msft.ghe.com/azure-cloud-native/Azure-Verified-Modules-Docs/blob/main/.github/skills/avm-tf-module-repository-creation/SKILL.md)
 agent skill in Engineering Docs. The skill collects the approved values from
 the module proposal, uses the Open Source Portal to create the private repository
-after Partner approval, and guides the shared JIT v2 tie, elevation, and public
-visibility change under the confirmed AVM exception. It then runs `avm init`
-against the existing public repository to add AVM files, checks the result,
+after Partner approval, and guides the shared JIT v2 tie and elevation. It then
+runs `avm init` against the existing repository to add AVM files without changing
+visibility, checks the result,
 and finishes with the Direct Owners step. It asks for your approval before it
 creates the repository and before it changes anything in the portal for you.
 

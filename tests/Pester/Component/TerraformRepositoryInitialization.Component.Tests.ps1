@@ -330,8 +330,14 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         }
     }
 
-    It 'initializes an existing public repository after interactive JIT elevation' {
+    It 'initializes an existing <Visibility> repository after interactive JIT elevation' -TestCases @(
+        @{ Visibility = 'public' }
+        @{ Visibility = 'private' }
+        @{ Visibility = 'internal' }
+    ) {
+        param($Visibility)
         & $ready
+        $fake.Visibility = $Visibility
         $fake.Admin = $false
         $fake.Interactive = $true
         Mock -ModuleName Avm.Authoring Write-AvmLog {}
@@ -361,7 +367,9 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         $result.AppInstallationPullRequest | Should -Be 'https://github.com/microsoft/github-operations/pull/1'
         $result.Metadata.telemetryIdPrefix | Should -BeExactly '46d3xtrf.res.abc1234'
         $fake.Prompts | Should -Be 1
+        $fake.Visibility | Should -Be $Visibility
         $fake.Calls | Should -Not -Contain 'POST orgs/Azure/repos'
+        $fake.Calls | Should -Not -Contain "PATCH repos/$($script:repository)"
         $fake.Teams['azure-verified-modules-module-contributors'] | Should -Be 'push'
         $fake.Teams['azure-verified-modules-module-readers'] | Should -Be 'triage'
 
@@ -384,8 +392,14 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         @(Invoke-TestGit @('-C', $path, 'status', '--porcelain')) | Should -BeNullOrEmpty
     }
 
-    It 'resumes after each interruption and changes nothing once setup is complete' {
+    It 'resumes a <Visibility> repository after each interruption and needs no administrator once setup is complete' -TestCases @(
+        @{ Visibility = 'public' }
+        @{ Visibility = 'private' }
+        @{ Visibility = 'internal' }
+    ) {
+        param($Visibility)
         & $ready
+        $fake.Visibility = $Visibility
         $fake.Admin = $false
         $first = Initialize-AvmModule @init -InputObject $script:metadataInput
         $first.Status | Should -Be 'fail'
@@ -404,6 +418,7 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
             ($second.Steps | Where-Object Status -EQ 'fail' |
                 ForEach-Object { "$($_.Step): $($_.Error)" }) -join '; ')
         Get-TestRemoteLog -Bare $bare | Should -HaveCount 2
+        $fake.Visibility | Should -Be $Visibility
         ((Invoke-TestGit @('--git-dir', $bare, 'show', 'main:metadata.json')) -join "`n" | ConvertFrom-Json).telemetryIdPrefix |
             Should -BeExactly '46d3xtrf.res.abc1234'
         (Invoke-TestGit @('--git-dir', $bare, 'show', 'main:_header.md')) -join "`n" |
@@ -701,15 +716,12 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         Test-Path -LiteralPath (Join-Path $path '.git') | Should -BeFalse
     }
 
-    It 'rejects a <Visibility> repository before any change including under WhatIf=<Preview>' -TestCases @(
-        @{ Visibility = 'missing'; Preview = $false }
-        @{ Visibility = 'missing'; Preview = $true }
-        @{ Visibility = 'private'; Preview = $false }
-        @{ Visibility = 'private'; Preview = $true }
+    It 'rejects a missing or inaccessible repository before any change including under WhatIf=<Preview>' -TestCases @(
+        @{ Preview = $false }
+        @{ Preview = $true }
     ) {
-        param($Visibility, $Preview)
-        $fake.Exists = $Visibility -ne 'missing'
-        $fake.Visibility = $Visibility
+        param($Preview)
+        $fake.Exists = $false
         $fake.Admin = $true
 
         $result = Initialize-AvmModule @init -InputObject $script:metadataInput -WhatIf:$Preview
@@ -719,13 +731,8 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         $result.Steps | Should -HaveCount 1
         $result.Steps[0].Step | Should -Be 'repository'
         $result.Steps[0].Error | Should -Match 'Open Source Portal'
-        $result.Steps[0].Error | Should -Match 'confirmed AVM exception'
-        if ($Visibility -eq 'missing') {
-            $result.Steps[0].Error | Should -Match 'does not exist or is not accessible'
-        }
-        else {
-            $result.Steps[0].Error | Should -Match 'must already be public'
-        }
+        $result.Steps[0].Error | Should -Match 'Verify your GitHub access'
+        $result.Steps[0].Error | Should -Match 'does not exist or is not accessible'
         Test-Path -LiteralPath $path | Should -BeFalse
         $fake.Calls | Should -Be @("GET repos/$($script:repository)")
         Get-TestRemoteLog -Bare $bare | Should -HaveCount 1
@@ -734,8 +741,14 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         Should -Invoke Request-AvmAppInstallation -ModuleName Avm.Authoring -Exactly 0
     }
 
-    It 'plans an existing public repository under WhatIf without local or remote writes' {
+    It 'plans an existing <Visibility> repository under WhatIf without local or remote writes' -TestCases @(
+        @{ Visibility = 'public' }
+        @{ Visibility = 'private' }
+        @{ Visibility = 'internal' }
+    ) {
+        param($Visibility)
         & $ready
+        $fake.Visibility = $Visibility
         Mock -ModuleName Avm.Authoring Request-AvmAppInstallation {
             [pscustomobject]@{ Status = 'planned'; PullRequest = $null; Files = @() }
         }
@@ -745,8 +758,25 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         @($result.Steps.Status) | Should -Be @('pass', 'planned', 'planned', 'planned', 'planned')
         Test-Path -LiteralPath $path | Should -BeFalse
         $fake.AppRequests | Should -Be 0
+        $fake.Visibility | Should -Be $Visibility
         Get-TestRemoteLog -Bare $bare | Should -HaveCount 1
         @($fake.Calls | Where-Object { $_ -match '^(POST|PUT|PATCH) ' }) | Should -BeNullOrEmpty
+    }
+
+    It 'reports an app installation service failure on a private repository without changing visibility' {
+        & $ready
+        $fake.Visibility = 'private'
+        Mock -ModuleName Avm.Authoring Request-AvmAppInstallation {
+            throw [System.UnauthorizedAccessException]::new('GitHub app installation request denied.')
+        }
+
+        $result = Initialize-AvmModule @init -InputObject $script:metadataInput
+
+        $result.Status | Should -Be 'fail'
+        $result.Steps[-1].Step | Should -Be 'app installation'
+        $result.Steps[-1].Error | Should -Be 'GitHub app installation request denied.'
+        $fake.Visibility | Should -Be 'private'
+        $fake.Calls | Should -Not -Contain "PATCH repos/$($script:repository)"
     }
 
     It 'dispatches avm init for Terraform to repository setup' {

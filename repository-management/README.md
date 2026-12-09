@@ -19,11 +19,11 @@ or GitHub environment is required.
 
 New Terraform repositories are created privately in the Open Source Portal
 after Partner approval. Before initialization, an authorized operator assigns
-the shared JIT v2 tie, elevates, and makes the repository public in GitHub under
-the confirmed AVM exception. Then `avm init` from
+the shared JIT v2 tie and elevates as needed. Then `avm init` from
 [Avm.Authoring](../src/Avm.Authoring/README.md#initialize-a-terraform-module-repository)
-adds AVM files to the existing public repository, including the module's own
-metadata. Repository sync
+adds AVM files to the existing accessible repository, including the module's own
+metadata. Public, private, and internal repositories are accepted without
+changing visibility. Repository sync
 takes over once the AVM GitHub App is installed. No separate tooling inventory
 registration is required. Agents can follow the
 [`avm-tf-module-repository-creation`](https://msft.ghe.com/azure-cloud-native/Azure-Verified-Modules-Docs/blob/main/.github/skills/avm-tf-module-repository-creation/SKILL.md)

@@ -15,21 +15,26 @@ Describe 'Wait-AvmTerraformRepositoryAccess' {
         $script:wait = @{ Repository = 'Azure/terraform-azure-avm-res-web-site' }
     }
 
-    It 'returns immediately when the caller is already an administrator on the public repository' {
-        $result = InModuleScope 'Avm.Authoring' -Parameters @{ Wait = $script:wait } {
-            param($Wait)
-            Mock Invoke-AvmGitHubApi { @{ visibility = 'public'; permissions = @{ admin = $true } } }
+    It 'returns immediately when the caller is already an administrator on a <Visibility> repository' -TestCases @(
+        @{ Visibility = 'public' }
+        @{ Visibility = 'private' }
+        @{ Visibility = 'internal' }
+    ) {
+        param($Visibility)
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ Wait = $script:wait; Visibility = $Visibility } {
+            param($Wait, $Visibility)
+            Mock Invoke-AvmGitHubApi { @{ visibility = $Visibility; permissions = @{ admin = $true } } }
             Mock Read-Host { throw 'No prompt expected.' }
             Wait-AvmTerraformRepositoryAccess @Wait
         }
-        $result['visibility'] | Should -Be 'public'
+        $result['visibility'] | Should -Be $Visibility
     }
 
     It 'writes elevation guidance and returns nothing when it cannot prompt' {
         $captured = InModuleScope 'Avm.Authoring' -Parameters @{ Wait = $script:wait } {
             param($Wait)
             $script:logLines = [System.Collections.Generic.List[string]]::new()
-            Mock Invoke-AvmGitHubApi { @{ visibility = 'public'; permissions = @{ admin = $false } } }
+            Mock Invoke-AvmGitHubApi { @{ visibility = 'private'; permissions = @{ admin = $false } } }
             Mock Test-AvmInteractiveHost { $false }
             Mock Read-Host { throw 'No prompt expected.' }
             Mock Write-AvmLog { $script:logLines.Add($Message) }
@@ -43,14 +48,19 @@ Describe 'Wait-AvmTerraformRepositoryAccess' {
         ($captured.Lines -join "`n") | Should -Not -Match 'Complete Setup|Classification:|Create tie'
     }
 
-    It 're-checks GitHub after each confirmation until elevation is complete' {
-        $result = InModuleScope 'Avm.Authoring' -Parameters @{ Wait = $script:wait } {
-            param($Wait)
+    It 're-checks GitHub after each confirmation until elevation on a <Visibility> repository is complete' -TestCases @(
+        @{ Visibility = 'public' }
+        @{ Visibility = 'private' }
+        @{ Visibility = 'internal' }
+    ) {
+        param($Visibility)
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ Wait = $script:wait; Visibility = $Visibility } {
+            param($Wait, $Visibility)
             $script:checks = 0
             $script:answers = [System.Collections.Generic.Queue[string]]::new([string[]]@('maybe', 'yes', 'y'))
             Mock Invoke-AvmGitHubApi {
                 $script:checks++
-                @{ visibility = 'public'; permissions = @{ admin = ($script:checks -ge 3) } }
+                @{ visibility = $Visibility; permissions = @{ admin = ($script:checks -ge 3) } }
             }
             Mock Test-AvmInteractiveHost { $true }
             Mock Read-Host { $script:answers.Dequeue() }
@@ -61,6 +71,7 @@ Describe 'Wait-AvmTerraformRepositoryAccess' {
             Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter { $Level -eq 'Warning' -and $Message -like '*administrator access*' }
         }
         $result['permissions']['admin'] | Should -BeTrue
+        $result['visibility'] | Should -Be $Visibility
     }
 
     It 'stops when the operator answers no' {
@@ -75,17 +86,10 @@ Describe 'Wait-AvmTerraformRepositoryAccess' {
         $result | Should -BeNullOrEmpty
     }
 
-    It 'does not accept administrator access after the repository becomes <Visibility>' -TestCases @(
-        @{ Visibility = 'private' }
-        @{ Visibility = 'inaccessible' }
-    ) {
-        param($Visibility)
-        $result = InModuleScope 'Avm.Authoring' -Parameters @{ Wait = $script:wait; Visibility = $Visibility } {
-            param($Wait, $Visibility)
-            Mock Invoke-AvmGitHubApi {
-                if ($Visibility -eq 'inaccessible') { return $null }
-                @{ visibility = $Visibility; permissions = @{ admin = $true } }
-            }
+    It 'does not accept administrator access after the repository becomes inaccessible' {
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ Wait = $script:wait } {
+            param($Wait)
+            Mock Invoke-AvmGitHubApi { $null }
             Mock Test-AvmInteractiveHost { $false }
             Mock Read-Host { throw 'No prompt expected.' }
             Mock Write-AvmLog {}

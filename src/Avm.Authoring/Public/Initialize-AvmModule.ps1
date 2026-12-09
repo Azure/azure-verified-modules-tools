@@ -1,7 +1,7 @@
 function Initialize-AvmModule {
     <#
     .SYNOPSIS
-        Initialize a Bicep module locally, or initialize an existing public Terraform module repository.
+        Initialize a Bicep module locally, or initialize an existing Terraform module repository.
     .DESCRIPTION
         With -Proposed, creates only metadata.json for an unpublished Bicep
         module, including a missing module directory. Existing metadata is
@@ -11,11 +11,11 @@ function Initialize-AvmModule {
         existing files. For nested child paths, it also initializes missing
         ancestors. Bicep initialization never creates a remote repository.
 
-        Terraform initialization requires an existing public Azure/<repository>
-        GitHub repository named by -Path. Create it privately through the Open Source
-        Portal after Partner approval, assign the shared JIT v2 tie, elevate,
-        and make it public in GitHub under the confirmed AVM exception first.
-        The command never creates repositories or changes their visibility.
+        Terraform initialization requires an existing accessible Azure/<repository>
+        GitHub repository named by -Path. Create it through the Open Source
+        Portal after Partner approval and assign the shared JIT v2 tie first.
+        Public, private, and internal repositories are accepted. The command
+        never creates repositories or changes their visibility.
         It writes metadata.json to the local directory, waits for JIT
         administrator elevation if needed, and grants the module contributors
         and readers teams. It then publishes metadata.json, the packaged minimal

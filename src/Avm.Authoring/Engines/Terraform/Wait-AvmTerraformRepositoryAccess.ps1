@@ -1,9 +1,9 @@
 function Wait-AvmTerraformRepositoryAccess {
     <#
     .SYNOPSIS
-        Wait for JIT administrator elevation on an existing public repository.
+        Wait for JIT administrator elevation on an existing repository.
     .DESCRIPTION
-        Elevation is complete once the public repository is accessible and the
+        Elevation is complete once the repository is accessible and the
         caller has administrator permission. Returns the repository then.
         Otherwise writes the instructions and, in an interactive session, re-checks GitHub each
         time the operator confirms. Returns $null when the session is not
@@ -23,7 +23,7 @@ function Wait-AvmTerraformRepositoryAccess {
 
     $test = {
         param($repository)
-        $null -ne $repository -and [string]$repository['visibility'] -eq 'public' -and
+        $null -ne $repository -and
         $repository['permissions'] -is [System.Collections.IDictionary] -and $repository['permissions']['admin'] -eq $true
     }
     $current = Invoke-AvmGitHubApi -Endpoint "repos/$Repository" -AllowNotFound
@@ -56,6 +56,6 @@ function Wait-AvmTerraformRepositoryAccess {
         if (& $test $current) {
             return $current
         }
-        Write-AvmLog "$Repository must remain public and accessible with administrator access. Elevate with JIT, then type 'yes'." -Level Warning
+        Write-AvmLog "You do not have administrator access to $Repository yet. Verify access and elevate with JIT, then type 'yes'." -Level Warning
     }
 }

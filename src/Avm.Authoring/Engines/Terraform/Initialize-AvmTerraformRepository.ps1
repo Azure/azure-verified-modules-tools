@@ -1,12 +1,12 @@
 function Initialize-AvmTerraformRepository {
     <#
     .SYNOPSIS
-        Initialize an existing public AVM Terraform module repository, resuming any incomplete stage.
+        Initialize an existing AVM Terraform module repository, resuming any incomplete stage.
     .DESCRIPTION
         Each stage checks GitHub and the local directory first, so running the
         command again continues from wherever an earlier run stopped:
 
-        1. Verify that the repository already exists in Azure and is public.
+        1. Verify that the repository already exists in Azure and is accessible.
         2. Write metadata.json to the local directory.
         3. Wait for JIT administrator elevation when changes require it.
         4. Restore a ruleset opt-out that an interrupted run left changed.
@@ -19,9 +19,10 @@ function Initialize-AvmTerraformRepository {
            check: leave jaredholgate and jatracey as the only individual Direct
            Owners once everything else is done.
 
-        Repository creation, Partner approval, the shared JIT v2 tie, and making
-        the repository public under the confirmed AVM exception happen before
-        this command. A failed stage is reported in the result and stops the run.
+        Repository creation, Partner approval, and the shared JIT v2 tie happen
+        before this command. Public, private, and internal repositories are
+        accepted without changing visibility. A failed stage is reported in the
+        result and stops the run.
     .PARAMETER Path
         Local repository directory. Its name is the repository name.
     .PARAMETER ModuleType
@@ -131,15 +132,10 @@ function Initialize-AvmTerraformRepository {
         $remote = Invoke-AvmGitHubApi -Endpoint "repos/$repository" -AllowNotFound
         if ($null -eq $remote) {
             throw [AvmConfigurationException]::new(
-                "$repository does not exist or is not accessible. Create it through the Open Source Portal after Partner approval, " +
-                'complete the shared JIT v2 tie and elevation, and make it public in GitHub under the confirmed AVM exception, then run avm init again.')
+                "$repository does not exist or is not accessible. Verify your GitHub access. If the repository does not exist, " +
+                'create it through the Open Source Portal after Partner approval and complete the shared JIT v2 tie, then run avm init again.')
         }
-        if ([string]$remote['visibility'] -ne 'public') {
-            throw [AvmConfigurationException]::new(
-                "$repository must already be public. Complete the approved Open Source Portal and JIT setup, " +
-                'then make it public in GitHub under the confirmed AVM exception before running avm init. No visibility changes are made by avm init.')
-        }
-        & $addStep 'repository' 'pass' "$repositoryUrl exists and is public"
+        & $addStep 'repository' 'pass' "$repositoryUrl exists and is accessible"
 
         $state.Stage = 'metadata'
         $published = $null -ne (Invoke-AvmGitHubApi -Endpoint $metadataEndpoint -AllowNotFound)
