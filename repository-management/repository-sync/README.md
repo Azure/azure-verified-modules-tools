@@ -456,6 +456,9 @@ Do not turn it into an always-running migration framework.
    `Azure/avm` callers to the reviewed Tools revision before opening the import
    PR. Do not import state or set the publishing-only marker. After cutover,
    the same Terraform credential and map entry remain valid after unpausing.
+   Keep migration applies single-module until a readback failure stops all
+   subsequent `TEST_CLIENT_IDS` writes in the batch. If readback times out,
+   stop and inspect the map before retrying; do not proceed to another module.
 1. Apply the temporary branch and tag freeze. It must prevent create, update,
    and delete for ordinary identities without adding a broad bypass. Before
    using the intended rule JSON, verify in the live repository API that the
