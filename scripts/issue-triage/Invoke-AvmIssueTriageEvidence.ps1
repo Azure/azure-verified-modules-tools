@@ -1,8 +1,8 @@
 #Requires -Version 7.4
 
-foreach ($file in @('IssueTriageCore', 'IssueTriageTarget', 'IssueTriageModuleScope', 'IssueTriagePullRequest',
-        'IssueTriageDuplicate', 'IssueTriageRender', 'IssueTriageRelease')) {
-    . (Join-Path -Path $PSScriptRoot -ChildPath 'lib' -AdditionalChildPath "$file.ps1")
+$libraryRoot = Join-Path -Path $PSScriptRoot -ChildPath 'lib'
+foreach ($file in Get-ChildItem -Path $libraryRoot -Filter '*.ps1' -Recurse -File | Sort-Object -Property FullName) {
+    . $file.FullName
 }
 
 function Invoke-AvmIssueTriageEvidence {

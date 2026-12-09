@@ -1,5 +1,189 @@
 #Requires -Version 7.4
 
+function Save-AvmIssueTriageModuleScope {
+    <#
+    .SYNOPSIS
+        Resolve which Bicep module an issue is about and write module-scope.json and triage-module-scope.md.
+    .DESCRIPTION
+        Uses the issue form's Module Name answer, then a module path in the title, then
+        one in the body. Writes an unresolved contract first so an interrupted run never
+        leaves stale scope. Values copied from the issue are reduced to safe characters
+        because the rendered line is published in a public comment.
+    .PARAMETER Repository
+        Repository that owns the issue, in owner/name form.
+    .PARAMETER IssueNumber
+        Issue to read.
+    .PARAMETER WorkspacePath
+        Checkout of the repository's default branch.
+    .PARAMETER OutputDirectory
+        Directory that receives the module scope files.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .PARAMETER Cache
+        Run-scoped issue cache shared with Get-AvmIssueTriageTargetIssue.
+    .EXAMPLE
+        Save-AvmIssueTriageModuleScope -Repository Azure/bicep-registry-modules -IssueNumber 7593 -WorkspacePath $env:GITHUB_WORKSPACE `
+            -OutputDirectory /tmp/gh-aw/agent -Configuration $configuration -Cache $cache
+    .OUTPUTS
+        None. Writes module-scope.json and triage-module-scope.md.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([void])]
+    param(
+        [Parameter(Mandatory)] [string] $Repository,
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $IssueNumber,
+        [Parameter(Mandatory)] [string] $WorkspacePath,
+        [Parameter(Mandatory)] [string] $OutputDirectory,
+        [Parameter(Mandatory)] [hashtable] $Configuration,
+        [Parameter(Mandatory)] [hashtable] $Cache
+    )
+
+    if (-not $PSCmdlet.ShouldProcess($OutputDirectory, 'Write module scope evidence')) { return }
+    Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Reason 'module scope step did not finish'
+    if ($IssueNumber -cnotmatch '^[1-9][0-9]*$') {
+        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Reason 'invalid issue number'
+        return
+    }
+    try { $issue = Get-AvmIssueTriageTargetIssue -Repository $Repository -IssueNumber $IssueNumber -Cache $Cache }
+    catch {
+        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Reason 'issue metadata unavailable'
+        return
+    }
+
+    $text = @{
+        title = ([string](Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'title') -Fallback '')).Replace("`r", '')
+        body  = ([string](Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'body') -Fallback '')).Replace("`r", '')
+    }
+    $dropdown = Select-AvmIssueTriageCodePointPrefix -Count 120 -Text ([regex]::Replace(
+            (Get-AvmIssueTriageFormField -Body $text.body -Heading '### Module Name'), '[^a-z0-9/-]', ''))
+    $reportedVersion = Select-AvmIssueTriageCodePointPrefix -Count 40 -Text ([regex]::Replace(
+            (Get-AvmIssueTriageFormField -Body $text.body -Heading '### (Optional) Module Version'), '[^0-9A-Za-z.,_ -]', ''))
+
+    $mentioned = [Collections.Generic.List[object]]::new()
+    foreach ($source in @('title', 'body')) {
+        $paths = Get-AvmIssueTriageModulePathMention -Text $text[$source]
+        foreach ($path in $paths) {
+            $mentioned.Add([ordered]@{
+                    mentioned = $path
+                    source    = $source
+                    resolved  = Resolve-AvmIssueTriageNearestModulePath -WorkspacePath $WorkspacePath -Path $path
+                })
+        }
+    }
+
+    $candidate = $null
+    $origin = $null
+    if ($dropdown) {
+        $candidate = Resolve-AvmIssueTriageNearestModulePath -WorkspacePath $WorkspacePath -Path $dropdown
+        $origin = 'template_module_name'
+    }
+    foreach ($source in @('title', 'body')) {
+        if ($candidate) { break }
+        $candidate = @($mentioned | Where-Object { $_.source -ceq $source -and $null -ne $_.resolved } | ForEach-Object { $_.resolved }) |
+            Select-Object -First 1
+        $origin = "${source}_path"
+    }
+    if (-not $candidate) {
+        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Mentioned $mentioned `
+            -Reason 'no existing avm/res, avm/ptn, or avm/utl module path in the issue'
+        return
+    }
+
+    $top = (@($candidate.Split('/')) | Select-Object -First 4) -join '/'
+    if ($top -cnotmatch '^avm/(res|ptn|utl)/[a-z0-9-]+/[a-z0-9-]+$' -or -not [IO.File]::Exists("$WorkspacePath/$top/main.bicep")) {
+        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Mentioned $mentioned `
+            -Reason "resolved path $candidate has no top-level module"
+        return
+    }
+    $child = if ($candidate -cne $top) { $candidate } else { '' }
+
+    try {
+        $entries = @(Get-AvmIssueTriageFileSystemEntry -Root $WorkspacePath -RelativePath $top)
+        $children = [string[]]@($entries | Where-Object { $_.Name -ceq 'main.bicep' -and -not $_.Path.Contains('/tests/') } |
+                ForEach-Object { $_.Path.Substring(0, $_.Path.LastIndexOf('/')) } | Where-Object { $_ -cne $top })
+        [Array]::Sort($children, [StringComparer]::Ordinal)
+        $scenarios = [string[]]@(Get-AvmIssueTriageFileSystemEntry -Root $WorkspacePath -RelativePath "$top/tests/e2e" -NoRecurse |
+                Where-Object IsDirectory | ForEach-Object Name)
+        [Array]::Sort($scenarios, [StringComparer]::Ordinal)
+        $bicepFiles = @($entries | Where-Object { $_.IsFile -and $_.Name.EndsWith('.bicep', [StringComparison]::Ordinal) })
+        $sources = [string[]]@($bicepFiles | Where-Object { -not $_.Path.Contains('/tests/') } | ForEach-Object Path)
+        [Array]::Sort($sources, [StringComparer]::Ordinal)
+        $commonTypes = foreach ($file in $bicepFiles) {
+            $content = [IO.File]::ReadAllText((Join-Path -Path $WorkspacePath -ChildPath $file.Path))
+            foreach ($match in [regex]::Matches($content, 'br/public:avm/utl/types/avm-common-types:[0-9.]+')) {
+                $match.Value.Substring($match.Value.LastIndexOf(':') + 1)
+            }
+        }
+        $commonTypes = Get-AvmIssueTriageSortedVersion -InputObject ([string[]]@($commonTypes)) -Unique
+        $owners = Get-AvmIssueTriageModuleOwner -MetadataPath (Join-Path -Path $WorkspacePath -ChildPath $top -AdditionalChildPath 'metadata.json')
+        $moduleVersion = Get-AvmIssueTriageDeclaredModuleVersion -VersionPath (Join-Path -Path $WorkspacePath -ChildPath $top -AdditionalChildPath 'version.json')
+        $consumers = Get-AvmIssueTriageModuleConsumerPin -WorkspacePath $WorkspacePath -ModulePath $top
+
+        $tagsOk = $true
+        try { $versions = Get-AvmIssueTriagePublishedModuleVersion -Repository $Repository -ModulePath $top }
+        catch {
+            $tagsOk = $false
+            $versions = [string[]]@()
+        }
+        $childLatest = ''
+        if ($child) {
+            try {
+                $childVersions = Get-AvmIssueTriagePublishedModuleVersion -Repository $Repository -ModulePath $child
+                if ($childVersions.Count -gt 0) { $childLatest = $childVersions[-1] }
+            }
+            catch { $childLatest = '' }
+        }
+
+        $optional = { param([string] $Value) if ($Value.Length -gt 0) { $Value } else { $null } }
+        $limits = $Configuration['limits']
+        $sourceLimit = [int]$limits['sourceFileCount']
+        $pinLimit = [int]$limits['consumerPinCount']
+        $others = Get-AvmIssueTriageSortedUniqueString -InputObject @($mentioned | Where-Object { $null -ne $_.resolved } |
+                ForEach-Object { (@($_.resolved.Split('/')) | Select-Object -First 4) -join '/' })
+        $scope = [ordered]@{
+            version                        = 1
+            loaded                         = $true
+            resolved                       = $true
+            reason                         = $null
+            source                         = $origin
+            module_path                    = $top
+            module_type                    = $top.Split('/')[1]
+            child_module_path              = & $optional $child
+            child_latest_published_version = & $optional ([string]$childLatest)
+            template_module_name           = & $optional $dropdown
+            mentioned_modules              = $mentioned
+            other_modules_mentioned        = [string[]]@($others | Where-Object { $_ -cne $top })
+            owners                         = $owners
+            version_file                   = & $optional $moduleVersion
+            reported_version               = & $optional $reportedVersion
+            published                      = [ordered]@{
+                lookup_succeeded = $tagsOk
+                count            = [long]$versions.Count
+                latest_version   = & $optional ([string](@($versions) | Select-Object -Last 1))
+            }
+            child_modules                  = $children
+            e2e_scenarios                  = $scenarios
+            source_files                   = [string[]]@($sources | Select-Object -First $sourceLimit)
+            source_files_truncated         = $sources.Count -gt $sourceLimit
+            avm_common_types_versions      = $commonTypes
+            consumers                      = [ordered]@{
+                count     = [long]$consumers.Count
+                pins      = @($consumers | Select-Object -First $pinLimit)
+                truncated = $consumers.Count -gt $pinLimit
+            }
+        }
+        $line = Format-AvmIssueTriageModuleScopeLine -Scope $scope
+    }
+    catch {
+        Write-Host "Module scope assembly failed: $($_.Exception.Message)"
+        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Mentioned $mentioned -Reason 'module scope assembly failed'
+        return
+    }
+    Write-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'module-scope.json') -InputObject $scope
+    Write-AvmIssueTriageTextFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'triage-module-scope.md') -Content "$line`n"
+    Write-Host $line
+}
+
 function Get-AvmIssueTriageFormField {
     <#
     .SYNOPSIS
@@ -255,190 +439,6 @@ function Get-AvmIssueTriageModuleConsumerPin {
         }
     }
     return , $pins
-}
-
-function Save-AvmIssueTriageModuleScope {
-    <#
-    .SYNOPSIS
-        Resolve which Bicep module an issue is about and write module-scope.json and triage-module-scope.md.
-    .DESCRIPTION
-        Uses the issue form's Module Name answer, then a module path in the title, then
-        one in the body. Writes an unresolved contract first so an interrupted run never
-        leaves stale scope. Values copied from the issue are reduced to safe characters
-        because the rendered line is published in a public comment.
-    .PARAMETER Repository
-        Repository that owns the issue, in owner/name form.
-    .PARAMETER IssueNumber
-        Issue to read.
-    .PARAMETER WorkspacePath
-        Checkout of the repository's default branch.
-    .PARAMETER OutputDirectory
-        Directory that receives the module scope files.
-    .PARAMETER Configuration
-        Issue triage configuration from Get-AvmIssueTriageConfiguration.
-    .PARAMETER Cache
-        Run-scoped issue cache shared with Get-AvmIssueTriageTargetIssue.
-    .EXAMPLE
-        Save-AvmIssueTriageModuleScope -Repository Azure/bicep-registry-modules -IssueNumber 7593 -WorkspacePath $env:GITHUB_WORKSPACE `
-            -OutputDirectory /tmp/gh-aw/agent -Configuration $configuration -Cache $cache
-    .OUTPUTS
-        None. Writes module-scope.json and triage-module-scope.md.
-    #>
-    [CmdletBinding(SupportsShouldProcess)]
-    [OutputType([void])]
-    param(
-        [Parameter(Mandatory)] [string] $Repository,
-        [Parameter(Mandatory)] [AllowEmptyString()] [string] $IssueNumber,
-        [Parameter(Mandatory)] [string] $WorkspacePath,
-        [Parameter(Mandatory)] [string] $OutputDirectory,
-        [Parameter(Mandatory)] [hashtable] $Configuration,
-        [Parameter(Mandatory)] [hashtable] $Cache
-    )
-
-    if (-not $PSCmdlet.ShouldProcess($OutputDirectory, 'Write module scope evidence')) { return }
-    Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Reason 'module scope step did not finish'
-    if ($IssueNumber -cnotmatch '^[1-9][0-9]*$') {
-        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Reason 'invalid issue number'
-        return
-    }
-    try { $issue = Get-AvmIssueTriageTargetIssue -Repository $Repository -IssueNumber $IssueNumber -Cache $Cache }
-    catch {
-        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Reason 'issue metadata unavailable'
-        return
-    }
-
-    $text = @{
-        title = ([string](Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'title') -Fallback '')).Replace("`r", '')
-        body  = ([string](Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'body') -Fallback '')).Replace("`r", '')
-    }
-    $dropdown = Select-AvmIssueTriageCodePointPrefix -Count 120 -Text ([regex]::Replace(
-            (Get-AvmIssueTriageFormField -Body $text.body -Heading '### Module Name'), '[^a-z0-9/-]', ''))
-    $reportedVersion = Select-AvmIssueTriageCodePointPrefix -Count 40 -Text ([regex]::Replace(
-            (Get-AvmIssueTriageFormField -Body $text.body -Heading '### (Optional) Module Version'), '[^0-9A-Za-z.,_ -]', ''))
-
-    $mentioned = [Collections.Generic.List[object]]::new()
-    foreach ($source in @('title', 'body')) {
-        $paths = Get-AvmIssueTriageModulePathMention -Text $text[$source]
-        foreach ($path in $paths) {
-            $mentioned.Add([ordered]@{
-                    mentioned = $path
-                    source    = $source
-                    resolved  = Resolve-AvmIssueTriageNearestModulePath -WorkspacePath $WorkspacePath -Path $path
-                })
-        }
-    }
-
-    $candidate = $null
-    $origin = $null
-    if ($dropdown) {
-        $candidate = Resolve-AvmIssueTriageNearestModulePath -WorkspacePath $WorkspacePath -Path $dropdown
-        $origin = 'template_module_name'
-    }
-    foreach ($source in @('title', 'body')) {
-        if ($candidate) { break }
-        $candidate = @($mentioned | Where-Object { $_.source -ceq $source -and $null -ne $_.resolved } | ForEach-Object { $_.resolved }) |
-            Select-Object -First 1
-        $origin = "${source}_path"
-    }
-    if (-not $candidate) {
-        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Mentioned $mentioned `
-            -Reason 'no existing avm/res, avm/ptn, or avm/utl module path in the issue'
-        return
-    }
-
-    $top = (@($candidate.Split('/')) | Select-Object -First 4) -join '/'
-    if ($top -cnotmatch '^avm/(res|ptn|utl)/[a-z0-9-]+/[a-z0-9-]+$' -or -not [IO.File]::Exists("$WorkspacePath/$top/main.bicep")) {
-        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Mentioned $mentioned `
-            -Reason "resolved path $candidate has no top-level module"
-        return
-    }
-    $child = if ($candidate -cne $top) { $candidate } else { '' }
-
-    try {
-        $entries = @(Get-AvmIssueTriageFileSystemEntry -Root $WorkspacePath -RelativePath $top)
-        $children = [string[]]@($entries | Where-Object { $_.Name -ceq 'main.bicep' -and -not $_.Path.Contains('/tests/') } |
-                ForEach-Object { $_.Path.Substring(0, $_.Path.LastIndexOf('/')) } | Where-Object { $_ -cne $top })
-        [Array]::Sort($children, [StringComparer]::Ordinal)
-        $scenarios = [string[]]@(Get-AvmIssueTriageFileSystemEntry -Root $WorkspacePath -RelativePath "$top/tests/e2e" -NoRecurse |
-                Where-Object IsDirectory | ForEach-Object Name)
-        [Array]::Sort($scenarios, [StringComparer]::Ordinal)
-        $bicepFiles = @($entries | Where-Object { $_.IsFile -and $_.Name.EndsWith('.bicep', [StringComparison]::Ordinal) })
-        $sources = [string[]]@($bicepFiles | Where-Object { -not $_.Path.Contains('/tests/') } | ForEach-Object Path)
-        [Array]::Sort($sources, [StringComparer]::Ordinal)
-        $commonTypes = foreach ($file in $bicepFiles) {
-            $content = [IO.File]::ReadAllText((Join-Path -Path $WorkspacePath -ChildPath $file.Path))
-            foreach ($match in [regex]::Matches($content, 'br/public:avm/utl/types/avm-common-types:[0-9.]+')) {
-                $match.Value.Substring($match.Value.LastIndexOf(':') + 1)
-            }
-        }
-        $commonTypes = Get-AvmIssueTriageSortedVersion -InputObject ([string[]]@($commonTypes)) -Unique
-        $owners = Get-AvmIssueTriageModuleOwner -MetadataPath (Join-Path -Path $WorkspacePath -ChildPath $top -AdditionalChildPath 'metadata.json')
-        $moduleVersion = Get-AvmIssueTriageDeclaredModuleVersion -VersionPath (Join-Path -Path $WorkspacePath -ChildPath $top -AdditionalChildPath 'version.json')
-        $consumers = Get-AvmIssueTriageModuleConsumerPin -WorkspacePath $WorkspacePath -ModulePath $top
-
-        $tagsOk = $true
-        try { $versions = Get-AvmIssueTriagePublishedModuleVersion -Repository $Repository -ModulePath $top }
-        catch {
-            $tagsOk = $false
-            $versions = [string[]]@()
-        }
-        $childLatest = ''
-        if ($child) {
-            try {
-                $childVersions = Get-AvmIssueTriagePublishedModuleVersion -Repository $Repository -ModulePath $child
-                if ($childVersions.Count -gt 0) { $childLatest = $childVersions[-1] }
-            }
-            catch { $childLatest = '' }
-        }
-
-        $optional = { param([string] $Value) if ($Value.Length -gt 0) { $Value } else { $null } }
-        $limits = $Configuration['limits']
-        $sourceLimit = [int]$limits['sourceFileCount']
-        $pinLimit = [int]$limits['consumerPinCount']
-        $others = Get-AvmIssueTriageSortedUniqueString -InputObject @($mentioned | Where-Object { $null -ne $_.resolved } |
-                ForEach-Object { (@($_.resolved.Split('/')) | Select-Object -First 4) -join '/' })
-        $scope = [ordered]@{
-            version                        = 1
-            loaded                         = $true
-            resolved                       = $true
-            reason                         = $null
-            source                         = $origin
-            module_path                    = $top
-            module_type                    = $top.Split('/')[1]
-            child_module_path              = & $optional $child
-            child_latest_published_version = & $optional ([string]$childLatest)
-            template_module_name           = & $optional $dropdown
-            mentioned_modules              = $mentioned
-            other_modules_mentioned        = [string[]]@($others | Where-Object { $_ -cne $top })
-            owners                         = $owners
-            version_file                   = & $optional $moduleVersion
-            reported_version               = & $optional $reportedVersion
-            published                      = [ordered]@{
-                lookup_succeeded = $tagsOk
-                count            = [long]$versions.Count
-                latest_version   = & $optional ([string](@($versions) | Select-Object -Last 1))
-            }
-            child_modules                  = $children
-            e2e_scenarios                  = $scenarios
-            source_files                   = [string[]]@($sources | Select-Object -First $sourceLimit)
-            source_files_truncated         = $sources.Count -gt $sourceLimit
-            avm_common_types_versions      = $commonTypes
-            consumers                      = [ordered]@{
-                count     = [long]$consumers.Count
-                pins      = @($consumers | Select-Object -First $pinLimit)
-                truncated = $consumers.Count -gt $pinLimit
-            }
-        }
-        $line = Format-AvmIssueTriageModuleScopeLine -Scope $scope
-    }
-    catch {
-        Write-Host "Module scope assembly failed: $($_.Exception.Message)"
-        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Mentioned $mentioned -Reason 'module scope assembly failed'
-        return
-    }
-    Write-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'module-scope.json') -InputObject $scope
-    Write-AvmIssueTriageTextFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'triage-module-scope.md') -Content "$line`n"
-    Write-Host $line
 }
 
 function Format-AvmIssueTriageModuleScopeLine {

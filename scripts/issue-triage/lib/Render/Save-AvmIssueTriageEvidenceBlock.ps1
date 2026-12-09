@@ -1,7 +1,67 @@
 #Requires -Version 7.4
 
 $script:AvmIssueTriageAuditFallback = '- Prefetched duplicate searches: the deterministic duplicate index did not load, so no prefetched search record is available for this run. Do not close this issue as a duplicate in this run.'
+
 $script:AvmIssueTriageStatusFallback = '- **PR-evidence and screening status:** the deterministic PR evidence contracts did not pass, so screening counts and candidate numbers are unavailable for this run. Confirmed-fix closure and PR linking were skipped; duplicate-closure decisions are unaffected.'
+
+function Save-AvmIssueTriageEvidenceBlock {
+    <#
+    .SYNOPSIS
+        Validate the prefetched evidence contracts and render triage-audit-block.md and triage-screening-status.md.
+    .DESCRIPTION
+        Writes pr-evidence-validation.json as invalid first and marks it valid only after every
+        PR contract passes. Any failed contract renders a fixed fallback line instead of counts.
+    .PARAMETER OutputDirectory
+        Directory that holds the prefetched evidence and receives the rendered blocks.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .EXAMPLE
+        Save-AvmIssueTriageEvidenceBlock -OutputDirectory /tmp/gh-aw/agent -Configuration $configuration
+    .OUTPUTS
+        None. Writes triage-audit-block.md, triage-screening-status.md, and pr-evidence-validation.json.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([void])]
+    param([Parameter(Mandatory)] [string] $OutputDirectory, [Parameter(Mandatory)] [hashtable] $Configuration)
+
+    if (-not $PSCmdlet.ShouldProcess($OutputDirectory, 'Write rendered evidence blocks')) { return }
+    $validationPath = Join-Path -Path $OutputDirectory -ChildPath 'pr-evidence-validation.json'
+    $auditPath = Join-Path -Path $OutputDirectory -ChildPath 'triage-audit-block.md'
+    $statusPath = Join-Path -Path $OutputDirectory -ChildPath 'triage-screening-status.md'
+    Write-AvmIssueTriageTextFile -Path $validationPath -Content "{`"valid`":false}`n"
+    $fallback = {
+        param([string] $Path, [string] $Text, [string] $Reason)
+        Write-AvmIssueTriageTextFile -Path $Path -Content "$Text`n"
+        Write-Host "render: $Reason; wrote fallback line to $Path"
+    }
+
+    $duplicates = Read-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'issue-candidate-index.json')
+    if ($null -eq $duplicates) { & $fallback $auditPath $script:AvmIssueTriageAuditFallback 'duplicate index missing or empty' }
+    elseif (-not (Test-AvmIssueTriageDuplicateIndexContract -Index $duplicates -Configuration $Configuration)) { & $fallback $auditPath $script:AvmIssueTriageAuditFallback 'duplicate index failed its contract' }
+    else {
+        try {
+            Write-AvmIssueTriageTextFile -Path $auditPath -Content (Format-AvmIssueTriageAuditBlock -Index $duplicates -Configuration $Configuration)
+            Write-Host "Audit block rendered -> $auditPath"
+        }
+        catch { & $fallback $auditPath $script:AvmIssueTriageAuditFallback 'audit render failed' }
+    }
+
+    $status = Read-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'pr-candidate-status.json')
+    $index = Read-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'pr-candidate-screening-index.json')
+    if ($null -eq $status -or $null -eq $index) { & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'PR status or screening index missing or empty'; return }
+    if (-not (Test-AvmIssueTriagePullRequestStatusContract -Status $status)) { & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'PR status failed its contract'; return }
+    if (-not (Test-AvmIssueTriagePullRequestIndexContract -Index $index -Configuration $Configuration)) { & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'PR screening index failed its contract'; return }
+    if (-not (Test-AvmIssueTriagePullRequestEvidenceAgreement -Status $status -Index $index)) {
+        & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'PR status and screening index disagree on counts'
+        return
+    }
+    try { $line = Format-AvmIssueTriageScreeningStatus -Status $status -Index $index }
+    catch { & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'status render failed'; return }
+    Write-AvmIssueTriageTextFile -Path $statusPath -Content $line
+    Write-Host "Screening status rendered -> $statusPath"
+    Write-Host $line.TrimEnd("`n")
+    Write-AvmIssueTriageTextFile -Path $validationPath -Content "{`"valid`":true}`n"
+}
 
 function Test-AvmIssueTriageJsonType {
     <#
@@ -28,24 +88,6 @@ function Test-AvmIssueTriageJsonType {
         'boolean' { return $Value -is [bool] }
     }
     return $false
-}
-
-function Test-AvmIssueTriageJsonTrue {
-    <#
-    .SYNOPSIS
-        Test whether a value is the JSON boolean true, like jq `== true`.
-    .PARAMETER Value
-        Parsed JSON value to test.
-    .EXAMPLE
-        Test-AvmIssueTriageJsonTrue -Value $status['complete']
-    .OUTPUTS
-        Boolean.
-    #>
-    [CmdletBinding()]
-    [OutputType([bool])]
-    param([AllowNull()] [object] $Value)
-
-    return $Value -is [bool] -and $Value
 }
 
 function Test-AvmIssueTriageJsonNumberEqual {
@@ -107,30 +149,6 @@ function Get-AvmIssueTriageJsonLength {
     if ($Value -is [string]) { return Measure-AvmIssueTriageCodePoint -Text $Value }
     if ($Value -is [Collections.ICollection]) { return $Value.Count }
     throw [IO.InvalidDataException]::new("Cannot take the length of $($Value.GetType().Name).")
-}
-
-function ConvertTo-AvmIssueTriageSortedNumberJson {
-    <#
-    .SYNOPSIS
-        Return jq `unique | sort` of the numbers in an array, failing on any non-number.
-    .PARAMETER InputObject
-        Array of scalars to sort and deduplicate.
-    .EXAMPLE
-        ConvertTo-AvmIssueTriageSortedNumberJson -InputObject @(62, 50, 62)
-    .OUTPUTS
-        String with the compact JSON array.
-    #>
-    [CmdletBinding()]
-    [OutputType([string])]
-    param([AllowNull()] [object] $InputObject)
-
-    $sorted = Get-AvmIssueTriageStableSortedItem -InputObject @(Get-AvmIssueTriageJsonArrayItem -InputObject $InputObject) -Comparison { param($a, $b) Compare-AvmIssueTriageJsonScalar $a $b }
-    $unique = [Collections.Generic.List[object]]::new()
-    foreach ($value in $sorted) {
-        if ($value -is [Collections.ICollection] -and $value -isnot [string]) { throw [IO.InvalidDataException]::new('Expected scalar values.') }
-        if ($unique.Count -eq 0 -or (Compare-AvmIssueTriageJsonScalar $unique[$unique.Count - 1] $value) -ne 0) { $unique.Add($value) }
-    }
-    return ConvertTo-AvmIssueTriageJson -InputObject $unique -Compress
 }
 
 function Test-AvmIssueTriageDuplicateIndexContract {
@@ -421,63 +439,4 @@ function Format-AvmIssueTriageScreeningStatus {
     $line += 'Lexically plausible (full inspection mandatory): ' + (& $numberList $plausible) + '. '
     $line += 'Direct status/index parses succeeded and all count/inspection invariants passed.'
     return "$line`n"
-}
-
-function Save-AvmIssueTriageEvidenceBlock {
-    <#
-    .SYNOPSIS
-        Validate the prefetched evidence contracts and render triage-audit-block.md and triage-screening-status.md.
-    .DESCRIPTION
-        Writes pr-evidence-validation.json as invalid first and marks it valid only after every
-        PR contract passes. Any failed contract renders a fixed fallback line instead of counts.
-    .PARAMETER OutputDirectory
-        Directory that holds the prefetched evidence and receives the rendered blocks.
-    .PARAMETER Configuration
-        Issue triage configuration from Get-AvmIssueTriageConfiguration.
-    .EXAMPLE
-        Save-AvmIssueTriageEvidenceBlock -OutputDirectory /tmp/gh-aw/agent -Configuration $configuration
-    .OUTPUTS
-        None. Writes triage-audit-block.md, triage-screening-status.md, and pr-evidence-validation.json.
-    #>
-    [CmdletBinding(SupportsShouldProcess)]
-    [OutputType([void])]
-    param([Parameter(Mandatory)] [string] $OutputDirectory, [Parameter(Mandatory)] [hashtable] $Configuration)
-
-    if (-not $PSCmdlet.ShouldProcess($OutputDirectory, 'Write rendered evidence blocks')) { return }
-    $validationPath = Join-Path -Path $OutputDirectory -ChildPath 'pr-evidence-validation.json'
-    $auditPath = Join-Path -Path $OutputDirectory -ChildPath 'triage-audit-block.md'
-    $statusPath = Join-Path -Path $OutputDirectory -ChildPath 'triage-screening-status.md'
-    Write-AvmIssueTriageTextFile -Path $validationPath -Content "{`"valid`":false}`n"
-    $fallback = {
-        param([string] $Path, [string] $Text, [string] $Reason)
-        Write-AvmIssueTriageTextFile -Path $Path -Content "$Text`n"
-        Write-Host "render: $Reason; wrote fallback line to $Path"
-    }
-
-    $duplicates = Read-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'issue-candidate-index.json')
-    if ($null -eq $duplicates) { & $fallback $auditPath $script:AvmIssueTriageAuditFallback 'duplicate index missing or empty' }
-    elseif (-not (Test-AvmIssueTriageDuplicateIndexContract -Index $duplicates -Configuration $Configuration)) { & $fallback $auditPath $script:AvmIssueTriageAuditFallback 'duplicate index failed its contract' }
-    else {
-        try {
-            Write-AvmIssueTriageTextFile -Path $auditPath -Content (Format-AvmIssueTriageAuditBlock -Index $duplicates -Configuration $Configuration)
-            Write-Host "Audit block rendered -> $auditPath"
-        }
-        catch { & $fallback $auditPath $script:AvmIssueTriageAuditFallback 'audit render failed' }
-    }
-
-    $status = Read-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'pr-candidate-status.json')
-    $index = Read-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'pr-candidate-screening-index.json')
-    if ($null -eq $status -or $null -eq $index) { & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'PR status or screening index missing or empty'; return }
-    if (-not (Test-AvmIssueTriagePullRequestStatusContract -Status $status)) { & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'PR status failed its contract'; return }
-    if (-not (Test-AvmIssueTriagePullRequestIndexContract -Index $index -Configuration $Configuration)) { & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'PR screening index failed its contract'; return }
-    if (-not (Test-AvmIssueTriagePullRequestEvidenceAgreement -Status $status -Index $index)) {
-        & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'PR status and screening index disagree on counts'
-        return
-    }
-    try { $line = Format-AvmIssueTriageScreeningStatus -Status $status -Index $index }
-    catch { & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'status render failed'; return }
-    Write-AvmIssueTriageTextFile -Path $statusPath -Content $line
-    Write-Host "Screening status rendered -> $statusPath"
-    Write-Host $line.TrimEnd("`n")
-    Write-AvmIssueTriageTextFile -Path $validationPath -Content "{`"valid`":true}`n"
 }
