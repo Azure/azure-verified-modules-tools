@@ -7,6 +7,14 @@ function Test-AvmIssueTriageJsonType {
     <#
     .SYNOPSIS
         Test a parsed JSON value against a jq type name.
+    .PARAMETER Value
+        Parsed JSON value to test.
+    .PARAMETER Type
+        jq type name: object, array, string, number, or boolean.
+    .EXAMPLE
+        Test-AvmIssueTriageJsonType -Value $index['queries'] -Type array
+    .OUTPUTS
+        Boolean.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
@@ -23,6 +31,16 @@ function Test-AvmIssueTriageJsonType {
 }
 
 function Test-AvmIssueTriageJsonTrue {
+    <#
+    .SYNOPSIS
+        Test whether a value is the JSON boolean true, like jq `== true`.
+    .PARAMETER Value
+        Parsed JSON value to test.
+    .EXAMPLE
+        Test-AvmIssueTriageJsonTrue -Value $status['complete']
+    .OUTPUTS
+        Boolean.
+    #>
     [CmdletBinding()]
     [OutputType([bool])]
     param([AllowNull()] [object] $Value)
@@ -34,6 +52,14 @@ function Test-AvmIssueTriageJsonNumberEqual {
     <#
     .SYNOPSIS
         Apply jq `==` where the right side is a number.
+    .PARAMETER Value
+        Parsed JSON value to compare.
+    .PARAMETER Expected
+        Number to compare against.
+    .EXAMPLE
+        Test-AvmIssueTriageJsonNumberEqual -Value $index['version'] -Expected 1
+    .OUTPUTS
+        Boolean.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
@@ -43,6 +69,16 @@ function Test-AvmIssueTriageJsonNumberEqual {
 }
 
 function Test-AvmIssueTriageJsonEmptyArray {
+    <#
+    .SYNOPSIS
+        Test whether a value is an empty JSON array, like jq `== []`.
+    .PARAMETER Value
+        Parsed JSON value to test.
+    .EXAMPLE
+        Test-AvmIssueTriageJsonEmptyArray -Value $index['errors']
+    .OUTPUTS
+        Boolean.
+    #>
     [CmdletBinding()]
     [OutputType([bool])]
     param([AllowNull()] [object] $Value)
@@ -54,9 +90,17 @@ function Get-AvmIssueTriageJsonLength {
     <#
     .SYNOPSIS
         Apply jq `length` to arrays, objects, strings, and null.
+    .DESCRIPTION
+        Strings are measured in code points. Other types throw, as jq does.
+    .PARAMETER Value
+        Parsed JSON value to measure.
+    .EXAMPLE
+        Get-AvmIssueTriageJsonLength -Value $entry['sources']
+    .OUTPUTS
+        Integer length.
     #>
     [CmdletBinding()]
-    [OutputType([long])]
+    [OutputType([long], [int])]
     param([AllowNull()] [object] $Value)
 
     if ($null -eq $Value) { return 0 }
@@ -69,6 +113,12 @@ function ConvertTo-AvmIssueTriageSortedNumberJson {
     <#
     .SYNOPSIS
         Return jq `unique | sort` of the numbers in an array, failing on any non-number.
+    .PARAMETER Values
+        Array of scalars to sort and deduplicate.
+    .EXAMPLE
+        ConvertTo-AvmIssueTriageSortedNumberJson -Values @(62, 50, 62)
+    .OUTPUTS
+        String with the compact JSON array.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -87,11 +137,22 @@ function Test-AvmIssueTriageDuplicateIndexContract {
     <#
     .SYNOPSIS
         Validate the duplicate index contract before its audit block is rendered.
+    .DESCRIPTION
+        Any evaluation error counts as a failed contract. Excerpts may not exceed limits.excerptLength code points.
+    .PARAMETER Index
+        Parsed issue-candidate-index.json.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .EXAMPLE
+        Test-AvmIssueTriageDuplicateIndexContract -Index $duplicates -Configuration $configuration
+    .OUTPUTS
+        Boolean.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
-    param([AllowNull()] [object] $Index)
+    param([AllowNull()] [object] $Index, [Parameter(Mandatory)] [hashtable] $Configuration)
 
+    $excerptLength = [int]$Configuration['limits']['excerptLength']
     try {
         if (-not (Test-AvmIssueTriageJsonType -Value $Index -Type object)) { return $false }
         $get = { param($Name) Get-AvmIssueTriageJsonProperty -InputObject $Index -Path $Name }
@@ -120,7 +181,7 @@ function Test-AvmIssueTriageDuplicateIndexContract {
             foreach ($name in @('title', 'state', 'created_at', 'url', 'body_excerpt')) {
                 if (-not (Test-AvmIssueTriageJsonType (& $value $name) string)) { return $false }
             }
-            if ((Measure-AvmIssueTriageCodePoint -Text $candidate['body_excerpt']) -gt 280) { return $false }
+            if ((Measure-AvmIssueTriageCodePoint -Text $candidate['body_excerpt']) -gt $excerptLength) { return $false }
             if (-not (Test-AvmIssueTriageJsonType (& $value 'matched_queries') array) -or $candidate['matched_queries'].Count -eq 0) { return $false }
             if (-not (Test-AvmIssueTriageJsonType (Get-AvmIssueTriageJsonProperty -InputObject $candidate -Path 'lexical_relevance', 'score') number)) { return $false }
             if (-not (Test-AvmIssueTriageJsonType (Get-AvmIssueTriageJsonProperty -InputObject $candidate -Path 'lexical_relevance', 'signals') object)) { return $false }
@@ -137,6 +198,14 @@ function Test-AvmIssueTriagePullRequestStatusContract {
     <#
     .SYNOPSIS
         Validate the PR candidate status contract before the screening status line is rendered.
+    .DESCRIPTION
+        Any evaluation error counts as a failed contract.
+    .PARAMETER Status
+        Parsed pr-candidate-status.json.
+    .EXAMPLE
+        Test-AvmIssueTriagePullRequestStatusContract -Status $status
+    .OUTPUTS
+        Boolean.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
@@ -175,11 +244,24 @@ function Test-AvmIssueTriagePullRequestIndexContract {
     <#
     .SYNOPSIS
         Validate the PR screening index contract before the screening status line is rendered.
+    .DESCRIPTION
+        Any evaluation error counts as a failed contract.
+        Excerpts and file lists may not exceed limits.excerptLength and limits.fileNameCount.
+    .PARAMETER Index
+        Parsed pr-candidate-screening-index.json.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .EXAMPLE
+        Test-AvmIssueTriagePullRequestIndexContract -Index $index -Configuration $configuration
+    .OUTPUTS
+        Boolean.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
-    param([AllowNull()] [object] $Index)
+    param([AllowNull()] [object] $Index, [Parameter(Mandatory)] [hashtable] $Configuration)
 
+    $excerptLength = [int]$Configuration['limits']['excerptLength']
+    $fileNameCount = [int]$Configuration['limits']['fileNameCount']
     try {
         if (-not (Test-AvmIssueTriageJsonType -Value $Index -Type object)) { return $false }
         $get = { param($Name) Get-AvmIssueTriageJsonProperty -InputObject $Index -Path $Name }
@@ -220,7 +302,7 @@ function Test-AvmIssueTriagePullRequestIndexContract {
                 open_inventory = 'boolean'; merged_inventory = 'boolean'
             }
             foreach ($name in $types.Keys) { if (-not (Test-AvmIssueTriageJsonType (& $value $name) $types[$name])) { return $false } }
-            if ((Measure-AvmIssueTriageCodePoint -Text $entry['body_excerpt']) -gt 280 -or $entry['file_names'].Count -gt 12) { return $false }
+            if ((Measure-AvmIssueTriageCodePoint -Text $entry['body_excerpt']) -gt $excerptLength -or $entry['file_names'].Count -gt $fileNameCount) { return $false }
             if (-not (Test-AvmIssueTriageJsonType (Get-AvmIssueTriageJsonProperty -InputObject $entry -Path 'lexical_relevance', 'score') number)) { return $false }
             if (-not (Test-AvmIssueTriageJsonType (Get-AvmIssueTriageJsonProperty -InputObject $entry -Path 'lexical_relevance', 'plausible') boolean)) { return $false }
             if (-not (Test-AvmIssueTriageJsonType (Get-AvmIssueTriageJsonProperty -InputObject $entry -Path 'lexical_relevance', 'signals') object)) { return $false }
@@ -234,6 +316,18 @@ function Test-AvmIssueTriagePullRequestIndexContract {
 }
 
 function Test-AvmIssueTriagePullRequestEvidenceAgreement {
+    <#
+    .SYNOPSIS
+        Test that the PR status and screening index agree on every shared count and number list.
+    .PARAMETER Status
+        Parsed pr-candidate-status.json.
+    .PARAMETER Index
+        Parsed pr-candidate-screening-index.json.
+    .EXAMPLE
+        Test-AvmIssueTriagePullRequestEvidenceAgreement -Status $status -Index $index
+    .OUTPUTS
+        Boolean.
+    #>
     [CmdletBinding()]
     [OutputType([bool])]
     param([Parameter(Mandatory)] [Collections.IDictionary] $Status, [Parameter(Mandatory)] [Collections.IDictionary] $Index)
@@ -250,20 +344,31 @@ function Format-AvmIssueTriageAuditBlock {
     <#
     .SYNOPSIS
         Render the duplicate-search audit lines that the agent pastes into its comment.
+    .DESCRIPTION
+        A query with more than limits.auditNumberCount results lists that many newest numbers and counts the rest as older.
+    .PARAMETER Index
+        Parsed issue-candidate-index.json that passed its contract.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .EXAMPLE
+        Format-AvmIssueTriageAuditBlock -Index $duplicates -Configuration $configuration
+    .OUTPUTS
+        String with Markdown list lines, ending in a newline.
     #>
     [CmdletBinding()]
     [OutputType([string])]
-    param([Parameter(Mandatory)] [Collections.IDictionary] $Index)
+    param([Parameter(Mandatory)] [Collections.IDictionary] $Index, [Parameter(Mandatory)] [hashtable] $Configuration)
 
+    $numberCount = [int]$Configuration['limits']['auditNumberCount']
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add('- Prefetched duplicate searches (from `issue-candidate-index.json`):')
     foreach ($query in $Index['queries']) {
         $numbers = @(Get-AvmIssueTriageJsonArrayItem -InputObject (Get-AvmIssueTriageJsonFallback -Value $query['numbers'] -Fallback @()))
         $rendered = if ($numbers.Count -eq 0) { 'no results' }
-        elseif ($numbers.Count -gt 15) {
+        elseif ($numbers.Count -gt $numberCount) {
             $newest = Get-AvmIssueTriageStableSortedItem -InputObject $numbers -Comparison { param($a, $b) Compare-AvmIssueTriageJsonScalar $b $a }
-            (@($newest | Select-Object -First 15 | ForEach-Object { '`#' + (ConvertTo-AvmIssueTriageJson -InputObject $_) + '`' }) -join ', ') +
-            ", and $($numbers.Count - 15) older (all listed in ``issue-candidate-index.json``)"
+            (@($newest | Select-Object -First $numberCount | ForEach-Object { '`#' + (ConvertTo-AvmIssueTriageJson -InputObject $_) + '`' }) -join ', ') +
+            ", and $($numbers.Count - $numberCount) older (all listed in ``issue-candidate-index.json``)"
         }
         else { @($numbers | ForEach-Object { '`#' + (ConvertTo-AvmIssueTriageJson -InputObject $_) + '`' }) -join ', ' }
         $lines.Add('  - `' + [string](Get-AvmIssueTriageJsonFallback -Value $query['query'] -Fallback '') + '` ' + [char]0x2192 + ' ' + $rendered)
@@ -278,6 +383,14 @@ function Format-AvmIssueTriageScreeningStatus {
     <#
     .SYNOPSIS
         Render the PR screening status line that the agent pastes into its comment.
+    .PARAMETER Status
+        Parsed pr-candidate-status.json that passed its contract.
+    .PARAMETER Index
+        Parsed pr-candidate-screening-index.json that passed its contract.
+    .EXAMPLE
+        Format-AvmIssueTriageScreeningStatus -Status $status -Index $index
+    .OUTPUTS
+        String with one Markdown list item, ending in a newline.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -317,13 +430,23 @@ function Save-AvmIssueTriageEvidenceBlock {
     .DESCRIPTION
         Writes pr-evidence-validation.json as invalid first and marks it valid only after every
         PR contract passes. Any failed contract renders a fixed fallback line instead of counts.
+    .PARAMETER OutputDirectory
+        Directory that holds the prefetched evidence and receives the rendered blocks.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .EXAMPLE
+        Save-AvmIssueTriageEvidenceBlock -OutputDirectory /tmp/gh-aw/agent -Configuration $configuration
+    .OUTPUTS
+        None. Writes triage-audit-block.md, triage-screening-status.md, and pr-evidence-validation.json.
     #>
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] [string] $OutputDirectory)
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([void])]
+    param([Parameter(Mandatory)] [string] $OutputDirectory, [Parameter(Mandatory)] [hashtable] $Configuration)
 
-    $validationPath = Join-Path $OutputDirectory 'pr-evidence-validation.json'
-    $auditPath = Join-Path $OutputDirectory 'triage-audit-block.md'
-    $statusPath = Join-Path $OutputDirectory 'triage-screening-status.md'
+    if (-not $PSCmdlet.ShouldProcess($OutputDirectory, 'Write rendered evidence blocks')) { return }
+    $validationPath = Join-Path -Path $OutputDirectory -ChildPath 'pr-evidence-validation.json'
+    $auditPath = Join-Path -Path $OutputDirectory -ChildPath 'triage-audit-block.md'
+    $statusPath = Join-Path -Path $OutputDirectory -ChildPath 'triage-screening-status.md'
     Write-AvmIssueTriageTextFile -Path $validationPath -Content "{`"valid`":false}`n"
     $fallback = {
         param([string] $Path, [string] $Text, [string] $Reason)
@@ -331,22 +454,22 @@ function Save-AvmIssueTriageEvidenceBlock {
         Write-Host "render: $Reason; wrote fallback line to $Path"
     }
 
-    $duplicates = Read-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'issue-candidate-index.json')
+    $duplicates = Read-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'issue-candidate-index.json')
     if ($null -eq $duplicates) { & $fallback $auditPath $script:AvmIssueTriageAuditFallback 'duplicate index missing or empty' }
-    elseif (-not (Test-AvmIssueTriageDuplicateIndexContract -Index $duplicates)) { & $fallback $auditPath $script:AvmIssueTriageAuditFallback 'duplicate index failed its contract' }
+    elseif (-not (Test-AvmIssueTriageDuplicateIndexContract -Index $duplicates -Configuration $Configuration)) { & $fallback $auditPath $script:AvmIssueTriageAuditFallback 'duplicate index failed its contract' }
     else {
         try {
-            Write-AvmIssueTriageTextFile -Path $auditPath -Content (Format-AvmIssueTriageAuditBlock -Index $duplicates)
+            Write-AvmIssueTriageTextFile -Path $auditPath -Content (Format-AvmIssueTriageAuditBlock -Index $duplicates -Configuration $Configuration)
             Write-Host "Audit block rendered -> $auditPath"
         }
         catch { & $fallback $auditPath $script:AvmIssueTriageAuditFallback 'audit render failed' }
     }
 
-    $status = Read-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'pr-candidate-status.json')
-    $index = Read-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'pr-candidate-screening-index.json')
+    $status = Read-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'pr-candidate-status.json')
+    $index = Read-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'pr-candidate-screening-index.json')
     if ($null -eq $status -or $null -eq $index) { & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'PR status or screening index missing or empty'; return }
     if (-not (Test-AvmIssueTriagePullRequestStatusContract -Status $status)) { & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'PR status failed its contract'; return }
-    if (-not (Test-AvmIssueTriagePullRequestIndexContract -Index $index)) { & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'PR screening index failed its contract'; return }
+    if (-not (Test-AvmIssueTriagePullRequestIndexContract -Index $index -Configuration $Configuration)) { & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'PR screening index failed its contract'; return }
     if (-not (Test-AvmIssueTriagePullRequestEvidenceAgreement -Status $status -Index $index)) {
         & $fallback $statusPath $script:AvmIssueTriageStatusFallback 'PR status and screening index disagree on counts'
         return

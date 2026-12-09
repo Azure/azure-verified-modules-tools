@@ -4,6 +4,13 @@ function Get-AvmIssueTriageConfiguration {
     <#
     .SYNOPSIS
         Load the schema-validated issue triage evidence configuration.
+    .DESCRIPTION
+        Reads issue-triage-evidence.json and validates it against issue-triage-evidence.schema.json.
+        The pullRequests, duplicates, and release sections tune each evidence lookup.
+        The limits section bounds error lines, excerpts, file names, signal tokens, and rendered lists.
+        An invalid file throws instead of falling back to defaults.
+    .EXAMPLE
+        $configuration = Get-AvmIssueTriageConfiguration
     .OUTPUTS
         Hashtable with the configuration plus StopWordSet and UbiquitousFileTokenSet lookups.
     #>
@@ -29,8 +36,18 @@ function ConvertFrom-AvmIssueTriageJson {
     <#
     .SYNOPSIS
         Parse JSON into ordinal ordered dictionaries and lists without converting date strings.
+    .DESCRIPTION
+        Uses System.Text.Json so date-like strings stay strings and duplicate keys keep ordinal case.
+        Objects become ordinal OrderedDictionary values and arrays become List[object] values.
+    .PARAMETER Json
+        JSON text to parse.
+    .EXAMPLE
+        ConvertFrom-AvmIssueTriageJson -Json '{"number":7593,"labels":["bug"]}'
+    .OUTPUTS
+        OrderedDictionary for an object, List[object] for an array, or a string, long, double, boolean, or $null scalar.
     #>
     [CmdletBinding()]
+    [OutputType([System.Collections.Specialized.OrderedDictionary], [System.Collections.Generic.List[object]], [object[]], [string], [long], [double], [bool])]
     param([Parameter(Mandatory)] [AllowEmptyString()] [string] $Json)
 
     $options = [Text.Json.JsonDocumentOptions]::new()
@@ -87,7 +104,20 @@ function ConvertFrom-AvmIssueTriageJson {
 }
 
 function ConvertFrom-AvmIssueTriageJsonScalar {
+    <#
+    .SYNOPSIS
+        Convert a JSON scalar element to a string, long, double, boolean, or $null.
+    .DESCRIPTION
+        Integral numbers that fit in a long stay integral, matching how jq prints them.
+    .PARAMETER Element
+        JSON element that holds a string, number, boolean, or null.
+    .EXAMPLE
+        ConvertFrom-AvmIssueTriageJsonScalar -Element ([Text.Json.JsonDocument]::Parse('42').RootElement)
+    .OUTPUTS
+        String, long, double, boolean, or $null.
+    #>
     [CmdletBinding()]
+    [OutputType([string], [long], [double], [bool])]
     param([Parameter(Mandatory)] [Text.Json.JsonElement] $Element)
 
     switch ($Element.ValueKind) {
@@ -102,6 +132,7 @@ function ConvertFrom-AvmIssueTriageJsonScalar {
     }
     return $null
 }
+
 function ConvertTo-AvmIssueTriageJson {
     <#
     .SYNOPSIS
@@ -109,6 +140,16 @@ function ConvertTo-AvmIssueTriageJson {
     .DESCRIPTION
         Escapes strings the way jq does and preserves dictionary insertion order unless
         SortKeys is set, which orders keys ordinally like the gojq encoder used by gh --jq.
+    .PARAMETER InputObject
+        Value to serialize: a dictionary, enumerable, string, number, boolean, or $null.
+    .PARAMETER Compress
+        Write compact JSON without whitespace, like jq -c.
+    .PARAMETER SortKeys
+        Order dictionary keys ordinally, like jq -S.
+    .EXAMPLE
+        ConvertTo-AvmIssueTriageJson -InputObject ([ordered]@{ loaded = $true; state = 'open' }) -Compress -SortKeys
+    .OUTPUTS
+        String with the JSON text, without a trailing newline.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -124,7 +165,26 @@ function ConvertTo-AvmIssueTriageJson {
 }
 
 function Add-AvmIssueTriageJsonValue {
+    <#
+    .SYNOPSIS
+        Append one value's jq-formatted JSON to a string builder, recursing into containers.
+    .PARAMETER Builder
+        String builder that receives the JSON text.
+    .PARAMETER Value
+        Value to serialize.
+    .PARAMETER Indent
+        Indentation of the current nesting level.
+    .PARAMETER Compress
+        Write compact JSON without whitespace.
+    .PARAMETER SortKeys
+        Order dictionary keys ordinally.
+    .EXAMPLE
+        Add-AvmIssueTriageJsonValue -Builder ([Text.StringBuilder]::new()) -Value @(1, 2) -Indent '' -Compress
+    .OUTPUTS
+        None. Appends to Builder.
+    #>
     [CmdletBinding()]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [Text.StringBuilder] $Builder,
         [AllowNull()] [object] $Value,
@@ -187,6 +247,18 @@ function Add-AvmIssueTriageJsonValue {
 }
 
 function ConvertTo-AvmIssueTriageJsonString {
+    <#
+    .SYNOPSIS
+        Quote and escape a string the way jq writes JSON strings.
+    .DESCRIPTION
+        Escapes control characters and DEL as \u00XX and keeps other characters, including non-ASCII, unescaped.
+    .PARAMETER Text
+        String to quote.
+    .EXAMPLE
+        ConvertTo-AvmIssueTriageJsonString -Text "line one`nline two"
+    .OUTPUTS
+        String with the quoted JSON literal.
+    #>
     [CmdletBinding()]
     [OutputType([string])]
     param([Parameter(Mandatory)] [AllowEmptyString()] [string] $Text)
@@ -211,8 +283,17 @@ function Write-AvmIssueTriageTextFile {
     <#
     .SYNOPSIS
         Write text as UTF-8 without a byte order mark.
+    .PARAMETER Path
+        File to create or overwrite.
+    .PARAMETER Content
+        Exact text to write, including any trailing newline.
+    .EXAMPLE
+        Write-AvmIssueTriageTextFile -Path /tmp/gh-aw/agent/issue-number.txt -Content "7593`n"
+    .OUTPUTS
+        None. Writes the file at Path.
     #>
     [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [string] $Path,
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $Content
@@ -227,8 +308,21 @@ function Write-AvmIssueTriageJsonFile {
     <#
     .SYNOPSIS
         Write one JSON value followed by a newline, matching `jq ... > file`.
+    .PARAMETER Path
+        File to create or overwrite.
+    .PARAMETER InputObject
+        Value to serialize.
+    .PARAMETER Compress
+        Write compact JSON, like jq -c.
+    .PARAMETER SortKeys
+        Order dictionary keys ordinally, like jq -S.
+    .EXAMPLE
+        Write-AvmIssueTriageJsonFile -Path /tmp/gh-aw/agent/repo-labels.json -InputObject @()
+    .OUTPUTS
+        None. Writes the file at Path.
     #>
     [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [string] $Path,
         [AllowNull()] [object] $InputObject,
@@ -246,8 +340,18 @@ function Read-AvmIssueTriageJsonFile {
     <#
     .SYNOPSIS
         Read a JSON evidence file, returning $null when it is missing, empty, or invalid.
+    .DESCRIPTION
+        Evidence files written by earlier sections may be absent after a failure.
+        Callers treat $null as unavailable evidence, never as a negative result.
+    .PARAMETER Path
+        Evidence file to read.
+    .EXAMPLE
+        Read-AvmIssueTriageJsonFile -Path /tmp/gh-aw/agent/module-scope.json
+    .OUTPUTS
+        Parsed JSON value from ConvertFrom-AvmIssueTriageJson, or $null.
     #>
     [CmdletBinding()]
+    [OutputType([System.Collections.Specialized.OrderedDictionary], [System.Collections.Generic.List[object]], [object[]], [string], [long], [double], [bool])]
     param([Parameter(Mandatory)] [string] $Path)
 
     if (-not [IO.File]::Exists($Path)) { return $null }
@@ -269,8 +373,17 @@ function Get-AvmIssueTriageJsonProperty {
     .DESCRIPTION
         Missing keys and null parents yield $null. Indexing a non-object value throws,
         as jq does.
+    .PARAMETER InputObject
+        Parsed JSON value to navigate.
+    .PARAMETER Path
+        Property names to follow, outermost first.
+    .EXAMPLE
+        Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'closed_by', 'login'
+    .OUTPUTS
+        The value at Path, or $null.
     #>
     [CmdletBinding()]
+    [OutputType([object], [object[]])]
     param(
         [AllowNull()] [object] $InputObject,
         [Parameter(Mandatory)] [string[]] $Path
@@ -291,8 +404,17 @@ function Get-AvmIssueTriageJsonArrayItem {
     <#
     .SYNOPSIS
         Enumerate a JSON array like jq `.[]?`: null and non-arrays yield nothing.
+    .DESCRIPTION
+        Each item is written with the unary comma, so nested arrays reach the pipeline intact.
+    .PARAMETER InputObject
+        Parsed JSON value to enumerate.
+    .EXAMPLE
+        Get-AvmIssueTriageJsonArrayItem -InputObject $labels
+    .OUTPUTS
+        Each array item, one at a time.
     #>
     [CmdletBinding()]
+    [OutputType([object], [array])]
     param([AllowNull()] [object] $InputObject)
 
     if ($null -eq $InputObject -or $InputObject -is [string] -or $InputObject -is [Collections.IDictionary]) { return }
@@ -302,6 +424,16 @@ function Get-AvmIssueTriageJsonArrayItem {
 }
 
 function Test-AvmIssueTriageJsonTruthy {
+    <#
+    .SYNOPSIS
+        Test a value with jq truthiness: only null and false are false.
+    .PARAMETER Value
+        Parsed JSON value to test.
+    .EXAMPLE
+        Test-AvmIssueTriageJsonTruthy -Value 0
+    .OUTPUTS
+        Boolean.
+    #>
     [CmdletBinding()]
     [OutputType([bool])]
     param([AllowNull()] [object] $Value)
@@ -313,8 +445,17 @@ function Get-AvmIssueTriageJsonFallback {
     <#
     .SYNOPSIS
         Apply jq's `//` operator: return Fallback when Value is null or false.
+    .PARAMETER Value
+        Value to return when it is truthy.
+    .PARAMETER Fallback
+        Value to return when Value is null or false.
+    .EXAMPLE
+        Get-AvmIssueTriageJsonFallback -Value $issue['title'] -Fallback ''
+    .OUTPUTS
+        Value or Fallback, unchanged.
     #>
     [CmdletBinding()]
+    [OutputType([object], [object[]])]
     param([AllowNull()] [object] $Value, [AllowNull()] [object] $Fallback)
 
     if (Test-AvmIssueTriageJsonTruthy -Value $Value) { return , $Value }
@@ -325,8 +466,17 @@ function ConvertTo-AvmIssueTriageIssueNumber {
     <#
     .SYNOPSIS
         Apply jq's `tonumber? // .` to an issue number string.
+    .DESCRIPTION
+        Failure contracts echo the issue number as jq would, so an invalid value stays a string.
+    .PARAMETER Value
+        Issue number exactly as the workflow received it.
+    .EXAMPLE
+        ConvertTo-AvmIssueTriageIssueNumber -Value '7593'
+    .OUTPUTS
+        Long or double when Value is numeric; otherwise the original string.
     #>
     [CmdletBinding()]
+    [OutputType([long], [double], [string])]
     param([AllowNull()] [string] $Value)
 
     $number = [long]0
@@ -343,6 +493,14 @@ function ConvertTo-AvmIssueTriageAsciiCase {
     <#
     .SYNOPSIS
         Apply jq's ascii_downcase or ascii_upcase, leaving non-ASCII characters unchanged.
+    .PARAMETER Text
+        Text to convert.
+    .PARAMETER Upper
+        Convert to upper case instead of lower case.
+    .EXAMPLE
+        ConvertTo-AvmIssueTriageAsciiCase -Text 'open' -Upper
+    .OUTPUTS
+        String.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -362,6 +520,12 @@ function Measure-AvmIssueTriageCodePoint {
     <#
     .SYNOPSIS
         Count Unicode code points, matching jq string length.
+    .PARAMETER Text
+        Text to measure.
+    .EXAMPLE
+        Measure-AvmIssueTriageCodePoint -Text $entry['body_excerpt']
+    .OUTPUTS
+        Integer count of code points.
     #>
     [CmdletBinding()]
     [OutputType([int])]
@@ -381,6 +545,16 @@ function Select-AvmIssueTriageCodePointPrefix {
     <#
     .SYNOPSIS
         Return the first Count code points, matching jq `.[0:Count]` on strings.
+    .DESCRIPTION
+        Never splits a surrogate pair, so the result stays valid UTF-16.
+    .PARAMETER Text
+        Text to shorten.
+    .PARAMETER Count
+        Maximum number of code points to keep.
+    .EXAMPLE
+        Select-AvmIssueTriageCodePointPrefix -Text $body -Count 280
+    .OUTPUTS
+        String.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -406,9 +580,15 @@ function Get-AvmIssueTriageSortedUniqueString {
     <#
     .SYNOPSIS
         Sort strings ordinally and remove duplicates, matching jq `unique` on strings.
+    .PARAMETER InputObject
+        Array of values; null items are skipped and others are converted to strings.
+    .EXAMPLE
+        Get-AvmIssueTriageSortedUniqueString -InputObject @('b', 'a', 'b')
+    .OUTPUTS
+        String array.
     #>
     [CmdletBinding()]
-    [OutputType([string[]])]
+    [OutputType([string[]], [object[]])]
     param([AllowNull()] [object] $InputObject)
 
     $set = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
@@ -422,9 +602,15 @@ function Get-AvmIssueTriageSortedUniqueNumber {
     <#
     .SYNOPSIS
         Sort numbers ascending and remove duplicates, matching jq `unique` on numbers.
+    .PARAMETER InputObject
+        Array of numbers; null items are skipped.
+    .EXAMPLE
+        Get-AvmIssueTriageSortedUniqueNumber -InputObject @(62, 50, 62)
+    .OUTPUTS
+        Long array.
     #>
     [CmdletBinding()]
-    [OutputType([long[]])]
+    [OutputType([long[]], [object[]])]
     param([AllowNull()] [object] $InputObject)
 
     $set = [Collections.Generic.SortedSet[long]]::new()
@@ -442,9 +628,17 @@ function Get-AvmIssueTriageLexicalToken {
         Lowercases ASCII, splits on anything outside [a-z0-9_], also emits snake_case
         parts, keeps tokens of at least four characters, strips a simple plural s,
         drops stop words, and returns the ordinal sorted unique set.
+    .PARAMETER Text
+        Text to tokenize.
+    .PARAMETER StopWordSet
+        Tokens to drop, from the configuration's StopWordSet.
+    .EXAMPLE
+        Get-AvmIssueTriageLexicalToken -Text 'Role assignments fail' -StopWordSet $configuration['StopWordSet']
+    .OUTPUTS
+        String array of tokens.
     #>
     [CmdletBinding()]
-    [OutputType([string[]])]
+    [OutputType([string[]], [object[]])]
     param(
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $Text,
         [Parameter(Mandatory)] [Collections.Generic.HashSet[string]] $StopWordSet
@@ -472,9 +666,17 @@ function Get-AvmIssueTriageTokenOverlap {
     <#
     .SYNOPSIS
         Return the ordinal sorted tokens present in both lists.
+    .PARAMETER Left
+        First token list.
+    .PARAMETER Right
+        Second token list.
+    .EXAMPLE
+        Get-AvmIssueTriageTokenOverlap -Left @('blob', 'storage') -Right @('storage')
+    .OUTPUTS
+        String array.
     #>
     [CmdletBinding()]
-    [OutputType([string[]])]
+    [OutputType([string[]], [object[]])]
     param(
         [AllowEmptyCollection()] [string[]] $Left = @(),
         [AllowEmptyCollection()] [string[]] $Right = @()
@@ -488,9 +690,17 @@ function Get-AvmIssueTriageTokenDifference {
     <#
     .SYNOPSIS
         Apply jq array subtraction to token lists, preserving order.
+    .PARAMETER Left
+        Tokens to keep unless they appear in Right.
+    .PARAMETER Right
+        Tokens to remove.
+    .EXAMPLE
+        Get-AvmIssueTriageTokenDifference -Left @('account', 'blob') -Right @('account')
+    .OUTPUTS
+        String array.
     #>
     [CmdletBinding()]
-    [OutputType([string[]])]
+    [OutputType([string[]], [object[]])]
     param(
         [AllowEmptyCollection()] [string[]] $Left = @(),
         [AllowEmptyCollection()] [string[]] $Right = @()
@@ -504,6 +714,14 @@ function Get-AvmIssueTriageBodyProse {
     <#
     .SYNOPSIS
         Drop issue-form headings, empty-answer markers, and fixed boilerplate lines.
+    .PARAMETER Text
+        Issue body.
+    .PARAMETER Boilerplate
+        Phrases that mark a line as form boilerplate, from issueFormBoilerplate.
+    .EXAMPLE
+        Get-AvmIssueTriageBodyProse -Text $issue['body'] -Boilerplate $configuration['issueFormBoilerplate']
+    .OUTPUTS
+        String with the remaining lines joined by newlines.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -524,8 +742,20 @@ function Get-AvmIssueTriageBodyProse {
 }
 
 function Split-AvmIssueTriageString {
+    <#
+    .SYNOPSIS
+        Split text on a literal separator, keeping empty parts, like jq split.
+    .PARAMETER Text
+        Text to split.
+    .PARAMETER Separator
+        Literal separator string.
+    .EXAMPLE
+        Split-AvmIssueTriageString -Text $body -Separator '### Description'
+    .OUTPUTS
+        String array.
+    #>
     [CmdletBinding()]
-    [OutputType([string[]])]
+    [OutputType([string[]], [object[]])]
     param(
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $Text,
         [Parameter(Mandatory)] [string] $Separator
@@ -537,26 +767,52 @@ function Split-AvmIssueTriageString {
 function Get-AvmIssueTriageErrorLine {
     <#
     .SYNOPSIS
-        Format recorded errors like `split("\n") | map(select(length > 0) | .[0:240]) | .[0:20]`.
+        Format recorded errors like `split("\n") | map(select(length > 0) | .[0:N]) | .[0:M]`.
+    .DESCRIPTION
+        N is limits.errorLineLength and M is limits.errorLineCount from the configuration.
+    .PARAMETER ErrorLog
+        Recorded error messages, possibly multi-line.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .EXAMPLE
+        Get-AvmIssueTriageErrorLine -ErrorLog $errors -Configuration $configuration
+    .OUTPUTS
+        String array of non-empty, length-bounded lines.
     #>
     [CmdletBinding()]
-    [OutputType([string[]])]
-    param([AllowEmptyCollection()] [Collections.Generic.List[string]] $ErrorLog)
+    [OutputType([string[]], [object[]])]
+    param(
+        [AllowEmptyCollection()] [Collections.Generic.List[string]] $ErrorLog,
+        [Parameter(Mandatory)] [hashtable] $Configuration
+    )
 
+    $limits = $Configuration['limits']
+    $lineLength = [int]$limits['errorLineLength']
     $lines = foreach ($entry in $ErrorLog) {
         foreach ($line in $entry.Split("`n")) {
-            if ($line.Length -gt 0) { Select-AvmIssueTriageCodePointPrefix -Text $line -Count 240 }
+            if ($line.Length -gt 0) { Select-AvmIssueTriageCodePointPrefix -Text $line -Count $lineLength }
         }
     }
-    return , [string[]]@(@($lines) | Select-Object -First 20)
+    return , [string[]]@(@($lines) | Select-Object -First ([int]$limits['errorLineCount']))
 }
 
 function Add-AvmIssueTriageError {
     <#
     .SYNOPSIS
         Record a failure in an evidence error log, preceded by any captured command error text.
+    .PARAMETER ErrorLog
+        Error log of the current evidence section.
+    .PARAMETER Message
+        Description of the failed step.
+    .PARAMETER ErrorRecord
+        Optional error whose exception message is recorded before Message.
+    .EXAMPLE
+        Add-AvmIssueTriageError -ErrorLog $errors -ErrorRecord $_ -Message 'timeline: gh api fetch failed for issue #7593'
+    .OUTPUTS
+        None. Appends to ErrorLog.
     #>
     [CmdletBinding()]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[string]] $ErrorLog,
         [Parameter(Mandatory)] [string] $Message,
@@ -575,17 +831,25 @@ function Invoke-AvmIssueTriageGitHubCli {
         Run a read-only gh command and parse its JSON standard output.
     .DESCRIPTION
         Invokes gh through Invoke-AvmProcess with an argument array and the shared
-        network retry policy. The caller's GH_HOST is kept, so gh-aw's local API
-        proxy still applies. A non-zero exit throws AvmGitHubException with gh's
+        network retry policy. A non-zero exit throws AvmGitHubException with gh's
         error text so callers can record it without failing the job.
+        The shared Invoke-AvmGitHubApi helper forces GH_HOST=github.com.
+        That would bypass the gh-aw DIFC proxy, which routes pre-agent gh calls.
+        It also does not support GraphQL or `--paginate --slurp`.
+        This wrapper keeps the caller's GH_HOST so the proxy still applies.
     .PARAMETER ArgumentList
         Arguments passed verbatim to gh.
     .PARAMETER TimeoutSec
         Optional per-invocation timeout; 0 disables it.
     .PARAMETER Raw
         Return standard output as text instead of parsing it as JSON.
+    .EXAMPLE
+        Invoke-AvmIssueTriageGitHubCli -ArgumentList @('api', 'repos/Azure/bicep-registry-modules/issues/7593')
+    .OUTPUTS
+        Parsed JSON from ConvertFrom-AvmIssueTriageJson, or a string when Raw is set.
     #>
     [CmdletBinding()]
+    [OutputType([System.Collections.Specialized.OrderedDictionary], [System.Collections.Generic.List[object]], [object[]], [string])]
     param(
         [Parameter(Mandatory)] [string[]] $ArgumentList,
         [ValidateRange(0, 3600)] [int] $TimeoutSec = 0,
@@ -612,8 +876,17 @@ function Get-AvmIssueTriagePaginatedItem {
     <#
     .SYNOPSIS
         Flatten `gh api --paginate --slurp` output for array endpoints.
+    .DESCRIPTION
+        Throws when any page is not an array, so a malformed response is never read as an empty result.
+    .PARAMETER Pages
+        Slurped pages: an array whose items are the arrays returned by each page.
+    .EXAMPLE
+        Get-AvmIssueTriagePaginatedItem -Pages (Invoke-AvmIssueTriageGitHubCli -ArgumentList @('api', '--paginate', '--slurp', 'repos/Azure/bicep-registry-modules/issues/7593/events'))
+    .OUTPUTS
+        Each item of every page, one at a time.
     #>
     [CmdletBinding()]
+    [OutputType([object], [array])]
     param([AllowNull()] [object] $Pages)
 
     foreach ($page in @(Get-AvmIssueTriageJsonArrayItem -InputObject $Pages)) {
@@ -633,8 +906,19 @@ function Get-AvmIssueTriageFileSystemEntry {
         whether the entry is a real directory or regular file. Symbolic links are
         returned but never traversed and are neither files nor directories. A missing
         start directory yields nothing.
+    .PARAMETER Root
+        Absolute directory that relative paths are resolved against.
+    .PARAMETER RelativePath
+        Root-relative directory to enumerate, '/' separated.
+    .PARAMETER NoRecurse
+        Return only the direct children of RelativePath.
+    .EXAMPLE
+        Get-AvmIssueTriageFileSystemEntry -Root $env:GITHUB_WORKSPACE -RelativePath 'avm/res/storage/storage-account'
+    .OUTPUTS
+        PSCustomObject with Path, Name, IsDirectory, and IsFile, one per entry.
     #>
     [CmdletBinding()]
+    [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $RelativePath,
@@ -650,7 +934,7 @@ function Get-AvmIssueTriageFileSystemEntry {
     $pending.Push($RelativePath)
     while ($pending.Count -gt 0) {
         $relative = $pending.Pop()
-        $directory = [IO.DirectoryInfo]::new((Join-Path $Root $relative))
+        $directory = [IO.DirectoryInfo]::new((Join-Path -Path $Root -ChildPath $relative))
         if (-not $directory.Exists) { continue }
         $children = [Collections.Generic.List[IO.FileSystemInfo]]::new()
         $children.AddRange($directory.EnumerateFileSystemInfos('*', $options))
@@ -672,6 +956,14 @@ function Compare-AvmIssueTriageVersionString {
     <#
     .SYNOPSIS
         Compare strings like GNU `sort -V`, breaking ties ordinally.
+    .PARAMETER Left
+        First version string.
+    .PARAMETER Right
+        Second version string.
+    .EXAMPLE
+        Compare-AvmIssueTriageVersionString -Left '0.9.1' -Right '0.10.0'
+    .OUTPUTS
+        Integer: -1 when Left sorts first, 0 when equal, 1 when Right sorts first.
     #>
     [CmdletBinding()]
     [OutputType([int])]
@@ -718,9 +1010,17 @@ function Get-AvmIssueTriageSortedVersion {
     <#
     .SYNOPSIS
         Sort strings like GNU `sort -V`, optionally removing duplicates like `sort -uV`.
+    .PARAMETER InputObject
+        Strings to sort.
+    .PARAMETER Unique
+        Drop exact duplicates before sorting.
+    .EXAMPLE
+        Get-AvmIssueTriageSortedVersion -InputObject @('0.10.0', '0.9.1') -Unique
+    .OUTPUTS
+        String array.
     #>
     [CmdletBinding()]
-    [OutputType([string[]])]
+    [OutputType([string[]], [object[]])]
     param(
         [AllowEmptyCollection()] [string[]] $InputObject = @(),
         [switch] $Unique
@@ -740,8 +1040,17 @@ function Get-AvmIssueTriageStableSortedItem {
     <#
     .SYNOPSIS
         Sort items with a comparison while keeping equal items in input order, like jq sort_by.
+    .PARAMETER InputObject
+        Items to sort.
+    .PARAMETER Comparison
+        Script block that takes two items and returns a negative, zero, or positive integer.
+    .EXAMPLE
+        Get-AvmIssueTriageStableSortedItem -InputObject $candidates -Comparison { param($a, $b) Compare-AvmIssueTriageJsonScalar $a['number'] $b['number'] }
+    .OUTPUTS
+        Object array in sorted order.
     #>
     [CmdletBinding()]
+    [OutputType([object[]])]
     param(
         [AllowEmptyCollection()] [object[]] $InputObject = @(),
         [Parameter(Mandatory)] [scriptblock] $Comparison
@@ -764,6 +1073,14 @@ function Compare-AvmIssueTriageJsonScalar {
     <#
     .SYNOPSIS
         Order scalars the way jq sorts: null, false, true, numbers, then strings by code point.
+    .PARAMETER Left
+        First scalar.
+    .PARAMETER Right
+        Second scalar.
+    .EXAMPLE
+        Compare-AvmIssueTriageJsonScalar -Left 62 -Right 50
+    .OUTPUTS
+        Integer: negative when Left sorts first, 0 when equal, positive when Right sorts first.
     #>
     [CmdletBinding()]
     [OutputType([int])]

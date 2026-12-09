@@ -113,12 +113,18 @@ function Get-AvmIssueTriageResolvedModulePath {
     <#
     .SYNOPSIS
         Read a validated top-level module path from module-scope.json, or an empty string.
+    .PARAMETER OutputDirectory
+        Directory that holds module-scope.json.
+    .EXAMPLE
+        Get-AvmIssueTriageResolvedModulePath -OutputDirectory /tmp/gh-aw/agent
+    .OUTPUTS
+        String with the module path, or an empty string when the scope is unresolved or invalid.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param([Parameter(Mandatory)] [string] $OutputDirectory)
 
-    $scope = Read-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'module-scope.json')
+    $scope = Read-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'module-scope.json')
     if ($scope -isnot [Collections.IDictionary] -or $scope['resolved'] -isnot [bool] -or -not $scope['resolved']) { return '' }
     $path = $scope['module_path']
     if ($path -is [string] -and $path -cmatch '^avm/(res|ptn|utl)/[a-z0-9-]+/[a-z0-9-]+$') { return $path }
@@ -126,6 +132,18 @@ function Get-AvmIssueTriageResolvedModulePath {
 }
 
 function Test-AvmIssueTriageTarget {
+    <#
+    .SYNOPSIS
+        Test that the repository is in owner/name form and the issue number is a positive integer.
+    .PARAMETER Repository
+        Repository to validate.
+    .PARAMETER IssueNumber
+        Issue number to validate.
+    .EXAMPLE
+        Test-AvmIssueTriageTarget -Repository Azure/bicep-registry-modules -IssueNumber 7593
+    .OUTPUTS
+        Boolean.
+    #>
     [CmdletBinding()]
     [OutputType([bool])]
     param([AllowEmptyString()] [string] $Repository, [AllowEmptyString()] [string] $IssueNumber)
@@ -134,7 +152,24 @@ function Test-AvmIssueTriageTarget {
 }
 
 function Write-AvmIssueTriagePullRequestFailureContract {
-    [CmdletBinding()]
+    <#
+    .SYNOPSIS
+        Write unloaded, incomplete PR candidate status and screening index files with one error.
+    .PARAMETER OutputDirectory
+        Directory that receives the PR evidence files.
+    .PARAMETER Repository
+        Repository recorded in the files, even when invalid.
+    .PARAMETER IssueNumber
+        Issue number recorded in the files, even when invalid.
+    .PARAMETER Message
+        Error recorded in both files.
+    .EXAMPLE
+        Write-AvmIssueTriagePullRequestFailureContract -OutputDirectory /tmp/gh-aw/agent -Repository Azure/bicep-registry-modules -IssueNumber 7593 -Message 'prefetch step did not finish'
+    .OUTPUTS
+        None. Writes pr-candidate-status.json and pr-candidate-screening-index.json.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [string] $OutputDirectory,
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $Repository,
@@ -142,13 +177,14 @@ function Write-AvmIssueTriagePullRequestFailureContract {
         [Parameter(Mandatory)] [string] $Message
     )
 
+    if (-not $PSCmdlet.ShouldProcess($OutputDirectory, 'Write PR evidence failure contract')) { return }
     $issue = ConvertTo-AvmIssueTriageIssueNumber -Value $IssueNumber
-    $indexPath = Join-Path $OutputDirectory 'pr-candidate-screening-index.json'
+    $indexPath = Join-Path -Path $OutputDirectory -ChildPath 'pr-candidate-screening-index.json'
     Write-AvmIssueTriageJsonFile -Path $indexPath -InputObject ([ordered]@{
             version = 1; issue_number = $issue; repository = $Repository; loaded = $false; complete = $false
             success = $false; errors = @($Message); candidate_count = 0; required_inspection = @(); open_inventory_screening = @()
         })
-    Write-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'pr-candidate-status.json') -InputObject ([ordered]@{
+    Write-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'pr-candidate-status.json') -InputObject ([ordered]@{
             issue_number = $issue; repository = $Repository; loaded = $false; complete = $false; success = $false
             errors = @($Message); candidate_count = 0; open_inventory_count = 0; merged_inventory_count = 0
             required_inspection_count = 0; required_inspection_numbers = @()
@@ -160,6 +196,32 @@ function Write-AvmIssueTriagePullRequestFailureContract {
 }
 
 function New-AvmIssueTriagePullRequestCandidate {
+    <#
+    .SYNOPSIS
+        Build one PR candidate record with the source that found it.
+    .PARAMETER Number
+        PR number.
+    .PARAMETER Title
+        PR title.
+    .PARAMETER Url
+        PR web URL.
+    .PARAMETER State
+        PR state in upper case, such as OPEN or MERGED.
+    .PARAMETER Draft
+        Whether the PR is a draft.
+    .PARAMETER Merged
+        Whether the PR is merged.
+    .PARAMETER Body
+        PR body; null or false becomes an empty string.
+    .PARAMETER Source
+        Evidence source name, such as timeline_cross_reference.
+    .PARAMETER Detail
+        Human-readable reason the source matched.
+    .EXAMPLE
+        New-AvmIssueTriagePullRequestCandidate -Number 7600 -Title 'fix: retention' -Url $url -State OPEN -Draft $false -Merged $false -Body '' -Source 'open_pr_inventory' -Detail 'Current open PR'
+    .OUTPUTS
+        OrderedDictionary with the candidate fields.
+    #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Constructs an in-memory object; no state is changed.')]
     [CmdletBinding()]
     [OutputType([Collections.Specialized.OrderedDictionary])]
@@ -185,6 +247,17 @@ function Get-AvmIssueTriageReferencePattern {
     <#
     .SYNOPSIS
         Build the issue-reference patterns used to match PR titles, bodies, and commits.
+    .DESCRIPTION
+        Number matches #N, Qualified matches owner/name#N, and Closing matches refs, fixes, closes, or resolves #N.
+        Each regex has a five-second match timeout.
+    .PARAMETER Repository
+        Repository for qualified references, in owner/name form.
+    .PARAMETER IssueNumber
+        Issue number to reference.
+    .EXAMPLE
+        Get-AvmIssueTriageReferencePattern -Repository Azure/bicep-registry-modules -IssueNumber 7593
+    .OUTPUTS
+        Hashtable with Number, Qualified, and Closing regex values.
     #>
     [CmdletBinding()]
     [OutputType([hashtable])]
@@ -203,6 +276,20 @@ function Get-AvmIssueTriageReferencePattern {
 }
 
 function Test-AvmIssueTriageIssueReference {
+    <#
+    .SYNOPSIS
+        Test whether text references the issue as #N or owner/name#N.
+    .DESCRIPTION
+        Throws for a non-string value, as jq test does, so the caller records a processing error.
+    .PARAMETER Text
+        Text to search.
+    .PARAMETER Pattern
+        Patterns from Get-AvmIssueTriageReferencePattern.
+    .EXAMPLE
+        Test-AvmIssueTriageIssueReference -Text 'Fixes #7593' -Pattern $pattern
+    .OUTPUTS
+        Boolean.
+    #>
     [CmdletBinding()]
     [OutputType([bool])]
     param([AllowNull()] [object] $Text, [Parameter(Mandatory)] [hashtable] $Pattern)
@@ -212,7 +299,24 @@ function Test-AvmIssueTriageIssueReference {
 }
 
 function Get-AvmIssueTriageCommitCandidate {
+    <#
+    .SYNOPSIS
+        Return a candidate for each commit of a PR whose message references the issue.
+    .DESCRIPTION
+        A closing keyword marks the source as commit_body_refs; any other reference is commit_message_reference.
+    .PARAMETER PullRequest
+        GraphQL PR node with a commits connection.
+    .PARAMETER Pattern
+        Patterns from Get-AvmIssueTriageReferencePattern.
+    .PARAMETER IssueNumber
+        Issue number shown in the candidate detail.
+    .EXAMPLE
+        Get-AvmIssueTriageCommitCandidate -PullRequest $pr -Pattern $pattern -IssueNumber 7593
+    .OUTPUTS
+        OrderedDictionary candidates with sha and message, one at a time.
+    #>
     [CmdletBinding()]
+    [OutputType([System.Collections.Specialized.OrderedDictionary], [array])]
     param(
         [Parameter(Mandatory)] [Collections.IDictionary] $PullRequest,
         [Parameter(Mandatory)] [hashtable] $Pattern,
@@ -234,7 +338,22 @@ function Get-AvmIssueTriageCommitCandidate {
 }
 
 function Add-AvmIssueTriageTimelineCandidate {
+    <#
+    .SYNOPSIS
+        Add same-repository PRs that cross-reference the issue on its timeline.
+    .DESCRIPTION
+        Includes non-closing mentions. A failed fetch or processing step is recorded in the context's error log.
+    .PARAMETER Context
+        PR evidence context with Repository, IssueNumber, and Errors.
+    .PARAMETER Candidates
+        Candidate list that receives the matches.
+    .EXAMPLE
+        Add-AvmIssueTriageTimelineCandidate -Context $context -Candidates $candidates
+    .OUTPUTS
+        None. Adds to Candidates.
+    #>
     [CmdletBinding()]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [hashtable] $Context,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Candidates
@@ -279,8 +398,17 @@ function Add-AvmIssueTriageReferenceScanCandidate {
     .DESCRIPTION
         Stops after the first page that reaches PRs last updated before the issue was created,
         then fetches the remaining commits of any scanned PR with more than 100 commits.
+    .PARAMETER Context
+        PR evidence context with Repository, IssueNumber, IssueCreated, Configuration, and Errors.
+    .PARAMETER Candidates
+        Candidate list that receives the matches.
+    .EXAMPLE
+        Add-AvmIssueTriageReferenceScanCandidate -Context $context -Candidates $candidates
+    .OUTPUTS
+        None. Adds to Candidates.
     #>
     [CmdletBinding()]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [hashtable] $Context,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Candidates
@@ -402,8 +530,17 @@ function Add-AvmIssueTriageOpenInventoryCandidate {
     <#
     .SYNOPSIS
         Add open PRs that change, name, or cannot be ruled out for the module; every open PR when unscoped.
+    .PARAMETER Context
+        PR evidence context with Repository, ModulePath, and Errors; OpenPullRequestTotal is set.
+    .PARAMETER Candidates
+        Candidate list that receives the matches.
+    .EXAMPLE
+        Add-AvmIssueTriageOpenInventoryCandidate -Context $context -Candidates $candidates
+    .OUTPUTS
+        None. Adds to Candidates.
     #>
     [CmdletBinding()]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [hashtable] $Context,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Candidates
@@ -461,8 +598,17 @@ function Add-AvmIssueTriageMergedInventoryCandidate {
     <#
     .SYNOPSIS
         Add recently merged default-branch PRs that changed the module, newest merge first.
+    .PARAMETER Context
+        PR evidence context with Repository, ModulePath, Configuration, and Errors.
+    .PARAMETER Candidates
+        Candidate list that receives the matches.
+    .EXAMPLE
+        Add-AvmIssueTriageMergedInventoryCandidate -Context $context -Candidates $candidates
+    .OUTPUTS
+        None. Adds to Candidates.
     #>
     [CmdletBinding()]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [hashtable] $Context,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Candidates
@@ -522,8 +668,19 @@ function Add-AvmIssueTriageCommentSearchCandidate {
     <#
     .SYNOPSIS
         Add PRs whose comments mention the issue number, using GitHub search.
+    .DESCRIPTION
+        Searches for both #N and owner/name#N. Results beyond the search cap are recorded as incomplete evidence.
+    .PARAMETER Context
+        PR evidence context with Repository, IssueNumber, and Errors.
+    .PARAMETER Candidates
+        Candidate list that receives the matches.
+    .EXAMPLE
+        Add-AvmIssueTriageCommentSearchCandidate -Context $context -Candidates $candidates
+    .OUTPUTS
+        None. Adds to Candidates.
     #>
     [CmdletBinding()]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [hashtable] $Context,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Candidates
@@ -567,10 +724,25 @@ function Merge-AvmIssueTriagePullRequestCandidate {
     <#
     .SYNOPSIS
         Merge candidates by PR number, keeping every source and its evidence, sorted by number.
+    .DESCRIPTION
+        The body excerpt is cut to limits.pullRequestBodyLength code points.
+    .PARAMETER Candidates
+        Candidates from every source, possibly with repeated PR numbers.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .EXAMPLE
+        Merge-AvmIssueTriagePullRequestCandidate -Candidates $candidates -Configuration $configuration
+    .OUTPUTS
+        List[object] of OrderedDictionary values, one per PR.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Candidates)
+    [OutputType([System.Collections.Generic.List[object]], [object[]])]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Candidates,
+        [Parameter(Mandatory)] [hashtable] $Configuration
+    )
 
+    $bodyLength = [int]$Configuration['limits']['pullRequestBodyLength']
     $sorted = Get-AvmIssueTriageStableSortedItem -InputObject $Candidates.ToArray() -Comparison { param($a, $b) Compare-AvmIssueTriageJsonScalar $a['number'] $b['number'] }
     $groups = [Collections.Generic.List[object]]::new()
     foreach ($candidate in $sorted) {
@@ -603,7 +775,7 @@ function Merge-AvmIssueTriagePullRequestCandidate {
                 state           = & $firstText $group 'state'
                 draft           = @($group | Where-Object { $_['draft'] -eq $true }).Count -gt 0
                 merged          = @($group | Where-Object { $_['merged'] -eq $true }).Count -gt 0
-                body_excerpt    = Select-AvmIssueTriageCodePointPrefix -Text ([string]$body) -Count 600
+                body_excerpt    = Select-AvmIssueTriageCodePointPrefix -Text ([string]$body) -Count $bodyLength
                 sources         = Get-AvmIssueTriageSortedUniqueString -InputObject @($group | ForEach-Object { $_['source'] })
                 file_names      = Get-AvmIssueTriageSortedUniqueString -InputObject @($group | ForEach-Object { if ($_.Contains('file_names')) { Get-AvmIssueTriageJsonArrayItem -InputObject $_['file_names'] } })
                 files_truncated = @($group | Where-Object { $_.Contains('files_truncated') -and $_['files_truncated'] -eq $true }).Count -gt 0
@@ -615,6 +787,18 @@ function Merge-AvmIssueTriagePullRequestCandidate {
 }
 
 function Test-AvmIssueTriageCandidateSource {
+    <#
+    .SYNOPSIS
+        Test whether a merged candidate has any of the named sources.
+    .PARAMETER Candidate
+        Merged candidate with a sources list.
+    .PARAMETER Names
+        Source names to look for, compared case-sensitively.
+    .EXAMPLE
+        Test-AvmIssueTriageCandidateSource -Candidate $candidate -Names @('timeline_cross_reference')
+    .OUTPUTS
+        Boolean.
+    #>
     [CmdletBinding()]
     [OutputType([bool])]
     param([Parameter(Mandatory)] [Collections.IDictionary] $Candidate, [Parameter(Mandatory)] [string[]] $Names)
@@ -627,8 +811,20 @@ function ConvertTo-AvmIssueTriageScreeningEntry {
     <#
     .SYNOPSIS
         Build one bounded screening-index entry with lexical relevance signals.
+    .DESCRIPTION
+        Bounds come from the limits section of Lexicon.Configuration: excerptLength, fileNameCount, and signalTokenCount.
+        Files inside the module are listed first.
+    .PARAMETER Candidate
+        Merged candidate from Merge-AvmIssueTriagePullRequestCandidate.
+    .PARAMETER Lexicon
+        Hashtable with Configuration, ModulePath, ModuleTokens, IssueTitleTokens, and IssueBodyTokens.
+    .EXAMPLE
+        ConvertTo-AvmIssueTriageScreeningEntry -Candidate $candidate -Lexicon $lexicon
+    .OUTPUTS
+        OrderedDictionary with the screening entry.
     #>
     [CmdletBinding()]
+    [OutputType([System.Collections.Specialized.OrderedDictionary])]
     param(
         [Parameter(Mandatory)] [Collections.IDictionary] $Candidate,
         [Parameter(Mandatory)] [hashtable] $Lexicon
@@ -656,9 +852,13 @@ function ConvertTo-AvmIssueTriageScreeningEntry {
     $score = $titleTitle.Count * 5 + $titleBody.Count * 3 + $bodyTitle.Count * 2 + [math]::Min($bodyBody.Count, 4) +
     $fileMatches.Count * 2 + $titleFileDistinct.Count * 3
     $limits = $config['pullRequests']
+    $bounds = $config['limits']
+    $excerptLength = [int]$bounds['excerptLength']
+    $fileNameCount = [int]$bounds['fileNameCount']
+    $signalTokenCount = [int]$bounds['signalTokenCount']
     $files = @($Candidate['file_names'])
     $orderedFiles = @($files | Where-Object { & $inModule $_ }) + @($files | Where-Object { -not (& $inModule $_) })
-    $first = { param([string[]] $Items) , [string[]]@($Items | Select-Object -First 10) }
+    $first = { param([string[]] $Items) , [string[]]@($Items | Select-Object -First $signalTokenCount) }
     return [ordered]@{
         number               = $Candidate['number']
         title                = $Candidate['title']
@@ -667,9 +867,9 @@ function ConvertTo-AvmIssueTriageScreeningEntry {
         state                = $Candidate['state']
         draft                = $Candidate['draft']
         merged               = $Candidate['merged']
-        body_excerpt         = Select-AvmIssueTriageCodePointPrefix -Text ([string](Get-AvmIssueTriageJsonFallback -Value $Candidate['body_excerpt'] -Fallback '')) -Count 280
-        file_names           = [string[]]@($orderedFiles | Select-Object -First 12)
-        file_names_truncated = $Candidate['files_truncated'] -eq $true -or $files.Count -gt 12
+        body_excerpt         = Select-AvmIssueTriageCodePointPrefix -Text ([string](Get-AvmIssueTriageJsonFallback -Value $Candidate['body_excerpt'] -Fallback '')) -Count $excerptLength
+        file_names           = [string[]]@($orderedFiles | Select-Object -First $fileNameCount)
+        file_names_truncated = $Candidate['files_truncated'] -eq $true -or $files.Count -gt $fileNameCount
         touches_module       = $Candidate['touches_module'] -eq $true
         open_inventory       = @($Candidate['sources']) -ccontains 'open_pr_inventory'
         merged_inventory     = @($Candidate['sources']) -ccontains 'merged_pr_inventory'
@@ -694,14 +894,29 @@ function Test-AvmIssueTriagePullRequestIndexInvariant {
     <#
     .SYNOPSIS
         Check the screening index's count, uniqueness, and partition invariants.
+    .DESCRIPTION
+        Also checks that every excerpt and file list respects limits.excerptLength and limits.fileNameCount.
+    .PARAMETER Index
+        Screening index about to be written.
+    .PARAMETER ExpectedCount
+        Number of merged candidates the index must contain.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .EXAMPLE
+        Test-AvmIssueTriagePullRequestIndexInvariant -Index $index -ExpectedCount $merged.Count -Configuration $configuration
+    .OUTPUTS
+        Boolean.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
     param(
         [Parameter(Mandatory)] [Collections.IDictionary] $Index,
-        [Parameter(Mandatory)] [long] $ExpectedCount
+        [Parameter(Mandatory)] [long] $ExpectedCount,
+        [Parameter(Mandatory)] [hashtable] $Configuration
     )
 
+    $excerptLength = [int]$Configuration['limits']['excerptLength']
+    $fileNameCount = [int]$Configuration['limits']['fileNameCount']
     $required = @($Index['required_inspection'])
     $screening = @($Index['open_inventory_screening'])
     $all = @($required) + @($screening)
@@ -715,7 +930,7 @@ function Test-AvmIssueTriagePullRequestIndexInvariant {
     @($all | Where-Object { $_['merged_inventory'] }).Count -eq $Index['merged_inventory_count'] -and
     @($required | Where-Object { @($_['sources'] | Where-Object { $script:AvmIssueTriageInventorySources -cnotcontains $_ }).Count -eq 0 }).Count -eq 0 -and
     @($screening | Where-Object { @($_['sources']).Count -eq 0 -or @($_['sources'] | Where-Object { $script:AvmIssueTriageInventorySources -cnotcontains $_ }).Count -gt 0 }).Count -eq 0 -and
-    @($all | Where-Object { (Measure-AvmIssueTriageCodePoint -Text $_['body_excerpt']) -gt 280 -or @($_['file_names']).Count -gt 12 }).Count -eq 0
+    @($all | Where-Object { (Measure-AvmIssueTriageCodePoint -Text $_['body_excerpt']) -gt $excerptLength -or @($_['file_names']).Count -gt $fileNameCount }).Count -eq 0
 }
 
 function Save-AvmIssueTriagePullRequestEvidence {
@@ -727,8 +942,24 @@ function Save-AvmIssueTriagePullRequestEvidence {
         comments, plus open and recently merged PR inventories. Writes failure contracts first,
         records every fetch or processing failure as incomplete evidence, and never turns a
         failed lookup into an empty successful result.
+    .PARAMETER Repository
+        Repository that owns the issue, in owner/name form.
+    .PARAMETER IssueNumber
+        Issue whose PR candidates are collected.
+    .PARAMETER OutputDirectory
+        Directory that holds module-scope.json and receives the PR evidence files.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .PARAMETER Cache
+        Run-scoped issue cache shared with Get-AvmIssueTriageTargetIssue.
+    .EXAMPLE
+        Save-AvmIssueTriagePullRequestEvidence -Repository Azure/bicep-registry-modules -IssueNumber 7593 -OutputDirectory /tmp/gh-aw/agent `
+            -Configuration $configuration -Cache $cache
+    .OUTPUTS
+        None. Writes pr-candidate-status.json and pr-candidate-screening-index.json.
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $Repository,
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $IssueNumber,
@@ -737,6 +968,7 @@ function Save-AvmIssueTriagePullRequestEvidence {
         [Parameter(Mandatory)] [hashtable] $Cache
     )
 
+    if (-not $PSCmdlet.ShouldProcess($OutputDirectory, 'Write PR candidate evidence')) { return }
     if (-not (Test-AvmIssueTriageTarget -Repository $Repository -IssueNumber $IssueNumber)) {
         Write-AvmIssueTriagePullRequestFailureContract -OutputDirectory $OutputDirectory -Repository $Repository -IssueNumber $IssueNumber -Message 'invalid repository or issue number'
         return
@@ -762,14 +994,14 @@ function Save-AvmIssueTriagePullRequestEvidence {
     Add-AvmIssueTriageOpenInventoryCandidate -Context $context -Candidates $candidates
     Add-AvmIssueTriageMergedInventoryCandidate -Context $context -Candidates $candidates
     Add-AvmIssueTriageCommentSearchCandidate -Context $context -Candidates $candidates
-    try { $merged = Merge-AvmIssueTriagePullRequestCandidate -Candidates $candidates }
+    try { $merged = Merge-AvmIssueTriagePullRequestCandidate -Candidates $candidates -Configuration $Configuration }
     catch {
         Add-AvmIssueTriageError -ErrorLog $context.Errors -ErrorRecord $_ -Message 'dedupe: jq processing failed'
         $merged = [Collections.Generic.List[object]]::new()
     }
 
     $complete = $context.Errors.Count -eq 0
-    $indexPath = Join-Path $OutputDirectory 'pr-candidate-screening-index.json'
+    $indexPath = Join-Path -Path $OutputDirectory -ChildPath 'pr-candidate-screening-index.json'
     try {
         $lexicon = @{
             Configuration    = $Configuration
@@ -781,7 +1013,7 @@ function Save-AvmIssueTriagePullRequestEvidence {
         }
         $required = @($merged | Where-Object { Test-AvmIssueTriageCandidateSource -Candidate $_ -Names $script:AvmIssueTriageRequiredSources })
         $screening = @($merged | Where-Object { -not (Test-AvmIssueTriageCandidateSource -Candidate $_ -Names $script:AvmIssueTriageRequiredSources) })
-        $errorLines = Get-AvmIssueTriageErrorLine -ErrorLog $context.Errors
+        $errorLines = Get-AvmIssueTriageErrorLine -ErrorLog $context.Errors -Configuration $Configuration
         $index = [ordered]@{
             version                     = 1
             issue_number                = [long]$IssueNumber
@@ -804,7 +1036,7 @@ function Save-AvmIssueTriagePullRequestEvidence {
         Write-AvmIssueTriagePullRequestFailureContract -OutputDirectory $OutputDirectory -Repository $Repository -IssueNumber $IssueNumber -Message 'screening index generation failed'
         return
     }
-    if (-not (Test-AvmIssueTriagePullRequestIndexInvariant -Index $index -ExpectedCount $merged.Count)) {
+    if (-not (Test-AvmIssueTriagePullRequestIndexInvariant -Index $index -ExpectedCount $merged.Count -Configuration $Configuration)) {
         Write-AvmIssueTriagePullRequestFailureContract -OutputDirectory $OutputDirectory -Repository $Repository -IssueNumber $IssueNumber -Message 'screening index invariant failed'
         return
     }
@@ -841,6 +1073,6 @@ function Save-AvmIssueTriagePullRequestEvidence {
         open_pr_total                        = $context.OpenPullRequestTotal
     }
     Write-AvmIssueTriageJsonFile -Path $indexPath -InputObject $index
-    Write-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'pr-candidate-status.json') -InputObject $status
-    Write-Host "PR candidate prefetch: candidates=$($merged.Count), status=$(Join-Path $OutputDirectory 'pr-candidate-status.json'), index=$indexPath, complete=$($complete.ToString().ToLowerInvariant())"
+    Write-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'pr-candidate-status.json') -InputObject $status
+    Write-Host "PR candidate prefetch: candidates=$($merged.Count), status=$(Join-Path -Path $OutputDirectory -ChildPath 'pr-candidate-status.json'), index=$indexPath, complete=$($complete.ToString().ToLowerInvariant())"
 }

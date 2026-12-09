@@ -3,7 +3,7 @@
   "title": "AVM issue triage evidence configuration",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "stopWords", "ubiquitousFileTokens", "issueFormBoilerplate", "pullRequests", "duplicates", "release"],
+  "required": ["version", "stopWords", "ubiquitousFileTokens", "issueFormBoilerplate", "pullRequests", "duplicates", "release", "limits"],
   "properties": {
     "version": { "const": 1 },
     "stopWords": { "$ref": "#/$defs/tokenList" },
@@ -47,6 +47,23 @@
         "requestLimit": { "$ref": "#/$defs/positiveInteger" },
         "deadlineSeconds": { "$ref": "#/$defs/positiveInteger" },
         "requestTimeoutSeconds": { "$ref": "#/$defs/positiveInteger" }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["errorLineLength", "errorLineCount", "sourceFileCount", "consumerPinCount", "pullRequestBodyLength", "excerptLength", "fileNameCount", "signalTokenCount", "auditNumberCount", "duplicateQueryWordCount"],
+      "properties": {
+        "errorLineLength": { "$ref": "#/$defs/positiveInteger" },
+        "errorLineCount": { "$ref": "#/$defs/positiveInteger" },
+        "sourceFileCount": { "$ref": "#/$defs/positiveInteger" },
+        "consumerPinCount": { "$ref": "#/$defs/positiveInteger" },
+        "pullRequestBodyLength": { "$ref": "#/$defs/positiveInteger" },
+        "excerptLength": { "$ref": "#/$defs/positiveInteger" },
+        "fileNameCount": { "$ref": "#/$defs/positiveInteger" },
+        "signalTokenCount": { "$ref": "#/$defs/positiveInteger" },
+        "auditNumberCount": { "$ref": "#/$defs/positiveInteger" },
+        "duplicateQueryWordCount": { "$ref": "#/$defs/positiveInteger" }
       }
     }
   },

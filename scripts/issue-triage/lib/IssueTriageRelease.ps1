@@ -1,6 +1,18 @@
 #Requires -Version 7.4
 
 function New-AvmIssueTriageReleaseBudget {
+    <#
+    .SYNOPSIS
+        Create the shared request count and time budget for the release lookup.
+    .PARAMETER OutputDirectory
+        Directory that receives release-status.json.
+    .PARAMETER Limits
+        The configuration's release section with requestLimit, deadlineSeconds, and requestTimeoutSeconds.
+    .EXAMPLE
+        New-AvmIssueTriageReleaseBudget -OutputDirectory /tmp/gh-aw/agent -Limits $configuration['release']
+    .OUTPUTS
+        Hashtable with the budget, the release status path, and the lookup state.
+    #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Constructs an in-memory object; no state is changed.')]
     [CmdletBinding()]
     [OutputType([hashtable])]
@@ -10,7 +22,7 @@ function New-AvmIssueTriageReleaseBudget {
     )
 
     return @{
-        Path            = Join-Path $OutputDirectory 'release-status.json'
+        Path            = Join-Path -Path $OutputDirectory -ChildPath 'release-status.json'
         Numbers         = [long[]]@()
         HasRelease      = $null
         LatestTag       = ''
@@ -27,14 +39,28 @@ function Write-AvmIssueTriageUnknownReleaseStatus {
     <#
     .SYNOPSIS
         Write release-status.json with every candidate PR marked unknown for one reason.
+    .DESCRIPTION
+        An exhausted budget overrides Reason with request_budget_exhausted.
+    .PARAMETER State
+        Release lookup state from New-AvmIssueTriageReleaseBudget.
+    .PARAMETER Reason
+        Reason recorded for the file and for every PR.
+    .PARAMETER Loaded
+        Whether the release listing itself loaded.
+    .EXAMPLE
+        Write-AvmIssueTriageUnknownReleaseStatus -State $state -Reason 'module_unresolved'
+    .OUTPUTS
+        None. Writes release-status.json.
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [hashtable] $State,
         [Parameter(Mandatory)] [string] $Reason,
         [bool] $Loaded = $false
     )
 
+    if (-not $PSCmdlet.ShouldProcess($State.Path, 'Write unknown release status')) { return }
     if ($State.Exhausted) { $Reason = 'request_budget_exhausted' }
     $prs = [Collections.Generic.List[object]]::new()
     foreach ($number in $State.Numbers) {
@@ -59,8 +85,17 @@ function Invoke-AvmIssueTriageBudgetedGitHubCli {
     .DESCRIPTION
         Throws when the budget is exhausted and marks the state, so callers report unknown
         evidence rather than a negative result.
+    .PARAMETER State
+        Release lookup state from New-AvmIssueTriageReleaseBudget.
+    .PARAMETER ArgumentList
+        Arguments passed verbatim to gh.
+    .EXAMPLE
+        Invoke-AvmIssueTriageBudgetedGitHubCli -State $state -ArgumentList @('api', 'repos/Azure/bicep-registry-modules/pulls/7600')
+    .OUTPUTS
+        Parsed JSON from Invoke-AvmIssueTriageGitHubCli.
     #>
     [CmdletBinding()]
+    [OutputType([System.Collections.Specialized.OrderedDictionary], [System.Collections.Generic.List[object]], [object[]])]
     param(
         [Parameter(Mandatory)] [hashtable] $State,
         [Parameter(Mandatory)] [string[]] $ArgumentList
@@ -75,6 +110,22 @@ function Invoke-AvmIssueTriageBudgetedGitHubCli {
 }
 
 function Resolve-AvmIssueTriageCommitSha {
+    <#
+    .SYNOPSIS
+        Resolve a Git reference to its 40-character commit SHA within the release budget.
+    .DESCRIPTION
+        Throws when GitHub does not return a valid SHA.
+    .PARAMETER State
+        Release lookup state from New-AvmIssueTriageReleaseBudget.
+    .PARAMETER Repository
+        Repository that holds the reference, in owner/name form.
+    .PARAMETER Reference
+        Reference to resolve, such as refs/heads/main.
+    .EXAMPLE
+        Resolve-AvmIssueTriageCommitSha -State $state -Repository Azure/bicep-registry-modules -Reference 'refs/heads/main'
+    .OUTPUTS
+        String with the commit SHA.
+    #>
     [CmdletBinding()]
     [OutputType([string])]
     param(
@@ -97,6 +148,18 @@ function Get-AvmIssueTriageCommitRelation {
     .DESCRIPTION
         Uses only the comparison summary. The commit list can be truncated, and commit-message
         references are not proof of membership.
+    .PARAMETER State
+        Release lookup state from New-AvmIssueTriageReleaseBudget.
+    .PARAMETER Repository
+        Repository that holds both commits, in owner/name form.
+    .PARAMETER Base
+        Base commit SHA.
+    .PARAMETER Head
+        Head commit SHA.
+    .EXAMPLE
+        Get-AvmIssueTriageCommitRelation -State $state -Repository Azure/bicep-registry-modules -Base $mergeSha -Head $defaultSha
+    .OUTPUTS
+        String: identical, ahead, behind, or diverged.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -127,8 +190,21 @@ function Get-AvmIssueTriageModuleReleaseTag {
     <#
     .SYNOPSIS
         List a module's exact `<module>/<x.y.z>` tags, newest version first.
+    .DESCRIPTION
+        Throws when the listing is empty or malformed, so a failed lookup never reads as no releases.
+    .PARAMETER State
+        Release lookup state from New-AvmIssueTriageReleaseBudget.
+    .PARAMETER Repository
+        Repository that holds the tags, in owner/name form.
+    .PARAMETER ModulePath
+        Module path that prefixes the tags.
+    .EXAMPLE
+        Get-AvmIssueTriageModuleReleaseTag -State $state -Repository Azure/bicep-registry-modules -ModulePath 'avm/res/storage/storage-account'
+    .OUTPUTS
+        String array of full tag names.
     #>
     [CmdletBinding()]
+    [OutputType([string[]], [object[]])]
     param(
         [Parameter(Mandatory)] [hashtable] $State,
         [Parameter(Mandatory)] [string] $Repository,
@@ -170,10 +246,30 @@ function Get-AvmIssueTriagePullRequestReleaseStatus {
     <#
     .SYNOPSIS
         Decide whether one PR's merge commit shipped in a published module tag.
+    .DESCRIPTION
+        Reports unknown whenever metadata, default-branch membership, or a tag comparison cannot be proven.
+    .PARAMETER State
+        Release lookup state from New-AvmIssueTriageReleaseBudget.
+    .PARAMETER Repository
+        Repository that owns the PR, in owner/name form.
+    .PARAMETER DefaultBranch
+        Branch the PR must target.
+    .PARAMETER DefaultSha
+        Current commit SHA of the default branch.
+    .PARAMETER Number
+        PR number.
+    .PARAMETER Tags
+        Module tags, newest first.
+    .PARAMETER TagCommits
+        Cache of tag commit SHAs shared across PRs; failed lookups are cached as empty strings.
+    .EXAMPLE
+        Get-AvmIssueTriagePullRequestReleaseStatus -State $state -Repository Azure/bicep-registry-modules -DefaultBranch main `
+            -DefaultSha $defaultSha -Number 7600 -Tags $tags -TagCommits @{}
     .OUTPUTS
         Ordered dictionary with number, status, reason, and release_tag.
     #>
     [CmdletBinding()]
+    [OutputType([System.Collections.Specialized.OrderedDictionary])]
     param(
         [Parameter(Mandatory)] [hashtable] $State,
         [Parameter(Mandatory)] [string] $Repository,
@@ -244,8 +340,21 @@ function Save-AvmIssueTriageReleaseStatus {
         Bicep modules publish one Git tag per version (`<module_path>/<x.y.z>`), so membership is
         checked against the resolved module's tags. Requests share a count and time budget.
         Any lookup that cannot be proven is reported as unknown, never as unreleased.
+    .PARAMETER Repository
+        Repository that owns the PRs and tags, in owner/name form.
+    .PARAMETER DefaultBranch
+        Repository default branch; empty when unknown.
+    .PARAMETER OutputDirectory
+        Directory that holds the PR evidence and receives release-status.json.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .EXAMPLE
+        Save-AvmIssueTriageReleaseStatus -Repository Azure/bicep-registry-modules -DefaultBranch main -OutputDirectory /tmp/gh-aw/agent -Configuration $configuration
+    .OUTPUTS
+        None. Writes release-status.json.
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $Repository,
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $DefaultBranch,
@@ -254,9 +363,10 @@ function Save-AvmIssueTriageReleaseStatus {
     )
 
     $state = New-AvmIssueTriageReleaseBudget -OutputDirectory $OutputDirectory -Limits $Configuration['release']
+    if (-not $PSCmdlet.ShouldProcess($state.Path, 'Write release status')) { return }
     Write-AvmIssueTriageUnknownReleaseStatus -State $state -Reason 'lookup_incomplete'
     try {
-        $index = Read-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'pr-candidate-screening-index.json')
+        $index = Read-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'pr-candidate-screening-index.json')
         $entries = foreach ($name in @('required_inspection', 'open_inventory_screening')) {
             $value = Get-AvmIssueTriageJsonProperty -InputObject $index -Path $name
             if ($value -isnot [Collections.Generic.List[object]]) { throw [IO.InvalidDataException]::new("Missing $name.") }
@@ -272,7 +382,7 @@ function Save-AvmIssueTriageReleaseStatus {
         Write-AvmIssueTriageUnknownReleaseStatus -State $state -Reason 'candidate_index_unavailable'
         return
     }
-    $validation = Read-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'pr-evidence-validation.json')
+    $validation = Read-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'pr-evidence-validation.json')
     if ($validation -isnot [Collections.IDictionary] -or -not (Test-AvmIssueTriageJsonTrue $validation['valid'])) {
         Write-AvmIssueTriageUnknownReleaseStatus -State $state -Reason 'incomplete_pr_evidence'
         return

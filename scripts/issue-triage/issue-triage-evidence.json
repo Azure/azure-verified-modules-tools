@@ -37,5 +37,17 @@
     "requestLimit": 200,
     "deadlineSeconds": 180,
     "requestTimeoutSeconds": 20
+  },
+  "limits": {
+    "errorLineLength": 240,
+    "errorLineCount": 20,
+    "sourceFileCount": 200,
+    "consumerPinCount": 50,
+    "pullRequestBodyLength": 600,
+    "excerptLength": 280,
+    "fileNameCount": 12,
+    "signalTokenCount": 10,
+    "auditNumberCount": 15,
+    "duplicateQueryWordCount": 4
   }
 }

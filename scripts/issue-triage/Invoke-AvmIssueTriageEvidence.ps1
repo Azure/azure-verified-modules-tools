@@ -33,7 +33,8 @@ function Invoke-AvmIssueTriageEvidence {
     .OUTPUTS
         None. Evidence is written to files in OutputDirectory.
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $Repository,
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $IssueNumber,
@@ -45,6 +46,7 @@ function Invoke-AvmIssueTriageEvidence {
 
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
+    if (-not $PSCmdlet.ShouldProcess($OutputDirectory, 'Write issue triage evidence files')) { return }
     $null = [IO.Directory]::CreateDirectory($OutputDirectory)
     $configuration = Get-AvmIssueTriageConfiguration
     $cache = @{}
@@ -58,19 +60,19 @@ function Invoke-AvmIssueTriageEvidence {
     $sections = [ordered]@{
         'label definitions'    = {
             if ($validRepository) { Save-AvmIssueTriageLabelDefinition -Repository $Repository -OutputDirectory $OutputDirectory }
-            else { Write-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'repo-labels.json') -InputObject @() }
+            else { Write-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'repo-labels.json') -InputObject @() }
         }
         'issue number'         = { Save-AvmIssueTriageTargetNumber -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory }
         'issue type'           = { Save-AvmIssueTriageTargetType -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory -Cache $cache }
         'issue state'          = { Save-AvmIssueTriageTargetState -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory -Cache $cache }
         'issue state history'  = {
             if ($validRepository -and $validIssue) { Save-AvmIssueTriageTargetStateHistory -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory }
-            else { Write-AvmIssueTriageTextFile -Path (Join-Path $OutputDirectory 'issue-state-history.json') -Content "{`"loaded`":false,`"events`":[]}`n" }
+            else { Write-AvmIssueTriageTextFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'issue-state-history.json') -Content "{`"loaded`":false,`"events`":[]}`n" }
         }
-        'module scope'         = { Save-AvmIssueTriageModuleScope -Repository $Repository -IssueNumber $IssueNumber -WorkspacePath $WorkspacePath -OutputDirectory $OutputDirectory -Cache $cache }
+        'module scope'         = { Save-AvmIssueTriageModuleScope -Repository $Repository -IssueNumber $IssueNumber -WorkspacePath $WorkspacePath -OutputDirectory $OutputDirectory -Configuration $configuration -Cache $cache }
         'PR candidates'        = { Save-AvmIssueTriagePullRequestEvidence -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory -Configuration $configuration -Cache $cache }
         'duplicate candidates' = { Save-AvmIssueTriageDuplicateEvidence -Repository $Repository -IssueNumber $IssueNumber -OutputDirectory $OutputDirectory -Configuration $configuration -Cache $cache }
-        'evidence blocks'      = { Save-AvmIssueTriageEvidenceBlock -OutputDirectory $OutputDirectory }
+        'evidence blocks'      = { Save-AvmIssueTriageEvidenceBlock -OutputDirectory $OutputDirectory -Configuration $configuration }
         'release status'       = { Save-AvmIssueTriageReleaseStatus -Repository $Repository -DefaultBranch $DefaultBranch -OutputDirectory $OutputDirectory -Configuration $configuration }
     }
 

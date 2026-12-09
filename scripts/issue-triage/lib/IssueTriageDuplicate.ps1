@@ -1,7 +1,24 @@
 #Requires -Version 7.4
 
 function Write-AvmIssueTriageDuplicateFailureContract {
-    [CmdletBinding()]
+    <#
+    .SYNOPSIS
+        Write an unloaded, incomplete issue-candidate-index.json with one error.
+    .PARAMETER OutputDirectory
+        Directory that receives issue-candidate-index.json.
+    .PARAMETER Repository
+        Repository recorded in the file, even when invalid.
+    .PARAMETER IssueNumber
+        Issue number recorded in the file, even when invalid.
+    .PARAMETER Message
+        Error recorded in the file.
+    .EXAMPLE
+        Write-AvmIssueTriageDuplicateFailureContract -OutputDirectory /tmp/gh-aw/agent -Repository Azure/bicep-registry-modules -IssueNumber 7593 -Message 'duplicate prefetch step did not finish'
+    .OUTPUTS
+        None. Writes issue-candidate-index.json.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [string] $OutputDirectory,
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $Repository,
@@ -9,7 +26,9 @@ function Write-AvmIssueTriageDuplicateFailureContract {
         [Parameter(Mandatory)] [string] $Message
     )
 
-    Write-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'issue-candidate-index.json') -InputObject ([ordered]@{
+    $path = Join-Path -Path $OutputDirectory -ChildPath 'issue-candidate-index.json'
+    if (-not $PSCmdlet.ShouldProcess($path, 'Write duplicate evidence failure contract')) { return }
+    Write-AvmIssueTriageJsonFile -Path $path -InputObject ([ordered]@{
             version = 1; issue_number = ConvertTo-AvmIssueTriageIssueNumber -Value $IssueNumber; repository = $Repository
             loaded = $false; complete = $false; success = $false; errors = @($Message); query_count = 0; queries = @()
             candidate_count = 0; open_candidate_count = 0; must_compare = @(); candidates = @()
@@ -19,21 +38,32 @@ function Write-AvmIssueTriageDuplicateFailureContract {
 function Get-AvmIssueTriageDuplicateQuery {
     <#
     .SYNOPSIS
-        Derive short search queries from the issue title's four longest distinctive words.
+        Derive short search queries from the issue title's longest distinctive words.
     .DESCRIPTION
-        Emits every pair of those words, because GitHub search ANDs terms, plus remedy-worded
-        variants of the longest word so a symptom report can find a matching feature request.
+        Takes limits.duplicateQueryWordCount words and emits every pair, because GitHub search ANDs terms.
+        Also emits remedy-worded variants of the longest word so a symptom report can find a matching feature request.
+    .PARAMETER Title
+        Issue title.
+    .PARAMETER StopWordSet
+        Tokens to ignore, from the configuration's StopWordSet.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .EXAMPLE
+        Get-AvmIssueTriageDuplicateQuery -Title 'Diagnostic settings missing for private endpoints' -StopWordSet $configuration['StopWordSet'] -Configuration $configuration
+    .OUTPUTS
+        String array of queries, ordinal sorted and unique.
     #>
     [CmdletBinding()]
-    [OutputType([string[]])]
+    [OutputType([string[]], [object[]])]
     param(
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $Title,
-        [Parameter(Mandatory)] [Collections.Generic.HashSet[string]] $StopWordSet
+        [Parameter(Mandatory)] [Collections.Generic.HashSet[string]] $StopWordSet,
+        [Parameter(Mandatory)] [hashtable] $Configuration
     )
 
     $tokens = Get-AvmIssueTriageLexicalToken -Text $Title -StopWordSet $StopWordSet
     $sorted = Get-AvmIssueTriageStableSortedItem -InputObject $tokens -Comparison { param($a, $b) $b.Length.CompareTo($a.Length) }
-    $top = [string[]]@($sorted | Select-Object -First 4)
+    $top = [string[]]@($sorted | Select-Object -First ([int]$Configuration['limits']['duplicateQueryWordCount']))
     $queries = [Collections.Generic.List[string]]::new()
     if ($top.Count -ge 2) {
         for ($i = 0; $i -lt $top.Count; $i++) {
@@ -49,6 +79,14 @@ function Get-AvmIssueTriageFormDescription {
     <#
     .SYNOPSIS
         Return the reporter's text under an issue form's Description heading, without leading whitespace.
+    .DESCRIPTION
+        Bodies without a Description heading are returned whole, minus carriage returns and leading whitespace.
+    .PARAMETER Body
+        Issue body.
+    .EXAMPLE
+        Get-AvmIssueTriageFormDescription -Body $item['body']
+    .OUTPUTS
+        String.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -65,15 +103,34 @@ function Add-AvmIssueTriageDuplicateSearchResult {
     <#
     .SYNOPSIS
         Convert one search page into query summaries and per-issue results, excluding PRs and the target issue.
+    .DESCRIPTION
+        Each body excerpt is cut to limits.excerptLength code points.
+    .PARAMETER Pages
+        Search responses for one query.
+    .PARAMETER Query
+        Query that produced the pages.
+    .PARAMETER Target
+        Issue being triaged, excluded from the results.
+    .PARAMETER Results
+        Result list that receives one entry per matching issue.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .EXAMPLE
+        Add-AvmIssueTriageDuplicateSearchResult -Pages @($response) -Query 'diagnostic private' -Target 7593 -Results $results -Configuration $configuration
+    .OUTPUTS
+        None. Adds to Results.
     #>
     [CmdletBinding()]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Pages,
         [Parameter(Mandatory)] [string] $Query,
         [Parameter(Mandatory)] [long] $Target,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Results
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Results,
+        [Parameter(Mandatory)] [hashtable] $Configuration
     )
 
+    $excerptLength = [int]$Configuration['limits']['excerptLength']
     $found = [Collections.Generic.List[object]]::new()
     foreach ($page in $Pages) {
         foreach ($item in @(Get-AvmIssueTriageJsonArrayItem -InputObject (Get-AvmIssueTriageJsonProperty -InputObject $page -Path 'items'))) {
@@ -84,7 +141,7 @@ function Add-AvmIssueTriageDuplicateSearchResult {
                     url          = $item['html_url']
                     state        = Get-AvmIssueTriageJsonFallback -Value $item['state'] -Fallback 'unknown'
                     created_at   = Get-AvmIssueTriageJsonFallback -Value $item['created_at'] -Fallback ''
-                    body_excerpt = Select-AvmIssueTriageCodePointPrefix -Count 280 -Text (Get-AvmIssueTriageFormDescription -Body ([string](Get-AvmIssueTriageJsonFallback -Value $item['body'] -Fallback '')))
+                    body_excerpt = Select-AvmIssueTriageCodePointPrefix -Count $excerptLength -Text (Get-AvmIssueTriageFormDescription -Body ([string](Get-AvmIssueTriageJsonFallback -Value $item['body'] -Fallback '')))
                     query        = $Query
                 })
         }
@@ -93,7 +150,22 @@ function Add-AvmIssueTriageDuplicateSearchResult {
 }
 
 function Get-AvmIssueTriageDuplicateSearchSummary {
+    <#
+    .SYNOPSIS
+        Summarize one query's search pages as its total count and the sorted matching issue numbers.
+    .PARAMETER Pages
+        Search responses for one query.
+    .PARAMETER Query
+        Query that produced the pages.
+    .PARAMETER Target
+        Issue being triaged, excluded from the numbers.
+    .EXAMPLE
+        Get-AvmIssueTriageDuplicateSearchSummary -Pages @($response) -Query 'diagnostic private' -Target 7593
+    .OUTPUTS
+        OrderedDictionary with query, total_count, and numbers.
+    #>
     [CmdletBinding()]
+    [OutputType([System.Collections.Specialized.OrderedDictionary])]
     param(
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Pages,
         [Parameter(Mandatory)] [string] $Query,
@@ -114,7 +186,26 @@ function Get-AvmIssueTriageDuplicateSearchSummary {
 }
 
 function Invoke-AvmIssueTriageDuplicateSearch {
+    <#
+    .SYNOPSIS
+        Run one GitHub issue search scoped to the repository.
+    .DESCRIPTION
+        Throws when GitHub returns anything other than a search result object.
+    .PARAMETER Repository
+        Repository to search, in owner/name form.
+    .PARAMETER Terms
+        Search terms appended after `repo:<Repository> is:issue`.
+    .PARAMETER PerPage
+        Results per page.
+    .PARAMETER Page
+        Page number to request; 0 omits the page parameter.
+    .EXAMPLE
+        Invoke-AvmIssueTriageDuplicateSearch -Repository Azure/bicep-registry-modules -Terms 'diagnostic private' -PerPage 30
+    .OUTPUTS
+        OrderedDictionary with the search response.
+    #>
     [CmdletBinding()]
+    [OutputType([System.Collections.Specialized.OrderedDictionary], [object[]])]
     param(
         [Parameter(Mandatory)] [string] $Repository,
         [Parameter(Mandatory)] [string] $Terms,
@@ -137,8 +228,24 @@ function Save-AvmIssueTriageDuplicateEvidence {
         Runs title-derived searches, scoped to the module when it is known, and one search for
         every issue that names the module path. Scores each candidate by word overlap. Writes a
         failure contract first and records failed searches as incomplete evidence.
+    .PARAMETER Repository
+        Repository that owns the issue, in owner/name form.
+    .PARAMETER IssueNumber
+        Issue whose duplicates are searched for.
+    .PARAMETER OutputDirectory
+        Directory that holds module-scope.json and receives issue-candidate-index.json.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .PARAMETER Cache
+        Run-scoped issue cache shared with Get-AvmIssueTriageTargetIssue.
+    .EXAMPLE
+        Save-AvmIssueTriageDuplicateEvidence -Repository Azure/bicep-registry-modules -IssueNumber 7593 -OutputDirectory /tmp/gh-aw/agent `
+            -Configuration $configuration -Cache $cache
+    .OUTPUTS
+        None. Writes issue-candidate-index.json.
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $Repository,
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $IssueNumber,
@@ -147,6 +254,7 @@ function Save-AvmIssueTriageDuplicateEvidence {
         [Parameter(Mandatory)] [hashtable] $Cache
     )
 
+    if (-not $PSCmdlet.ShouldProcess($OutputDirectory, 'Write duplicate candidate evidence')) { return }
     $modulePath = Get-AvmIssueTriageResolvedModulePath -OutputDirectory $OutputDirectory
     $moduleQuery = if ($modulePath) { "`"$modulePath`"" } else { '' }
     if (-not (Test-AvmIssueTriageTarget -Repository $Repository -IssueNumber $IssueNumber)) {
@@ -167,7 +275,7 @@ function Save-AvmIssueTriageDuplicateEvidence {
         Add-AvmIssueTriageError -ErrorLog $errors -ErrorRecord $_ -Message "issue metadata: gh api fetch failed for issue #$IssueNumber"
     }
     try {
-        $terms = Get-AvmIssueTriageDuplicateQuery -Title ([string](Get-AvmIssueTriageJsonFallback -Value $issue['title'] -Fallback '')) -StopWordSet $stopWords
+        $terms = Get-AvmIssueTriageDuplicateQuery -Title ([string](Get-AvmIssueTriageJsonFallback -Value $issue['title'] -Fallback '')) -StopWordSet $stopWords -Configuration $Configuration
     }
     catch {
         $terms = [string[]]@()
@@ -184,7 +292,7 @@ function Save-AvmIssueTriageDuplicateEvidence {
             $response = Invoke-AvmIssueTriageDuplicateSearch -Repository $Repository -Terms $query -PerPage 30
             try { $queries.Add((Get-AvmIssueTriageDuplicateSearchSummary -Pages @($response) -Query $query -Target $target)) }
             catch { Add-AvmIssueTriageError -ErrorLog $errors -ErrorRecord $_ -Message "search: jq summary failed for query [$query]" }
-            try { Add-AvmIssueTriageDuplicateSearchResult -Pages @($response) -Query $query -Target $target -Results $results }
+            try { Add-AvmIssueTriageDuplicateSearchResult -Pages @($response) -Query $query -Target $target -Results $results -Configuration $Configuration }
             catch { Add-AvmIssueTriageError -ErrorLog $errors -ErrorRecord $_ -Message "search: jq extraction failed for query [$query]" }
         }
         catch {
@@ -214,7 +322,7 @@ function Save-AvmIssueTriageDuplicateEvidence {
         }
         try { $queries.Add((Get-AvmIssueTriageDuplicateSearchSummary -Pages $pages.ToArray() -Query $moduleQuery -Target $target)) }
         catch { Add-AvmIssueTriageError -ErrorLog $errors -ErrorRecord $_ -Message 'search: jq summary failed for module query' }
-        try { Add-AvmIssueTriageDuplicateSearchResult -Pages $pages.ToArray() -Query $moduleQuery -Target $target -Results $results }
+        try { Add-AvmIssueTriageDuplicateSearchResult -Pages $pages.ToArray() -Query $moduleQuery -Target $target -Results $results -Configuration $Configuration }
         catch { Add-AvmIssueTriageError -ErrorLog $errors -ErrorRecord $_ -Message 'search: jq extraction failed for module query' }
     }
 
@@ -232,6 +340,7 @@ function Save-AvmIssueTriageDuplicateEvidence {
             $groups[$number].Add($result)
         }
         $candidates = [Collections.Generic.List[object]]::new()
+        $signalTokenCount = [int]$Configuration['limits']['signalTokenCount']
         foreach ($group in $groups.Values) {
             $first = $group[0]
             $candidateTitle = Get-AvmIssueTriageLexicalToken -Text ([string]$first['title']) -StopWordSet $stopWords
@@ -254,9 +363,9 @@ function Save-AvmIssueTriageDuplicateEvidence {
                         version = 1
                         score   = [long]$score
                         signals = [ordered]@{
-                            issue_title_to_candidate_title = [string[]]@($titleTitle | Select-Object -First 10)
-                            issue_title_to_candidate_body  = [string[]]@($titleBody | Select-Object -First 10)
-                            issue_body_to_candidate_title  = [string[]]@($bodyTitle | Select-Object -First 10)
+                            issue_title_to_candidate_title = [string[]]@($titleTitle | Select-Object -First $signalTokenCount)
+                            issue_title_to_candidate_body  = [string[]]@($titleBody | Select-Object -First $signalTokenCount)
+                            issue_body_to_candidate_title  = [string[]]@($bodyTitle | Select-Object -First $signalTokenCount)
                         }
                     }
                 })
@@ -275,7 +384,7 @@ function Save-AvmIssueTriageDuplicateEvidence {
             loaded               = $true
             complete             = $complete
             success              = $complete
-            errors               = Get-AvmIssueTriageErrorLine -ErrorLog $errors
+            errors               = Get-AvmIssueTriageErrorLine -ErrorLog $errors -Configuration $Configuration
             query_count          = [long]$queryCount
             queries              = $queries
             candidate_count      = [long]$candidates.Count
@@ -289,7 +398,7 @@ function Save-AvmIssueTriageDuplicateEvidence {
         Write-AvmIssueTriageDuplicateFailureContract -OutputDirectory $OutputDirectory -Repository $Repository -IssueNumber $IssueNumber -Message 'duplicate index generation failed'
         return
     }
-    $indexPath = Join-Path $OutputDirectory 'issue-candidate-index.json'
+    $indexPath = Join-Path -Path $OutputDirectory -ChildPath 'issue-candidate-index.json'
     Write-AvmIssueTriageJsonFile -Path $indexPath -InputObject $index
     Write-Host "Duplicate candidate prefetch: queries=$queryCount, index=$indexPath, complete=$($complete.ToString().ToLowerInvariant())"
 }

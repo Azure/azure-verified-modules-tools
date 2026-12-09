@@ -7,6 +7,14 @@ function Get-AvmIssueTriageFormField {
     .DESCRIPTION
         Stops at the next `### ` heading, trims ASCII whitespace, and treats the
         `_No response_` marker for empty optional fields as no answer.
+    .PARAMETER Body
+        Issue body with carriage returns removed.
+    .PARAMETER Heading
+        Exact heading line, including the leading `### `.
+    .EXAMPLE
+        Get-AvmIssueTriageFormField -Body $body -Heading '### Module Name'
+    .OUTPUTS
+        String with the answer, or an empty string.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -33,9 +41,17 @@ function Get-AvmIssueTriageModulePathMention {
     <#
     .SYNOPSIS
         Extract slash and dotted AVM module paths from issue text, sorted and unique.
+    .DESCRIPTION
+        Dotted forms such as avm.res.storage.storage-account are returned in slash form.
+    .PARAMETER Text
+        Issue title or body.
+    .EXAMPLE
+        Get-AvmIssueTriageModulePathMention -Text 'Blob fails in avm/res/storage/storage-account'
+    .OUTPUTS
+        String array of module paths.
     #>
     [CmdletBinding()]
-    [OutputType([string[]])]
+    [OutputType([string[]], [object[]])]
     param([Parameter(Mandatory)] [AllowEmptyString()] [string] $Text)
 
     $paths = [Collections.Generic.List[string]]::new()
@@ -48,6 +64,14 @@ function Resolve-AvmIssueTriageNearestModulePath {
     <#
     .SYNOPSIS
         Walk a mentioned path up to the nearest directory that holds a main.bicep.
+    .PARAMETER WorkspacePath
+        Checkout of the repository's default branch.
+    .PARAMETER Path
+        Mentioned module path, such as avm/res/storage/storage-account/blob-service.
+    .EXAMPLE
+        Resolve-AvmIssueTriageNearestModulePath -WorkspacePath $env:GITHUB_WORKSPACE -Path 'avm/res/storage/storage-account/blob-service'
+    .OUTPUTS
+        String with the nearest module path, or $null when none exists.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -65,18 +89,34 @@ function Resolve-AvmIssueTriageNearestModulePath {
 }
 
 function Write-AvmIssueTriageUnresolvedModuleScope {
-    [CmdletBinding()]
+    <#
+    .SYNOPSIS
+        Write module-scope.json and triage-module-scope.md for a module scope that was not resolved.
+    .PARAMETER OutputDirectory
+        Directory that receives the module scope files.
+    .PARAMETER Reason
+        Short reason shown in the public scope line.
+    .PARAMETER Mentioned
+        Module paths found in the issue, with their source and resolved path.
+    .EXAMPLE
+        Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory /tmp/gh-aw/agent -Reason 'invalid issue number'
+    .OUTPUTS
+        None. Writes module-scope.json and triage-module-scope.md.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [string] $OutputDirectory,
         [Parameter(Mandatory)] [string] $Reason,
         [AllowEmptyCollection()] [Collections.Generic.List[object]] $Mentioned = [Collections.Generic.List[object]]::new()
     )
 
-    Write-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'module-scope.json') -InputObject ([ordered]@{
+    if (-not $PSCmdlet.ShouldProcess($OutputDirectory, 'Write unresolved module scope')) { return }
+    Write-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'module-scope.json') -InputObject ([ordered]@{
             version = 1; loaded = $true; resolved = $false; reason = $Reason; source = $null
             module_path = $null; child_module_path = $null; mentioned_modules = $Mentioned
         })
-    Write-AvmIssueTriageTextFile -Path (Join-Path $OutputDirectory 'triage-module-scope.md') `
+    Write-AvmIssueTriageTextFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'triage-module-scope.md') `
         -Content "- **Module scope:** not resolved ($Reason). Duplicate, PR, and release evidence fell back to repository-wide searches.`n"
     Write-Host "Module scope: unresolved ($Reason)"
 }
@@ -85,9 +125,17 @@ function Get-AvmIssueTriagePublishedModuleVersion {
     <#
     .SYNOPSIS
         List the exact `<path>/<x.y.z>` tag versions of a module, version sorted.
+    .PARAMETER Repository
+        Repository that holds the tags, in owner/name form.
+    .PARAMETER ModulePath
+        Module path that prefixes the tags.
+    .EXAMPLE
+        Get-AvmIssueTriagePublishedModuleVersion -Repository Azure/bicep-registry-modules -ModulePath 'avm/res/storage/storage-account'
+    .OUTPUTS
+        String array of versions, oldest first.
     #>
     [CmdletBinding()]
-    [OutputType([string[]])]
+    [OutputType([string[]], [object[]])]
     param(
         [Parameter(Mandatory)] [string] $Repository,
         [Parameter(Mandatory)] [string] $ModulePath
@@ -110,8 +158,15 @@ function Get-AvmIssueTriageModuleOwner {
     <#
     .SYNOPSIS
         Read string owners from metadata.json, or $null when the file cannot be read.
+    .PARAMETER MetadataPath
+        Path of the module's metadata.json.
+    .EXAMPLE
+        Get-AvmIssueTriageModuleOwner -MetadataPath (Join-Path -Path $env:GITHUB_WORKSPACE -ChildPath 'avm/res/storage/storage-account/metadata.json')
+    .OUTPUTS
+        List[object] of owner strings, or $null.
     #>
     [CmdletBinding()]
+    [OutputType([System.Collections.Generic.List[object]], [object[]])]
     param([Parameter(Mandatory)] [string] $MetadataPath)
 
     $metadata = Read-AvmIssueTriageJsonFile -Path $MetadataPath
@@ -133,6 +188,12 @@ function Get-AvmIssueTriageDeclaredModuleVersion {
     <#
     .SYNOPSIS
         Read the digits and dots of version.json's version field, or an empty string.
+    .PARAMETER VersionPath
+        Path of the module's version.json.
+    .EXAMPLE
+        Get-AvmIssueTriageDeclaredModuleVersion -VersionPath (Join-Path -Path $env:GITHUB_WORKSPACE -ChildPath 'avm/res/storage/storage-account/version.json')
+    .OUTPUTS
+        String.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -155,8 +216,17 @@ function Get-AvmIssueTriageModuleConsumerPin {
     .DESCRIPTION
         Searches every regular *.bicep file under avm/ in ordinal path order, so the
         result is deterministic.
+    .PARAMETER WorkspacePath
+        Checkout of the repository's default branch.
+    .PARAMETER ModulePath
+        Top-level module path whose pins are searched for.
+    .EXAMPLE
+        Get-AvmIssueTriageModuleConsumerPin -WorkspacePath $env:GITHUB_WORKSPACE -ModulePath 'avm/res/storage/storage-account'
+    .OUTPUTS
+        List[object] of ordered dictionaries with file, line, and version.
     #>
     [CmdletBinding()]
+    [OutputType([System.Collections.Generic.List[object]], [object[]])]
     param(
         [Parameter(Mandatory)] [string] $WorkspacePath,
         [Parameter(Mandatory)] [string] $ModulePath
@@ -171,7 +241,7 @@ function Get-AvmIssueTriageModuleConsumerPin {
     $pins = [Collections.Generic.List[object]]::new()
     foreach ($file in $files) {
         if ($file.StartsWith("$ModulePath/", [StringComparison]::Ordinal) -or $file.Contains('/tests/')) { continue }
-        $content = [IO.File]::ReadAllText((Join-Path $WorkspacePath $file))
+        $content = [IO.File]::ReadAllText((Join-Path -Path $WorkspacePath -ChildPath $file))
         if (-not $content.Contains($needle)) { continue }
         $lines = $content.Split("`n")
         for ($index = 0; $index -lt $lines.Count; $index++) {
@@ -196,16 +266,36 @@ function Save-AvmIssueTriageModuleScope {
         one in the body. Writes an unresolved contract first so an interrupted run never
         leaves stale scope. Values copied from the issue are reduced to safe characters
         because the rendered line is published in a public comment.
+    .PARAMETER Repository
+        Repository that owns the issue, in owner/name form.
+    .PARAMETER IssueNumber
+        Issue to read.
+    .PARAMETER WorkspacePath
+        Checkout of the repository's default branch.
+    .PARAMETER OutputDirectory
+        Directory that receives the module scope files.
+    .PARAMETER Configuration
+        Issue triage configuration from Get-AvmIssueTriageConfiguration.
+    .PARAMETER Cache
+        Run-scoped issue cache shared with Get-AvmIssueTriageTargetIssue.
+    .EXAMPLE
+        Save-AvmIssueTriageModuleScope -Repository Azure/bicep-registry-modules -IssueNumber 7593 -WorkspacePath $env:GITHUB_WORKSPACE `
+            -OutputDirectory /tmp/gh-aw/agent -Configuration $configuration -Cache $cache
+    .OUTPUTS
+        None. Writes module-scope.json and triage-module-scope.md.
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([void])]
     param(
         [Parameter(Mandatory)] [string] $Repository,
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $IssueNumber,
         [Parameter(Mandatory)] [string] $WorkspacePath,
         [Parameter(Mandatory)] [string] $OutputDirectory,
+        [Parameter(Mandatory)] [hashtable] $Configuration,
         [Parameter(Mandatory)] [hashtable] $Cache
     )
 
+    if (-not $PSCmdlet.ShouldProcess($OutputDirectory, 'Write module scope evidence')) { return }
     Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Reason 'module scope step did not finish'
     if ($IssueNumber -cnotmatch '^[1-9][0-9]*$') {
         Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Reason 'invalid issue number'
@@ -276,7 +366,7 @@ function Save-AvmIssueTriageModuleScope {
         $sources = [string[]]@($bicepFiles | Where-Object { -not $_.Path.Contains('/tests/') } | ForEach-Object Path)
         [Array]::Sort($sources, [StringComparer]::Ordinal)
         $commonTypes = foreach ($file in $bicepFiles) {
-            $content = [IO.File]::ReadAllText((Join-Path $WorkspacePath $file.Path))
+            $content = [IO.File]::ReadAllText((Join-Path -Path $WorkspacePath -ChildPath $file.Path))
             foreach ($match in [regex]::Matches($content, 'br/public:avm/utl/types/avm-common-types:[0-9.]+')) {
                 $match.Value.Substring($match.Value.LastIndexOf(':') + 1)
             }
@@ -302,6 +392,9 @@ function Save-AvmIssueTriageModuleScope {
         }
 
         $optional = { param([string] $Value) if ($Value.Length -gt 0) { $Value } else { $null } }
+        $limits = $Configuration['limits']
+        $sourceLimit = [int]$limits['sourceFileCount']
+        $pinLimit = [int]$limits['consumerPinCount']
         $others = Get-AvmIssueTriageSortedUniqueString -InputObject @($mentioned | Where-Object { $null -ne $_.resolved } |
                 ForEach-Object { (@($_.resolved.Split('/')) | Select-Object -First 4) -join '/' })
         $scope = [ordered]@{
@@ -327,13 +420,13 @@ function Save-AvmIssueTriageModuleScope {
             }
             child_modules                  = $children
             e2e_scenarios                  = $scenarios
-            source_files                   = [string[]]@($sources | Select-Object -First 200)
-            source_files_truncated         = $sources.Count -gt 200
+            source_files                   = [string[]]@($sources | Select-Object -First $sourceLimit)
+            source_files_truncated         = $sources.Count -gt $sourceLimit
             avm_common_types_versions      = $commonTypes
             consumers                      = [ordered]@{
                 count     = [long]$consumers.Count
-                pins      = @($consumers | Select-Object -First 50)
-                truncated = $consumers.Count -gt 50
+                pins      = @($consumers | Select-Object -First $pinLimit)
+                truncated = $consumers.Count -gt $pinLimit
             }
         }
         $line = Format-AvmIssueTriageModuleScopeLine -Scope $scope
@@ -343,8 +436,8 @@ function Save-AvmIssueTriageModuleScope {
         Write-AvmIssueTriageUnresolvedModuleScope -OutputDirectory $OutputDirectory -Mentioned $mentioned -Reason 'module scope assembly failed'
         return
     }
-    Write-AvmIssueTriageJsonFile -Path (Join-Path $OutputDirectory 'module-scope.json') -InputObject $scope
-    Write-AvmIssueTriageTextFile -Path (Join-Path $OutputDirectory 'triage-module-scope.md') -Content "$line`n"
+    Write-AvmIssueTriageJsonFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'module-scope.json') -InputObject $scope
+    Write-AvmIssueTriageTextFile -Path (Join-Path -Path $OutputDirectory -ChildPath 'triage-module-scope.md') -Content "$line`n"
     Write-Host $line
 }
 
@@ -352,6 +445,12 @@ function Format-AvmIssueTriageModuleScopeLine {
     <#
     .SYNOPSIS
         Render the one-line module scope summary that the agent pastes into its comment.
+    .PARAMETER Scope
+        Resolved module scope, as written to module-scope.json.
+    .EXAMPLE
+        Format-AvmIssueTriageModuleScopeLine -Scope $scope
+    .OUTPUTS
+        String with one Markdown list item, without a trailing newline.
     #>
     [CmdletBinding()]
     [OutputType([string])]

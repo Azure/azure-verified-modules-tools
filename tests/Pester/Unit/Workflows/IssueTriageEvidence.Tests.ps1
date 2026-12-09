@@ -94,7 +94,7 @@ Describe 'Issue triage evidence' {
         It 'derives short title-pair and remedy queries for duplicate search' {
             InModuleScope Avm.Authoring {
                 $configuration = Get-AvmIssueTriageConfiguration
-                $queries = Get-AvmIssueTriageDuplicateQuery -Title 'Diagnostic settings missing for private endpoints' -StopWordSet $configuration['StopWordSet']
+                $queries = Get-AvmIssueTriageDuplicateQuery -Title 'Diagnostic settings missing for private endpoints' -StopWordSet $configuration['StopWordSet'] -Configuration $configuration
                 $queries | Should -Be @(
                     'diagnostic allow', 'diagnostic custom', 'diagnostic endpoint', 'diagnostic missing', 'diagnostic private',
                     'diagnostic support', 'endpoint missing', 'endpoint private', 'missing private')
@@ -132,7 +132,7 @@ Describe 'Issue triage evidence' {
 
             InModuleScope Avm.Authoring -Parameters @{ Output = $script:output; Workspace = $script:workspace } {
                 param($Output, $Workspace)
-                Save-AvmIssueTriageModuleScope -Repository Azure/repo -IssueNumber 42 -WorkspacePath $Workspace -OutputDirectory $Output -Cache @{}
+                Save-AvmIssueTriageModuleScope -Repository Azure/repo -IssueNumber 42 -WorkspacePath $Workspace -OutputDirectory $Output -Configuration (Get-AvmIssueTriageConfiguration) -Cache @{}
             }
 
             (Get-Content -LiteralPath (Join-Path $script:output 'triage-module-scope.md') -Raw) | Should -BeExactly (
@@ -153,7 +153,7 @@ Describe 'Issue triage evidence' {
             Set-TestTriageRoute -Routes @(@{ Pattern = 'repos/Azure/repo/issues/42$'; Response = @{ title = 'Bug in avm/res/missing/thing'; body = $null } })
             InModuleScope Avm.Authoring -Parameters @{ Output = $script:output; Workspace = $script:workspace } {
                 param($Output, $Workspace)
-                Save-AvmIssueTriageModuleScope -Repository Azure/repo -IssueNumber 42 -WorkspacePath $Workspace -OutputDirectory $Output -Cache @{}
+                Save-AvmIssueTriageModuleScope -Repository Azure/repo -IssueNumber 42 -WorkspacePath $Workspace -OutputDirectory $Output -Configuration (Get-AvmIssueTriageConfiguration) -Cache @{}
             }
             $scope = Read-TestTriageJson (Join-Path $script:output 'module-scope.json')
             $scope.resolved | Should -BeFalse
@@ -223,7 +223,7 @@ Describe 'Issue triage evidence' {
             InModuleScope Avm.Authoring -Parameters @{ Output = $script:output } {
                 param($Output)
                 Save-AvmIssueTriagePullRequestEvidence -Repository Azure/repo -IssueNumber 42 -OutputDirectory $Output -Configuration (Get-AvmIssueTriageConfiguration) -Cache @{}
-                Save-AvmIssueTriageEvidenceBlock -OutputDirectory $Output
+                Save-AvmIssueTriageEvidenceBlock -OutputDirectory $Output -Configuration (Get-AvmIssueTriageConfiguration)
             }
 
             $status = Read-TestTriageJson (Join-Path $script:output 'pr-candidate-status.json')
@@ -281,7 +281,7 @@ Describe 'Issue triage evidence' {
             New-TestTriageFile -Root $script:output -Path 'issue-candidate-index.json' -Content (
                 '{"version":1,"loaded":true,"complete":true,"success":true,"errors":["x"],"query_count":0,"queries":[],' +
                 '"candidate_count":0,"open_candidate_count":0,"must_compare":[],"candidates":[]}')
-            InModuleScope Avm.Authoring -Parameters @{ Output = $script:output } { param($Output) Save-AvmIssueTriageEvidenceBlock -OutputDirectory $Output }
+            InModuleScope Avm.Authoring -Parameters @{ Output = $script:output } { param($Output) Save-AvmIssueTriageEvidenceBlock -OutputDirectory $Output -Configuration (Get-AvmIssueTriageConfiguration) }
             (Get-Content -LiteralPath (Join-Path $script:output 'triage-audit-block.md') -Raw) |
                 Should -BeLike '- Prefetched duplicate searches: the deterministic duplicate index did not load*'
         }
@@ -296,7 +296,7 @@ Describe 'Issue triage evidence' {
                     queries      = [Collections.Generic.List[object]]@([ordered]@{ query = '"avm/res/a/b"'; numbers = $numbers }, [ordered]@{ query = 'x y'; numbers = [Collections.Generic.List[object]]::new() })
                     must_compare = [Collections.Generic.List[object]]@([long]9, [long]3)
                 }
-                Format-AvmIssueTriageAuditBlock -Index $index | Should -BeExactly (@(
+                Format-AvmIssueTriageAuditBlock -Index $index -Configuration (Get-AvmIssueTriageConfiguration) | Should -BeExactly (@(
                         '- Prefetched duplicate searches (from `issue-candidate-index.json`):'
                         '  - `"avm/res/a/b"` → `#17`, `#16`, `#15`, `#14`, `#13`, `#12`, `#11`, `#10`, `#9`, `#8`, `#7`, `#6`, `#5`, `#4`, `#3`, and 2 older (all listed in `issue-candidate-index.json`)'
                         '  - `x y` → no results'
