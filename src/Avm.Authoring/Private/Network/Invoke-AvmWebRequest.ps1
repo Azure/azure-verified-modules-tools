@@ -1,9 +1,9 @@
 function Invoke-AvmWebRequest {
     <#
     .SYNOPSIS
-        Send an idempotent HTTP GET with bounded retry for transient failures.
+        Send HTTP requests, with bounded retry for transient GET failures.
     .DESCRIPTION
-        Thin wrapper over Invoke-WebRequest that retries through Invoke-AvmRetry.
+        Thin wrapper over Invoke-WebRequest. POST and PATCH are never retried.
         With -SkipHttpErrorCheck, transient status codes (for example 429 or 503)
         are retried and the last response is returned once attempts run out, so
         callers keep reporting the status themselves. Other statuses are returned
@@ -14,6 +14,8 @@ function Invoke-AvmWebRequest {
     param(
         [Parameter(Mandatory)] [string] $Uri,
         [Parameter(Mandatory)] [string] $Label,
+        [ValidateSet('GET', 'POST', 'PATCH')] [string] $Method = 'GET',
+        [string] $Body,
         [hashtable] $Headers,
         [int] $TimeoutSec = 60,
         [string] $UserAgent,
@@ -28,7 +30,7 @@ function Invoke-AvmWebRequest {
 
     $requestParameters = @{
         Uri             = $Uri
-        Method          = 'Get'
+        Method          = $Method
         TimeoutSec      = $TimeoutSec
         UseBasicParsing = $true
         ErrorAction     = 'Stop'
@@ -38,6 +40,10 @@ function Invoke-AvmWebRequest {
     if (-not [string]::IsNullOrWhiteSpace($OutFile)) { $requestParameters.OutFile = $OutFile }
     if ($MaximumRedirection -ge 0) { $requestParameters.MaximumRedirection = $MaximumRedirection }
     if ($SkipHttpErrorCheck) { $requestParameters.SkipHttpErrorCheck = $true }
+    if ($PSBoundParameters.ContainsKey('Body')) {
+        $requestParameters.Body = [Text.Encoding]::UTF8.GetBytes($Body)
+        $requestParameters.ContentType = 'application/json'
+    }
 
     # Pin TLS 1.2+; Tls13 is absent on some .NET targets.
     $protocols = [System.Net.SecurityProtocolType]::Tls12
@@ -45,6 +51,8 @@ function Invoke-AvmWebRequest {
         $protocols = $protocols -bor [System.Net.SecurityProtocolType]::Tls13
     }
     [System.Net.ServicePointManager]::SecurityProtocol = $protocols
+
+    if ($Method -ne 'GET') { return Invoke-WebRequest @requestParameters }
 
     $statusCodes = (Get-AvmNetworkRetryPolicy).TransientStatusCodes
     Invoke-AvmRetry -RetryActivity $Label -RetryMaxAttempts $RetryMaxAttempts -RetryAction {

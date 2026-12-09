@@ -77,7 +77,9 @@ exact existing blob for a repository and path after matching it to the
 same path in the pinned legacy managed-files source. Do not approve a
 module-owned notice as managed content. Resolve any other collision explicitly
 before retrying. Publishing-only sync reduces existing team write, maintain,
-and admin grants to triage without raising read grants.
+and admin grants to triage without raising read grants. Even the AVM App
+cannot rewrite a publisher staging ref, rewind or delete the default branch,
+or change an existing tag.
 
 Terraform publication preparation uses the same reviewed policy files and blob
 allowlist. It verifies the complete projected Git tree before Terraform

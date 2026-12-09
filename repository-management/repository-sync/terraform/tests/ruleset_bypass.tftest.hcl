@@ -63,6 +63,8 @@ run "default_bypass_remains_app_only" {
   assert {
     condition = (
       !github_repository_ruleset.main[0].rules[0].update &&
+      length(github_repository_ruleset.publishing_default_history) == 0 &&
+      length(github_repository_ruleset.publishing_staging) == 0 &&
       toset(github_repository_ruleset.main[0].conditions[0].ref_name[0].include) == toset(["~DEFAULT_BRANCH"]) &&
       github_repository_ruleset.main[0].rules[0].pull_request[0].require_code_owner_review &&
       one(github_repository_ruleset.main[0].rules[0].required_status_checks[0].required_check).context == "run managed workflow / Report check status"
@@ -215,6 +217,24 @@ run "publishing_only_restricts_branch_and_tag_writes_and_preserves_immutability"
       length(github_repository_ruleset.main[0].rules[0].required_status_checks) == 0
     )
     error_message = "Publishing-only mode must grant direct bypass only to the App and remove legacy team bypasses."
+  }
+
+  assert {
+    condition = (
+      one(github_repository_ruleset.publishing_default_history).enforcement == "active" &&
+      length(one(github_repository_ruleset.publishing_default_history).bypass_actors) == 0 &&
+      toset(one(github_repository_ruleset.publishing_default_history).conditions[0].ref_name[0].include) == toset(["~DEFAULT_BRANCH"]) &&
+      one(github_repository_ruleset.publishing_default_history).rules[0].deletion &&
+      one(github_repository_ruleset.publishing_default_history).rules[0].non_fast_forward &&
+      !coalesce(one(github_repository_ruleset.publishing_default_history).rules[0].update, false) &&
+      one(github_repository_ruleset.publishing_staging).enforcement == "active" &&
+      length(one(github_repository_ruleset.publishing_staging).bypass_actors) == 0 &&
+      toset(one(github_repository_ruleset.publishing_staging).conditions[0].ref_name[0].include) == toset(["refs/heads/avm-publisher/staging/*"]) &&
+      one(github_repository_ruleset.publishing_staging).rules[0].update &&
+      !coalesce(one(github_repository_ruleset.publishing_staging).rules[0].creation, false) &&
+      !coalesce(one(github_repository_ruleset.publishing_staging).rules[0].deletion, false)
+    )
+    error_message = "Even the App must not rewind or delete default, or update a staging ref; App creation, staging cleanup and default fast-forwards must remain possible."
   }
 
   assert {
