@@ -62,14 +62,14 @@ Describe 'Terraform monorepo test identity publication' {
         Should -Invoke Invoke-RepositorySyncProcess -Times 1 -Exactly -ParameterFilter {
             'POST' -in $Arguments -and 'repos/Azure/avm/actions/variables' -in $Arguments
         }
+    }
 
-        It 'reports an acknowledged write that never becomes visible without writing again' {
-            $script:publishVisible = $false
-            Mock Start-Sleep {}
-            { Publish-RepositoryMonorepoClientId -ModulePath 'tf/ptn/example-repo' -ClientId $script:exampleId } |
-                Should -Throw '*readback did not confirm*'
-            Should -Invoke Invoke-RepositorySyncProcess -Times 1 -Exactly -ParameterFilter { 'PATCH' -in $Arguments }
-            Should -Invoke Invoke-RepositorySyncProcess -Times 5 -Exactly -ParameterFilter { 'GET' -in $Arguments }
-        }
+    It 'reports an acknowledged write that never becomes visible without writing again' {
+        $script:publishVisible = $false
+        Mock Start-Sleep {}
+        { Publish-RepositoryMonorepoClientId -ModulePath 'tf/ptn/example-repo' -ClientId $script:exampleId } |
+            Should -Throw '*readback did not confirm*'
+        Should -Invoke Invoke-RepositorySyncProcess -Times 1 -Exactly -ParameterFilter { 'PATCH' -in $Arguments }
+        Should -Invoke Invoke-RepositorySyncProcess -Times 5 -Exactly -ParameterFilter { 'GET' -in $Arguments }
     }
 }
