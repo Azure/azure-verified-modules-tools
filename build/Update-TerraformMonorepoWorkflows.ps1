@@ -79,6 +79,48 @@ $validate = $validate.Replace($standaloneValidation, @'
               throw 'Azure/avm checks require the initializer authoring artifact.'
           }
 '@)
+$validate = $validate.Replace('    steps:', @'
+    outputs:
+      clientId: ${{ steps.identity.outputs.clientId }}
+      tenantId: ${{ steps.identity.outputs.tenantId }}
+    steps:
+'@).
+    Replace('      - name: Validate trusted module identity', @'
+      - name: Validate trusted module identity
+        id: identity
+'@).
+    Replace('          ENVIRONMENT_NAME:', @'
+          MODULE_CLIENT_IDS: ${{ vars.TEST_CLIENT_IDS }}
+          TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+          ENVIRONMENT_NAME:
+'@.TrimEnd()).
+    Replace('"tf-$($metadata.ModuleId)"', "'avm-validation'") + "`n" + @'
+          $identity = & $authoring {
+              param($ModuleClientIds, $ModulePath, $TenantId)
+              $mapping = Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $ModuleClientIds -Terraform
+              Get-AvmWorkflowModuleIdentityFromMap -Mapping $mapping -ModulePath $ModulePath -TenantId $TenantId
+          } $env:MODULE_CLIENT_IDS $metadata.ModulePath $env:TENANT_ID
+          "clientId=$($identity.ClientId)`ntenantId=$($identity.TenantId)" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+'@
+
+function Set-MonorepoTestIdentity([string] $Job, [string] $Identity) {
+    $Job.Replace('          VARS_CONTEXT: ${{ toJson(vars) }}', @"
+          VARS_CONTEXT: `${{ toJson(vars) }}
+          MODULE_CLIENT_ID: `${{ $Identity.clientId }}
+          MODULE_TENANT_ID: `${{ $Identity.tenantId }}
+"@).
+        Replace("          `$combined['TEST_SUBSCRIPTION_IDS'] = `$env:SUBSCRIPTION_IDS", @'
+          foreach ($name in 'TEST_CLIENT_IDS', 'ARM_CLIENT_ID_OVERRIDE', 'ARM_TENANT_ID_OVERRIDE',
+              'TF_VAR_ARM_CLIENT_ID_OVERRIDE', 'TF_VAR_ARM_TENANT_ID_OVERRIDE') {
+              $combined.Remove($name)
+          }
+          $combined['ARM_CLIENT_ID'] = $env:MODULE_CLIENT_ID
+          $combined['ARM_TENANT_ID'] = $env:MODULE_TENANT_ID
+          $combined['TEST_SUBSCRIPTION_IDS'] = $env:SUBSCRIPTION_IDS
+'@).
+        Replace('vars.TEST_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS', 'vars.TEST_SUBSCRIPTION_IDS')
+}
 
 $unit = (ConvertTo-MonorepoJob (Get-WorkflowJob 'unit-test')).Replace('needs: bootstrap', 'needs: validate-inputs')
 $staticFork = (ConvertTo-MonorepoJob (Get-WorkflowJob 'pr-check-fork')).Replace('needs: bootstrap', 'needs: validate-inputs') + "`n`n" + @'
@@ -89,12 +131,15 @@ $staticFork = (ConvertTo-MonorepoJob (Get-WorkflowJob 'pr-check-fork')).Replace(
           $message | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           throw [InvalidOperationException]::new($message)
 '@
-$static = (ConvertTo-MonorepoJob (Get-WorkflowJob 'pr-check')).Replace('[bootstrap, subscriptions]', 'subscriptions')
-$integration = (ConvertTo-MonorepoJob (Get-WorkflowJob 'integration-test')).Replace('[bootstrap, subscriptions]', 'subscriptions')
+$static = Set-MonorepoTestIdentity (ConvertTo-MonorepoJob (Get-WorkflowJob 'pr-check')) 'needs.validate-inputs.outputs'
+$static = $static.Replace('[bootstrap, subscriptions]', '[validate-inputs, subscriptions]')
+$integration = Set-MonorepoTestIdentity (ConvertTo-MonorepoJob (Get-WorkflowJob 'integration-test')) 'needs.validate-inputs.outputs'
+$integration = $integration.Replace('[bootstrap, subscriptions]', '[validate-inputs, subscriptions]')
 $discover = ConvertTo-MonorepoJob ((Get-WorkflowJob 'discover-examples') -creplace '(?m)^    if: .+\n', '')
 $discover = $discover.Replace('needs: bootstrap', 'needs: validate-inputs')
 
-$select = ConvertTo-MonorepoJob (Get-WorkflowJob 'select-e2e-tests')
+$select = (ConvertTo-MonorepoJob (Get-WorkflowJob 'select-e2e-tests')).
+    Replace('vars.TEST_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS', 'vars.TEST_SUBSCRIPTION_IDS')
 $select = Set-WorkflowJobIf $select @'
 >-
       needs.discover-examples.outputs.requiredExamples != '[]' ||
@@ -170,6 +215,7 @@ $child = [regex]::Replace($child, '(?m)^        run: \*([\w-]+)$', {
         (Get-WorkflowSection $source "(?ms)^        run: &$($alias.Groups[1].Value) \|\n(?:^ {10,}[^\n]*\n|^\n)*").
             Replace(" &$($alias.Groups[1].Value)", '')
     })
+    $child = Set-MonorepoTestIdentity $child 'steps.identity.outputs'
 $childInputs = @(
     $moduleInputs
     foreach ($name in @('subscriptionOrder', 'subscriptionName', 'exampleName')) {

@@ -126,7 +126,7 @@ Describe 'terraform-module reusable workflow' {
             $env:EVENT_TARGET_SHA = $approvedSha
             $env:TOOLS_REF = $toolsSha
             $env:WORKFLOW_SHA = $toolsSha
-            $env:ENVIRONMENT_NAME = 'tf-avm-ptn-example-repo'
+            $env:ENVIRONMENT_NAME = 'avm-validation'
             $env:REPOSITORY_ID = '1480483029'
             $env:EVENT_ALLOWED = 'true'
             $env:CREDENTIALS_ALLOWED = 'false'
@@ -151,8 +151,28 @@ Describe 'terraform-module reusable workflow' {
                 & git -C $toolsRoot commit --quiet -am 'Add protected environment'
                 $env:TOOLS_REF = (& git -C $toolsRoot rev-parse HEAD).Trim()
                 $env:WORKFLOW_SHA = $env:TOOLS_REF
-                { & $script:validateInputScript } | Should -Not -Throw
-                $env:ENVIRONMENT_NAME = 'tf-avm-ptn-other'
+                $identityVariables = @{
+                    MODULE_CLIENT_IDS = '{"tf/ptn/other":"00000000-0000-4000-8000-000000000003"}'
+                    TENANT_ID = '00000000-0000-4000-8000-000000000002'
+                    GITHUB_OUTPUT = Join-Path $TestDrive 'terraform-identity-output'
+                }
+                $previousIdentity = @{}
+                foreach ($name in $identityVariables.Keys) {
+                    $previousIdentity[$name] = [Environment]::GetEnvironmentVariable($name)
+                    Set-Item "Env:$name" $identityVariables[$name]
+                }
+                try {
+                    { & $script:validateInputScript } | Should -Throw '*exactly one canonical root*'
+                    $env:MODULE_CLIENT_IDS = '{"tf/ptn/example-repo":"00000000-0000-4000-8000-000000000001"}'
+                    { & $script:validateInputScript } | Should -Not -Throw
+                    Get-Content $env:GITHUB_OUTPUT | Should -Contain 'clientId=00000000-0000-4000-8000-000000000001'
+                }
+                finally {
+                    foreach ($name in $previousIdentity.Keys) {
+                        [Environment]::SetEnvironmentVariable($name, ($previousIdentity[$name] ?? [NullString]::Value))
+                    }
+                }
+                $env:ENVIRONMENT_NAME = 'tf-avm-ptn-example-repo'
                 { & $script:validateInputScript } | Should -Throw '*protected test-environment configuration*'
 
                 & git checkout --quiet $mergeSha
@@ -629,7 +649,7 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
         foreach ($leg in $run.legs) {
             $leg.authoringArtifact | Should -BeExactly $outputs.authoringArtifact
             $leg.approvedModuleSha | Should -BeExactly $outputs.targetCommit
-            $leg.environmentName | Should -BeExactly "tf-$($leg.moduleId)"
+            $leg.environmentName | Should -BeExactly 'avm-validation'
             $leg.subscriptionOrder | Should -BeExactly '0'
         }
         $failed = Invoke-TerraformGraphFixture -InitializeOutputs $outputs -JobOutputs $jobOutputs -FailingJob 'e2e-test:default'
@@ -700,7 +720,7 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
         $outputs = @{
             hasModules = 'true'
             firstModule = 'tf/ptn/example-repo'
-            moduleMatrix = '{"include":[{"moduleId":"avm-ptn-example-repo","modulePath":"tf/ptn/example-repo","moduleType":"ptn","environmentName":"tf-avm-ptn-example-repo"}]}'
+            moduleMatrix = '{"include":[{"moduleId":"avm-ptn-example-repo","modulePath":"tf/ptn/example-repo","moduleType":"ptn","environmentName":"avm-validation"}]}'
         }
         $jobOutputs = @{
             'discover-examples' = @{ requiredExamples = '["default"]'; runRequired = 'true'; runOptional = 'false' }

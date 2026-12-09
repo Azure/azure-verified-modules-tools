@@ -47,6 +47,7 @@ function Resolve-AvmTerraformMonorepoConfiguration {
         OwnerId = [long]$value.ownerId
         DefaultBranch = [string]$value.defaultBranch
         RequiredCheck = [string]$value.requiredCheck
+        TestModules = $value.PSObject.Properties['testEnvironmentModules'].Value
     }
 }
 
@@ -91,7 +92,7 @@ function Resolve-AvmRepositoryMigration {
         ModulePath = [string]$module.ModulePath
         Repository = [string]$module.Repository
         RegistryAddress = [string]$module.RegistryAddress
-        Environment = "tf-$($module.ModuleId)"
+        Environment = 'avm-validation'
         PolicyFiles = @($policyFiles)
     }
 }

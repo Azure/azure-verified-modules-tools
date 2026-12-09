@@ -543,12 +543,12 @@ function Get-AvmTerraformMonorepoFederation {
         $RepositoryId -cnotmatch '^[1-9][0-9]*$' -or $OwnerId -cnotmatch '^[1-9][0-9]*$') {
         throw [System.ArgumentException]::new('Monorepo federation requires the exact module and immutable GitHub IDs.')
     }
-    $environment = "tf-$ModuleId"
-    $name = "$IdentityName-fic-mm-$environment"
+    $credentialKey = "tf-$ModuleId"
+    $name = "$IdentityName-fic-mm-$credentialKey"
     $owner, $repoName = $Repository.Split('/')
-    $subject = "repo:$owner@$OwnerId/$repoName@${RepositoryId}:environment:$environment"
+    $subject = "repo:$owner@$OwnerId/$repoName@${RepositoryId}:environment:avm-validation"
     return @{
-        Address = "module.bami[0].azapi_resource.federated_credentials[`"monorepo-$environment`"]"
+        Address = "module.bami[0].azapi_resource.federated_credentials[`"monorepo-$credentialKey`"]"
         Kind = 'monorepo'
         Name = $name
         LegacyName = $name

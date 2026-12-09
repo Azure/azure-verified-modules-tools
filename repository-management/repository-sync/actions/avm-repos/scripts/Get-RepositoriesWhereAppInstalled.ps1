@@ -29,6 +29,9 @@ Write-Host "Getting repositories from app installation"
 $installedRepositories = @(Get-RepositoryInstalledRepositories)
 $repositoryConfig = Get-Content -LiteralPath $repoConfigFilePath -Raw | ConvertFrom-Json -AsHashtable
 $groups = @($repositoryConfig['repositoryGroups'])
+$testModules = if ($repositoryConfig['terraformMonorepo']) {
+  $repositoryConfig['terraformMonorepo']['testEnvironmentModules']
+}
 $pausedExampleDispatch = $exampleCutoverDispatch -and
   (Resolve-RepositorySyncPaused -Groups $groups -RepoId 'avm-ptn-example-repo')
 
@@ -100,6 +103,7 @@ foreach ($installedRepository in $installedRepositories | Sort-Object -Property 
     repoType            = "avm"
     repoSubType         = $moduleType
     repoMetaData        = $metadata.Metadata
+    monorepoTestIdentity = $null -ne $testModules -and $testModules.Contains($moduleName)
   })
 }
 

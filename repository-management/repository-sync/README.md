@@ -411,10 +411,11 @@ jobs:
           message: "This PR is being prevented from merging because it is pending on label: ${{ matrix.labels }}."
 ```
 
-`terraformMonorepo.testEnvironmentModules` binds a reviewed module path to
-its `tf-<moduleId>` credentialed test environment. It is not used for cutover,
-release identity, or routing.
-One flexible credential binds that environment to the
+`terraformMonorepo.testEnvironmentModules` authorizes a reviewed module path
+for the shared `avm-validation` environment and its entry in the repository
+variable `TEST_CLIENT_IDS`. It is not used for cutover, release identity, or
+routing. The environment has no protection rules or branch policy.
+One flexible credential per dedicated test identity binds the shared environment to the
 `terraform-monorepo-*.yml` workflow family in Tools and the default immutable
 GitHub OIDC subject. Do not customize the Azure/avm subject template.
 Standalone module federations remain bound to their existing workflow.
@@ -439,13 +440,20 @@ Do not turn it into an always-running migration framework.
    with `repositories=avm-ptn-example-repo`, `use_workflow_authoring_source=false`,
    `sync_project_items=false`, `include_closed_project_items=false`,
    `force_file_update=false`, and `allow_example_repository_branch_apply=false`.
-   Use `plan_only=true` for preview and `plan_only=false` for apply. Review the one FIC
-   create on the dedicated BAMI identity and any other ordinary legacy sync
-   changes before approving a manual apply. Verify the state binding and
-   unchanged legacy trust. Then configure the `Azure/avm` environment,
-   leaving the OIDC template unchanged. Do not import state or set the
-   publishing-only marker. After cutover, the same repository and environment
-   are used for the same Terraform credential, even after unpausing.
+   Use `plan_only=true` for preview and `plan_only=false` for apply. For this
+   canary, require one in-place update to
+   `module.bami[0].azapi_resource.federated_credentials["monorepo-tf-avm-ptn-example-repo"]`:
+   only the subject changes from `environment:tf-avm-ptn-example-repo` to
+   `environment:avm-validation`. The Azure name, state address, and standalone
+   trust must not change. Apply sync upserts `TEST_CLIENT_IDS["tf/ptn/example-repo"]`
+   in `Azure/avm`; preview never writes it. Verify that entry against the
+   dedicated identity. The AVM App must be installed on `Azure/avm` with
+   Variables write access. Create the shared `avm-validation` environment and the
+   repo-level `ARM_TENANT_ID` and `TEST_SUBSCRIPTION_IDS` variables if missing.
+   Keep the default OIDC template and `publish-approval` untouched. Pin the
+   `Azure/avm` callers to the reviewed Tools revision before opening the import
+   PR. Do not import state or set the publishing-only marker. After cutover,
+   the same Terraform credential and map entry remain valid after unpausing.
 1. Apply the temporary branch and tag freeze. It must prevent create, update,
    and delete for ordinary identities without adding a broad bypass. Before
    using the intended rule JSON, verify in the live repository API that the
@@ -474,12 +482,12 @@ Do not turn it into an always-running migration framework.
    conversion, and needs no converter tool. Do not apply this step to examples
    or nested modules.
 1. Rebuild docs and verify metadata, local source projection, tag ancestry,
-   annotation bytes, release bodies, policy files, and the module-specific
-   environment/OIDC plan. A failed check stops the batch before merge.
+   annotation bytes, release bodies, policy files, and the shared environment,
+   OIDC claims, and module map entry. A failed check stops the batch before merge.
 1. Submit and merge the import only with approval. Repository sync then derives
    publishing-only from the merged metadata, writes the persistent migration
-   marker, and synchronizes policy state without changing monorepo GitHub
-   environment or OIDC settings.
+   marker, and synchronizes policy state and the module's `TEST_CLIENT_IDS`
+   entry without editing monorepo environments or OIDC settings.
    Confirm the existing FIC plans as a no-op.
 1. Verify the marker, environment, federated credential, required
    `Report check status`, registry publication state, and absent
@@ -492,7 +500,7 @@ Do not turn it into an always-running migration framework.
 
 Before metadata lands on `main`, leave the flag and credential in place by
 default, including between import attempts. The credential trusts only the
-Tools monorepo workflow family in the example's `Azure/avm` test environment.
+Tools monorepo workflow family in the shared `Azure/avm` validation environment.
 
 For permanent abandonment, keep the example paused and drain its jobs. With
 separate approval, an engineering owner verifies the BAMI identity and exact
@@ -504,7 +512,9 @@ az identity federated-credential delete --subscription $bamiSubscriptionId --res
 ```
 
 Verify that credential returns Not Found and standalone trust is unchanged
-before clearing `createMonorepoFederation`. Run the canary plan-only dispatch
+before clearing `createMonorepoFederation`. Remove only the example's
+`TEST_CLIENT_IDS` entry under separate approval; do not delete the shared
+environment or other modules' entries. Run the canary plan-only dispatch
 above. [AzAPI 2.14.0](https://github.com/Azure/terraform-provider-azapi/blob/v2.14.0/internal/services/azapi_resource.go#L1155-L1163)
 omits an HTTP 404 resource from the plan's refreshed state. Require no
 changes before resuming; if the runner's provider differs, verify its behavior

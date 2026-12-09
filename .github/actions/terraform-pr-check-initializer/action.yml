@@ -193,7 +193,7 @@ runs:
                 $module = $_
                 $environment = if ($env:CREDENTIALS_ALLOWED -ceq 'true' -and
                     $testEnvironments -and $testEnvironments[$module.ModuleId] -ceq $module.ModulePath) {
-                    "tf-$($module.ModuleId)"
+                    'avm-validation'
                 }
                 @{
                     moduleId = $_.ModuleId
