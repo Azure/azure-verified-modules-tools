@@ -179,20 +179,23 @@ if ($monorepoModuleId) {
         $null -ne $existingIdentity) {
         throw [System.InvalidOperationException]::new('Monorepo federation requires protected Azure/avm configuration and a verified Terraform repository with a dedicated BAMI identity.')
     }
-    $publishIdentity = $false
-    if ($publishMonorepoIdentity) {
-        if ($planOnly -or $allowExampleRepositoryBranchApply -or $repositoryCreationModeEnabled) {
-            throw [System.InvalidOperationException]::new('Monorepo identity publication requires a normal repository sync apply on Tools main.')
+}
+$publishIdentity = $false
+if ($publishMonorepoIdentity) {
+    if ($planOnly -or $allowExampleRepositoryBranchApply -or $repositoryCreationModeEnabled) {
+        throw [System.InvalidOperationException]::new('Monorepo identity publication requires a normal repository sync apply on Tools main.')
+    }
+    Assert-AvmBamiRepositorySyncRunContext
+    if ($monorepoModuleId) {
+        $testModules = $settings.TerraformMonorepo.TestModules
+        $monorepoModulePath = if ($null -ne $testModules -and $testModules.PSObject.Properties[$monorepoModuleId]) {
+            $testModules.PSObject.Properties[$monorepoModuleId].Value
         }
-        Assert-AvmBamiRepositorySyncRunContext
-        if ($monorepoModuleId) {
-            $monorepoModulePath = $settings.TerraformMonorepo.TestModules.PSObject.Properties[$monorepoModuleId].Value
-            if (-not $monorepoModulePath -or ($migration.Mode -ceq 'publishing-only' -and
-                    $migration.ModulePath -cne $monorepoModulePath)) {
-                throw [System.InvalidOperationException]::new('Publication requires the module path in protected Tools configuration.')
-            }
-            $publishIdentity = $true
+        if (-not $monorepoModulePath -or ($migration.Mode -ceq 'publishing-only' -and
+                $migration.ModulePath -cne $monorepoModulePath)) {
+            throw [System.InvalidOperationException]::new('Publication requires the module path in protected Tools configuration.')
         }
+        $publishIdentity = $true
     }
 }
 if ($migration.Mode -ceq 'publishing-only') {
