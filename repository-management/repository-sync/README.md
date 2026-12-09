@@ -488,16 +488,27 @@ Do not turn it into an always-running migration framework.
    blocked by the freeze only after its approved removal. After handoff,
    remove the example from `migration-paused` to return it to fleet sync.
 
-If the canary import is abandoned before metadata lands on `main`, keep it
-paused and drain its jobs. With separate approval, use the existing Terraform
-backend/key, omit only the monorepo federation inputs in a local Terraform
-configuration, and review and apply a targeted saved plan to remove only
-`module.bami[0].azapi_resource.federated_credentials["monorepo-tf-avm-ptn-example-repo"]`.
-Verify that exact credential is absent in Azure and Terraform state and that
-standalone trust is unchanged. Then clear `createMonorepoFederation` in config,
-run a paused canary preview to verify legacy sync, and remove the pause only
-after approved legacy reactivation. Do not clear the flag first: ordinary sync
-rejects the resulting federation delete and leaves the credential in place.
+Before metadata lands on `main`, leave the flag and credential in place by
+default, including between import attempts. The credential trusts only the
+Tools monorepo workflow family in the example's `Azure/avm` test environment.
+
+For permanent abandonment, keep the example paused and drain its jobs. With
+separate approval, an engineering owner verifies the BAMI identity and exact
+`<identity-name>-fic-mm-tf-avm-ptn-example-repo` credential, then deletes just
+that credential in the portal or with:
+
+```powershell
+az identity federated-credential delete --subscription $bamiSubscriptionId --resource-group $identityResourceGroup --identity-name $identityName --name $ficName
+```
+
+Verify that credential returns Not Found and standalone trust is unchanged
+before clearing `createMonorepoFederation`. Run the canary plan-only dispatch
+above. [AzAPI 2.14.0](https://github.com/Azure/terraform-provider-azapi/blob/v2.14.0/internal/services/azapi_resource.go#L1155-L1163)
+omits an HTTP 404 resource from the plan's refreshed state. Require no
+changes before resuming; if the runner's provider differs, verify its behavior
+and stop on any proposed credential action or error. Plan-only does not
+persist refresh to the backend; the next approved apply does. Do not use a
+local Terraform apply: repo sync uses GitHub OIDC with CLI auth disabled.
 
 GitHub repository environments, rule changes, Azure federated credentials, and
 workflow-disable/resume operations require their normal live authorization.
