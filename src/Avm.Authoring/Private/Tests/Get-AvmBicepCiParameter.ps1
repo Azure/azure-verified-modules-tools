@@ -110,7 +110,7 @@ function Get-AvmBicepCiParameter {
             $definition = $TemplateDefinitions[$typeName]
         }
         $type = Get-AvmPropertyValue -InputObject $definition -Name 'type'
-        if ($entry.Name -ceq $billingScopeMapName -and $type -cne 'secureString') {
+        if ($entry.Name -ceq $billingScopeMapName -and $type -ine 'secureString') {
             throw [AvmConfigurationException]::new('The tenant billing scope requires a secureString parameter.')
         }
         if ($entry.Secret -and $type -notin @('secureString', 'secureObject')) {

@@ -133,11 +133,11 @@ Describe 'Bicep workflow CI parameter inputs' {
         }
     }
 
-    It 'applies the canonical billing scope as a secure string without changing a colon' {
+    It 'applies the canonical billing scope to a Bicep securestring without changing a colon' {
         InModuleScope Avm.Authoring {
             $scope = '/providers/Microsoft.Billing/billingAccounts/ABC:123/billingProfiles/profile/invoiceSections/section'
             $actual = Get-AvmBicepCiParameter -TemplateParameters @{
-                subscriptionBillingScope = @{ type = 'secureString' }
+                subscriptionBillingScope = @{ type = 'securestring' }
             } -Secrets @{
                 VALIDATE_MODULE_BILLING_SCOPES = '{"avm/ptn/lz/sub-vending":"/providers/Microsoft.Billing/billingAccounts/ABC:123/billingProfiles/profile/invoiceSections/section"}'
             }
