@@ -126,7 +126,7 @@ function Invoke-AvmBicepNativeTestCase {
             }
             $baseParameters = Get-AvmBicepCiParameter -TemplateParameters $ciParameters -TemplateDefinitions $definitions `
                 -Variables $executionOptions.CiInput.Variables -Secrets $executionOptions.CiInput.Secrets `
-                -KeyVaultName $executionOptions.CiInput.KeyVaultName -ModulePath $Item.Case.ModuleRoot
+                -KeyVaultName $executionOptions.CiInput.KeyVaultName
             $baseTime = [datetime]::UtcNow.ToString('u', [cultureinfo]::InvariantCulture)
             $unavailableRegions = @()
             $unavailableDeploymentRegions = @()

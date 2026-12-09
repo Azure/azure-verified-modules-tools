@@ -12,9 +12,7 @@ function Get-AvmBicepCiParameter {
 
         [System.Collections.IDictionary] $Secrets = @{},
 
-        [string] $KeyVaultName,
-
-        [string] $ModulePath
+        [string] $KeyVaultName
     )
 
     Set-StrictMode -Version 3.0
@@ -67,7 +65,7 @@ function Get-AvmBicepCiParameter {
     $billingScopeMapName = 'VALIDATE_MODULE_BILLING_SCOPES'
     $billingScopeSource = if ($Variables.Contains($billingScopeMapName)) { @{ Values = $Variables; Secret = $false } }
     elseif ($Secrets.Contains($billingScopeMapName)) { @{ Values = $Secrets; Secret = $true } }
-    if (-not [string]::IsNullOrWhiteSpace($ModulePath) -and $null -ne $billingScopeSource) {
+    if ($names.ContainsKey('subscriptionBillingScope') -and $null -ne $billingScopeSource) {
         $mapJson = $billingScopeSource.Values[$billingScopeMapName]
         try {
             $billingScopes = ConvertFrom-AvmStrictJson -Json $mapJson -RejectCaseInsensitiveDuplicates
@@ -75,24 +73,18 @@ function Get-AvmBicepCiParameter {
         catch [System.Exception] {
             throw [AvmConfigurationException]::new('The module billing-scope map is invalid.', $_.Exception)
         }
-        $root = 'avm/ptn/lz/sub-vending'
-        if ($billingScopes -isnot [System.Collections.IDictionary] -or $billingScopes.Count -gt 1 -or
-            ($billingScopes.Count -eq 1 -and -not $billingScopes.Contains($root)) -or
-            ($billingScopes.Contains($root) -and (
-                $billingScopes[$root] -isnot [string] -or
-                $billingScopes[$root] -cnotmatch '^/providers/Microsoft\.Billing/billingAccounts/[A-Za-z0-9:_-]+/billingProfiles/[A-Za-z0-9_-]+/invoiceSections/[A-Za-z0-9_-]+$'
-            ))) {
-            throw [AvmConfigurationException]::new('The module billing-scope map must contain only the canonical invoice-section scope.')
+        if ($billingScopes -isnot [System.Collections.IDictionary] -or $billingScopes.Count -ne 1) {
+            throw [AvmConfigurationException]::new('The module billing-scope map must contain exactly one invoice-section scope.')
         }
-        if ($ModulePath -cin @($root, 'avm/ptn/mgmt-groups/subscription-placement')) {
-            if (-not $names.ContainsKey('subscriptionBillingScope')) {
-                throw [AvmConfigurationException]::new('The subscription-vending billing scope requires a subscriptionBillingScope parameter.')
-            }
-            $selected[$names['subscriptionBillingScope']] = @{
-                Name   = $billingScopeMapName
-                Value  = $billingScopes[$root]
-                Secret = $billingScopeSource.Secret
-            }
+        $scope = @($billingScopes.psbase.Values)[0]
+        if ($scope -isnot [string] -or
+            $scope -cnotmatch '^/providers/Microsoft\.Billing/billingAccounts/[A-Za-z0-9:_-]+/billingProfiles/[A-Za-z0-9_-]+/invoiceSections/[A-Za-z0-9_-]+$') {
+            throw [AvmConfigurationException]::new('The module billing scope must be an invoice-section resource ID.')
+        }
+        $selected[$names['subscriptionBillingScope']] = @{
+            Name   = $billingScopeMapName
+            Value  = $scope
+            Secret = $billingScopeSource.Secret
         }
     }
     $result = @{}
@@ -119,7 +111,7 @@ function Get-AvmBicepCiParameter {
         }
         $type = Get-AvmPropertyValue -InputObject $definition -Name 'type'
         if ($entry.Name -ceq $billingScopeMapName -and $type -cne 'secureString') {
-            throw [AvmConfigurationException]::new('The subscription-vending billing scope requires a secureString parameter.')
+            throw [AvmConfigurationException]::new('The tenant billing scope requires a secureString parameter.')
         }
         if ($entry.Secret -and $type -notin @('secureString', 'secureObject')) {
             Write-AvmLog -Level Warning -Message "CI secret '$($entry.Name)' targets non-secure parameter '$name'."

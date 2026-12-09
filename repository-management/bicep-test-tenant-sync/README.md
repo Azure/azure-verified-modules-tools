@@ -128,10 +128,10 @@ Bicep Registry. Its compact JSON value contains only that canonical root and
 its invoice-section resource ID. If the selector is removed, it publishes
 `{}` so a previous scope cannot be reused.
 
-Avm.Authoring applies that same scope to the exact `avm/ptn/lz/sub-vending`
-and `avm/ptn/mgmt-groups/subscription-placement` roots. Placement uses the
-shared vending identity to create its test subscription. Other module roots
-retain their existing billing inputs.
+Avm.Authoring uses the single published scope for any test fixture that
+accepts a `subscriptionBillingScope` secure string from CI. The map key is
+retained for compatibility and does not select consumers. An empty map
+fails those fixtures without falling back to a previous scope.
 
 To share the bootstrap identity, use a separate module group with the same
 `existingIdentity` and `manageEntraGroups: false`. The original group remains
