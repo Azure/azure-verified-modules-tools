@@ -87,6 +87,45 @@ resource "github_repository_ruleset" "tag_deny_non_v" {
   }
 }
 
+resource "github_repository_ruleset" "publishing_default_history" {
+  count       = local.publishing_only && !var.repository_creation_mode_enabled ? 1 : 0
+  name        = "Preserve publishing default history"
+  repository  = github_repository.this.name
+  target      = "branch"
+  enforcement = "active"
+
+  conditions {
+    ref_name {
+      include = ["~DEFAULT_BRANCH"]
+      exclude = []
+    }
+  }
+
+  rules {
+    deletion         = true
+    non_fast_forward = true
+  }
+}
+
+resource "github_repository_ruleset" "publishing_staging" {
+  count       = local.publishing_only && !var.repository_creation_mode_enabled ? 1 : 0
+  name        = "Prevent publisher staging updates"
+  repository  = github_repository.this.name
+  target      = "branch"
+  enforcement = "active"
+
+  conditions {
+    ref_name {
+      include = ["refs/heads/avm-publisher/staging/*"]
+      exclude = []
+    }
+  }
+
+  rules {
+    update = true
+  }
+}
+
 resource "github_repository_ruleset" "tag_prevent_v1_plus" {
   count       = var.repository_creation_mode_enabled ? 0 : 1
   name        = local.publishing_only ? "Restrict release tag creation to AVM App" : "Restrict v1+ release tags"

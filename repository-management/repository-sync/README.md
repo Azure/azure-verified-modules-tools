@@ -73,7 +73,9 @@ allowlist under `repository-sync/publishing-files/`: `LICENSE`, `SECURITY.md`,
 `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `SUPPORT.md`. These centrally
 managed files are added when missing and overwritten when their contents differ.
 Publishing-only sync reduces existing team write, maintain, and admin grants
-to triage without raising read grants.
+to triage without raising read grants. Even the AVM App cannot rewrite a
+publisher staging ref, rewind or delete the default branch, or change an
+existing tag.
 
 Terraform publication preparation overlays the same reviewed policy files and
 verifies the projected Git tree before Terraform initialization. Validation
