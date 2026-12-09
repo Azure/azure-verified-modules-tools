@@ -2,17 +2,14 @@ $identityHelpers = Join-Path $PSScriptRoot '..' '..' '..' '..' 'src' 'Avm.Author
 . (Join-Path $identityHelpers 'ConvertFrom-AvmStrictJson.ps1')
 . (Join-Path $identityHelpers 'Get-AvmWorkflowModuleIdentityMap.ps1')
 
-function Publish-RepositoryMonorepoClientId {
+function Publish-RepositoryMonorepoVariable {
     param(
-        [Parameter(Mandatory)] [string] $ModulePath,
-        [Parameter(Mandatory)] [string] $ClientId
+        [Parameter(Mandatory)] [string] $Name,
+        [Parameter(Mandatory)] [string] $Value,
+        [string] $ModulePath
     )
 
-    if ($env:AVM_OFFLINE -eq '1' -or [string]::IsNullOrWhiteSpace($env:AVM_MONOREPO_VARIABLE_TOKEN)) {
-        throw [InvalidOperationException]::new('Monorepo identity publication requires an Azure/avm-scoped app token and online mode.')
-    }
     $variables = 'repos/Azure/avm/actions/variables'
-    $name = 'TEST_CLIENT_IDS'
     $endpoint = "$variables/$name"
     $arguments = @('api', '--hostname', 'github.com', '--header', 'Accept: application/vnd.github+json',
         '--header', 'X-GitHub-Api-Version: 2022-11-28', '--header', 'Cache-Control: no-cache')
@@ -24,27 +21,30 @@ function Publish-RepositoryMonorepoClientId {
     if ($response.ExitCode -eq 0) {
         $variable = ConvertFrom-AvmStrictJson -Json $response.StdOut
         if ($variable['name'] -cne $name -or $variable['value'] -isnot [string]) {
-            throw [InvalidOperationException]::new('GitHub returned a malformed TEST_CLIENT_IDS variable.')
+            throw [InvalidOperationException]::new("GitHub returned a malformed $name variable.")
         }
         $previousValue = $variable['value']
-        $mapping = Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $previousValue -Terraform
     }
     elseif ($response.StdErr -match '\bHTTP 404\b') {
         $method = 'POST'
         $endpoint = $variables
-        $mapping = @{}
     }
     else {
-        throw [InvalidOperationException]::new("Reading TEST_CLIENT_IDS failed (gh exit $($response.ExitCode)).")
+        throw [InvalidOperationException]::new("Reading $name failed (gh exit $($response.ExitCode)).")
     }
-    if ($mapping[$ModulePath] -ceq $ClientId) { return }
-    $mapping[$ModulePath] = $ClientId
-    $ordered = [ordered]@{}
-    foreach ($path in $mapping.Keys | Sort-Object -CaseSensitive) { $ordered[$path] = $mapping[$path] }
-    $value = ConvertTo-Json -InputObject $ordered -Compress
-    $null = Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $value -Terraform
+    if ($ModulePath) {
+        $mapping = if ($null -eq $previousValue) { @{} }
+        else { Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $previousValue -Terraform }
+        if ($mapping[$ModulePath] -ceq $value) { return }
+        $mapping[$ModulePath] = $value
+        $ordered = [ordered]@{}
+        foreach ($path in $mapping.Keys | Sort-Object -CaseSensitive) { $ordered[$path] = $mapping[$path] }
+        $value = ConvertTo-Json -InputObject $ordered -Compress
+        $null = Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $value -Terraform
+    }
+    if ($value -ceq $previousValue) { return }
     if ([Text.Encoding]::UTF8.GetByteCount($value) -gt 48KB) {
-        throw [InvalidOperationException]::new('TEST_CLIENT_IDS exceeds the 48 KB Actions variable limit.')
+        throw [InvalidOperationException]::new("$name exceeds the 48 KB Actions variable limit.")
     }
     $request = [IO.Path]::GetTempFileName()
     try {
@@ -53,7 +53,7 @@ function Publish-RepositoryMonorepoClientId {
             -Arguments ($arguments + @('--method', $method, $endpoint, '--input', $request)) `
             -EnvVars $environment -TimeoutSec 60
         if ($response.ExitCode -ne 0) {
-            throw [InvalidOperationException]::new("Writing TEST_CLIENT_IDS failed (gh exit $($response.ExitCode)); re-read before retrying.")
+            throw [InvalidOperationException]::new("Writing $name failed (gh exit $($response.ExitCode)); re-read before retrying.")
         }
     }
     finally {
@@ -68,8 +68,23 @@ function Publish-RepositoryMonorepoClientId {
             $unchanged = $variable['name'] -ceq $name -and $variable['value'] -ceq $previousValue
         }
         if (-not $unchanged -or $attempt -eq 3) {
-            throw [InvalidOperationException]::new('TEST_CLIENT_IDS write was acknowledged but readback did not confirm it. Inspect the variable before retrying.')
+            throw [InvalidOperationException]::new("$name write was acknowledged but readback did not confirm it. Inspect the variable before retrying.")
         }
         Start-Sleep -Seconds (5 * ($attempt + 1))
     }
+}
+
+function Publish-RepositoryMonorepoTestConfiguration {
+    param(
+        [Parameter(Mandatory)] [string] $ModulePath,
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $TestSettings
+    )
+
+    if ($env:AVM_OFFLINE -eq '1' -or [string]::IsNullOrWhiteSpace($env:AVM_MONOREPO_VARIABLE_TOKEN)) {
+        throw [InvalidOperationException]::new('Monorepo identity publication requires an Azure/avm-scoped app token and online mode.')
+    }
+    Publish-RepositoryMonorepoVariable -Name 'ARM_TENANT_ID' -Value $TestSettings.tenantId
+    $subscriptions = ConvertTo-Json -InputObject $TestSettings.subscriptions -Compress
+    Publish-RepositoryMonorepoVariable -Name 'TEST_SUBSCRIPTION_IDS' -Value $subscriptions
+    Publish-RepositoryMonorepoVariable -Name 'TEST_CLIENT_IDS' -Value $TestSettings.clientId -ModulePath $ModulePath
 }
