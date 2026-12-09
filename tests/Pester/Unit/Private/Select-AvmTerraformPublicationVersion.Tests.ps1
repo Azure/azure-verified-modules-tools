@@ -19,20 +19,16 @@ BeforeAll {
         }
     }
 
-    function New-PublicationMapping {
-        @{ SourceObjectId = 'f' * 40; SourceCommit = 'a' * 40; LegacyRef = 'v0.1.3'; LegacyCommit = 'd' * 40 }
-    }
-
     function Get-PublicationSelection {
-        param([object[]] $Tags, [hashtable] $Legacy = @{}, [hashtable] $Mappings = @{}, [long] $DestinationId = 1015344414)
+        param([object[]] $Tags, [hashtable] $Legacy = @{}, [long] $DestinationId = 1015344414)
 
         InModuleScope Avm.Authoring -Parameters @{
-            Tags = $Tags; Legacy = $Legacy; Mappings = $Mappings; DestinationId = $DestinationId
+            Tags = $Tags; Legacy = $Legacy; DestinationId = $DestinationId
         } {
-            param($Tags, $Legacy, $Mappings, $DestinationId)
+            param($Tags, $Legacy, $DestinationId)
             Select-AvmTerraformPublicationVersion -ModulePath 'tf/ptn/example-repo' -ModuleId 'avm-ptn-example-repo' `
                 -Repository 'Azure/terraform-azurerm-avm-ptn-example-repo' -ExpectedRepositoryId 1015344414 `
-                -RepositoryId $DestinationId -SourceTags $Tags -LegacyTags $Legacy -ImportMappings $Mappings
+                -RepositoryId $DestinationId -SourceTags $Tags -LegacyTags $Legacy
         }
     }
 }
@@ -60,32 +56,14 @@ Describe 'Terraform publication version selection' {
         $selection[0].Reason | Should -Match 'supported range'
     }
 
-    It 'skips an annotated source import mapped to a lightweight legacy tag before source metadata' {
-        $tags = @(New-PublicationTag '0.1.3' -Historical
-            New-PublicationTag '0.1.4' -Commit ('c' * 40) -Ancestors ('a' * 40))
-        $selection = @(Get-PublicationSelection -Tags $tags -Legacy @{ 'v0.1.3' = 'd' * 40 } `
-                -Mappings @{ '0.1.3' = New-PublicationMapping })
-        $selection.Status | Should -Be @('Historical', 'Pending')
-    }
-
-    It 'holds a missing or changed historical tag: <Case>' -ForEach @(
-        @{ Case = 'source missing'; Source = 'missing'; LegacyRef = 'v0.1.3' }
-        @{ Case = 'object changed at same commit'; Source = 'changed'; LegacyRef = 'v0.1.3' }
-        @{ Case = 'legacy missing'; Source = 'present'; LegacyRef = '' }
-        @{ Case = 'original legacy ref replaced by alias'; Source = 'present'; LegacyRef = '0.1.3' }
-    ) {
-        $historical = New-PublicationTag '0.1.3' -Historical
-        if ($Source -eq 'changed') { $historical.ObjectId = 'e' * 40 }
+    It 'skips already-published historical tags that share a module tree without source metadata' {
         $tags = @(
-            if ($Source -ne 'missing') { $historical }
-            New-PublicationTag '0.1.4' -Commit ('c' * 40) -Ancestors ('a' * 40)
+            New-PublicationTag '0.1.2' -Historical
+            New-PublicationTag '0.1.3' -Historical -Commit ('e' * 40) -Tree ('a' * 40) -Ancestors ('a' * 40)
+            New-PublicationTag '0.1.4' -Commit ('c' * 40) -Ancestors ('e' * 40)
         )
-        $legacy = @{}
-        if ($LegacyRef) { $legacy[$LegacyRef] = 'd' * 40 }
-        $selection = @(Get-PublicationSelection -Tags $tags -Legacy $legacy `
-                -Mappings @{ '0.1.3' = New-PublicationMapping })
-        $selection.Status | Should -Be @('Blocked', 'Blocked')
-        $selection[0].Reason | Should -Match 'import mapping'
+        $selection = @(Get-PublicationSelection -Tags $tags -Legacy @{ 'v0.1.2' = 'd' * 40; '0.1.3' = 'f' * 40 })
+        $selection.Status | Should -Be @('Historical', 'Historical', 'Pending')
     }
 
     It 'holds the module for an unexplained legacy-only version without advancing the floor' {
@@ -94,20 +72,10 @@ Describe 'Terraform publication version selection' {
             New-PublicationTag '0.1.4' -Commit ('c' * 40) -Ancestors ('a' * 40)
             New-PublicationTag '0.1.6' -Commit ('e' * 40) -Ancestors ('c' * 40)
         )
-        $selection = @(Get-PublicationSelection -Tags $tags -Legacy @{ 'v0.1.3' = 'd' * 40; 'v0.1.5' = 'f' * 40 } `
-                -Mappings @{ '0.1.3' = New-PublicationMapping })
+        $selection = @(Get-PublicationSelection -Tags $tags -Legacy @{ 'v0.1.3' = 'd' * 40; 'v0.1.5' = 'f' * 40 })
         $selection.Version | Should -Be @('0.1.3', '0.1.4', '0.1.5', '0.1.6')
         $selection.Status | Should -Be @('Historical', 'Blocked', 'Blocked', 'Blocked')
-        $selection[2].Reason | Should -Match 'legacy tag has no matching import mapping'
-    }
-
-    It 'holds an incomplete import record even when both tag targets exist' {
-        $mapping = New-PublicationMapping
-        $mapping.Remove('LegacyCommit')
-        $tags = @(New-PublicationTag '0.1.3' -Historical; New-PublicationTag '0.1.4')
-        $selection = @(Get-PublicationSelection -Tags $tags -Legacy @{ 'v0.1.3' = 'd' * 40 } `
-                -Mappings @{ '0.1.3' = $mapping })
-        $selection.Status | Should -Be @('Blocked', 'Blocked')
+        $selection[2].Reason | Should -Match 'no valid monorepo tag'
     }
 
     It 'blocks a later version without forward ancestry and a changed module tree: <Case>' -ForEach @(
@@ -132,10 +100,12 @@ Describe 'Terraform publication version selection' {
         $selection.Status | Should -Be @('Rejected', 'Blocked')
     }
 
-    It 'does not treat an unexplained existing destination tag as published' {
-        $selection = Get-PublicationSelection -Tags @(New-PublicationTag '0.1.3') `
-            -Legacy @{ 'v0.1.3' = 'a' * 40 }
-        $selection.Status | Should -BeExactly 'Blocked'
+    It 'holds a matching legacy version when the monorepo tag is off main' {
+        $tag = New-PublicationTag '0.1.3' -Historical
+        $tag.IsOnMain = $false
+        $selection = @(Get-PublicationSelection -Tags @($tag; New-PublicationTag '0.1.4') `
+                -Legacy @{ 'v0.1.3' = 'd' * 40 })
+        $selection.Status | Should -Be @('Blocked', 'Blocked')
     }
 
     It 'fails closed for a recreated destination or conflicting normalized legacy refs' {

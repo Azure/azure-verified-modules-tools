@@ -49,6 +49,7 @@ Describe 'Invoke-AvmPrCheck' {
                     [pscustomobject]@{
                         Root = $Path
                         Ecosystem = if ($Ecosystem -eq 'auto') { 'terraform' } else { $Ecosystem }
+                        Kind = if ($Ecosystem -eq 'bicep') { 'bicep-module' } else { 'terraform-module-repo' }
                     }
                 }
                 Mock Test-AvmMetadataModules { [pscustomobject]@{ Status = 'pass' } }
@@ -1258,6 +1259,36 @@ Describe 'Invoke-AvmPrCheck' {
         $lintStep.Result.Issues[0].Code | Should -Be 'avm_interface_lock_deprecated'
         ($observed.Lines -join "`n") | Should -Match 'notice variables\.tf:7:1 \[avm_interface_lock_deprecated\]'
         ($observed.Lines -join "`n") | Should -Match 'lock uses deprecated interface variant 1'
+    }
+
+    It 'only checks managed-file drift for <Kind> with sync expected: <ExpectedSync>' -ForEach @(
+        @{ Kind = 'terraform-module-repo'; ExpectedSync = 1 }
+        @{ Kind = 'terraform-monorepo-module'; ExpectedSync = 0 }
+    ) {
+        InModuleScope Avm.Authoring -Parameters @{ ModuleKind = $Kind; Expected = $ExpectedSync } {
+            param($ModuleKind, $Expected)
+            Mock Test-AvmModuleVersion
+            Mock Get-AvmModuleContextInternal {
+                [pscustomobject]@{ Kind = $ModuleKind; Root = $TestDrive; Ecosystem = 'terraform' }
+            }
+            Mock Invoke-AvmSync { [pscustomobject]@{ Status = 'pass' } }
+            Mock Invoke-AvmTest { [pscustomobject]@{ Status = 'pass' } }
+            Mock Invoke-AvmFormat { [pscustomobject]@{ Status = 'pass' } }
+            Mock Invoke-AvmTransform { [pscustomobject]@{ Status = 'pass' } }
+            Mock Invoke-AvmDocs { [pscustomobject]@{ Status = 'pass' } }
+            Mock Invoke-AvmLint { [pscustomobject]@{ Status = 'pass' } }
+            Mock Invoke-AvmCheckPolicy { [pscustomobject]@{ Status = 'pass' } }
+            Mock Invoke-AvmCheckConvention { [pscustomobject]@{ Status = 'pass' } }
+
+            $result = Invoke-AvmPrCheck -Path $TestDrive
+
+            $result.Status | Should -Be 'pass'
+            @($result.Steps | Where-Object Step -eq 'sync') | Should -HaveCount $Expected
+            Should -Invoke Invoke-AvmSync -Exactly $Expected
+            Should -Invoke Invoke-AvmSync -Exactly $Expected -ParameterFilter { $CheckDrift }
+            Should -Invoke Invoke-AvmTest -Exactly 1
+            Should -Invoke Invoke-AvmCheckPolicy -Exactly 1
+        }
     }
 
     It 'reports the stub terraform engines (transform/check policy/check convention) as skipped and keeps overall pass; the terraform sync step runs' {

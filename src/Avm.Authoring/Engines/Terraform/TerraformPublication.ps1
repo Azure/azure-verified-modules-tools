@@ -1,17 +1,3 @@
-function Test-AvmTerraformImportMapping {
-    param([object] $Mapping, [string] $Version, [object] $SourceTag)
-
-    if ($Mapping -isnot [Collections.IDictionary] -or -not $SourceTag) { return $false }
-    $sha = '\A[0-9a-f]{40}\z'
-    foreach ($field in @('SourceObjectId', 'SourceCommit', 'LegacyCommit')) {
-        if ($Mapping[$field] -isnot [string] -or $Mapping[$field] -cnotmatch $sha) { return $false }
-    }
-    return ($Mapping['SourceObjectId'] -ceq $SourceTag.ObjectId -and
-        $Mapping['SourceCommit'] -ceq $SourceTag.Commit -and
-        $Mapping['SourceObjectId'] -cne $Mapping['SourceCommit'] -and
-        $Mapping['LegacyRef'] -is [string] -and $Mapping['LegacyRef'] -cin @($Version, "v$Version"))
-}
-
 function Select-AvmTerraformPublicationVersion {
     [CmdletBinding()]
     [OutputType([pscustomobject[]])]
@@ -22,8 +8,7 @@ function Select-AvmTerraformPublicationVersion {
         [Parameter(Mandatory)] [long] $ExpectedRepositoryId,
         [Parameter(Mandatory)] [long] $RepositoryId,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $SourceTags,
-        [Parameter(Mandatory)] [hashtable] $LegacyTags,
-        [hashtable] $ImportMappings = @{}
+        [Parameter(Mandatory)] [hashtable] $LegacyTags
     )
 
     $null = Assert-AvmTerraformMonorepoIdentity -ModuleId $ModuleId -ModulePath $ModulePath `
@@ -74,14 +59,6 @@ function Select-AvmTerraformPublicationVersion {
         $versions[$version] = $tag
     }
 
-    foreach ($key in $ImportMappings.Keys) {
-        $version = $null
-        if ($key -cnotmatch "\A$stableVersion\z" -or -not [version]::TryParse($key, [ref]$version)) {
-            throw [AvmConfigurationException]::new("Invalid historical version '$key' in '$Repository'.")
-        }
-        if (-not $versions.ContainsKey($version)) { $versions[$version] = $null }
-    }
-
     $ordered = @($versions.Keys | Sort-Object)
     $historical = @{}
     $discrepancies = @{}
@@ -89,20 +66,15 @@ function Select-AvmTerraformPublicationVersion {
     foreach ($version in $ordered) {
         $tag = $versions[$version]
         $key = $version.ToString()
-        if ($ImportMappings.ContainsKey($key)) {
-            $mapping = $ImportMappings[$key]
-            if ((Test-AvmTerraformImportMapping -Mapping $mapping -Version $key -SourceTag $tag) -and
-                $tag.IsOnMain -eq $true -and $LegacyTags.Keys -ccontains $mapping.LegacyRef -and
-                $mapping.LegacyCommit -ceq $LegacyTags[$mapping.LegacyRef]) {
+        if ($legacy.ContainsKey($key)) {
+            if ($tag -and $tag.ObjectId -cmatch $sha -and $tag.Commit -cmatch $sha -and
+                $tag.ObjectId -cne $tag.Commit -and $tag.IsOnMain -eq $true) {
                 $historical[$key] = $true
                 $frontier = $version
             }
             else {
-                $discrepancies[$key] = 'Historical tag does not match the import mapping'
+                $discrepancies[$key] = 'Existing legacy version has no valid monorepo tag'
             }
-        }
-        elseif ($legacy.ContainsKey($key)) {
-            $discrepancies[$key] = 'Existing legacy tag has no matching import mapping'
         }
     }
 

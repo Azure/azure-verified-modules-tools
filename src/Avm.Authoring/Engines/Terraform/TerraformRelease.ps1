@@ -45,32 +45,6 @@ function Assert-AvmTerraformReleaseTagCandidate {
     }
 }
 
-function Get-AvmTerraformReleaseImportMapping {
-    param([string] $Root, [string] $ModulePath, [string] $TargetCommit, [Collections.IDictionary] $Versions,
-        [Collections.IDictionary] $Tags)
-
-    $path = ".github/terraform-imports/$ModulePath.json"
-    $file = Invoke-AvmReleaseGit -Root $Root -Arguments @('ls-tree', $TargetCommit, '--', $path)
-    if ([string]::IsNullOrWhiteSpace($file.StdOut)) { return @{} }
-    $json = Invoke-AvmReleaseGit -Root $Root -Arguments @('show', "${TargetCommit}:$path")
-    try {
-        $imports = ConvertFrom-Json -InputObject $json.StdOut -AsHashtable -NoEnumerate -ErrorAction Stop
-    }
-    catch [ArgumentException] {
-        throw [AvmConfigurationException]::new("Terraform import record '$path' contains invalid JSON.", $_.Exception)
-    }
-    if ($imports -isnot [Collections.IDictionary]) {
-        throw [AvmConfigurationException]::new("Terraform import record '$path' must be a JSON object keyed by tag.")
-    }
-    foreach ($tag in $imports.Keys) {
-        if ($Versions.Keys -cnotcontains $tag -or -not (Test-AvmTerraformImportMapping `
-                    -Mapping $imports[$tag] -Version $Versions[$tag].ToString() -SourceTag $Tags[$tag])) {
-            throw [AvmConfigurationException]::new("Terraform import record '$path' is incomplete or does not match source tag '$tag'.")
-        }
-    }
-    return $imports
-}
-
 function Get-AvmTerraformReleaseTagState {
     param(
         [Parameter(Mandatory)] [string] $Root,
@@ -98,14 +72,11 @@ function Get-AvmTerraformReleaseTagState {
         $versions[[string]$tag] = $version
     }
     $ordered = @($versions.Keys | Sort-Object { $versions[$_] } -Descending)
-    $imports = Get-AvmTerraformReleaseImportMapping -Root $Root -ModulePath $ModulePath `
-        -TargetCommit $TargetCommit -Versions $versions -Tags $Tags
     if ($ordered.Count -gt 0) {
         Assert-AvmTerraformReleaseTagCandidate -Root $Root -Tag $ordered[0] -Record $Tags[$ordered[0]]
     }
     $laterCommit = $TargetCommit
     $laterRef = 'the release target'
-    $laterTag = $null
     foreach ($tag in $ordered) {
         $commit = $Tags[$tag].Commit
         if ($commit -cne $laterCommit) {
@@ -124,14 +95,8 @@ function Get-AvmTerraformReleaseTagState {
                 throw [InvalidOperationException]::new("Cannot verify Terraform release ancestry for '$tag': $($ancestor.StdErr)")
             }
         }
-        if ($laterTag -and -not $imports.Contains($laterTag) -and
-            -not (Test-AvmTerraformReleaseTreeChanged -Root $Root -ModulePath $ModulePath `
-                    -BaseCommit $commit -TargetCommit $laterCommit)) {
-            throw [AvmConfigurationException]::new("Terraform release tag '$laterTag' has no net module change since '$tag'.")
-        }
         $laterCommit = $commit
         $laterRef = "'$tag'"
-        $laterTag = $tag
     }
     $reusedTag = if ($ordered.Count -gt 0 -and
         $Tags[$ordered[0]].Commit -ceq $TargetCommit) {
@@ -253,8 +218,11 @@ function Get-AvmTerraformReleasePullRequest {
     )
 
     $range = if ($BaseCommit) { "$BaseCommit..$TargetCommit" } else { $TargetCommit }
-    $history = Invoke-AvmReleaseGit -Root $Root `
-        -Arguments @('log', '--format=%H', $range, '--', $ModulePath)
+    # Keep import merges in the walk even when the baseline is on the merged branch.
+    $history = Invoke-AvmReleaseGit -Root $Root -Arguments @(
+        'log', '--first-parent', '--sparse', '--no-renames',
+        '--diff-filter=ACDMRTUXB', '--format=%H', $range, '--', $ModulePath
+    )
     $commits = @($history.StdOut -split '\r?\n' | Where-Object { $_ -ne '' })
     $requests = [Collections.Generic.SortedDictionary[long, object]]::new()
     foreach ($commit in $commits) {

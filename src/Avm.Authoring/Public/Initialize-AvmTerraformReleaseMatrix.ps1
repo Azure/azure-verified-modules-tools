@@ -5,13 +5,13 @@ function Initialize-AvmTerraformReleaseMatrix {
 
     .DESCRIPTION
         Validates the Azure/avm checkout, resolves module identity from root
-        metadata, and derives releases from merged pull requests since each
-        module's latest canonical monorepo tag. Exactly one major, minor, or
+        metadata, and derives releases from first-parent changes merged since
+        each module's latest canonical monorepo tag. Exactly one major, minor, or
         patch label selects the bump. Temporarily, major increments the minor
         version. Malformed version tags are warned about and ignored. A canonical
         version outside the supported range, an unverified baseline, or an
-        out-of-order tag blocks the module. A tag with no net module change since
-        its predecessor blocks the module unless it matches a reviewed import.
+        out-of-order tag blocks the module. Existing tags can share a module
+        tree; a new release requires a net change from its baseline.
         Fleet planning warns and continues.
         A module whose latest valid tag points at the target has no new release.
         Fleet planning warns and skips changes above a v1+ baseline.
