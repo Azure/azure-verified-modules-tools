@@ -318,7 +318,7 @@ variable "github_monorepo_repository_id" {
 
 variable "github_monorepo_environment_names" {
   type        = set(string)
-  description = "Azure/avm deployment environments that may execute this module identity through the Tools workflow."
+  description = "Stable credential suffixes (formerly environment names) for Azure/avm validation."
   default     = []
 
   validation {
@@ -327,7 +327,7 @@ variable "github_monorepo_environment_names" {
       var.github_monorepo_repository_id == null && var.github_monorepo_repository_name == null :
       var.github_monorepo_repository_id != null && var.github_monorepo_repository_name != null
     )
-    error_message = "Supply the monorepo repository name and ID together with at least one environment, or omit all three."
+    error_message = "Supply the monorepo repository name and ID together with at least one credential suffix, or omit all three."
   }
 }
 

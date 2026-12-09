@@ -102,8 +102,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: avm
     concurrency:
-      group: repository-sync-state-${{ matrix.repoId }}
+      group: ${{ matrix.monorepoTestIdentity && 'repository-sync-monorepo-test-identities' || format('repository-sync-state-{0}', matrix.repoId) }}
       cancel-in-progress: false
+      queue: max
     defaults:
       run:
         working-directory: ./repository-management/repository-sync
@@ -173,6 +174,19 @@ jobs:
           tenant-id: ${{ steps.state-backend.outputs.tenant-id }}
           subscription-id: ${{ steps.state-backend.outputs.subscription-id }}
           client-id: ${{ steps.state-backend.outputs.client-id }}
+
+      - name: Create monorepo variable token
+        if: github.ref == 'refs/heads/main' && !inputs.plan_only && !inputs.allow_example_repository_branch_apply && matrix.monorepoTestIdentity
+        id: monorepo-variable-token
+        env:
+          # The pinned parser supports this permission, but its input manifest omits it.
+          INPUT_PERMISSION-ACTIONS-VARIABLES: write
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+          owner: Azure
+          repositories: avm
 
       - name: Run Terraform, reconcile repository settings and prepare file updates
         run: |
@@ -250,6 +264,7 @@ jobs:
             -bamiSettings $bamiSettings `
             -candidateOutputDirectory $candidateDirectory `
             -authoringModulePath $authoringModulePath `
+            -publishMonorepoIdentity:($env:SYNC_PUBLISH_MONOREPO_IDENTITY -eq 'true') `
             -forceFileUpdate:$forceFileUpdate
 
         shell: pwsh
@@ -259,6 +274,8 @@ jobs:
           SYNC_ALLOW_EXAMPLE_APPLY: ${{ inputs.allow_example_repository_branch_apply }}
           SYNC_FORCE_FILE_UPDATE: ${{ inputs.force_file_update }}
           SYNC_REPO_NAME: ${{ matrix.repoName }}
+          SYNC_PUBLISH_MONOREPO_IDENTITY: ${{ steps.monorepo-variable-token.outcome == 'success' }}
+          AVM_MONOREPO_VARIABLE_TOKEN: ${{ steps.monorepo-variable-token.outputs.token }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           AVM_APP_BOT_LOGIN: ${{ vars.AVM_APP_BOT_LOGIN }}
           AVM_APP_BOT_USER_ID: ${{ vars.AVM_APP_BOT_USER_ID }}

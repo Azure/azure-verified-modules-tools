@@ -22,8 +22,10 @@ function Get-WorkflowJob([string] $Id) {
 function ConvertTo-MonorepoJob([string] $Text) {
     $Text.Replace('needs.bootstrap.outputs.artifact', 'inputs.authoringArtifact').
         Replace("inputs.modulePath || '.'", 'inputs.modulePath').
-        Replace('inputs.approvedModuleSha || github.sha', 'github.sha') `
-        -creplace "github\.repository == 'Azure/avm' && inputs\.environmentName \|\| '[a-z-]+'", 'inputs.environmentName'
+        Replace('inputs.approvedModuleSha || github.sha', 'github.sha').
+        Replace('vars.TEST_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS', 'vars.TEST_SUBSCRIPTION_IDS') `
+        -creplace "github\.repository == 'Azure/avm' && inputs\.environmentName \|\| '[a-z-]+'", 'inputs.environmentName' `
+        -creplace '(?m)^          FALLBACK_SUBSCRIPTION_ID_(?:SECRET|VAR):[^\n]*\n', ''
 }
 
 function Set-WorkflowJobIf([string] $Job, [string] $Condition) {
@@ -79,6 +81,47 @@ $validate = $validate.Replace($standaloneValidation, @'
               throw 'Azure/avm checks require the initializer authoring artifact.'
           }
 '@)
+$validate = $validate.Replace('    steps:', @'
+    outputs:
+      clientId: ${{ steps.identity.outputs.clientId }}
+      tenantId: ${{ steps.identity.outputs.tenantId }}
+    steps:
+'@).
+    Replace('      - name: Validate trusted module identity', @'
+      - name: Validate trusted module identity
+        id: identity
+'@).
+    Replace('          ENVIRONMENT_NAME:', @'
+          MODULE_CLIENT_IDS: ${{ vars.TEST_CLIENT_IDS }}
+          TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+          ENVIRONMENT_NAME:
+'@.TrimEnd()).
+    Replace('"tf-$($metadata.ModuleId)"', "'avm-validation'") + "`n" + @'
+          $identity = & $authoring {
+              param($ModuleClientIds, $ModulePath, $TenantId)
+              $mapping = Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $ModuleClientIds -Terraform
+              Get-AvmWorkflowModuleIdentityFromMap -Mapping $mapping -ModulePath $ModulePath -TenantId $TenantId
+          } $env:MODULE_CLIENT_IDS $metadata.ModulePath $env:TENANT_ID
+          "clientId=$($identity.ClientId)`ntenantId=$($identity.TenantId)" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+'@
+
+function Set-MonorepoTestIdentity([string] $Job, [string] $Identity) {
+    $Job.Replace('          VARS_CONTEXT: ${{ toJson(vars) }}', @"
+          VARS_CONTEXT: `${{ toJson(vars) }}
+          MODULE_CLIENT_ID: `${{ $Identity.clientId }}
+          MODULE_TENANT_ID: `${{ $Identity.tenantId }}
+"@).
+        Replace("          `$combined['TEST_SUBSCRIPTION_IDS'] = `$env:SUBSCRIPTION_IDS", @'
+          foreach ($name in 'TEST_CLIENT_IDS', 'ARM_CLIENT_ID_OVERRIDE', 'ARM_TENANT_ID_OVERRIDE',
+              'TF_VAR_ARM_CLIENT_ID_OVERRIDE', 'TF_VAR_ARM_TENANT_ID_OVERRIDE') {
+              $combined.Remove($name)
+          }
+          $combined['ARM_CLIENT_ID'] = $env:MODULE_CLIENT_ID
+          $combined['ARM_TENANT_ID'] = $env:MODULE_TENANT_ID
+          $combined['TEST_SUBSCRIPTION_IDS'] = $env:SUBSCRIPTION_IDS
+'@)
+}
 
 $unit = (ConvertTo-MonorepoJob (Get-WorkflowJob 'unit-test')).Replace('needs: bootstrap', 'needs: validate-inputs')
 $staticFork = (ConvertTo-MonorepoJob (Get-WorkflowJob 'pr-check-fork')).Replace('needs: bootstrap', 'needs: validate-inputs') + "`n`n" + @'
@@ -89,8 +132,10 @@ $staticFork = (ConvertTo-MonorepoJob (Get-WorkflowJob 'pr-check-fork')).Replace(
           $message | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           throw [InvalidOperationException]::new($message)
 '@
-$static = (ConvertTo-MonorepoJob (Get-WorkflowJob 'pr-check')).Replace('[bootstrap, subscriptions]', 'subscriptions')
-$integration = (ConvertTo-MonorepoJob (Get-WorkflowJob 'integration-test')).Replace('[bootstrap, subscriptions]', 'subscriptions')
+$static = Set-MonorepoTestIdentity (ConvertTo-MonorepoJob (Get-WorkflowJob 'pr-check')) 'needs.validate-inputs.outputs'
+$static = $static.Replace('[bootstrap, subscriptions]', '[validate-inputs, subscriptions]')
+$integration = Set-MonorepoTestIdentity (ConvertTo-MonorepoJob (Get-WorkflowJob 'integration-test')) 'needs.validate-inputs.outputs'
+$integration = $integration.Replace('[bootstrap, subscriptions]', '[validate-inputs, subscriptions]')
 $discover = ConvertTo-MonorepoJob ((Get-WorkflowJob 'discover-examples') -creplace '(?m)^    if: .+\n', '')
 $discover = $discover.Replace('needs: bootstrap', 'needs: validate-inputs')
 
@@ -165,11 +210,19 @@ $child = $child.Replace("    needs: [bootstrap, subscriptions, discover-examples
 $checkout = Get-WorkflowSection $child '(?ms)^    steps:\n.*?(?=^      - name: Configure AVM tool cache)'
 $validationSteps = Get-WorkflowSection $validate '(?ms)^    steps:\n.*\z'
 $child = $child.Replace($checkout, $validationSteps)
+$subscriptions = ConvertTo-MonorepoJob (Get-WorkflowJob 'subscriptions')
+$optionalFallback = Get-WorkflowSection $subscriptions '(?ms)^          else \{\n              \$fallback = .*?(?=^          \}\n)'
+$subscriptions = $subscriptions.Replace($optionalFallback, @'
+          else {
+              throw 'No test subscriptions configured. Set the TEST_SUBSCRIPTION_IDS repository variable (JSON array of { id, name }).'
+'@)
 $child = [regex]::Replace($child, '(?m)^        run: \*([\w-]+)$', {
         param($alias)
-        (Get-WorkflowSection $source "(?ms)^        run: &$($alias.Groups[1].Value) \|\n(?:^ {10,}[^\n]*\n|^\n)*").
+        $text = if ($alias.Groups[1].Value -ceq 'select-test-subscription') { "$subscriptions`n" } else { $source }
+        (Get-WorkflowSection $text "(?ms)^        run: &$($alias.Groups[1].Value) \|\n(?:^ {10,}[^\n]*\n|^\n)*").
             Replace(" &$($alias.Groups[1].Value)", '')
     })
+    $child = Set-MonorepoTestIdentity $child 'steps.identity.outputs'
 $childInputs = @(
     $moduleInputs
     foreach ($name in @('subscriptionOrder', 'subscriptionName', 'exampleName')) {
@@ -181,7 +234,7 @@ $childInputs = @(
 
 $generated = @{
     'terraform-monorepo-module.yml' = New-WorkflowText 'Terraform Monorepo Module' $moduleInputs @(
-        $validate, (ConvertTo-MonorepoJob (Get-WorkflowJob 'subscriptions')), $unit, $staticFork,
+        $validate, $subscriptions, $unit, $staticFork,
         $static, $integration, $discover, $select, $matrix
     )
     'terraform-monorepo-e2e.yml' = New-WorkflowText 'Terraform Monorepo E2E' $childInputs @($child)

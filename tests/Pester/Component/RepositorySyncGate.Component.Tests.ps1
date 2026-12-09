@@ -11,7 +11,7 @@ BeforeAll {
 Describe 'Repository sync unified driver' -Tag Component {
     BeforeEach {
         $script:previousEnvironment = @{}
-        foreach ($name in @('GITHUB_ACTIONS', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID', 'GITHUB_REF', 'GITHUB_EVENT_NAME', 'AVM_REPOSITORY_SYNC_STATE_LAYOUT')) {
+        foreach ($name in @('GITHUB_ACTIONS', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID', 'GITHUB_REF', 'GITHUB_EVENT_NAME', 'AVM_REPOSITORY_SYNC_STATE_LAYOUT', 'AVM_MONOREPO_VARIABLE_TOKEN', 'AVM_OFFLINE')) {
             $script:previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
         }
         [Environment]::SetEnvironmentVariable('AVM_REPOSITORY_SYNC_STATE_LAYOUT', [NullString]::Value, 'Process')
@@ -75,6 +75,7 @@ Describe 'Repository sync unified driver' -Tag Component {
                 owner = [pscustomobject]@{ login = 'Azure'; id = 6844498 }
             }
             AzureLocalAdapterValue = $null
+            PublishedValue         = $null
         }
         $script:fixture.CandidatePlan.planned_values.outputs.test_settings = @{
             value = ConvertTo-AvmBamiConsumerSettings `
@@ -157,7 +158,10 @@ Describe 'Repository sync unified driver' -Tag Component {
             $value = $script:previousEnvironment[$name]
             [Environment]::SetEnvironmentVariable($name, ($null -eq $value ? [NullString]::Value : $value), 'Process')
         }
-        Should -Invoke Invoke-RepositorySyncProcess -Exactly 0
+        Should -Invoke Invoke-RepositorySyncProcess -Exactly 0 -ParameterFilter {
+            $Arguments -notcontains 'repos/Azure/avm/actions/variables/TEST_CLIENT_IDS' -and
+            $Arguments -notcontains 'repos/Azure/avm/actions/variables'
+        }
         Should -Invoke Start-Process -Exactly 0
     }
 
@@ -472,6 +476,39 @@ Describe 'Repository sync unified driver' -Tag Component {
         Should -Invoke Invoke-TerraformPlanAndApply -Exactly 2 -ParameterFilter {
             $monorepoModuleId -ceq 'avm-ptn-example-repo' -and $terraformMonorepo.RepositoryId -eq 1480483029
         }
+    }
+
+    It 'publishes the verified module client ID on a trusted apply' {
+        $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
+        $env:AVM_MONOREPO_VARIABLE_TOKEN = 'fixture-token'
+        $env:AVM_OFFLINE = '0'
+        $script:arguments.planOnly = $false
+        $script:arguments.publishMonorepoIdentity = $true
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
+        $script:config.terraformMonorepo.testEnvironmentModules = @{ 'avm-ptn-example-repo' = 'tf/ptn/example-repo' }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $fixture = $script:fixture
+        Mock Invoke-RepositorySyncProcess ({
+            param($Arguments)
+            if ('GET' -in $Arguments -and 'repos/Azure/avm/actions/variables/TEST_CLIENT_IDS' -in $Arguments) {
+                if ($null -eq $fixture.PublishedValue) { return @{ ExitCode = 1; StdErr = 'HTTP 404' } }
+                return @{ ExitCode = 0; StdOut = $fixture.PublishedValue }
+            }
+            if ('POST' -in $Arguments -and 'repos/Azure/avm/actions/variables' -in $Arguments) {
+                $fixture.PublishedValue = Get-Content -LiteralPath $Arguments[-1] -Raw
+                return @{ ExitCode = 0 }
+            }
+            throw 'Unexpected GitHub request in isolated publication test.'
+        }.GetNewClosure())
+
+        $null = & $script:driver @script:arguments
+
+        Should -Invoke Invoke-TerraformPlanAndApply -Exactly 1 -ParameterFilter { -not $planOnly }
+        Should -Invoke Invoke-RepositorySyncProcess -Exactly 1 -ParameterFilter { 'POST' -in $Arguments }
+        $variable = ConvertFrom-Json -InputObject $fixture.PublishedValue -AsHashtable
+        $clients = ConvertFrom-Json -InputObject $variable.value -AsHashtable
+        $clients.Count | Should -Be 1
+        $clients['tf/ptn/example-repo'] | Should -BeExactly '10000000-0000-4000-8000-000000000006'
     }
 
     It 'derives publishing-only behavior from matching monorepo metadata' {

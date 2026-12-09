@@ -75,6 +75,11 @@ function ConvertFrom-AvmDotEnv {
             continue
         }
 
+        if ($env:GITHUB_ACTIONS -ceq 'true' -and $env:GITHUB_REPOSITORY -ceq 'Azure/avm' -and
+            $key -match '\A(?:ARM_(?:CLIENT(?:_.*)?|TENANT_ID|USE_.*|OIDC_.*|ACCESS_TOKEN|ADO_PIPELINE_SERVICE_CONNECTION_ID)|AZURE_(?:CLIENT_ID|TENANT_ID|FEDERATED_TOKEN_FILE)|ACTIONS_ID_TOKEN_REQUEST_(?:TOKEN|URL))\z') {
+            throw [AvmConfigurationException]::new("Terraform monorepo .env files must not set workflow authentication variable '$key'.")
+        }
+
         $value = $trimmed.Substring($eq + 1)
         $isDoubleQuoted = $value.StartsWith('"') -and $value.EndsWith('"')
         $isSingleQuoted = $value.StartsWith("'") -and $value.EndsWith("'")

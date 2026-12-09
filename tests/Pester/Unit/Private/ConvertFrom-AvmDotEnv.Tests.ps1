@@ -15,6 +15,32 @@ Describe 'ConvertFrom-AvmDotEnv' {
         $script:envPath = Join-Path $TestDrive '.env'
     }
 
+    It 'rejects only workflow authentication settings in Terraform monorepo Actions runs' {
+        $previousActions = $env:GITHUB_ACTIONS
+        $previousRepository = $env:GITHUB_REPOSITORY
+        try {
+            $env:GITHUB_ACTIONS = 'true'
+            $p = $script:envPath
+            InModuleScope 'Avm.Authoring' -Parameters @{ P = $p } {
+                param($P)
+                $env:GITHUB_REPOSITORY = 'Azure/avm'
+                foreach ($key in 'ARM_CLIENT_ID', 'ARM_TENANT_ID', 'arm_use_oidc', 'ARM_OIDC_TOKEN') {
+                    Set-Content -LiteralPath $P -Value "$key=fixture"
+                    { ConvertFrom-AvmDotEnv -Path $P } | Should -Throw "*authentication variable '$key'*"
+                }
+                Set-Content -LiteralPath $P -Value 'TF_VAR_name=example'
+                (ConvertFrom-AvmDotEnv -Path $P).TF_VAR_name | Should -BeExactly 'example'
+                $env:GITHUB_REPOSITORY = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+                Set-Content -LiteralPath $P -Value 'ARM_USE_OIDC=fixture'
+                (ConvertFrom-AvmDotEnv -Path $P).ARM_USE_OIDC | Should -BeExactly 'fixture'
+            }
+        }
+        finally {
+            $env:GITHUB_ACTIONS = $previousActions
+            $env:GITHUB_REPOSITORY = $previousRepository
+        }
+    }
+
     It 'returns an empty hashtable when the file is missing' {
         $missing = Join-Path $TestDrive 'does-not-exist.env'
         $result = InModuleScope 'Avm.Authoring' -Parameters @{ P = $missing } {

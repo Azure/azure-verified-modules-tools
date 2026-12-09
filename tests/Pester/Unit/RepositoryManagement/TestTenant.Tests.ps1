@@ -82,7 +82,7 @@ Describe 'Central test tenant group resolution' {
 
         $settings.Migration.Mode | Should -BeExactly 'publishing-only'
         $settings.Migration.Environment |
-            Should -BeExactly 'tf-avm-ptn-example-repo'
+            Should -BeExactly 'avm-validation'
         $settings.Migration.ModulePath | Should -BeExactly $module.ModulePath
         $settings.Migration.RegistryAddress | Should -BeExactly $module.RegistryAddress
     }
@@ -100,7 +100,7 @@ Describe 'Central test tenant group resolution' {
         $settings.Migration.Mode | Should -BeExactly 'publishing-only'
         $settings.Migration.ModulePath | Should -BeExactly $module.ModulePath
         $settings.Migration.Repository | Should -BeExactly $module.Repository
-        $settings.Migration.Environment | Should -BeExactly 'tf-avm-res-edge-site'
+        $settings.Migration.Environment | Should -BeExactly 'avm-validation'
         $settings.Migration.PolicyFiles.target |
             Should -Be @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md')
     }

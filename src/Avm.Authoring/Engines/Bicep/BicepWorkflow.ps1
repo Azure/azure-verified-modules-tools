@@ -619,8 +619,6 @@ function Get-AvmBicepWorkflowReleaseProposalsInternal {
 
 function Get-AvmBicepWorkflowModuleIdentityInternal {
     [CmdletBinding()]
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAlignAssignmentStatement', '',
-        Justification = 'Identity field names preserve the public E2E context contract.')]
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory)] [string] $Root,
@@ -629,47 +627,13 @@ function Get-AvmBicepWorkflowModuleIdentityInternal {
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $TenantId
     )
 
-    if ([string]::IsNullOrWhiteSpace($ModuleClientIds)) {
-        throw [ArgumentException]::new('ModuleClientIds must contain the published module client-ID mapping; no shared identity fallback is supported.')
-    }
-    try {
-        $mapping = ConvertFrom-AvmStrictJson -Json $ModuleClientIds -RejectCaseInsensitiveDuplicates
-    }
-    catch [System.Exception] {
-        throw [ArgumentException]::new('ModuleClientIds is invalid; require unique canonical root paths and nonempty client GUIDs.', $_.Exception)
-    }
-    if ($mapping -isnot [Collections.IDictionary]) {
-        throw [ArgumentException]::new('ModuleClientIds must be a JSON object.')
-    }
-    foreach ($key in $mapping.Keys) {
-        $id = [guid]::Empty
-        if ($key -cnotmatch '^avm/(?:res|ptn|utl)/[a-z0-9-]+/[a-z0-9-]+$' -or
-            $mapping[$key] -isnot [string] -or -not [guid]::TryParseExact($mapping[$key], 'D', [ref]$id) -or
-            $id -eq [guid]::Empty) {
-            throw [ArgumentException]::new('ModuleClientIds is invalid; require unique canonical root paths and nonempty client GUIDs.')
-        }
-    }
+    $mapping = Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $ModuleClientIds
     $path = Resolve-AvmBicepWorkflowPath -Root $Root -RelativePath $ModulePath
     $relative = $ModulePath.Replace('\', '/')
     if ([IO.Path]::GetRelativePath([IO.Path]::GetFullPath($Root), $path).Replace('\', '/') -cne $relative) {
         throw [ArgumentException]::new('The module path must be canonical without empty or current-directory segments.')
     }
-    $roots = @($mapping.Keys | Where-Object { $relative -ceq $_ -or $relative.StartsWith("$_/", [StringComparison]::Ordinal) })
-    if ($roots.Count -ne 1) {
-        throw [ArgumentException]::new("ModuleClientIds must contain exactly one canonical root for '$relative'.")
-    }
-    $tenant = [guid]::Empty
-    if (-not [guid]::TryParseExact($TenantId, 'D', [ref]$tenant) -or $tenant -eq [guid]::Empty) {
-        throw [ArgumentException]::new('TenantId must be the nonempty GUID published with the module identity mapping.')
-    }
-    $client = ([guid]$mapping[$roots[0]]).ToString('D')
-    return [pscustomobject]@{
-        ModuleRoot = $roots[0]
-        ClientId = $client
-        TenantId = $tenant.ToString('D')
-        IdentityKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
-                [Text.Encoding]::UTF8.GetBytes("$($roots[0])|$client|$($tenant.ToString('D'))"))).ToLowerInvariant()
-    }
+    return Get-AvmWorkflowModuleIdentityFromMap -Mapping $mapping -ModulePath $relative -TenantId $TenantId -AllowChildPath
 }
 
 function Select-AvmBicepWorkflowDeploymentSubscriptionInternal {

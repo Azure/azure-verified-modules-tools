@@ -328,7 +328,7 @@ Describe 'Candidate plan and output safety' {
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*incomplete*'
     }
 
-    It 'permits the exact monorepo FIC create and no-op only when configured for <Name>' -ForEach @(
+    It 'permits the exact monorepo FIC create, in-place update, and no-op only when configured for <Name>' -ForEach @(
         @{ Name = 'terraform-azurerm-avm-ptn-example-repo'; ModuleId = 'avm-ptn-example-repo' }
         @{ Name = 'terraform-azapi-avm-res-sql-instancepool'; ModuleId = 'avm-res-sql-instancepool' }
     ) {
@@ -346,7 +346,7 @@ Describe 'Candidate plan and output safety' {
         $fic['values']['name'] = "$($identity.values.name)-fic-mm-$environment"
         $fic['values']['id'] = "$($identity.values.id)/federatedIdentityCredentials/$($fic.values.name)"
         $fic['values']['body']['properties']['claimsMatchingExpression']['value'] =
-            "claims['sub'] eq 'repo:Azure@6844498/avm@1480483029:environment:$environment' and " +
+            "claims['sub'] eq 'repo:Azure@6844498/avm@1480483029:environment:avm-validation' and " +
             "claims['job_workflow_ref'] matches 'Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-*.yml@*' and " +
             "claims['repository_id'] eq '1480483029' and claims['repository_owner_id'] eq '6844498'"
         $module['resources'] += $fic
@@ -365,6 +365,17 @@ Describe 'Candidate plan and output safety' {
             Repository = 'Azure/avm'; DefaultBranch = 'main'; OwnerId = 6844498; RepositoryId = 1480483029
         }
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
+        $old = $fic.values | ConvertTo-Json -Depth 100 | ConvertFrom-Json -AsHashtable
+        $old.body.properties.claimsMatchingExpression.value =
+            $old.body.properties.claimsMatchingExpression.value.Replace('environment:avm-validation', "environment:$environment")
+        $plan.resource_changes[-1].change['before'] = $old
+        $plan.resource_changes[-1].change['actions'] = @('update')
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
+        $old.body.properties.claimsMatchingExpression.value =
+            $old.body.properties.claimsMatchingExpression.value.Replace('1480483029', '1234')
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*exact repository, environment, workflow, and identity binding*'
+        $plan.resource_changes[-1].change['actions'] = @('delete', 'create')
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw
         $plan.resource_changes[-1].change['actions'] = @('no-op')
         $plan.resource_changes[-1].change['before'] = $fic.values
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
@@ -375,7 +386,7 @@ Describe 'Candidate plan and output safety' {
         $expected = $expression.value
         foreach ($candidate in @(
                 $expected.Replace('1480483029', '1234')
-                $expected.Replace($environment, "${environment}:workflow_ref:extra")
+                $expected.Replace('environment:avm-validation', "environment:$environment")
                 $expected.Replace('repo:Azure@6844498/avm@1480483029', 'repository_owner_id:6844498:repository_id:1480483029')
             )) {
             $expression.value = $candidate
@@ -394,11 +405,11 @@ Describe 'Candidate plan and output safety' {
         "$prefix/terraform-module.yml@refs/heads/main" | Should -Not -BeLikeExactly $workflow
         'Other/azure-verified-modules-tools/.github/workflows/terraform-monorepo-module.yml@refs/heads/main' |
             Should -Not -BeLikeExactly $workflow
-        $subject | Should -BeExactly 'repo:Azure@6844498/avm@1480483029:environment:tf-avm-ptn-example-repo'
+        $subject | Should -BeExactly 'repo:Azure@6844498/avm@1480483029:environment:avm-validation'
         @(
-            'repo:Azure@6844498/avm@1234:environment:tf-avm-ptn-example-repo'
-            'repo:Azure@6844498/avm@1480483029:environment:tf-avm-ptn-other'
-            'repository_owner_id:6844498:repository_id:1480483029:environment:tf-avm-ptn-example-repo'
+            'repo:Azure@6844498/avm@1234:environment:avm-validation'
+            'repo:Azure@6844498/avm@1480483029:environment:tf-avm-ptn-example-repo'
+            'repository_owner_id:6844498:repository_id:1480483029:environment:avm-validation'
         ) | Should -Not -Contain $subject
     }
 

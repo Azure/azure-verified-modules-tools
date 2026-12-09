@@ -16,8 +16,8 @@ locals {
   }
   monorepo_subject_prefix = var.github_monorepo_repository_id == null || var.github_monorepo_repository_name == null ? null : "repo:${var.github_repository_owner}@${var.github_organization_id}/${var.github_monorepo_repository_name}@${var.github_monorepo_repository_id}"
   monorepo_module_subjects = local.monorepo_subject_prefix == null ? {} : {
-    for environment in var.github_monorepo_environment_names :
-    environment => "${local.monorepo_subject_prefix}:environment:${environment}"
+    for credential_key in var.github_monorepo_environment_names :
+    credential_key => "${local.monorepo_subject_prefix}:environment:avm-validation"
   }
   module_federated_credentials = merge(
     var.github_module_federation_enabled ? {

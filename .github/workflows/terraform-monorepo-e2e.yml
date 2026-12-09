@@ -78,6 +78,7 @@ jobs:
           path: .avm-tools
           persist-credentials: false
       - name: Validate trusted module identity
+        id: identity
         shell: pwsh
         env:
           MODULE_ID: ${{ inputs.moduleId }}
@@ -87,6 +88,8 @@ jobs:
           EVENT_TARGET_SHA: ${{ github.sha }}
           REPOSITORY_ID: ${{ github.repository_id }}
           TOOLS_REF: ${{ inputs.toolsRef }}
+          MODULE_CLIENT_IDS: ${{ vars.TEST_CLIENT_IDS }}
+          TENANT_ID: ${{ vars.ARM_TENANT_ID }}
           ENVIRONMENT_NAME: ${{ inputs.environmentName }}
           AUTHORING_ARTIFACT: ${{ inputs.authoringArtifact }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
@@ -147,9 +150,16 @@ jobs:
           if ($env:CREDENTIALS_ALLOWED -cne 'true') { return }
           $testEnvironments = $monorepo['testEnvironmentModules']
           if (-not $testEnvironments -or $testEnvironments[$metadata.ModuleId] -cne $metadata.ModulePath -or
-              $env:ENVIRONMENT_NAME -cne "tf-$($metadata.ModuleId)") {
+              $env:ENVIRONMENT_NAME -cne 'avm-validation') {
               throw "Missing or mismatched protected test-environment configuration for '$($metadata.ModulePath)'."
           }
+          $identity = & $authoring {
+              param($ModuleClientIds, $ModulePath, $TenantId)
+              $mapping = Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $ModuleClientIds -Terraform
+              Get-AvmWorkflowModuleIdentityFromMap -Mapping $mapping -ModulePath $ModulePath -TenantId $TenantId
+          } $env:MODULE_CLIENT_IDS $metadata.ModulePath $env:TENANT_ID
+          "clientId=$($identity.ClientId)`ntenantId=$($identity.TenantId)" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Configure AVM tool cache
         shell: pwsh
@@ -165,9 +175,7 @@ jobs:
         id: leg
         shell: pwsh
         env:
-          TEST_SUBSCRIPTION_IDS: ${{ vars.TEST_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS }}
-          FALLBACK_SUBSCRIPTION_ID_SECRET: ${{ secrets.ARM_SUBSCRIPTION_ID }}
-          FALLBACK_SUBSCRIPTION_ID_VAR: ${{ vars.ARM_SUBSCRIPTION_ID }}
+          TEST_SUBSCRIPTION_IDS: ${{ vars.TEST_SUBSCRIPTION_IDS }}
           SUBSCRIPTION_ORDER: ${{ inputs.subscriptionOrder }}
           JOB_INDEX: ${{ inputs.subscriptionIndex }}
         run: |
@@ -227,14 +235,7 @@ jobs:
               }
           }
           else {
-              $fallback = $env:FALLBACK_SUBSCRIPTION_ID_SECRET
-              if ([string]::IsNullOrWhiteSpace($fallback)) {
-                  $fallback = $env:FALLBACK_SUBSCRIPTION_ID_VAR
-              }
-              if ([string]::IsNullOrWhiteSpace($fallback)) {
-                  throw 'No test subscriptions configured. Set the TEST_SUBSCRIPTION_IDS variable (JSON array of { id, name }), its legacy secret, or an ARM_SUBSCRIPTION_ID secret/variable.'
-              }
-              $subs = @([pscustomobject]@{ id = $fallback; name = $fallback })
+              throw 'No test subscriptions configured. Set the TEST_SUBSCRIPTION_IDS repository variable (JSON array of { id, name }).'
           }
 
           if ([string]::IsNullOrWhiteSpace($env:SUBSCRIPTION_ORDER)) {
@@ -286,6 +287,8 @@ jobs:
         env:
           SECRETS_CONTEXT: ${{ toJson(secrets) }}
           VARS_CONTEXT: ${{ toJson(vars) }}
+          MODULE_CLIENT_ID: ${{ steps.identity.outputs.clientId }}
+          MODULE_TENANT_ID: ${{ steps.identity.outputs.tenantId }}
           SELECTED_SUBSCRIPTION_ID: ${{ steps.leg.outputs.subscriptionId }}
           SUBSCRIPTION_IDS: ${{ steps.leg.outputs.subscriptionIds }}
         run: |
@@ -334,6 +337,12 @@ jobs:
                   throw [System.ArgumentException]::new('ARM_SUBSCRIPTION_ID_OVERRIDE must be a nonempty subscription GUID.')
               }
           }
+          foreach ($name in 'TEST_CLIENT_IDS', 'ARM_CLIENT_ID_OVERRIDE', 'ARM_TENANT_ID_OVERRIDE',
+              'TF_VAR_ARM_CLIENT_ID_OVERRIDE', 'TF_VAR_ARM_TENANT_ID_OVERRIDE') {
+              $combined.Remove($name)
+          }
+          $combined['ARM_CLIENT_ID'] = $env:MODULE_CLIENT_ID
+          $combined['ARM_TENANT_ID'] = $env:MODULE_TENANT_ID
           $combined['TEST_SUBSCRIPTION_IDS'] = $env:SUBSCRIPTION_IDS
 
           foreach ($key in $combined.Keys) {
