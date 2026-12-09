@@ -67,6 +67,18 @@ function Get-RepositoryInstalledRepositories {
     return $repositories.ToArray()
 }
 
+function Test-AvmCanonicalTerraformRepository {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [string] $Repository,
+        [string] $ModuleId
+    )
+
+    return $ModuleId -cmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$' -and
+        $Repository -cmatch ('^Azure/terraform-(azurerm|azure|azapi)-' + [regex]::Escape($ModuleId) + '$')
+}
+
 function Get-RepositoryTerraformModuleIdentity {
     [CmdletBinding()]
     [OutputType([hashtable])]

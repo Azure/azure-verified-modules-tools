@@ -168,8 +168,18 @@ $discovery = Invoke-RepositorySyncLogGroup -Name 'GitHub repository and team dis
     }
 }
 $repositorySyncContext = $discovery.Context
-if ($migration.Mode -ceq 'publishing-only') {
+$monorepoModuleId = if ($migration.Mode -ceq 'publishing-only') { $migration.ModuleId }
+elseif ($settings.CreateMonorepoFederation) { $repoId }
+if ($monorepoModuleId) {
     $target = $repositorySyncContext.Repository
+    if ($null -eq $settings.TerraformMonorepo -or $null -eq $target -or
+        $target.id -le 0 -or $settings.TerraformMonorepo.OwnerId -ne $target.owner.id -or
+        -not (Test-AvmCanonicalTerraformRepository -Repository $target.full_name -ModuleId $monorepoModuleId) -or
+        $null -ne $existingIdentity) {
+        throw [System.InvalidOperationException]::new('Monorepo federation requires protected Azure/avm configuration and a verified Terraform repository with a dedicated BAMI identity.')
+    }
+}
+if ($migration.Mode -ceq 'publishing-only') {
     if ($null -eq $target -or $target.full_name -cne $migration.Repository -or $target.id -le 0) {
         throw [System.InvalidOperationException]::new('Publishing-only sync requires a verified target GitHub repository ID.')
     }
@@ -222,15 +232,14 @@ if ($null -ne $repositorySyncContext) {
 if ($settings.WorkloadIdentityFederationSubjectClaimOverrides.ContainsKey("jobWorkflowPath")) {
     $terraformVariables["github_job_workflow_path"] = $settings.WorkloadIdentityFederationSubjectClaimOverrides["jobWorkflowPath"]
 }
-if ($migration.Mode -cne 'legacy') {
-    if ($null -eq $settings.TerraformMonorepo) {
-        throw [System.InvalidOperationException]::new(
-            'Publishing-only Terraform repositories require protected terraformMonorepo configuration.')
-    }
+if ($monorepoModuleId) {
     $terraformVariables["github_monorepo_repository_id"] =
         [string]$settings.TerraformMonorepo.RepositoryId
+    $terraformVariables["github_monorepo_repository_name"] = $settings.TerraformMonorepo.Repository.Split('/')[1]
     $terraformVariables["github_monorepo_environment_names"] =
-        @([string]$migration.Environment)
+        @("tf-$monorepoModuleId")
+}
+if ($migration.Mode -ceq 'publishing-only') {
     $terraformVariables["terraform_monorepo_migration_state"] = 'publishing-only'
 }
 
@@ -266,6 +275,10 @@ $issueLog = @(Invoke-RepositorySyncLogGroup -Name 'Terraform repository configur
     if ($null -ne $repositorySyncContext) {
         $planParameters.repository = $repositorySyncContext.Repository
         $planParameters.repositorySyncRepositoryId = $repositorySyncContext.RepositoryId
+    }
+    if ($monorepoModuleId) {
+        $planParameters.monorepoModuleId = $monorepoModuleId
+        $planParameters.terraformMonorepo = $settings.TerraformMonorepo
     }
     if ($settings.WorkloadIdentityFederationSubjectClaimOverrides.ContainsKey('jobWorkflowPath')) {
         $planParameters.jobWorkflowPath = $settings.WorkloadIdentityFederationSubjectClaimOverrides['jobWorkflowPath']

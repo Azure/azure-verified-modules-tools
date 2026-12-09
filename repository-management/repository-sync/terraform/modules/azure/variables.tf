@@ -176,6 +176,17 @@ variable "github_monorepo_repository_id" {
   nullable    = true
 }
 
+variable "github_monorepo_repository_name" {
+  type        = string
+  description = "Case-sensitive monorepo repository name for the immutable GitHub OIDC subject."
+  default     = null
+
+  validation {
+    condition     = var.github_monorepo_repository_name == null || can(regex("^[A-Za-z0-9_.-]+$", var.github_monorepo_repository_name))
+    error_message = "The monorepo repository name must be an unqualified GitHub repository name."
+  }
+}
+
 variable "github_monorepo_environment_names" {
   type        = set(string)
   description = "Azure/avm environments that may use this module identity."
@@ -184,10 +195,10 @@ variable "github_monorepo_environment_names" {
   validation {
     condition = (
       length(var.github_monorepo_environment_names) == 0 ?
-      var.github_monorepo_repository_id == null :
-      var.github_monorepo_repository_id != null
+      var.github_monorepo_repository_id == null && var.github_monorepo_repository_name == null :
+      var.github_monorepo_repository_id != null && var.github_monorepo_repository_name != null
     )
-    error_message = "Azure/avm federation environments and repository ID must be supplied together."
+    error_message = "Supply the monorepo repository name and ID together with at least one environment, or omit all three."
   }
 
   validation {
@@ -196,7 +207,7 @@ variable "github_monorepo_environment_names" {
       can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{2,119}$",
         "${local.owner_repo_name}-fic-mm-${name}"
       )) &&
-      length("repository_owner_id:${var.github_organization_id}:repository_id:${var.github_monorepo_repository_id}:environment:${name}:*") <= 128
+      try(length("${local.monorepo_subject_prefix}:environment:${name}") <= 128, false)
     ])
     error_message = "Monorepo environment suffixes must keep canonical federated credential names and subject comparands within platform limits."
   }

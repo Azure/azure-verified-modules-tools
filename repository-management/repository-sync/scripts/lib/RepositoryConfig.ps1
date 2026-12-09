@@ -212,8 +212,15 @@ function Resolve-RepositorySettings {
         jobWorkflowPath = "github_job_workflow_path"
     }
     $workloadIdentityFederationSubjectClaimOverrides = @{}
+    $createMonorepoFederation = $false
     foreach ($entry in @(Get-AvmOrderedGroup -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId)) {
         $repositoryGroup = $entry.Group
+        if ($repositoryGroup.Contains('createMonorepoFederation')) {
+            if ($repositoryGroup['createMonorepoFederation'] -isnot [bool]) {
+                throw [System.ArgumentException]::new("Repository group '$($repositoryGroup['name'])' createMonorepoFederation must be a boolean.")
+            }
+            $createMonorepoFederation = $repositoryGroup['createMonorepoFederation']
+        }
         if (-not $repositoryGroup['workloadIdentityFederationSubjectClaimOverrides']) {
             continue
         }
@@ -233,6 +240,9 @@ function Resolve-RepositorySettings {
         }
     }
 
+    if ($createMonorepoFederation -and -not (Resolve-RepositorySyncPaused -Groups $repositoryConfig.repositoryGroups -RepoId $repoId)) {
+        throw [System.ArgumentException]::new("Repository '$repoId' must be paused before enabling createMonorepoFederation.")
+    }
     return @{
         RepositoryGroups                                = $repositoryGroups
         RepositoryGroupNames                            = $repositoryGroupNames
@@ -242,6 +252,7 @@ function Resolve-RepositorySettings {
         CodeOwnersFileProtectionTeams                   = $codeOwnersFileProtectionTeams
         Topics                                          = $repositoryTopics
         TerraformMonorepo                               = Resolve-AvmTerraformMonorepoConfiguration -RepositoryConfig $repositoryConfig
+        CreateMonorepoFederation                        = $createMonorepoFederation
         WorkloadIdentityFederationSubjectClaimOverrides = $workloadIdentityFederationSubjectClaimOverrides
         TestTenant                                      = Resolve-AvmGroupTestTenant -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
         EntraGroups                                     = Resolve-AvmRepositoryEntraGroups -Groups $repositoryConfig.repositoryGroups -RepositoryId $repoId

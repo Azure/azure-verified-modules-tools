@@ -81,9 +81,9 @@ Terraform publication preparation overlays the same reviewed policy files and
 verifies the projected Git tree before Terraform initialization. Validation
 must use a disposable copy, not the candidate tree.
 
-Publishing-only sync also writes the `tf-<moduleId>` monorepo environment's
-OIDC subjects and the persistent migration marker through
-repository Terraform. Settings and policy work keep `repository-sync-state-<moduleId>`.
+Publishing-only sync retains federation to the `tf-<moduleId>` monorepo
+environment and writes the persistent migration marker through repository
+Terraform. Settings and policy work keep `repository-sync-state-<moduleId>`.
 When a live publisher is introduced, drain queued and running jobs under the
 old key before switching either workflow to a shared key.
 
@@ -414,8 +414,9 @@ jobs:
 `terraformMonorepo.testEnvironmentModules` binds a reviewed module path to
 its `tf-<moduleId>` credentialed test environment. It is not used for cutover,
 release identity, or routing.
-The planned monorepo federations separately bind that environment to
-`terraform-monorepo-module.yml` and `terraform-monorepo-e2e.yml`.
+One flexible credential binds that environment to the
+`terraform-monorepo-*.yml` workflow family in Tools and the default immutable
+GitHub OIDC subject. Do not customize the Azure/avm subject template.
 Standalone module federations remain bound to their existing workflow.
 
 Reviewer routing can request owners from validated import PR-head metadata.
@@ -433,6 +434,18 @@ Do not turn it into an always-running migration framework.
    out of fleet matrices. Let its in-flight jobs finish and account for reruns from old
    workflow revisions before freezing. Snapshot repository settings, rulesets,
    Actions, environments, variables, default branch, HEAD, and tags.
+1. Set `createMonorepoFederation: true` on the paused group. The paused-dispatch
+   exception is canary-only: from Tools `main`, use a fresh `workflow_dispatch`
+   with `repositories=avm-ptn-example-repo`, `use_workflow_authoring_source=false`,
+   `sync_project_items=false`, `include_closed_project_items=false`,
+   `force_file_update=false`, and `allow_example_repository_branch_apply=false`.
+   Use `plan_only=true` for preview and `plan_only=false` for apply. Review the one FIC
+   create on the dedicated BAMI identity and any other ordinary legacy sync
+   changes before approving a manual apply. Verify the state binding and
+   unchanged legacy trust. Then configure the `Azure/avm` environment,
+   leaving the OIDC template unchanged. Do not import state or set the
+   publishing-only marker. After cutover, the same repository and environment
+   are used for the same Terraform credential, even after unpausing.
 1. Apply the temporary branch and tag freeze. It must prevent create, update,
    and delete for ordinary identities without adding a broad bypass. Before
    using the intended rule JSON, verify in the live repository API that the
@@ -465,7 +478,9 @@ Do not turn it into an always-running migration framework.
    environment/OIDC plan. A failed check stops the batch before merge.
 1. Submit and merge the import only with approval. Repository sync then derives
    publishing-only from the merged metadata, writes the persistent migration
-   marker, and synchronizes the protected environment/OIDC and policy state.
+   marker, and synchronizes policy state without changing monorepo GitHub
+   environment or OIDC settings.
+   Confirm the existing FIC plans as a no-op.
 1. Verify the marker, environment, federated credential, required
    `Report check status`, registry publication state, and absent
    standalone writers before removing the temporary freeze. Before enabling
@@ -474,6 +489,28 @@ Do not turn it into an always-running migration framework.
    sync preserves temporary repository rulesets; retry any policy commit
    blocked by the freeze only after its approved removal. After handoff,
    remove the example from `migration-paused` to return it to fleet sync.
+
+Before metadata lands on `main`, leave the flag and credential in place by
+default, including between import attempts. The credential trusts only the
+Tools monorepo workflow family in the example's `Azure/avm` test environment.
+
+For permanent abandonment, keep the example paused and drain its jobs. With
+separate approval, an engineering owner verifies the BAMI identity and exact
+`<identity-name>-fic-mm-tf-avm-ptn-example-repo` credential, then deletes just
+that credential in the portal or with:
+
+```powershell
+az identity federated-credential delete --subscription $bamiSubscriptionId --resource-group $identityResourceGroup --identity-name $identityName --name $ficName
+```
+
+Verify that credential returns Not Found and standalone trust is unchanged
+before clearing `createMonorepoFederation`. Run the canary plan-only dispatch
+above. [AzAPI 2.14.0](https://github.com/Azure/terraform-provider-azapi/blob/v2.14.0/internal/services/azapi_resource.go#L1155-L1163)
+omits an HTTP 404 resource from the plan's refreshed state. Require no
+changes before resuming; if the runner's provider differs, verify its behavior
+and stop on any proposed credential action or error. Plan-only does not
+persist refresh to the backend; the next approved apply does. Do not use a
+local Terraform apply: repo sync uses GitHub OIDC with CLI auth disabled.
 
 GitHub repository environments, rule changes, Azure federated credentials, and
 workflow-disable/resume operations require their normal live authorization.

@@ -63,6 +63,7 @@
     {
       "name": "migration-paused",
       "syncPaused": true,
+      "createMonorepoFederation": true,
       "repositories": [
         "avm-ptn-example-repo"
       ]

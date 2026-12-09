@@ -457,6 +457,8 @@ function Invoke-TerraformPlanAndApply {
         [string] $repositorySyncRepositoryId,
         [string[]] $entraGroupNames = @(),
         [AllowNull()] [System.Collections.IDictionary] $existingIdentity,
+        [string] $monorepoModuleId,
+        [AllowNull()] [object] $terraformMonorepo,
         [string] $jobWorkflowPath
     )
 
@@ -491,6 +493,7 @@ function Invoke-TerraformPlanAndApply {
     Assert-AvmRepositorySyncPlan -Plan $plan -Settings $bamiSettings -Repository $repository `
         -RepositorySyncRepositoryId $repositorySyncRepositoryId -EntraGroupNames $entraGroupNames `
         -ExistingIdentity $existingIdentity `
+        -MonorepoModuleId $monorepoModuleId -TerraformMonorepo $terraformMonorepo `
         -JobWorkflowPath $jobWorkflowPath `
         -ResourceTypesThatCannotBeDestroyed $resourceTypesThatCannotBeDestroyed
     if (-not $planOnly -and $PSCmdlet.ShouldProcess($orgAndRepoName, 'Apply the verified saved repository plan')) {

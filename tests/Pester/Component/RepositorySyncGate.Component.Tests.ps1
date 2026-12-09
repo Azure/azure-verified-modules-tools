@@ -432,6 +432,48 @@ Describe 'Repository sync unified driver' -Tag Component {
         $variables.ContainsKey('state_layout') | Should -BeFalse
     }
 
+    It 'uses the same Terraform federation inputs before and after cutover' {
+        $script:arguments.planOnly = $true
+        $variablesPath = Join-Path $script:terraformRoot 'terraform.tfvars.json'
+        $group = @{
+            name = 'migration-paused'; repositories = @('avm-ptn-example-repo')
+            syncPaused = $true; createMonorepoFederation = $false
+        }
+        $script:config.repositoryGroups += $group
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+
+        $null = & $script:driver @script:arguments
+        $off = Get-Content -Raw -LiteralPath $variablesPath | ConvertFrom-Json -AsHashtable
+        $off.Contains('github_monorepo_repository_id') | Should -BeFalse
+        $off.Contains('github_monorepo_repository_name') | Should -BeFalse
+        $off.Contains('github_monorepo_environment_names') | Should -BeFalse
+
+        $group.createMonorepoFederation = $true
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $null = & $script:driver @script:arguments
+        $legacy = Get-Content -Raw -LiteralPath $variablesPath | ConvertFrom-Json -AsHashtable
+        $legacy.github_monorepo_repository_id | Should -BeExactly '1480483029'
+        $legacy.github_monorepo_repository_name | Should -BeExactly 'avm'
+        $legacy.github_monorepo_environment_names.Count | Should -Be 1
+        $legacy.github_monorepo_environment_names[0] | Should -BeExactly 'tf-avm-ptn-example-repo'
+        $legacy.Contains('terraform_monorepo_migration_state') | Should -BeFalse
+        Should -Invoke Invoke-AvmPreCommitForRepository -Exactly 2
+
+        $group.repositories = @()
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
+        $null = & $script:driver @script:arguments
+        $published = Get-Content -Raw -LiteralPath $variablesPath | ConvertFrom-Json -AsHashtable
+        $published.github_monorepo_repository_id | Should -BeExactly $legacy.github_monorepo_repository_id
+        $published.github_monorepo_repository_name | Should -BeExactly $legacy.github_monorepo_repository_name
+        $published.github_monorepo_environment_names.Count | Should -Be 1
+        $published.github_monorepo_environment_names[0] | Should -BeExactly $legacy.github_monorepo_environment_names[0]
+        $published.terraform_monorepo_migration_state | Should -BeExactly 'publishing-only'
+        Should -Invoke Invoke-TerraformPlanAndApply -Exactly 2 -ParameterFilter {
+            $monorepoModuleId -ceq 'avm-ptn-example-repo' -and $terraformMonorepo.RepositoryId -eq 1480483029
+        }
+    }
+
     It 'derives publishing-only behavior from matching monorepo metadata' {
         $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
         $script:arguments.planOnly = $true

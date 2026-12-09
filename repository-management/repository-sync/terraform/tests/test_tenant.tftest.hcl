@@ -397,6 +397,12 @@ run "administration_and_persistent_subscriptions_must_differ" {
 run "single_apply_populates_identity_and_consumer_settings" {
   command = apply
 
+  variables {
+    github_monorepo_repository_id     = "1480483029"
+    github_monorepo_repository_name   = "avm"
+    github_monorepo_environment_names = ["tf-avm-ptn-example-repo"]
+  }
+
   assert {
     condition = (
       output.test_identity.client_id == output.test_settings.client_id &&
@@ -405,6 +411,17 @@ run "single_apply_populates_identity_and_consumer_settings" {
       length(output.test_group_contract.groups) == 2
     )
     error_message = "A single apply must resolve the identity and GitHub consumer dependencies."
+  }
+}
+
+run "publishing_only_keeps_the_bootstrapped_monorepo_credential" {
+  command = plan
+
+  variables {
+    github_monorepo_repository_id      = "1480483029"
+    github_monorepo_repository_name    = "avm"
+    github_monorepo_environment_names  = ["tf-avm-ptn-example-repo"]
+    terraform_monorepo_migration_state = "publishing-only"
   }
 }
 

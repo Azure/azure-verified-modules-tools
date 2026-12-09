@@ -47,10 +47,26 @@ Describe 'Central test tenant group resolution' {
             Should -BeExactly 'Report check status'
     }
 
-    It 'keeps the example in legacy mode with policy exceptions but no monorepo metadata' {
+    It 'keeps the paused example in legacy mode while opting only it into monorepo federation' {
         $settings = Resolve-RepositorySettings -repositoryConfig $script:config -repoId 'avm-ptn-example-repo'
 
         $settings.Migration.Mode | Should -BeExactly 'legacy'
+        $settings.CreateMonorepoFederation | Should -BeTrue
+        (Resolve-RepositorySettings -repositoryConfig $script:config -repoId 'avm-res-storage-storageaccount').CreateMonorepoFederation |
+            Should -BeFalse
+    }
+
+    It 'rejects unsafe migration federation configuration: <Label>' -ForEach @(
+        @{ Label = 'unpaused'; Paused = $false; Flag = $true; Error = '*must be paused*' }
+        @{ Label = 'string'; Paused = $true; Flag = 'true'; Error = '*must be a boolean*' }
+    ) {
+        $config = [pscustomobject]@{
+            repositoryGroups = @([pscustomobject]@{
+                name = 'migration-paused'; repositories = @('avm-ptn-example-repo')
+                syncPaused = $Paused; createMonorepoFederation = $Flag
+            })
+        }
+        { Resolve-RepositorySettings -repositoryConfig $config -repoId 'avm-ptn-example-repo' } | Should -Throw $Error
     }
 
     It 'derives publishing identity as soon as valid monorepo metadata exists' {

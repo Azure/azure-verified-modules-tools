@@ -18,6 +18,7 @@ module "bami" {
     var.github_repository_examples_test_execution_environment_name,
   ]
   github_monorepo_repository_id     = var.github_monorepo_repository_id
+  github_monorepo_repository_name   = var.github_monorepo_repository_name
   github_monorepo_environment_names = var.github_monorepo_environment_names
   location                          = var.location
   github_job_workflow_path          = var.github_job_workflow_path

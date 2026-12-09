@@ -74,24 +74,22 @@ run "execution_federation_uses_the_configured_workflow_path" {
   }
 }
 
-run "monorepo_federation_binds_each_oidc_workflow_without_changing_standalone_trust" {
+run "monorepo_federation_shares_one_credential_without_changing_standalone_trust" {
   command = plan
 
   variables {
     github_monorepo_repository_id     = "1480483029"
+    github_monorepo_repository_name   = "avm"
     github_monorepo_environment_names = ["tf-avm-ptn-example-repo"]
   }
 
   assert {
-    condition = alltrue([
-      for kind, workflow in {
-        monorepo     = "terraform-monorepo-module.yml"
-        monorepo-e2e = "terraform-monorepo-e2e.yml"
-      } :
-      azapi_resource.federated_credentials["${kind}-tf-avm-ptn-example-repo"].body.properties.claimsMatchingExpression.value ==
-      "claims['sub'] matches 'repository_owner_id:6844498:repository_id:1480483029:environment:tf-avm-ptn-example-repo:*' and claims['job_workflow_ref'] matches 'Azure/azure-verified-modules-tools/.github/workflows/${workflow}@*' and claims['repository_id'] eq '1480483029' and claims['repository_owner_id'] eq '6844498'"
-    ])
-    error_message = "Monorepo credentials must bind only the planned PR runtime or nested E2E workflow and the protected module environment."
+    condition = (
+      [for key in keys(azapi_resource.federated_credentials) : key if startswith(key, "monorepo-")] == ["monorepo-tf-avm-ptn-example-repo"] &&
+      azapi_resource.federated_credentials["monorepo-tf-avm-ptn-example-repo"].body.properties.claimsMatchingExpression.value ==
+      "claims['sub'] eq 'repo:Azure@6844498/avm@1480483029:environment:tf-avm-ptn-example-repo' and claims['job_workflow_ref'] matches 'Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-*.yml@*' and claims['repository_id'] eq '1480483029' and claims['repository_owner_id'] eq '6844498'"
+    )
+    error_message = "A single credential must bind the monorepo workflow family and the exact protected module environment."
   }
 
   assert {

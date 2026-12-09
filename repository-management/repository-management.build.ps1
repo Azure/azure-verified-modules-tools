@@ -171,6 +171,21 @@ task 'test-tenant-terraform' {
                         $mirror[0]['values']['value'] -cne $variable[0]['values']['value']) {
                         throw [System.IO.InvalidDataException]::new('The single mocked apply must publish its own execution client ID through the Actions variable and Dependabot secret.')
                     }
+                    $cutover = @($events | Where-Object {
+                            $_['type'] -ceq 'test_plan' -and $_['@testrun'] -ceq 'publishing_only_keeps_the_bootstrapped_monorepo_credential'
+                        })
+                    if ($cutover.Count -ne 1) {
+                        throw [System.IO.InvalidDataException]::new('Expected one actual mocked-provider publishing-only cutover plan.')
+                    }
+                    $monorepoPrefix = 'module.bami[0].azapi_resource.federated_credentials["monorepo-'
+                    $credentials = @($cutover[0]['test_plan']['resource_changes'] | Where-Object {
+                            $_['address'].StartsWith($monorepoPrefix, [StringComparison]::Ordinal)
+                        })
+                    if ($credentials.Count -ne 1 -or
+                        $credentials[0]['address'] -cne ($monorepoPrefix + 'tf-avm-ptn-example-repo"]') -or
+                        ($credentials[0]['change']['actions'] -join ',') -cne 'no-op') {
+                        throw [System.IO.InvalidDataException]::new('Publishing-only cutover must retain exactly the bootstrapped monorepo credential without changes.')
+                    }
                     Write-Build Green '  unified plan passes the ownership guard; one apply resolves GitHub and identity dependencies'
                 }
                 if ($directoryName -ceq 'terraform-modules-azure') {

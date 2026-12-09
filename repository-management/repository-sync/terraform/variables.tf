@@ -324,11 +324,17 @@ variable "github_monorepo_environment_names" {
   validation {
     condition = (
       length(var.github_monorepo_environment_names) == 0 ?
-      var.github_monorepo_repository_id == null :
-      var.github_monorepo_repository_id != null
+      var.github_monorepo_repository_id == null && var.github_monorepo_repository_name == null :
+      var.github_monorepo_repository_id != null && var.github_monorepo_repository_name != null
     )
-    error_message = "Azure/avm environment names require the monorepo repository ID, and the repository ID requires at least one environment."
+    error_message = "Supply the monorepo repository name and ID together with at least one environment, or omit all three."
   }
+}
+
+variable "github_monorepo_repository_name" {
+  type        = string
+  description = "Case-sensitive monorepo repository name for the immutable GitHub OIDC subject."
+  default     = null
 }
 
 variable "github_avm_app_id" {
