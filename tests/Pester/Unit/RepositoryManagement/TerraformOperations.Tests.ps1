@@ -383,7 +383,8 @@ Describe 'State identity wiring' {
         $worker = [regex]::Match($workflow, '(?ms)^  sync-repository:.*?(?=^  [a-z][a-z0-9-]+:|\z)').Value
         $concurrency = [regex]::Match($worker, '(?ms)^    concurrency:\r?\n(?<settings>.*?)(?=^    \S|\z)')
         $concurrency.Success | Should -BeTrue
-        $concurrency.Groups['settings'].Value | Should -Match '(?m)^      group: repository-sync-state-\$\{\{ matrix\.repoId \}\}\r?$'
+        $group = '      group: ${{ matrix.monorepoTestIdentity && ''repository-sync-monorepo-test-identities'' || format(''repository-sync-state-{0}'', matrix.repoId) }}'
+        $concurrency.Groups['settings'].Value -split '\r?\n' | Should -Contain $group
         $concurrency.Groups['settings'].Value | Should -Match '(?m)^      cancel-in-progress: false\r?$'
         $concurrency.Value | Should -Not -Match 'github\.(ref|sha|run_id)|matrix\.repoName'
         $worker | Should -Match '(?m)^          REPO_ID: \$\{\{ matrix\.repoId \}\}\r?$'

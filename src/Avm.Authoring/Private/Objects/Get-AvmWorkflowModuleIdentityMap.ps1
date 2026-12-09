@@ -37,8 +37,10 @@ function Get-AvmWorkflowModuleIdentityFromMap {
         [switch] $AllowChildPath
     )
 
-    $roots = @($Mapping.Keys | Where-Object {
-            $ModulePath -ceq $_ -or ($AllowChildPath -and $ModulePath.StartsWith("$_/", [StringComparison]::Ordinal))
+    $roots = @(foreach ($key in $Mapping.Keys) {
+            if ($ModulePath -ceq $key -or ($AllowChildPath -and $ModulePath.StartsWith("$key/", [StringComparison]::Ordinal))) {
+                $key
+            }
         })
     if ($roots.Count -ne 1) {
         throw [ArgumentException]::new("ModuleClientIds must contain exactly one canonical root for '$ModulePath'.")
