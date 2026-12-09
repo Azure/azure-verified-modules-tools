@@ -49,9 +49,9 @@ function Get-AvmWorkflowModuleIdentityFromMap {
     }
     $client = ([guid]$Mapping[$roots[0]]).ToString('D')
     return [pscustomobject]@{
-        ModuleRoot = $roots[0]
-        ClientId = $client
-        TenantId = $tenant.ToString('D')
+        ModuleRoot  = $roots[0]
+        ClientId    = $client
+        TenantId    = $tenant.ToString('D')
         IdentityKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
                 [Text.Encoding]::UTF8.GetBytes("$($roots[0])|$client|$($tenant.ToString('D'))"))).ToLowerInvariant()
     }
