@@ -34,25 +34,15 @@ function Assert-AvmTerraformProjectionTree {
 }
 
 function Add-AvmTerraformProjectionPolicy {
-    param([string] $Destination, [Collections.IDictionary] $Expected,
-        [object[]] $LegacyTree, [hashtable] $Policy)
+    param([string] $Destination, [Collections.IDictionary] $Expected, [hashtable] $Policy)
 
     foreach ($path in $Policy.GeneratedFiles.Keys) {
         if ($path -cnotmatch '\A[A-Z_]+(?:\.md)?\z' -or -not $Policy.PolicyBlobs.ContainsKey($path)) {
             throw [AvmConfigurationException]::new("Invalid shared publishing policy path '$path'.")
         }
-        $affected = @($Expected.Values) + @($LegacyTree) | Where-Object {
-            $_.Path -ieq $path -or $_.Path.StartsWith("$path/", [StringComparison]::OrdinalIgnoreCase)
-        }
-        foreach ($file in $affected) {
-            if ($file.Path -cne $path -or $file.Mode -cnotin @('100644', '100755') -or
-                $file.Object -cnotin $Policy.PolicyBlobs[$path]) {
-                throw [AvmConfigurationException]::new("Shared publishing policy conflicts with module-owned content at '$($file.Path)'.")
-            }
-        }
         $bytes = [Text.Encoding]::UTF8.GetBytes($Policy.GeneratedFiles[$path])
         $object = Get-AvmGitBlobSha -Bytes $bytes
-        if ($object -cnotin $Policy.PolicyBlobs[$path]) {
+        if ($object -cne $Policy.PolicyBlobs[$path]) {
             throw [AvmConfigurationException]::new("Unreviewed shared publishing policy bytes at '$path'.")
         }
         $target = Join-Path $Destination $path
@@ -122,7 +112,6 @@ function New-AvmTerraformPublicationProjection {
         [Parameter(Mandatory)] [ValidatePattern('\A[0-9a-f]{40}\z')] [string] $TagObject,
         [Parameter(Mandatory)] [ValidatePattern('\A[0-9a-f]{40}\z')] [string] $Commit,
         [ValidatePattern('\A[0-9a-f]{40}\z')] [string] $PreviousCommit,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $LegacyTree,
         [hashtable[]] $PullRequestAuthors = @(),
         [Parameter(Mandatory)] [hashtable] $Policy,
         [Parameter(Mandatory)] [string] $Destination,
@@ -172,8 +161,7 @@ function New-AvmTerraformPublicationProjection {
 
     $export = Export-AvmTerraformModule -Root $Root -ModulePath $ModulePath -Commit $Commit `
         -Destination $Destination -SkipModuleVersionCheck:$SkipModuleVersionCheck
-    Add-AvmTerraformProjectionPolicy -Destination $export.Destination -Expected $export.Manifest `
-        -LegacyTree $LegacyTree -Policy $Policy
+    Add-AvmTerraformProjectionPolicy -Destination $export.Destination -Expected $export.Manifest -Policy $Policy
     $objectDirectory = Join-Path (Split-Path -Parent $export.Destination) ('.avm-projection-' + [guid]::NewGuid().ToString('N'))
     $repo = (New-Item -ItemType Directory -Path $objectDirectory).FullName
     $null = Invoke-AvmReleaseGit -Root $repo -Arguments @('init', '--quiet', '--object-format=sha1')
