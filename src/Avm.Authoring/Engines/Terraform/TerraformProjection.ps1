@@ -93,7 +93,7 @@ function Get-AvmTerraformProjectionCredit {
         }
     }
     return @{
-        Trailers = @($credits.Keys | Sort-Object | ForEach-Object { "Co-authored-by: $($credits[$_])" })
+        Trailers         = @($credits.Keys | Sort-Object | ForEach-Object { "Co-authored-by: $($credits[$_])" })
         ContributorLinks = @($contributors.Keys | Sort-Object | ForEach-Object { $contributors[$_] })
     }
 }
@@ -141,8 +141,8 @@ function New-AvmTerraformPublicationProjection {
         -Destination $Destination -SkipModuleVersionCheck:$SkipModuleVersionCheck
     Add-AvmTerraformProjectionPolicy -Destination $export.Destination -Expected $export.Manifest `
         -LegacyTree $LegacyTree -Policy $Policy
-    $repo = (New-Item -ItemType Directory -Path (Join-Path (Split-Path -Parent $export.Destination) `
-                ('.avm-projection-' + [guid]::NewGuid().ToString('N')))).FullName
+    $objectDirectory = Join-Path (Split-Path -Parent $export.Destination) ('.avm-projection-' + [guid]::NewGuid().ToString('N'))
+    $repo = (New-Item -ItemType Directory -Path $objectDirectory).FullName
     $null = Invoke-AvmReleaseGit -Root $repo -Arguments @('init', '--quiet', '--object-format=sha1')
     $index = foreach ($file in Get-ChildItem -LiteralPath $export.Destination -Recurse -Force) {
         $path = [IO.Path]::GetRelativePath($export.Destination, $file.FullName).Replace('\', '/')
@@ -156,7 +156,12 @@ function New-AvmTerraformPublicationProjection {
         }
         $mode = $entry.Mode
         if (-not $IsWindows) {
-            $mode = if ([IO.File]::GetUnixFileMode($file.FullName) -band [IO.UnixFileMode]::UserExecute) { '100755' } else { '100644' }
+            if ([IO.File]::GetUnixFileMode($file.FullName) -band [IO.UnixFileMode]::UserExecute) {
+                $mode = '100755'
+            }
+            else {
+                $mode = '100644'
+            }
         }
         $blob = (Invoke-AvmReleaseGit -Root $repo -Arguments @(
                 'hash-object', '-w', '--no-filters', '--', $file.FullName)).StdOut.Trim()

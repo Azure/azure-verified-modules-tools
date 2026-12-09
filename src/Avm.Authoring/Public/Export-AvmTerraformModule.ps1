@@ -192,7 +192,10 @@ function Export-AvmTerraformModule {
     $terraformFiles = @($expected.Keys | Where-Object { $_ -clike '*.tf' -or $_ -clike '*.tf.json' })
     $conftestPath = if ($terraformFiles -clike '*.tf') {
         (Resolve-AvmTool -Name conftest -ModuleRoot $source -AllowPathFallback:$AllowPathFallback).Path
-    } else { '' }
+    }
+    else {
+        ''
+    }
     $directories = $terraformFiles | ForEach-Object {
         Split-Path -Parent (Join-Path $destinationFull $_)
     } | Sort-Object -Unique -CaseSensitive
