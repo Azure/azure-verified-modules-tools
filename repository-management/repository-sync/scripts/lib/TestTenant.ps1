@@ -547,18 +547,20 @@ function Get-AvmTerraformMonorepoFederation {
     $name = "$IdentityName-fic-mm-$credentialKey"
     $owner, $repoName = $Repository.Split('/')
     $subject = "repo:$owner@$OwnerId/$repoName@${RepositoryId}:environment:avm-validation"
+    $expression = @(
+        "claims['sub'] eq '$subject'"
+        "claims['job_workflow_ref'] matches 'Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-*.yml@*'"
+        "claims['repository_id'] eq '$RepositoryId'"
+        "claims['repository_owner_id'] eq '$OwnerId'"
+    ) -join ' and '
     return @{
         Address = "module.bami[0].azapi_resource.federated_credentials[`"monorepo-$credentialKey`"]"
         Kind = 'monorepo'
         Name = $name
         LegacyName = $name
         LegacySubjectPattern = ''
-        Expression = @(
-            "claims['sub'] eq '$subject'"
-            "claims['job_workflow_ref'] matches 'Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-*.yml@*'"
-            "claims['repository_id'] eq '$RepositoryId'"
-            "claims['repository_owner_id'] eq '$OwnerId'"
-        ) -join ' and '
+        Expression = $expression
+        PreviousExpression = $expression.Replace(":environment:avm-validation'", ":environment:$credentialKey'")
     }
 }
 
@@ -954,6 +956,12 @@ function Assert-AvmBamiIdentityPlan {
                 -Expression $federation[$address].Expression `
                 -LegacySubjectPattern $federation[$address].LegacySubjectPattern -WorkflowRef $WorkflowRef `
                 -AllowLegacy:($side.Previous -and $federation[$address].Kind -cne 'monorepo')
+            if (-not $isValidModuleFederation -and $side.Previous -and
+                $federation[$address].Kind -ceq 'monorepo' -and
+                (@($credentialChange['actions']) -join ',') -ceq 'update') {
+                $isValidModuleFederation = Test-AvmBamiModuleFederation -Values $values `
+                    -Expression $federation[$address].PreviousExpression
+            }
             $validName = $values -is [System.Collections.IDictionary] -and $values['name'] -cin $side.Names
             if ($values -isnot [System.Collections.IDictionary] -or
                 -not $validName -or $values['name'].Length -gt 120 -or

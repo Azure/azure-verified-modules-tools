@@ -371,6 +371,9 @@ Describe 'Candidate plan and output safety' {
         $plan.resource_changes[-1].change['before'] = $old
         $plan.resource_changes[-1].change['actions'] = @('update')
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
+        $old.body.properties.claimsMatchingExpression.value =
+            $old.body.properties.claimsMatchingExpression.value.Replace('1480483029', '1234')
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*exact repository, environment, workflow, and identity binding*'
         $plan.resource_changes[-1].change['actions'] = @('delete', 'create')
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw
         $plan.resource_changes[-1].change['actions'] = @('no-op')
