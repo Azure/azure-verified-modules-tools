@@ -81,7 +81,7 @@ function Resolve-AvmRepositoryMigration {
         throw [System.ArgumentException]::new(
             "Terraform monorepo metadata for '$RepositoryId' does not match the selected repository '$Repository'.")
     }
-    $paths = @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md')
+    $paths = @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md')
     $legacyBlobs = if ($RepositoryConfig.PSObject.Properties['legacyPolicyBlobs']) {
         $override = $RepositoryConfig.legacyPolicyBlobs.PSObject.Properties[$Repository]
         if ($override -and $override.Name -ceq $Repository) { $override.Value }

@@ -21,6 +21,9 @@ function Export-AvmTerraformModule {
     .PARAMETER Destination
         Empty or nonexistent directory that receives the isolated module tree.
 
+    .PARAMETER Commit
+        Full SHA of the selected commit. Defaults to the current HEAD.
+
     .PARAMETER SkipModuleVersionCheck
         Skip the PowerShell Gallery version check for source or offline callers.
 
@@ -29,7 +32,8 @@ function Export-AvmTerraformModule {
         parsing Terraform configuration.
 
     .OUTPUTS
-        A PSCustomObject describing the resolved source and exported file count.
+        A PSCustomObject describing the resolved source, exported file count,
+        and expected path, Git mode, and blob SHA manifest of the export.
 
     .EXAMPLE
         PS> Export-AvmTerraformModule -Root . -ModulePath 'tf/ptn/example-repo' -Destination $temp
@@ -40,6 +44,8 @@ function Export-AvmTerraformModule {
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $ModulePath,
         [Parameter(Mandatory)] [string] $Destination,
+        [ValidatePattern('\A[0-9a-f]{40}\z', Options = 'CultureInvariant')]
+        [string] $Commit,
         [switch] $AllowPathFallback,
         [switch] $SkipModuleVersionCheck
     )
@@ -50,11 +56,6 @@ function Export-AvmTerraformModule {
 
     $repositoryRoot = (Resolve-Path -LiteralPath $Root -ErrorAction Stop).ProviderPath
     $source = Join-Path $repositoryRoot $ModulePath.Replace('/', [IO.Path]::DirectorySeparatorChar)
-    $entry = Get-AvmTerraformMonorepoModule -Path $source
-    if ($null -eq $entry -or $entry.ModulePath -cne $ModulePath) {
-        throw [AvmConfigurationException]::new(
-            "Module path '$ModulePath' is not an exact Terraform monorepo mapping.")
-    }
     $destinationFull = [IO.Path]::GetFullPath($Destination)
     $sourceFull = [IO.Path]::GetFullPath($source) + [IO.Path]::DirectorySeparatorChar
     $destinationPrefix = [IO.Path]::TrimEndingDirectorySeparator($destinationFull) +
@@ -68,43 +69,28 @@ function Export-AvmTerraformModule {
     }
 
     $git = (Get-Command -Name git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $tree = Invoke-AvmProcess -FilePath $git -WorkingDirectory $repositoryRoot `
-        -ArgumentList @('ls-tree', '-r', '-z', '--full-tree', 'HEAD', '--', $ModulePath)
-    $manifest = [Collections.Generic.List[object]]::new()
-    foreach ($record in @(
-            $tree.StdOut.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)
-        )) {
-        $match = [regex]::Match(
-            $record,
-            '^(?<mode>\d{6}) (?<type>[a-z]+) (?<object>[0-9a-f]{40,64})\t(?<path>.+)$')
-        if (-not $match.Success) {
-            throw [AvmConfigurationException]::new(
-                "Git returned an invalid export manifest record for '$ModulePath'.")
-        }
-        if ($match.Groups['mode'].Value -ceq '160000') {
+    $head = (Invoke-AvmReleaseGit -Root $repositoryRoot -Arguments @('rev-parse', 'HEAD')).StdOut.Trim()
+    if ($Commit -and $Commit -cne $head) {
+        throw [AvmConfigurationException]::new('The Terraform export checkout must match the selected commit.')
+    }
+    $manifest = @(Get-AvmTerraformPublicationTree -Root $repositoryRoot -Tree $head -Path $ModulePath)
+    foreach ($record in $manifest) {
+        if ($record.Mode -ceq '160000') {
             throw [AvmConfigurationException]::new(
                 "Terraform module '$ModulePath' contains a Git submodule, which is not supported for publishing.")
         }
-        if ($match.Groups['mode'].Value -ceq '120000') {
+        if ($record.Mode -ceq '120000') {
             throw [AvmConfigurationException]::new(
                 "Terraform module '$ModulePath' contains a symbolic link, which is not supported for publishing.")
         }
-        if ($match.Groups['type'].Value -cne 'blob' -or
-            $match.Groups['mode'].Value -cnotin @('100644', '100755')) {
+        if ($record.Mode -cnotin @('100644', '100755')) {
             throw [AvmConfigurationException]::new(
-                "Terraform module '$ModulePath' contains unsupported Git mode '$($match.Groups['mode'].Value)'.")
+                "Terraform module '$ModulePath' contains unsupported Git mode '$($record.Mode)'.")
         }
-        $path = $match.Groups['path'].Value
-        $prefix = "$ModulePath/"
-        if (-not $path.StartsWith($prefix, [StringComparison]::Ordinal)) {
+        if (-not $record.Path.StartsWith("$ModulePath/", [StringComparison]::Ordinal)) {
             throw [AvmConfigurationException]::new(
                 "Git export manifest contains a path outside '$ModulePath'.")
         }
-        $null = $manifest.Add([pscustomobject]@{
-                Path   = $path
-                Object = $match.Groups['object'].Value
-                Mode   = $match.Groups['mode'].Value
-            })
     }
     if ($manifest.Count -eq 0) {
         throw [AvmConfigurationException]::new(
@@ -119,124 +105,45 @@ function Export-AvmTerraformModule {
 
     $excludedRoots = @('.github', '.devcontainer', '.vscode', '.copilot', '.terraform')
     $excludedFiles = @('AGENTS.md', 'tfplan', 'tfplan.json')
-    $exportFiles = @(
-        $manifest | ForEach-Object {
-            $entryPath = $_.Path.Substring($ModulePath.Length + 1)
-            $filePath = Join-Path $source (
-                $entryPath.Replace('/', [IO.Path]::DirectorySeparatorChar))
-            if (-not (Test-Path -LiteralPath $filePath -PathType Leaf)) {
-                throw [AvmConfigurationException]::new(
-                    "Git export manifest file '$entryPath' is missing from the checkout.")
+    $paths = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $expected = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($file in $manifest) {
+        $relative = $file.Path.Substring($ModulePath.Length + 1)
+        $segments = $relative -split '/'
+        if ($segments -contains '.git' -or $segments[0] -in $excludedRoots -or
+            $segments -contains '.terraform' -or $segments[-1] -in $excludedFiles -or
+            $segments[-1] -like '*.tfstate*') { continue }
+        for ($part = $relative; $part; $part = $part -replace '(?:/[^/]+|^[^/]+)\z', '') {
+            $normalized = $part.Normalize()
+            if ($normalized -cne $part -or
+                $part -imatch '[\x00-\x1f\\:*?"<>|\ufffd]|[. ](?:/|\z)|(?:\A|/)(?:con|prn|aux|nul|(?:com|lpt)[1-9\u00b9\u00b2\u00b3])(?:[./]|\z)' -or
+                (-not $paths.TryAdd($part, $part) -and $paths[$part] -cne $part)) {
+                throw [AvmConfigurationException]::new("Terraform module '$ModulePath' contains nonportable or ambiguous path '$relative'.")
             }
-            $file = Get-Item -LiteralPath $filePath -Force
-            if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                throw [AvmConfigurationException]::new(
-                    "Terraform module '$ModulePath' contains unsupported linked file '$entryPath'.")
-            }
-            [pscustomobject]@{
-                File         = $file
-                RelativePath = $entryPath
-                Mode         = $_.Mode
-                Object       = $_.Object
-            }
-        } | Where-Object {
-            $relative = $_.RelativePath
-            $segments = $relative -split '/'
-            $segments -notcontains '.git' -and $segments[0] -notin $excludedRoots -and
-            $_.File.Name -notin $excludedFiles -and
-            $_.File.Name -notlike '*.tfstate*'
         }
-    )
+        $expected[$relative] = [pscustomobject]@{
+            Path = $relative; Mode = $file.Mode; Object = $file.Object
+        }
+    }
+    if (-not $expected.ContainsKey('metadata.json') -or $expected['metadata.json'].Path -cne 'metadata.json') {
+        throw [AvmConfigurationException]::new(
+            "Module path '$ModulePath' is not an exact Terraform monorepo mapping from the selected commit.")
+    }
+    $metadataPath = "$ModulePath/metadata.json"
+    $json = (Invoke-AvmReleaseGit -Root $repositoryRoot -Arguments @(
+            'cat-file', 'blob', $expected['metadata.json'].Object)).StdOut
+    $entry = ConvertTo-AvmTerraformMonorepoModule -Json $json -Metadata (ConvertFrom-AvmMetadataJson -Json $json) `
+        -MetadataPath $metadataPath -ModulePath $ModulePath -RepositoryRoot $repositoryRoot
     if (-not $PSCmdlet.ShouldProcess(
             $ModulePath, "Export isolated module to $destinationFull")) {
         return [pscustomobject]@{
             ModuleId = $entry.ModuleId; ModulePath = $ModulePath
-            Destination = $destinationFull; Files = $exportFiles.Count
+            Destination = $destinationFull; Files = $expected.Count; Manifest = $null
         }
     }
-    $terraformFiles = @($exportFiles | ForEach-Object File |
-            Where-Object {
-                ($_.Name -clike '*.tf' -or $_.Name -clike '*.tf.json') -and
-                @([IO.Path]::GetRelativePath($source, $_.FullName) -split '[\\/]') -notcontains '.terraform'
-            })
-    if ($terraformFiles.Count -gt 0) {
-        $hasHcl = @($terraformFiles | Where-Object { $_.Name -clike '*.tf' }).Count -gt 0
-        $conftestPath = if ($hasHcl) {
-            (Resolve-AvmTool -Name conftest -ModuleRoot $source `
-                -AllowPathFallback:$AllowPathFallback).Path
-        }
-        else {
-            ''
-        }
-        $terraformDirectories = @($terraformFiles | ForEach-Object DirectoryName |
-                Sort-Object -Unique)
-        foreach ($terraformDirectory in $terraformDirectories) {
-            $configuration = Read-AvmTerraformConfigurationDocument `
-                -Path $terraformDirectory -StageRoot $repositoryRoot -ConftestPath $conftestPath
-            foreach ($document in @($configuration.Documents)) {
-                if (-not $document.Contains('module')) { continue }
-                if ($document.module -isnot [System.Collections.IDictionary]) {
-                    throw [AvmConfigurationException]::new(
-                        "Cannot inspect module declarations in '$terraformDirectory'.")
-                }
-                foreach ($module in $document.module.Values) {
-                    foreach ($call in @($module)) {
-                        if ($call -isnot [System.Collections.IDictionary] -or
-                            -not $call.Contains('source') -or $call.source -isnot [string]) {
-                            throw [AvmConfigurationException]::new(
-                                "Module declarations in '$terraformDirectory' require a static source.")
-                        }
-                        $moduleSource = ([string]$call.source).Replace('\', '/')
-                        if ($moduleSource -imatch '^(?:/|[a-z]:|~/|file://)') {
-                            throw [AvmConfigurationException]::new(
-                                "Terraform configuration in '$terraformDirectory' references unsupported absolute local module source '$moduleSource'.")
-                        }
-                        if (-not $moduleSource.StartsWith('./', [StringComparison]::Ordinal) -and
-                            -not $moduleSource.StartsWith('../', [StringComparison]::Ordinal)) {
-                            continue
-                        }
-                        $local = [IO.Path]::GetFullPath((Join-Path $terraformDirectory `
-                                    $moduleSource.Replace('/', [IO.Path]::DirectorySeparatorChar)))
-                        $localPrefix = [IO.Path]::TrimEndingDirectorySeparator($local) +
-                        [IO.Path]::DirectorySeparatorChar
-                        $insideSource = $localPrefix.StartsWith(
-                            $sourceFull, [StringComparison]::OrdinalIgnoreCase)
-                        $projectedPath = if ($insideSource) {
-                            [IO.Path]::GetRelativePath($source, $local).Replace('\', '/').TrimEnd('/')
-                        }
-                        else {
-                            $null
-                        }
-                        $existsInProjection = if ($projectedPath -ceq '.') {
-                            $exportFiles.Count -gt 0
-                        }
-                        elseif ($projectedPath) {
-                            @(
-                                $exportFiles | Where-Object {
-                                    $_.RelativePath.StartsWith(
-                                        "$projectedPath/", [StringComparison]::OrdinalIgnoreCase)
-                                }
-                            ).Count -gt 0
-                        }
-                        else {
-                            $false
-                        }
-                        if (-not $insideSource -or
-                            -not (Test-Path -LiteralPath $local -PathType Container) -or
-                            -not $existsInProjection) {
-                            throw [AvmConfigurationException]::new(
-                                "Terraform configuration in '$terraformDirectory' references local source '$moduleSource' outside '$ModulePath' or outside the exported projection.")
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     $null = New-Item -ItemType Directory -Path $destinationFull -Force
-    $copied = 0
-    foreach ($exportFile in $exportFiles) {
-        $relative = $exportFile.RelativePath
+    foreach ($exportFile in $expected.Values) {
+        $relative = $exportFile.Path
         $target = Join-Path $destinationFull ($relative.Replace('/', [IO.Path]::DirectorySeparatorChar))
         $targetParent = Split-Path -Parent $target
         $null = New-Item -ItemType Directory -Path $targetParent -Force
@@ -280,11 +187,51 @@ function Export-AvmTerraformModule {
         finally {
             Remove-Item -LiteralPath $stagedPath -Force -ErrorAction SilentlyContinue
         }
-        $copied++
+    }
+
+    $terraformFiles = @($expected.Keys | Where-Object { $_ -clike '*.tf' -or $_ -clike '*.tf.json' })
+    $conftestPath = if ($terraformFiles -clike '*.tf') {
+        (Resolve-AvmTool -Name conftest -ModuleRoot $source -AllowPathFallback:$AllowPathFallback).Path
+    } else { '' }
+    $directories = $terraformFiles | ForEach-Object {
+        Split-Path -Parent (Join-Path $destinationFull $_)
+    } | Sort-Object -Unique -CaseSensitive
+    foreach ($directory in $directories) {
+        $configuration = Read-AvmTerraformConfigurationDocument `
+            -Path $directory -StageRoot $destinationFull -ConftestPath $conftestPath
+        foreach ($document in @($configuration.Documents)) {
+            if (-not $document.Contains('module')) { continue }
+            if ($document.module -isnot [Collections.IDictionary]) {
+                throw [AvmConfigurationException]::new("Cannot inspect module declarations in '$directory'.")
+            }
+            foreach ($module in $document.module.Values) {
+                foreach ($call in @($module)) {
+                    if ($call -isnot [Collections.IDictionary] -or -not $call.Contains('source') -or
+                        $call.source -isnot [string]) {
+                        throw [AvmConfigurationException]::new("Module declarations in '$directory' require a static source.")
+                    }
+                    $moduleSource = $call.source.Replace('\', '/')
+                    if ($moduleSource -imatch '^(?:/|[a-z]:|~/|file://)') {
+                        throw [AvmConfigurationException]::new(
+                            "Terraform configuration in '$directory' references unsupported absolute local module source '$moduleSource'.")
+                    }
+                    if ($moduleSource -cnotmatch '^\.\.?/') { continue }
+                    $local = [IO.Path]::GetFullPath((Join-Path $directory $moduleSource))
+                    $relative = [IO.Path]::GetRelativePath($destinationFull, $local).Replace('\', '/').TrimEnd('/')
+                    if ($relative -cne '.' -and -not @($expected.Keys | Where-Object {
+                                $_.StartsWith("$relative/", [StringComparison]::Ordinal)
+                            }).Count) {
+                        throw [AvmConfigurationException]::new(
+                            "Terraform configuration in '$directory' references local source '$moduleSource' outside '$ModulePath' or outside the exported projection.")
+                    }
+                }
+            }
+        }
     }
 
     $readmePath = Join-Path $destinationFull 'README.md'
-    if (-not (Test-Path -LiteralPath $readmePath -PathType Leaf)) {
+    if (-not $expected.ContainsKey('README.md') -or $expected['README.md'].Path -cne 'README.md' -or
+        -not (Test-Path -LiteralPath $readmePath -PathType Leaf)) {
         throw [AvmConfigurationException]::new(
             "Terraform module '$ModulePath' requires README.md for publishing.")
     }
@@ -299,8 +246,9 @@ function Export-AvmTerraformModule {
             '> This repository is the Terraform Registry publishing endpoint.'
             ''
         ) -join "`n"
-        [IO.File]::WriteAllText(
-            $readmePath, $banner + $readme, [Text.UTF8Encoding]::new($false))
+        $bytes = [Text.Encoding]::UTF8.GetBytes($banner + $readme)
+        [IO.File]::WriteAllBytes($readmePath, $bytes)
+        $expected['README.md'].Object = Get-AvmGitBlobSha -Bytes $bytes
     }
 
     [pscustomobject]@{
@@ -309,6 +257,7 @@ function Export-AvmTerraformModule {
         Repository      = $entry.Repository
         RegistryAddress = $entry.RegistryAddress
         Destination     = $destinationFull
-        Files           = $copied
+        Files           = $expected.Count
+        Manifest        = $expected
     }
 }

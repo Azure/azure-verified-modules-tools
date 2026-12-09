@@ -275,6 +275,17 @@ function Invoke-AvmPolicySyncForRepository {
             "Repository policy sync destination '$orgAndRepoName' does not match the trusted migration record.")
     }
     $baseSha = Get-RepositoryBranchHead -Repository $orgAndRepoName -Branch $defaultBranch
+    $policy = Get-AvmPublishingPolicy -Migration $migration
+    Invoke-RepositoryFileSync -Repository $orgAndRepoName -DefaultBranch $defaultBranch `
+        -PlanOnly:$planOnly -DirectCommit -ExpectedRepositoryId $migration.RepositoryId -ExpectedBaseSha $baseSha `
+        -GeneratedFiles $policy.GeneratedFiles -AllowedPaths @($policy.PolicyBlobs.Keys) -PolicyBlobs $policy.PolicyBlobs `
+        -Title 'chore: sync shared AVM repository files [skip ci]' `
+        -CommitMessage 'chore: sync shared AVM repository files [skip ci]'
+}
+
+function Get-AvmPublishingPolicy {
+    param([Parameter(Mandatory)] [hashtable] $Migration)
+
     $publishingFilesRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..' '..' 'publishing-files')).ProviderPath
     $generated = @{}
     $policyBlobs = @{}
@@ -282,7 +293,7 @@ function Invoke-AvmPolicySyncForRepository {
         $sourcePath = Join-Path $publishingFilesRoot ([string]$entry.source)
         if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
             throw [System.IO.InvalidDataException]::new(
-                "Publishing file '$($entry.source)' was not found for '$orgAndRepoName'.")
+                "Publishing file '$($entry.source)' was not found for '$($Migration.Repository)'.")
         }
         $target = [string]$entry.target
         $bytes = [System.IO.File]::ReadAllBytes($sourcePath)
@@ -308,9 +319,5 @@ function Invoke-AvmPolicySyncForRepository {
             $blobs
         }
     }
-    Invoke-RepositoryFileSync -Repository $orgAndRepoName -DefaultBranch $defaultBranch `
-        -PlanOnly:$planOnly -DirectCommit -ExpectedRepositoryId $migration.RepositoryId -ExpectedBaseSha $baseSha `
-        -GeneratedFiles $generated -AllowedPaths @($policyBlobs.Keys) -PolicyBlobs $policyBlobs `
-        -Title 'chore: sync shared AVM repository files [skip ci]' `
-        -CommitMessage 'chore: sync shared AVM repository files [skip ci]'
+    return @{ GeneratedFiles = $generated; PolicyBlobs = $policyBlobs }
 }

@@ -19,7 +19,7 @@ caller.
 ## Syntax
 
 ```powershell
-Export-AvmTerraformModule [-Root] <string> [-ModulePath] <string> [-Destination] <string> [-AllowPathFallback] [-SkipModuleVersionCheck] [-WhatIf] [-Confirm] [<CommonParameters>]
+Export-AvmTerraformModule [-Root] <string> [-ModulePath] <string> [-Destination] <string> [[-Commit] <string>] [-AllowPathFallback] [-SkipModuleVersionCheck] [-WhatIf] [-Confirm] [<CommonParameters>]
 ```
 
 ## Parameters
@@ -35,6 +35,19 @@ parsing Terraform configuration.
 | Required | false |
 | Position | named |
 | Default value | False |
+| Accept pipeline input | false |
+| Accept wildcard characters | false |
+
+### -Commit
+
+Full SHA of the selected commit. Defaults to the current HEAD.
+
+| Property | Value |
+| --- | --- |
+| Type | `String` |
+| Required | false |
+| Position | 4 |
+| Default value |  |
 | Accept pipeline input | false |
 | Accept wildcard characters | false |
 
@@ -100,4 +113,5 @@ Export-AvmTerraformModule -Root . -ModulePath 'tf/ptn/example-repo' -Destination
 
 ## Outputs
 
-- `A PSCustomObject describing the resolved source and exported file count.`
+- `A PSCustomObject describing the resolved source, exported file count,
+and expected path, Git mode, and blob SHA manifest of the export.`

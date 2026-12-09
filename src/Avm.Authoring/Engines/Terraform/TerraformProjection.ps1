@@ -1,0 +1,177 @@
+function Get-AvmTerraformPublicationTree {
+    param([string] $Root, [string] $Tree, [string] $Path)
+
+    $argsList = @('ls-tree', '-r', '-z', '--full-tree', $Tree)
+    if ($Path) { $argsList += @('--', $Path) }
+    $result = Invoke-AvmReleaseGit -Root $Root -Arguments $argsList
+    foreach ($record in $result.StdOut.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)) {
+        if ($record -cnotmatch '\A(?<mode>[0-7]{6}) (?:blob|commit) (?<object>[0-9a-f]{40})\t(?<path>.+)\z') {
+            throw [AvmConfigurationException]::new("Invalid Git manifest record for '$Tree'.")
+        }
+        [pscustomobject]@{ Path = $Matches.path; Mode = $Matches.mode; Object = $Matches.object }
+    }
+}
+
+function Assert-AvmTerraformProjectionTree {
+    param([string] $Root, [string] $Tree, [Collections.IDictionary] $Expected)
+
+    $actual = @(Get-AvmTerraformPublicationTree -Root $Root -Tree $Tree)
+    foreach ($file in $actual) {
+        $entry = $Expected[$file.Path]
+        if ($null -eq $entry -or $entry.Path -cne $file.Path -or
+            $entry.Mode -cne $file.Mode -or $entry.Object -cne $file.Object) {
+            throw [AvmConfigurationException]::new("Candidate Git tree differs from the intended projection at '$($file.Path)'.")
+        }
+    }
+    if ($actual.Count -ne $Expected.Count) {
+        throw [AvmConfigurationException]::new('Candidate Git tree is missing projected paths.')
+    }
+}
+
+function Add-AvmTerraformProjectionPolicy {
+    param([string] $Destination, [Collections.IDictionary] $Expected,
+        [object[]] $LegacyTree, [hashtable] $Policy)
+
+    foreach ($path in $Policy.GeneratedFiles.Keys) {
+        if ($path -cnotmatch '\A[A-Z_]+(?:\.md)?\z' -or -not $Policy.PolicyBlobs.ContainsKey($path)) {
+            throw [AvmConfigurationException]::new("Invalid shared publishing policy path '$path'.")
+        }
+        $affected = @($Expected.Values) + @($LegacyTree) | Where-Object {
+            $_.Path -ieq $path -or $_.Path.StartsWith("$path/", [StringComparison]::OrdinalIgnoreCase)
+        }
+        foreach ($file in $affected) {
+            if ($file.Path -cne $path -or $file.Mode -cnotin @('100644', '100755') -or
+                $file.Object -cnotin $Policy.PolicyBlobs[$path]) {
+                throw [AvmConfigurationException]::new("Shared publishing policy conflicts with module-owned content at '$($file.Path)'.")
+            }
+        }
+        $bytes = [Text.Encoding]::UTF8.GetBytes($Policy.GeneratedFiles[$path])
+        $object = Get-AvmGitBlobSha -Bytes $bytes
+        if ($object -cnotin $Policy.PolicyBlobs[$path]) {
+            throw [AvmConfigurationException]::new("Unreviewed shared publishing policy bytes at '$path'.")
+        }
+        $target = Join-Path $Destination $path
+        [IO.File]::WriteAllBytes($target, $bytes)
+        if (-not $IsWindows) {
+            [IO.File]::SetUnixFileMode($target, [IO.UnixFileMode]'UserRead,UserWrite,GroupRead,OtherRead')
+        }
+        $Expected[$path] = [pscustomobject]@{ Path = $path; Mode = '100644'; Object = $object }
+    }
+}
+
+function Get-AvmTerraformProjectionCredit {
+    param([string] $Root, [string] $ModulePath, [string] $Commit, [string] $PreviousCommit,
+        [hashtable[]] $PullRequestAuthors)
+
+    $range = $Commit
+    if ($PreviousCommit) {
+        $null = Invoke-AvmReleaseGit -Root $Root -Arguments @('merge-base', '--is-ancestor', $PreviousCommit, $Commit)
+        $range = "$PreviousCommit..$Commit"
+    }
+    $history = Invoke-AvmReleaseGit -Root $Root -Arguments @(
+        'log', '--full-history', '--format=%an <%ae>%n%(trailers:key=Co-authored-by,valueonly,unfold)',
+        $range, '--', $ModulePath)
+    $credits = @{}
+    $contributors = @{}
+    foreach ($line in $history.StdOut -split '\r?\n') {
+        if ($line -match '\A[^<>\p{C}]+ <(?:(?<id>[1-9][0-9]*)\+)?(?<login>[a-z0-9][a-z0-9-]{0,38})@users\.noreply\.github\.com>\z') {
+            $login = $Matches.login
+            if (-not $credits.ContainsKey($login) -or $Matches['id']) {
+                $credits[$login] = $line
+            }
+        }
+    }
+    foreach ($author in $PullRequestAuthors) {
+        $login = [string]$author['Login']
+        if ($login -notmatch '\A[a-z0-9][a-z0-9-]{0,38}\z') {
+            throw [AvmConfigurationException]::new('Invalid GitHub contributor login in Terraform publication.')
+        }
+        $contributors[$login] = "https://github.com/$login"
+        $id = [string]$author['Id']
+        if ($id -cmatch '\A[1-9][0-9]*\z') {
+            $credits[$login] = "$login <$id+$login@users.noreply.github.com>"
+        }
+    }
+    return @{
+        Trailers = @($credits.Keys | Sort-Object | ForEach-Object { "Co-authored-by: $($credits[$_])" })
+        ContributorLinks = @($contributors.Keys | Sort-Object | ForEach-Object { $contributors[$_] })
+    }
+}
+
+function New-AvmTerraformPublicationProjection {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)] [string] $Root,
+        [Parameter(Mandatory)] [string] $ModulePath,
+        [Parameter(Mandatory)] [string] $Tag,
+        [Parameter(Mandatory)] [ValidatePattern('\A[0-9a-f]{40}\z')] [string] $TagObject,
+        [Parameter(Mandatory)] [ValidatePattern('\A[0-9a-f]{40}\z')] [string] $Commit,
+        [ValidatePattern('\A[0-9a-f]{40}\z')] [string] $PreviousCommit,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $LegacyTree,
+        [hashtable[]] $PullRequestAuthors = @(),
+        [Parameter(Mandatory)] [hashtable] $Policy,
+        [Parameter(Mandatory)] [string] $Destination,
+        [switch] $SkipModuleVersionCheck
+    )
+
+    if (-not $PSCmdlet.ShouldProcess($ModulePath, "Prepare local Terraform publication at $Destination")) { return }
+    if ($Tag -cnotmatch ('\A' + [regex]::Escape($ModulePath) + '/(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z')) {
+        throw [AvmConfigurationException]::new("Invalid Terraform publication tag '$Tag'.")
+    }
+    $git = (Get-Command -Name git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $ref = Invoke-AvmReleaseGit -Root $Root -Arguments @('show-ref', '--verify', '--hash', "refs/tags/$Tag")
+    if ($ref.StdOut.Trim() -cne $TagObject) {
+        throw [AvmConfigurationException]::new("Terraform publication tag '$Tag' changed after selection.")
+    }
+    $rawTag = (Invoke-AvmReleaseGit -Root $Root -Arguments @('cat-file', 'tag', $TagObject)).StdOut
+    $parts = $rawTag -split "`n`n", 2
+    if ($parts.Count -ne 2 -or [string]::IsNullOrWhiteSpace($parts[1]) -or
+        $rawTag.Contains([char]0xfffd) -or
+        -not $parts[0].StartsWith("object $Commit`ntype commit`ntag $Tag`n", [StringComparison]::Ordinal)) {
+        throw [AvmConfigurationException]::new("Terraform publication tag '$Tag' does not annotate '$Commit'.")
+    }
+    $annotation = $parts[1]
+    $header = '\AAVM Terraform release ' + [regex]::Escape($Tag) +
+    '\nBump: [^\n]+\nPull requests: [^\n]*\nProposal digest: [0-9a-f]{64}\n\n'
+    $notes = $annotation -creplace $header, ''
+    $credit = Get-AvmTerraformProjectionCredit -Root $Root -ModulePath $ModulePath -Commit $Commit `
+        -PreviousCommit $PreviousCommit -PullRequestAuthors $PullRequestAuthors
+
+    $export = Export-AvmTerraformModule -Root $Root -ModulePath $ModulePath -Commit $Commit `
+        -Destination $Destination -SkipModuleVersionCheck:$SkipModuleVersionCheck
+    Add-AvmTerraformProjectionPolicy -Destination $export.Destination -Expected $export.Manifest `
+        -LegacyTree $LegacyTree -Policy $Policy
+    $repo = (New-Item -ItemType Directory -Path (Join-Path (Split-Path -Parent $export.Destination) `
+                ('.avm-projection-' + [guid]::NewGuid().ToString('N')))).FullName
+    $null = Invoke-AvmReleaseGit -Root $repo -Arguments @('init', '--quiet', '--object-format=sha1')
+    $index = foreach ($file in Get-ChildItem -LiteralPath $export.Destination -Recurse -Force) {
+        $path = [IO.Path]::GetRelativePath($export.Destination, $file.FullName).Replace('\', '/')
+        if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw [AvmConfigurationException]::new("Candidate contains linked path '$path'.")
+        }
+        if ($file.PSIsContainer) { continue }
+        $entry = $export.Manifest[$path]
+        if (-not $entry -or $entry.Path -cne $path) {
+            throw [AvmConfigurationException]::new("Candidate contains unexpected file '$path'.")
+        }
+        $mode = $entry.Mode
+        if (-not $IsWindows) {
+            $mode = if ([IO.File]::GetUnixFileMode($file.FullName) -band [IO.UnixFileMode]::UserExecute) { '100755' } else { '100644' }
+        }
+        $blob = (Invoke-AvmReleaseGit -Root $repo -Arguments @(
+                'hash-object', '-w', '--no-filters', '--', $file.FullName)).StdOut.Trim()
+        "$mode $blob`t$path`0"
+    }
+    $indexPath = Join-Path $repo 'projection-index'
+    [IO.File]::WriteAllText($indexPath, ($index -join ''))
+    $null = Invoke-AvmProcess -FilePath $git -WorkingDirectory $repo -StandardInputPath $indexPath `
+        -ArgumentList @('update-index', '-z', '--index-info')
+    Remove-Item -LiteralPath $indexPath
+    $tree = (Invoke-AvmReleaseGit -Root $repo -Arguments @('write-tree')).StdOut.Trim()
+    Assert-AvmTerraformProjectionTree -Root $repo -Tree $tree -Expected $export.Manifest
+
+    return [pscustomobject]@{
+        Destination = $export.Destination; Manifest = $export.Manifest; ObjectRepository = $repo; Tree = $tree
+        Notes = $notes; Annotation = $annotation; Trailers = $credit.Trailers; ContributorLinks = $credit.ContributorLinks
+    }
+}

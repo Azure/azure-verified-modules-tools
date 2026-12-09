@@ -69,7 +69,8 @@ unmigrated repository in `legacy`. A repository that previously recorded
 disappears.
 
 Publishing-only sync skips module authoring and copies only the configured
-allowlist under `repository-sync/publishing-files/`. It adds missing files
+allowlist under `repository-sync/publishing-files/`: `LICENSE`, `SECURITY.md`,
+`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `SUPPORT.md`. It adds missing files
 and updates only regular files whose Git blobs match current or previous
 reviewed Tools policy. At first cutover, `legacyPolicyBlobs` may approve an
 exact existing blob for a repository and path after matching it to the
@@ -77,6 +78,10 @@ same path in the pinned legacy managed-files source. Do not approve a
 module-owned notice as managed content. Resolve any other collision explicitly
 before retrying. Publishing-only sync reduces existing team write, maintain,
 and admin grants to triage without raising read grants.
+
+Terraform publication preparation uses the same reviewed policy files and blob
+allowlist. It verifies the complete projected Git tree before Terraform
+initialization; validation must use a disposable copy, not the candidate tree.
 It also writes the `tf-<moduleId>` monorepo environment's OIDC subjects and
 the persistent migration marker through
 repository Terraform. Settings and policy work keep `repository-sync-state-<moduleId>`.
@@ -308,7 +313,7 @@ jobs:
 
 #### `.github/workflows/release.yml`
 
-The selector and tag writer both require `TerraformMonorepoRelease = 6`.
+The selector and tag writer both require `TerraformMonorepoRelease = 7`.
 Update the caller pins after a compatible Avm.Authoring package is available
 in the configured source. Avm.Authoring 1.8.0 is rejected.
 

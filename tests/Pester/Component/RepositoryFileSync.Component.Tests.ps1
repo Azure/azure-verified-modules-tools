@@ -315,6 +315,8 @@ Describe 'First publishing-only policy projection' -Tag Component {
             '9e841e7a26e4eb057b24511e7b92d42b257a80e5' -cin $PolicyBlobs['LICENSE'] -and
             'ebf23acad114c34fc4a21ab27c127fccf8f08004' -cin $PolicyBlobs['CONTRIBUTING.md'] -and
             '656f79188d699a791511a7591ca22179d4f43c78' -cin $PolicyBlobs['SECURITY.md'] -and
+            '686e5e7a090b52f0db9acbe001915d0b9b06b06c' -cin $PolicyBlobs['CODE_OF_CONDUCT.md'] -and
+            '72a727815a03b8da373793c414e379f6fada4296' -cin $PolicyBlobs['SUPPORT.md'] -and
             '9e841e7a26e4eb057b24511e7b92d42b257a80e5' -cnotin $PolicyBlobs['CONTRIBUTING.md']
         }
     }

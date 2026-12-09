@@ -12,7 +12,9 @@
   "legacyPolicyBlobs": {
     "Azure/terraform-azurerm-avm-ptn-example-repo": {
       "LICENSE": "9e841e7a26e4eb057b24511e7b92d42b257a80e5",
-      "CONTRIBUTING.md": "ebf23acad114c34fc4a21ab27c127fccf8f08004"
+      "CONTRIBUTING.md": "ebf23acad114c34fc4a21ab27c127fccf8f08004",
+      "CODE_OF_CONDUCT.md": "686e5e7a090b52f0db9acbe001915d0b9b06b06c",
+      "SUPPORT.md": "72a727815a03b8da373793c414e379f6fada4296"
     }
   },
   "repositoryGroups": [
