@@ -446,10 +446,12 @@ Do not turn it into an always-running migration framework.
    only the subject changes from `environment:tf-avm-ptn-example-repo` to
    `environment:avm-validation`. The Azure name, state address, and standalone
    trust must not change. Apply sync upserts `TEST_CLIENT_IDS["tf/ptn/example-repo"]`
-   in `Azure/avm`; preview never writes it. Verify that entry against the
-   dedicated identity. The AVM App must be installed on `Azure/avm` with
+   in `Azure/avm` and reads it back; preview never writes it. Verify the entry
+   against the dedicated identity. The AVM App must be installed on `Azure/avm` with
    Variables write access. Create the shared `avm-validation` environment and the
    repo-level `ARM_TENANT_ID` and `TEST_SUBSCRIPTION_IDS` variables if missing.
+   Monorepo jobs require that pool variable without a secret fallback and reject
+   `.env` overrides of workflow authentication.
    Keep the default OIDC template and `publish-approval` untouched. Pin the
    `Azure/avm` callers to the reviewed Tools revision before opening the import
    PR. Do not import state or set the publishing-only marker. After cutover,

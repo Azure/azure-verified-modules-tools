@@ -17,15 +17,17 @@ function Publish-RepositoryMonorepoClientId {
     $arguments = @('api', '--hostname', 'github.com', '--header', 'Accept: application/vnd.github+json',
         '--header', 'X-GitHub-Api-Version: 2022-11-28', '--header', 'Cache-Control: no-cache')
     $environment = @{ GH_TOKEN = $env:AVM_MONOREPO_VARIABLE_TOKEN }
-    $response = Invoke-RepositorySyncProcess -Command gh -Arguments ($arguments + @('--method', 'GET', $endpoint)) `
-        -EnvVars $environment -TimeoutSec 60
+    $readArguments = $arguments + @('--method', 'GET', $endpoint)
+    $response = Invoke-RepositorySyncProcess -Command gh -Arguments $readArguments -EnvVars $environment -TimeoutSec 60
     $method = 'PATCH'
+    $previousValue = $null
     if ($response.ExitCode -eq 0) {
         $variable = ConvertFrom-AvmStrictJson -Json $response.StdOut
         if ($variable['name'] -cne $name -or $variable['value'] -isnot [string]) {
             throw [InvalidOperationException]::new('GitHub returned a malformed TEST_CLIENT_IDS variable.')
         }
-        $mapping = Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $variable['value'] -Terraform
+        $previousValue = $variable['value']
+        $mapping = Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $previousValue -Terraform
     }
     elseif ($response.StdErr -match '\bHTTP 404\b') {
         $method = 'POST'
@@ -56,5 +58,18 @@ function Publish-RepositoryMonorepoClientId {
     }
     finally {
         Remove-Item -LiteralPath $request -Force
+    }
+    for ($attempt = 0; $attempt -le 3; $attempt++) {
+        $response = Invoke-RepositorySyncProcess -Command gh -Arguments $readArguments -EnvVars $environment -TimeoutSec 60
+        $unchanged = $response.ExitCode -ne 0 -and $null -eq $previousValue -and $response.StdErr -match '\bHTTP 404\b'
+        if ($response.ExitCode -eq 0) {
+            $variable = ConvertFrom-AvmStrictJson -Json $response.StdOut
+            if ($variable['name'] -ceq $name -and $variable['value'] -ceq $value) { return }
+            $unchanged = $variable['name'] -ceq $name -and $variable['value'] -ceq $previousValue
+        }
+        if (-not $unchanged -or $attempt -eq 3) {
+            throw [InvalidOperationException]::new('TEST_CLIENT_IDS write was acknowledged but readback did not confirm it. Inspect the variable before retrying.')
+        }
+        Start-Sleep -Seconds (5 * ($attempt + 1))
     }
 }

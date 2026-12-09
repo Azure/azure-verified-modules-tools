@@ -185,7 +185,7 @@ if ($publishMonorepoIdentity) {
     if ($planOnly -or $allowExampleRepositoryBranchApply -or $repositoryCreationModeEnabled) {
         throw [System.InvalidOperationException]::new('Monorepo identity publication requires a normal repository sync apply on Tools main.')
     }
-    Assert-AvmBamiRepositorySyncRunContext
+    Assert-AvmBamiRepositorySyncRunContext -PlanOnly:$false
     if ($monorepoModuleId) {
         $testModules = $settings.TerraformMonorepo.TestModules
         $monorepoModulePath = if ($null -ne $testModules -and $testModules.PSObject.Properties[$monorepoModuleId]) {

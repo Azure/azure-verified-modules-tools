@@ -176,8 +176,6 @@ jobs:
         shell: pwsh
         env:
           TEST_SUBSCRIPTION_IDS: ${{ vars.TEST_SUBSCRIPTION_IDS }}
-          FALLBACK_SUBSCRIPTION_ID_SECRET: ${{ secrets.ARM_SUBSCRIPTION_ID }}
-          FALLBACK_SUBSCRIPTION_ID_VAR: ${{ vars.ARM_SUBSCRIPTION_ID }}
           SUBSCRIPTION_ORDER: ${{ inputs.subscriptionOrder }}
           JOB_INDEX: ${{ inputs.subscriptionIndex }}
         run: |
@@ -237,14 +235,7 @@ jobs:
               }
           }
           else {
-              $fallback = $env:FALLBACK_SUBSCRIPTION_ID_SECRET
-              if ([string]::IsNullOrWhiteSpace($fallback)) {
-                  $fallback = $env:FALLBACK_SUBSCRIPTION_ID_VAR
-              }
-              if ([string]::IsNullOrWhiteSpace($fallback)) {
-                  throw 'No test subscriptions configured. Set the TEST_SUBSCRIPTION_IDS variable (JSON array of { id, name }), its legacy secret, or an ARM_SUBSCRIPTION_ID secret/variable.'
-              }
-              $subs = @([pscustomobject]@{ id = $fallback; name = $fallback })
+              throw 'No test subscriptions configured. Set the TEST_SUBSCRIPTION_IDS repository variable (JSON array of { id, name }).'
           }
 
           if ([string]::IsNullOrWhiteSpace($env:SUBSCRIPTION_ORDER)) {

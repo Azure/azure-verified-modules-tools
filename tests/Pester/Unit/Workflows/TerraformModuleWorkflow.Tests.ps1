@@ -1478,6 +1478,25 @@ Describe 'Terraform General subscription selection' {
         }
     }
 
+    It 'requires the repository subscription pool without fallback in <Workflow>' -ForEach @(
+        @{ Workflow = 'terraform-monorepo-module.yml' }
+        @{ Workflow = 'terraform-monorepo-e2e.yml' }
+    ) {
+        $definition = ConvertFrom-Yaml (Get-Content -LiteralPath (Join-Path $script:root '.github' 'workflows' $Workflow) -Raw)
+        $selectors = @($definition.jobs.Values | ForEach-Object { $_['steps'] } |
+                Where-Object { $_ -and $_['id'] -cin @('pick', 'pool', 'leg') })
+        $selectors.Count | Should -BeGreaterThan 0
+        $env:FALLBACK_SUBSCRIPTION_ID_SECRET = $script:general.id
+        $env:FALLBACK_SUBSCRIPTION_ID_VAR = $script:general.id
+        foreach ($selector in $selectors) {
+            $selector.env.TEST_SUBSCRIPTION_IDS | Should -BeExactly '${{ vars.TEST_SUBSCRIPTION_IDS }}'
+            $selector.env.Keys | Should -Not -Contain 'FALLBACK_SUBSCRIPTION_ID_SECRET'
+            $selector.env.Keys | Should -Not -Contain 'FALLBACK_SUBSCRIPTION_ID_VAR'
+            $select = [scriptblock]::Create($selector.run)
+            { & $select } | Should -Throw '*Set the TEST_SUBSCRIPTION_IDS repository variable*'
+        }
+    }
+
     It 'filters reserved subscriptions before shuffling, choosing a default, and publishing the matrix pool' {
         $env:TEST_SUBSCRIPTION_IDS = ConvertTo-Json -InputObject @($script:reserved, $script:general, $script:untagged) -Compress
         & $script:reservationScripts.subscriptions
