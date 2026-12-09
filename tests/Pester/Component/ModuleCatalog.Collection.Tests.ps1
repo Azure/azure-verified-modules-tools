@@ -546,6 +546,13 @@ Describe 'Component: module catalog registry collection' -Tag Component {
         }
         { Get-AvmCatalogTerraformRepositories -LegacyPath $TestDrive } | Should -Throw '*GitHub search is incomplete*'
     }
+
+    It 'returns a flat ordered array of repository names' {
+        $values = @(Get-AvmCatalogOrdinal -Values @('Azure/terraform-azurerm-avm-res-b', 'Azure/terraform-azurerm-avm-res-a'))
+        $values | Should -HaveCount 2
+        $values[0] | Should -BeExactly 'Azure/terraform-azurerm-avm-res-a'
+        $values[1] | Should -BeExactly 'Azure/terraform-azurerm-avm-res-b'
+    }
 }
 
 Describe 'Component: Terraform catalog snapshot sources' -Tag Component {
