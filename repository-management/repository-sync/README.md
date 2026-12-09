@@ -432,8 +432,12 @@ Do not turn it into an always-running migration framework.
    out of fleet matrices. Let its in-flight jobs finish and account for reruns from old
    workflow revisions before freezing. Snapshot repository settings, rulesets,
    Actions, environments, variables, default branch, HEAD, and tags.
-1. Set `createMonorepoFederation: true` on the paused group. Run the allowed
-   single-repository manual preview from Tools `main`. Review the one FIC
+1. Set `createMonorepoFederation: true` on the paused group. The paused-dispatch
+   exception is canary-only: from Tools `main`, use a fresh `workflow_dispatch`
+   with `repositories=avm-ptn-example-repo`, `use_workflow_authoring_source=false`,
+   `sync_project_items=false`, `include_closed_project_items=false`,
+   `force_file_update=false`, and `allow_example_repository_branch_apply=false`.
+   Use `plan_only=true` for preview and `plan_only=false` for apply. Review the one FIC
    create on the dedicated BAMI identity and any other ordinary legacy sync
    changes before approving a manual apply. Verify the state binding and
    unchanged legacy trust. Then configure the `Azure/avm` environment,
@@ -483,6 +487,17 @@ Do not turn it into an always-running migration framework.
    sync preserves temporary repository rulesets; retry any policy commit
    blocked by the freeze only after its approved removal. After handoff,
    remove the example from `migration-paused` to return it to fleet sync.
+
+If the canary import is abandoned before metadata lands on `main`, keep it
+paused and drain its jobs. With separate approval, use the existing Terraform
+backend/key, omit only the monorepo federation inputs in a local Terraform
+configuration, and review and apply a targeted saved plan to remove only
+`module.bami[0].azapi_resource.federated_credentials["monorepo-tf-avm-ptn-example-repo"]`.
+Verify that exact credential is absent in Azure and Terraform state and that
+standalone trust is unchanged. Then clear `createMonorepoFederation` in config,
+run a paused canary preview to verify legacy sync, and remove the pause only
+after approved legacy reactivation. Do not clear the flag first: ordinary sync
+rejects the resulting federation delete and leaves the credential in place.
 
 GitHub repository environments, rule changes, Azure federated credentials, and
 workflow-disable/resume operations require their normal live authorization.

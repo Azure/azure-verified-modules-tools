@@ -328,11 +328,18 @@ Describe 'Candidate plan and output safety' {
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*incomplete*'
     }
 
-    It 'permits the exact monorepo FIC create and its subsequent no-op only when configured' {
-        $plan = New-AvmTestRepositorySyncPlan -KnownClient
+    It 'permits the exact monorepo FIC create and no-op only when configured for <Name>' -ForEach @(
+        @{ Name = 'terraform-azurerm-avm-ptn-example-repo'; ModuleId = 'avm-ptn-example-repo' }
+        @{ Name = 'terraform-azapi-avm-res-sql-instancepool'; ModuleId = 'avm-res-sql-instancepool' }
+    ) {
+        $repository = [pscustomobject]@{
+            name = $Name; full_name = "Azure/$Name"; id = $script:repository.id; owner = $script:repository.owner
+        }
+        $plan = New-AvmTestRepositorySyncPlan -KnownClient -Repository $repository.full_name `
+            -IdentityName (Get-AvmTestIdentityName -Repository $repository.full_name)
         $module = $plan.planned_values.root_module.child_modules | Where-Object address -CEQ 'module.bami[0]'
         $identity = $module.resources | Where-Object address -CEQ 'module.bami[0].azapi_resource.identity[0]'
-        $environment = 'tf-avm-ptn-example-repo'
+        $environment = "tf-$ModuleId"
         $fic = ($module.resources | Where-Object address -Like '*"module-pr-check"*') |
             ConvertTo-Json -Depth 100 | ConvertFrom-Json -AsHashtable
         $fic['address'] = "module.bami[0].azapi_resource.federated_credentials[`"monorepo-$environment`"]"
@@ -348,12 +355,12 @@ Describe 'Candidate plan and output safety' {
             change = @{ actions = @('create'); before = $null; after = $fic.values }
         }
         $arguments = @{
-            Plan = $plan; Settings = $script:settings; Repository = $script:repository
+            Plan = $plan; Settings = $script:settings; Repository = $repository
             RepositorySyncRepositoryId = '1239632211'; JobWorkflowPath = $script:planArguments.JobWorkflowPath
             EntraGroupNames = $script:planArguments.EntraGroupNames
         }
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*complete dedicated repository identity*'
-        $arguments['MonorepoModuleId'] = 'avm-ptn-example-repo'
+        $arguments['MonorepoModuleId'] = $ModuleId
         $arguments['TerraformMonorepo'] = [pscustomobject]@{
             Repository = 'Azure/avm'; DefaultBranch = 'main'; OwnerId = 6844498; RepositoryId = 1480483029
         }

@@ -1117,8 +1117,7 @@ function Resolve-AvmRepositorySyncContext {
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
 
-    if ($RepoId -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$' -or
-        $Repository -cnotmatch ('^Azure/terraform-(azurerm|azure|azapi)-' + [regex]::Escape($RepoId) + '$')) {
+    if (-not (Test-AvmCanonicalTerraformRepository -Repository $Repository -ModuleId $RepoId)) {
         throw [System.ArgumentException]::new('Repository sync requires the selected canonical Azure AVM repository.')
     }
     $null = Get-AvmTestIdentityName -Repository $Repository
@@ -1324,7 +1323,7 @@ function Assert-AvmRepositorySyncPlan {
     if ($MonorepoModuleId) {
         if ($null -eq $TerraformMonorepo -or $TerraformMonorepo.Repository -cne 'Azure/avm' -or
             $TerraformMonorepo.DefaultBranch -cne 'main' -or [string]$TerraformMonorepo.OwnerId -cne [string]$Repository.owner.id -or
-            $Repository.full_name -cnotin @("Azure/terraform-azure-$MonorepoModuleId", "Azure/terraform-azurerm-$MonorepoModuleId")) {
+            -not (Test-AvmCanonicalTerraformRepository -Repository $Repository.full_name -ModuleId $MonorepoModuleId)) {
             throw [System.InvalidOperationException]::new('Monorepo federation requires verified Terraform repository configuration.')
         }
         $monorepoFederation = @(Get-AvmTerraformMonorepoFederation -ModuleId $MonorepoModuleId `

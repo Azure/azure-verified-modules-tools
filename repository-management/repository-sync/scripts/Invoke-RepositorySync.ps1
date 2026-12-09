@@ -174,8 +174,7 @@ if ($monorepoModuleId) {
     $target = $repositorySyncContext.Repository
     if ($null -eq $settings.TerraformMonorepo -or $null -eq $target -or
         $target.id -le 0 -or $settings.TerraformMonorepo.OwnerId -ne $target.owner.id -or
-        $monorepoModuleId -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$' -or
-        $target.full_name -cnotin @("Azure/terraform-azure-$monorepoModuleId", "Azure/terraform-azurerm-$monorepoModuleId") -or
+        -not (Test-AvmCanonicalTerraformRepository -Repository $target.full_name -ModuleId $monorepoModuleId) -or
         $null -ne $existingIdentity) {
         throw [System.InvalidOperationException]::new('Monorepo federation requires protected Azure/avm configuration and a verified Terraform repository with a dedicated BAMI identity.')
     }
