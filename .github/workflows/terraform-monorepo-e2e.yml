@@ -695,6 +695,14 @@ jobs:
           Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
           avm -SkipModuleVersionCheck register-features --subscription-id $env:SELECTED_SUBSCRIPTION_ID
 
+      - name: Sign in for E2E resource tagging
+        id: e2e-auth
+        uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c # v3.0.2
+        with:
+          client-id: ${{ env.ARM_CLIENT_ID }}
+          tenant-id: ${{ env.ARM_TENANT_ID }}
+          subscription-id: ${{ steps.azure-local-lock.outputs.enabled == 'true' && steps.azure-local-lock.outputs.subscriptionId || steps.test-environment.outputs.subscriptionId }}
+
       - name: Run end-to-end tests
         id: e2e
         shell: pwsh

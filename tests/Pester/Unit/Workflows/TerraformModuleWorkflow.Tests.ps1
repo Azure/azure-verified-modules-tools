@@ -199,9 +199,12 @@ Describe 'terraform-module reusable workflow' {
             )) {
             $job = (ConvertFrom-Yaml (Get-Content -LiteralPath $path -Raw)).jobs['e2e-test']
             $e2e = @($job.steps | Where-Object { $_['id'] -ceq 'e2e' })[0]
+            $e2eAuth = @($job.steps | Where-Object { $_['id'] -ceq 'e2e-auth' })[0]
             $auth = @($job.steps | Where-Object { $_['id'] -ceq 'cancel-auth' })[0]
             $cleanup = @($job.steps | Where-Object { $_['name'] -ceq 'Clean up Terraform E2E after cancellation' })[0]
             $e2e.env.AVM_TEST_MODULE_PATH | Should -Not -BeNullOrEmpty
+            $e2eAuth.uses | Should -Match '^azure/login@'
+            $e2eAuth.Contains('if') | Should -BeFalse
             $auth.if | Should -Match 'always\(\)'
             $auth.if | Should -Match 'cancelled\(\)'
             $auth.uses | Should -Match '^azure/login@'
@@ -2084,7 +2087,7 @@ Describe 'terraform-module required Azure feature registration' {
 
     It 'adds pinned Azure login only to the protected deployment test jobs' {
         ([regex]::Matches($script:workflow, 'uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c')).Count |
-            Should -Be 5
+            Should -Be 6
         $script:jobs['integration-test'] |
             Should -Match 'environment:.*inputs\.environmentName.*integration-test'
         $script:jobs['e2e-test'] |

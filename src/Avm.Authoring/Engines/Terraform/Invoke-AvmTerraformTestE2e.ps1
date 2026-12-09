@@ -233,19 +233,30 @@ function Invoke-AvmTerraformTestE2e {
                 [IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $Context.Root).Replace('\', '/')
             }
             else { $Context.Root }
-            $resourceTags = if ($Phase -eq 'Cleanup' -and (Test-Path -LiteralPath $originPath -PathType Leaf)) {
-                ConvertFrom-Json -InputObject (Get-Content -LiteralPath $originPath -Raw -ErrorAction Stop) `
-                    -AsHashtable -ErrorAction Stop
+            $resourceTags = $null
+            if ($Phase -eq 'Cleanup' -and (Test-Path -LiteralPath $originPath -PathType Leaf)) {
+                try {
+                    $resourceTags = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $originPath -Raw -ErrorAction Stop) `
+                        -AsHashtable -ErrorAction Stop
+                }
+                catch {
+                    Write-AvmLog -Level Warning -Message 'Terraform origin tags were unreadable; cleanup will use current run evidence.'
+                }
             }
-            else {
-                Get-AvmTestResourceGroupTag -ModulePath $modulePath -TestName $exampleInfo.Name
+            if ($null -eq $resourceTags) {
+                $resourceTags = Get-AvmTestResourceGroupTag -ModulePath $modulePath -TestName $exampleInfo.Name
             }
             if ($Phase -eq 'All') {
-                [IO.File]::WriteAllText(
-                    $originPath,
-                    (ConvertTo-Json -InputObject $resourceTags -Depth 3 -Compress),
-                    [Text.UTF8Encoding]::new($false)
-                )
+                try {
+                    [IO.File]::WriteAllText(
+                        $originPath,
+                        (ConvertTo-Json -InputObject $resourceTags -Depth 3 -Compress),
+                        [Text.UTF8Encoding]::new($false)
+                    )
+                }
+                catch {
+                    Write-AvmLog -Level Warning -Message 'Terraform origin tags could not be persisted for cancellation recovery.'
+                }
             }
             if ($Phase -eq 'Cleanup') {
                 try {
@@ -254,7 +265,7 @@ function Invoke-AvmTerraformTestE2e {
                         -SkipWhenStateAbsent
                     if ($cleanup.TagErrors.Count -gt 0) {
                         $message = 'resource-group origin tagging was incomplete: {0}' -f ($cleanup.TagErrors -join '; ')
-                        $issues.Add((New-AvmE2eIssue -File $rel -Message $message))
+                        $issues.Add((New-AvmE2eIssue -File $rel -Severity warning -Message $message))
                     }
                     if ($cleanup.DestroyResult -and $cleanup.DestroyResult.ExitCode -ne 0) {
                         $detail = if ($cleanup.DestroyResult.StdErr) { $cleanup.DestroyResult.StdErr.Trim() }
@@ -458,7 +469,7 @@ function Invoke-AvmTerraformTestE2e {
                         -WorkingDirectory $exampleDir -Environment $envVars -ResourceTags $resourceTags -Label $rel
                     if ($cleanup.TagErrors.Count -gt 0) {
                         $message = 'resource-group origin tagging was incomplete: {0}' -f ($cleanup.TagErrors -join '; ')
-                        $issues.Add((New-AvmE2eIssue -File $rel -Message $message))
+                        $issues.Add((New-AvmE2eIssue -File $rel -Severity warning -Message $message))
                     }
                     if ($cleanup.DestroyResult.ExitCode -ne 0) {
                         $detail = if ($cleanup.DestroyResult.StdErr) { $cleanup.DestroyResult.StdErr.Trim() }
