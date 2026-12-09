@@ -85,9 +85,8 @@ Describe 'Central test tenant group resolution' {
         $settings.Migration.ModulePath | Should -BeExactly $module.ModulePath
         $settings.Migration.Repository | Should -BeExactly $module.Repository
         $settings.Migration.Environment | Should -BeExactly 'tf-avm-res-edge-site'
-        $settings.Migration.PolicyFiles.target | Should -Be @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md')
-        @($settings.Migration.PolicyFiles | Where-Object { $_.PSObject.Properties['legacyBlob'] }) |
-            Should -BeNullOrEmpty
+        $settings.Migration.PolicyFiles.target |
+            Should -Be @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md')
     }
 
     It 'rejects a sync destination different from its monorepo metadata repository' {

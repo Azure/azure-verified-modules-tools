@@ -147,7 +147,6 @@ function Invoke-RepositoryFileSync {
         [string] $CandidateOutputDirectory,
         [scriptblock] $Prepare,
         [hashtable] $GeneratedFiles = @{},
-        [hashtable] $PolicyBlobs = @{},
         [string[]] $AllowedPaths = @(),
         [switch] $FullCheckout,
         [string] $StableBranch,
@@ -195,10 +194,10 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
     if ($DirectCommit -and (
         $CandidateOutputDirectory -or $StableBranch -or $ReviewOnly -or $VerifyCandidate -or
         $ExpectedActor -or $ValidateChange -or $AllowedPaths.Count -eq 0 -or
-        $ExpectedRepositoryId -le 0 -or -not $ExpectedBaseSha -or $PolicyBlobs.Count -eq 0
+        $ExpectedRepositoryId -le 0 -or -not $ExpectedBaseSha
     )) {
         throw [System.ArgumentException]::new(
-            'Direct repository synchronization requires the expected repository ID, base SHA, and approved policy blobs, and cannot use candidate or pull-request publication options.')
+            'Direct repository synchronization requires the expected repository ID, base SHA, and allowed paths, and cannot use candidate or pull-request publication options.')
     }
     if ($DirectCommit -and [string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
         throw [System.InvalidOperationException]::new(
@@ -288,17 +287,16 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
                 Assert-RepositorySyncFileScope -Paths @($path) -AllowedPaths $AllowedPaths
                 $entry = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('ls-tree', $baseSha, '--', $path)
                 if ($DirectCommit) {
-                    if ($path.Contains('/') -or -not $PolicyBlobs.ContainsKey($path)) {
-                        throw [System.IO.InvalidDataException]::new("Policy synchronization has no approved projection for '$path'.")
+                    if ($path.Contains('/')) {
+                        throw [System.IO.InvalidDataException]::new("Policy synchronization requires a root path: '$path'.")
                     }
                     if ($path -iin $rootEntries -and $path -cnotin $rootEntries) {
                         throw [System.IO.InvalidDataException]::new(
                             "Policy synchronization cannot replace a differently cased path '$path' at $baseSha.")
                     }
-                    if ($entry -and ($entry -cnotmatch '^100(?:644|755) blob ([0-9a-f]{40})\t' -or
-                            $Matches[1] -cnotin $PolicyBlobs[$path])) {
+                    if ($entry -and $entry -cnotmatch '^100(?:644|755) blob [0-9a-f]{40}\t') {
                         throw [System.IO.InvalidDataException]::new(
-                            "Policy synchronization cannot replace module-owned content or a non-regular path '$path' at $baseSha.")
+                            "Policy synchronization cannot replace a non-regular path '$path' at $baseSha.")
                     }
                     $projection = Join-Path $parent 'policy-projection'
                     [System.IO.File]::WriteAllText($projection, [string]$GeneratedFiles[$path], [System.Text.UTF8Encoding]::new($false))

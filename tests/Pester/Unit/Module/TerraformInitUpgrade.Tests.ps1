@@ -36,7 +36,7 @@ Describe 'Terraform init upgrade guard' {
                     $command = $command.Parent
                 }
                 if ($command -is [System.Management.Automation.Language.CommandAst] -and
-                    $command.GetCommandName() -ceq 'Invoke-RepositoryGit') {
+                    $command.GetCommandName() -cin @('Invoke-RepositoryGit', 'Invoke-AvmReleaseGit')) {
                     continue
                 }
                 $container = $literal.Parent

@@ -3,8 +3,7 @@ Describe 'Direct publishing policy against a real Git tree' -Tag Component {
             @{ Scenario = 'missing'; Content = $null; ExpectedStatus = 'Planned'; Failure = '' }
             @{ Scenario = 'ignored'; Content = $null; ExpectedStatus = 'Planned'; Failure = '' }
             @{ Scenario = 'identical'; Content = 'reviewed policy'; ExpectedStatus = 'NoChange'; Failure = '' }
-            @{ Scenario = 'previously projected'; Content = 'previous policy'; ExpectedStatus = 'Planned'; Failure = '' }
-            @{ Scenario = 'module-owned'; Content = 'module notice'; ExpectedStatus = ''; Failure = '*module-owned content*' }
+            @{ Scenario = 'different contents'; Content = 'different license'; ExpectedStatus = 'Planned'; Failure = '' }
             @{ Scenario = 'tree'; Content = 'module notice'; ExpectedStatus = ''; Failure = '*non-regular path*' }
             @{ Scenario = 'different case'; Content = 'module notice'; ExpectedStatus = ''; Failure = '*differently cased path*' }
             @{ Scenario = 'moved base'; Content = 'previous policy'; ExpectedStatus = ''; Failure = '*target branch moved*' }
@@ -36,12 +35,6 @@ Describe 'Direct publishing policy against a real Git tree' -Tag Component {
                 & git -C $root commit --quiet -am 'Advance branch after base validation'
             }
             $before = & git -C $root show-ref
-            $previousPolicyFile = Join-Path $TestDrive 'previous-policy'
-            $currentPolicyFile = Join-Path $TestDrive 'current-policy'
-            [IO.File]::WriteAllText($previousPolicyFile, 'previous policy')
-            [IO.File]::WriteAllText($currentPolicyFile, 'reviewed policy')
-            $allowed = @(& git hash-object $previousPolicyFile $currentPolicyFile)
-
             $script:policyFixtureUri = [UriBuilder]::new('file', '', -1, $root).Uri.AbsoluteUri
             Mock Invoke-RepositoryGit {
                 if ($Arguments[0] -ceq 'clone') {
@@ -50,6 +43,11 @@ Describe 'Direct publishing policy against a real Git tree' -Tag Component {
                 if ($Arguments[0] -ceq 'push') { throw 'A preview cannot push' }
                 $output = & git -C $WorkingDirectory @Arguments
                 if ($LASTEXITCODE -ne 0) { throw "Fixture Git failed: $Arguments ($LASTEXITCODE)" }
+                if ($Arguments[0] -ceq 'update-index') {
+                    (& git -C $WorkingDirectory show ':LICENSE') | Should -BeExactly 'reviewed policy'
+                    @(& git -C $WorkingDirectory diff --cached --name-only | Where-Object { $_ -cne 'LICENSE' }).Count |
+                        Should -Be 0
+                }
                 return ($output -join "`n")
             }
             Mock Invoke-RepositoryGitHubApi {
@@ -67,7 +65,6 @@ Describe 'Direct publishing policy against a real Git tree' -Tag Component {
                     ExpectedBaseSha = $base
                     GeneratedFiles = @{ LICENSE = 'reviewed policy' }
                     AllowedPaths = @('LICENSE')
-                    PolicyBlobs = @{ LICENSE = $allowed }
                 }
                 if ($Failure) {
                     { Invoke-RepositoryFileSync @arguments } | Should -Throw $Failure
@@ -288,9 +285,7 @@ AfterAll {
 }
 
 Describe 'First publishing-only policy projection' -Tag Component {
-    It 'accepts the canary legacy policy blobs at their exact paths and base' {
-        $config = Get-Content -Raw -LiteralPath (Join-Path $script:repoRoot `
-            'repository-management' 'repository-config' 'config.json') | ConvertFrom-Json
+    It 'passes the exact base and all five central policy files to synchronization' {
         . (Join-Path $script:repoRoot 'repository-management' 'repository-sync' 'scripts' 'lib' 'RepositoryConfig.ps1')
         $repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
         $metadata = [pscustomobject]@{
@@ -299,8 +294,8 @@ Describe 'First publishing-only policy projection' -Tag Component {
             Repository = $repository
             RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
         }
-        $migration = Resolve-AvmRepositoryMigration -RepositoryConfig $config `
-            -RepositoryId $metadata.ModuleId -Repository $repository -TerraformModule @($metadata)
+        $migration = Resolve-AvmRepositoryMigration -RepositoryId $metadata.ModuleId `
+            -Repository $repository -TerraformModule @($metadata)
         $migration.RepositoryId = 1015344414
         $base = 'eff84fe32d733464cdcfeca0b15026bba44850cb'
         Mock Get-RepositoryBranchHead { 'eff84fe32d733464cdcfeca0b15026bba44850cb' }
@@ -311,11 +306,9 @@ Describe 'First publishing-only policy projection' -Tag Component {
 
         $result.Status | Should -BeExactly 'Planned'
         Should -Invoke Invoke-RepositoryFileSync -Exactly 1 -ParameterFilter {
-            $ExpectedBaseSha -ceq $base -and
-            '9e841e7a26e4eb057b24511e7b92d42b257a80e5' -cin $PolicyBlobs['LICENSE'] -and
-            'ebf23acad114c34fc4a21ab27c127fccf8f08004' -cin $PolicyBlobs['CONTRIBUTING.md'] -and
-            '656f79188d699a791511a7591ca22179d4f43c78' -cin $PolicyBlobs['SECURITY.md'] -and
-            '9e841e7a26e4eb057b24511e7b92d42b257a80e5' -cnotin $PolicyBlobs['CONTRIBUTING.md']
+            $ExpectedBaseSha -ceq $base -and $ExpectedRepositoryId -eq 1015344414 -and
+            (($AllowedPaths | Sort-Object) -join ',') -ceq 'CODE_OF_CONDUCT.md,CONTRIBUTING.md,LICENSE,SECURITY.md,SUPPORT.md' -and
+            (($GeneratedFiles.Keys | Sort-Object) -join ',') -ceq (($AllowedPaths | Sort-Object) -join ',')
         }
     }
 }
@@ -412,7 +405,6 @@ Describe 'Existing repository-sync publication core' -Tag Component {
             -ExpectedRepositoryId 42 `
             -ExpectedBaseSha $script:state.MainSha `
             -GeneratedFiles @{ LICENSE = 'reviewed license' } `
-            -PolicyBlobs @{ LICENSE = @('e' * 40) } `
             -AllowedPaths @('LICENSE') `
             -CommitMessage 'chore: sync policy [skip ci]'
 

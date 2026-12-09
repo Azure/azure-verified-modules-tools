@@ -130,7 +130,7 @@ console.log(JSON.stringify(outputs));
         $writer.StdErr | Should -Match 'upstream main advanced after approval'
     }
 
-    It 'rejects capability 5 before <Job> can plan or write a release' -ForEach @(
+    It 'rejects capability 6 before <Job> can plan or write a release' -ForEach @(
         @{ Job = 'the selector'; Command = 'Initialize-AvmTerraformReleaseMatrix' }
         @{ Job = 'the writer'; Command = 'Set-AvmTerraformReleaseTags' }
     ) {
@@ -140,14 +140,14 @@ console.log(JSON.stringify(outputs));
         }
         else { $script:writerScript }
         Mock Import-Module
-        Mock Get-Module { @{ PrivateData = @{ AvmCapabilities = @{ TerraformMonorepoRelease = 5 } } } } `
+        Mock Get-Module { @{ PrivateData = @{ AvmCapabilities = @{ TerraformMonorepoRelease = 6 } } } } `
             -ParameterFilter { $Name -eq 'Avm.Authoring' }
         Mock Initialize-AvmTerraformReleaseMatrix { throw 'Unexpected release planning.' }
         Mock Set-AvmTerraformReleaseTags { throw 'Unexpected release writing.' }
         $savedTemp = $env:RUNNER_TEMP
         try {
             $env:RUNNER_TEMP = $TestDrive
-            { & $step } | Should -Throw '*TerraformMonorepoRelease = 6*'
+            { & $step } | Should -Throw '*TerraformMonorepoRelease = 7*'
             Should -Invoke $Command -Exactly 0
         }
         finally {
