@@ -53,10 +53,19 @@ runs:
           Write-Information "Repository selection: $($repositories.Count) explicit repositories." -InformationAction Continue
         }
 
+        $exampleCutoverDispatch = (
+          $env:GITHUB_REPOSITORY -ceq 'Azure/azure-verified-modules-tools' -and
+          $env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch' -and
+          $env:GITHUB_REF -ceq 'refs/heads/main' -and
+          $env:GITHUB_RUN_ATTEMPT -ceq '1' -and
+          $env:REPOSITORIES -ceq 'avm-ptn-example-repo' -and
+          $env:AVM_EXAMPLE_CUTOVER_SAFE_OPTIONS -eq 'true'
+        )
         $matrix = @(Invoke-RepositorySyncLogGroup -Name 'Repository discovery and matrix details' -Action {
           Write-Information "Included IDs: $(ConvertTo-Json -InputObject $repositories -Compress)" -InformationAction Continue
           $selected = @(& (Join-Path $env:AVM_REPOS_ACTION_PATH 'scripts' 'Get-RepositoriesWhereAppInstalled.ps1') `
             -repoFilter $repositories `
+            -exampleCutoverDispatch:$exampleCutoverDispatch `
             -outputDirectory $env:OUTPUT_DIRECTORY)
           Write-Information (ConvertTo-Json -InputObject $selected -Depth 10) -InformationAction Continue
           $selected

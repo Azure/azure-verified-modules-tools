@@ -75,6 +75,13 @@ jobs:
       - name: Generate matrix
         uses: ./repository-management/repository-sync/actions/avm-repos
         id: matrix
+        env:
+          AVM_EXAMPLE_CUTOVER_SAFE_OPTIONS: >-
+            ${{ !inputs.allow_example_repository_branch_apply &&
+                !inputs.use_workflow_authoring_source &&
+                !inputs.force_file_update &&
+                !inputs.sync_project_items &&
+                !inputs.include_closed_project_items }}
         with:
           repositories: ${{ case(github.event_name == 'workflow_dispatch', inputs.repositories, 'All') }}
           clientId: ${{ vars.AVM_APP_CLIENT_ID }}

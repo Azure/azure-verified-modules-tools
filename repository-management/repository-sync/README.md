@@ -426,9 +426,11 @@ Repository sync, catalog cutover, and publication still use protected `main`.
 Run the following as a bounded, approved agent batch for selected repositories.
 Do not turn it into an always-running migration framework.
 
-1. Disable the repository-sync workflow and scheduled triggers. Snapshot live
-   repository settings, rulesets, Actions status, environments, variables,
-   default branch, HEAD, and every tag; preserve the raw responses.
+1. Isolate the selected repository without disabling fleet sync. For the example
+   canary, the `migration-paused` group sets `syncPaused: true` to keep it
+   out of fleet matrices. Let its in-flight jobs finish and account for reruns from old
+   workflow revisions before freezing. Snapshot repository settings, rulesets,
+   Actions, environments, variables, default branch, HEAD, and tags.
 1. Apply the temporary branch and tag freeze. It must prevent create, update,
    and delete for ordinary identities without adding a broad bypass. Before
    using the intended rule JSON, verify in the live repository API that the
@@ -468,7 +470,8 @@ Do not turn it into an always-running migration framework.
    the module, run the release planner against the actual imported tags and
    committed records on `Azure/avm` main. Publishing-only
    sync preserves temporary repository rulesets; retry any policy commit
-   blocked by the freeze only after its approved removal.
+   blocked by the freeze only after its approved removal. After handoff,
+   remove the example from `migration-paused` to return it to fleet sync.
 
 GitHub repository environments, rule changes, Azure federated credentials, and
 workflow-disable/resume operations require their normal live authorization.
