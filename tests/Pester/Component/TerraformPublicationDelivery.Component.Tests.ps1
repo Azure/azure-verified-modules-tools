@@ -159,6 +159,39 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
         { Publish-Fixture } | Should -Throw '*missing tag or complete Release*'
     }
 
+    It 'recovers the pinned candidate and Release from a fresh Tools revision' {
+        $script:state.Interrupt = 'refs/heads/avm-publisher/staging/v0.1.4'
+        { Publish-Fixture } | Should -Throw '*Publication interrupted*'
+        $stage = Invoke-FixtureGit $script:state.Remote @('rev-parse', 'refs/heads/avm-publisher/staging/v0.1.4')
+        $fresh = (New-Item -ItemType Directory -Path (Join-Path $script:root 'fresh-projection')).FullName
+        $null = Invoke-FixtureGit $fresh @('init', '--quiet')
+        [IO.File]::WriteAllText((Join-Path $fresh 'LICENSE'), "Updated policy`n")
+        $null = Invoke-FixtureGit $fresh @('add', 'LICENSE')
+        $script:request.Projection.ObjectRepository = $fresh
+        $script:request.Projection.Tree = $script:request.ValidatedTree = Invoke-FixtureGit $fresh @('write-tree')
+        $script:request.ToolsRevision = 'e' * 40
+        $script:request.PullRequests = @(90)
+
+        $result = Publish-Fixture
+        $result.Commit | Should -BeExactly $stage
+        $result.Tree | Should -Not -Be $script:request.ValidatedTree
+        $script:state.Releases[0].body | Should -Match '/pull/42'
+        $script:state.Releases[0].body | Should -Not -Match '/pull/90'
+        $null = Invoke-FixtureGit $script:state.Remote @('update-ref', 'refs/heads/main', $stage)
+        $null = Invoke-FixtureGit $script:state.Remote @('update-ref', '-d', 'refs/heads/avm-publisher/staging/v0.1.4')
+        $script:request.ExpectedParent = $stage
+        (Publish-Fixture).Status | Should -BeExactly 'Delivered'
+        $script:state.Writes | Should -HaveCount 3
+    }
+
+    It 'blocks an oversized final Release body before staging, without altering the frozen notes' {
+        $notes = 'x' * 125000
+        $script:request.Projection.Notes = $notes
+        { Publish-Fixture } | Should -Throw '*125,000-character limit*'
+        $script:request.Projection.Notes | Should -BeExactly $notes
+        $script:state.Writes | Should -HaveCount 0
+    }
+
     It 'finalizes only an exact matching draft and blocks a conflicting Release' {
         $null = Publish-Fixture
         $script:state.Releases[0].draft = $true
