@@ -75,7 +75,7 @@ Describe 'Repository sync unified driver' -Tag Component {
                 owner = [pscustomobject]@{ login = 'Azure'; id = 6844498 }
             }
             AzureLocalAdapterValue = $null
-            PublishedValue         = $null
+            PublishedVariables     = @{}
         }
         $script:fixture.CandidatePlan.planned_values.outputs.test_settings = @{
             value = ConvertTo-AvmBamiConsumerSettings `
@@ -159,8 +159,7 @@ Describe 'Repository sync unified driver' -Tag Component {
             [Environment]::SetEnvironmentVariable($name, ($null -eq $value ? [NullString]::Value : $value), 'Process')
         }
         Should -Invoke Invoke-RepositorySyncProcess -Exactly 0 -ParameterFilter {
-            $Arguments -notcontains 'repos/Azure/avm/actions/variables/TEST_CLIENT_IDS' -and
-            $Arguments -notcontains 'repos/Azure/avm/actions/variables'
+            -not ($Arguments -like 'repos/Azure/avm/actions/variables*')
         }
         Should -Invoke Start-Process -Exactly 0
     }
@@ -478,7 +477,7 @@ Describe 'Repository sync unified driver' -Tag Component {
         }
     }
 
-    It 'publishes the verified module client ID on a trusted apply' {
+    It 'publishes the verified shared test settings and module client ID on a trusted apply' {
         $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
         $env:AVM_MONOREPO_VARIABLE_TOKEN = 'fixture-token'
         $env:AVM_OFFLINE = '0'
@@ -490,12 +489,14 @@ Describe 'Repository sync unified driver' -Tag Component {
         $fixture = $script:fixture
         Mock Invoke-RepositorySyncProcess ({
             param($Arguments)
-            if ('GET' -in $Arguments -and 'repos/Azure/avm/actions/variables/TEST_CLIENT_IDS' -in $Arguments) {
-                if ($null -eq $fixture.PublishedValue) { return @{ ExitCode = 1; StdErr = 'HTTP 404' } }
-                return @{ ExitCode = 0; StdOut = $fixture.PublishedValue }
+            if ('GET' -in $Arguments -and $Arguments[-1] -like 'repos/Azure/avm/actions/variables/*') {
+                $name = ($Arguments[-1] -split '/')[-1]
+                if (-not $fixture.PublishedVariables.ContainsKey($name)) { return @{ ExitCode = 1; StdErr = 'HTTP 404' } }
+                return @{ ExitCode = 0; StdOut = $fixture.PublishedVariables[$name] }
             }
             if ('POST' -in $Arguments -and 'repos/Azure/avm/actions/variables' -in $Arguments) {
-                $fixture.PublishedValue = Get-Content -LiteralPath $Arguments[-1] -Raw
+                $json = Get-Content -LiteralPath $Arguments[-1] -Raw
+                $fixture.PublishedVariables[(ConvertFrom-Json -InputObject $json).name] = $json
                 return @{ ExitCode = 0 }
             }
             throw 'Unexpected GitHub request in isolated publication test.'
@@ -504,11 +505,17 @@ Describe 'Repository sync unified driver' -Tag Component {
         $null = & $script:driver @script:arguments
 
         Should -Invoke Invoke-TerraformPlanAndApply -Exactly 1 -ParameterFilter { -not $planOnly }
-        Should -Invoke Invoke-RepositorySyncProcess -Exactly 1 -ParameterFilter { 'POST' -in $Arguments }
-        $variable = ConvertFrom-Json -InputObject $fixture.PublishedValue -AsHashtable
+        Should -Invoke Invoke-RepositorySyncProcess -Exactly 3 -ParameterFilter { 'POST' -in $Arguments }
+        $variable = ConvertFrom-Json -InputObject $fixture.PublishedVariables.TEST_CLIENT_IDS -AsHashtable
         $clients = ConvertFrom-Json -InputObject $variable.value -AsHashtable
         $clients.Count | Should -Be 1
         $clients['tf/ptn/example-repo'] | Should -BeExactly '10000000-0000-4000-8000-000000000006'
+        (ConvertFrom-Json -InputObject $fixture.PublishedVariables.ARM_TENANT_ID).value |
+            Should -BeExactly $script:arguments.bamiSettings.TEST_BAMI_TENANT_ID
+        $pool = (ConvertFrom-Json -InputObject $fixture.PublishedVariables.TEST_SUBSCRIPTION_IDS).value | ConvertFrom-Json
+        $planPool = $fixture.CandidatePlan.planned_values.outputs.test_settings.value.test_subscription_ids
+        $pool.id | Should -Be $planPool.id
+        $pool.name | Should -Be $planPool.name
     }
 
     It 'derives publishing-only behavior from matching monorepo metadata' {

@@ -445,11 +445,13 @@ Do not turn it into an always-running migration framework.
    `module.bami[0].azapi_resource.federated_credentials["monorepo-tf-avm-ptn-example-repo"]`:
    only the subject changes from `environment:tf-avm-ptn-example-repo` to
    `environment:avm-validation`. The Azure name, state address, and standalone
-   trust must not change. Apply sync upserts `TEST_CLIENT_IDS["tf/ptn/example-repo"]`
-   in `Azure/avm` and reads it back; preview never writes it. Verify the entry
-   against the dedicated identity. The AVM App must be installed on `Azure/avm` with
-   Variables write access. Create the shared `avm-validation` environment and the
-   repo-level `ARM_TENANT_ID` and `TEST_SUBSCRIPTION_IDS` variables if missing.
+   trust must not change. Apply sync publishes repo-level `ARM_TENANT_ID` and
+   `TEST_SUBSCRIPTION_IDS` in `Azure/avm` from the same verified BAMI settings
+   used for standalone repositories, then upserts `TEST_CLIENT_IDS["tf/ptn/example-repo"]`.
+   Sync verifies each write by reading it back. Preview writes none of these.
+   The AVM App must be installed on `Azure/avm` with Variables write access.
+   Create the shared `avm-validation` environment once if missing; do not set the
+   variables manually. Subsequent eligible sync applies carry tenant and pool refreshes.
    Monorepo jobs require that pool variable without a secret fallback and reject
    `.env` overrides of workflow authentication.
    Keep the default OIDC template and `publish-approval` untouched. Pin the

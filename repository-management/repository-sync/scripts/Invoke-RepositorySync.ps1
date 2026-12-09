@@ -349,14 +349,15 @@ if ($publishIdentity -or (-not $repositoryCreationModeEnabled -and $candidateOut
     }
     $verifiedSettings = ConvertTo-AvmBamiConsumerSettings -Identity $outputs['test_identity']['value'] `
         -Settings $testTenant.Settings -Repository $repositorySyncContext.Repository -ExistingIdentity $existingIdentity
-    $expected = ConvertTo-RepositorySyncTestSettings -Settings $verifiedSettings | ConvertTo-Json -Depth 6 -Compress
+    $validatedSettings = ConvertTo-RepositorySyncTestSettings -Settings $verifiedSettings
+    $expected = ConvertTo-Json -InputObject $validatedSettings -Depth 6 -Compress
     $actual = ConvertTo-RepositorySyncTestSettings -Settings $outputs['test_settings']['value'] | ConvertTo-Json -Depth 6 -Compress
     if ($actual -cne $expected) {
         throw [System.InvalidOperationException]::new('Candidate test settings do not match the verified repository identity and configured test subscriptions.')
     }
     if ($publishIdentity) {
         . (Join-Path $libDir 'MonorepoIdentity.ps1')
-        Publish-RepositoryMonorepoClientId -ModulePath $monorepoModulePath -ClientId $verifiedSettings.client_id
+        Publish-RepositoryMonorepoTestConfiguration -ModulePath $monorepoModulePath -TestSettings $validatedSettings
     }
 }
 
