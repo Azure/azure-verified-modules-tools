@@ -230,7 +230,7 @@ function Save-AvmIssueTriageTargetStateHistory {
         $pages = Invoke-AvmIssueTriageGitHubCli -ArgumentList @(
             'api', '--paginate', '--slurp', "repos/$Repository/issues/$IssueNumber/events?per_page=100")
         $events = [Collections.Generic.List[object]]::new()
-        foreach ($entry in @(Get-AvmIssueTriagePaginatedItem -Pages $pages)) {
+        foreach ($entry in @(Get-AvmIssueTriagePaginatedItem -PaginatedResponse $pages)) {
             $name = Get-AvmIssueTriageJsonProperty -InputObject $entry -Path 'event'
             if ($name -cne 'closed' -and $name -cne 'reopened') { continue }
             $events.Add([ordered]@{

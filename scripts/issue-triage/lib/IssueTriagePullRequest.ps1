@@ -345,10 +345,10 @@ function Add-AvmIssueTriageTimelineCandidate {
         Includes non-closing mentions. A failed fetch or processing step is recorded in the context's error log.
     .PARAMETER Context
         PR evidence context with Repository, IssueNumber, and Errors.
-    .PARAMETER Candidates
+    .PARAMETER CandidateList
         Candidate list that receives the matches.
     .EXAMPLE
-        Add-AvmIssueTriageTimelineCandidate -Context $context -Candidates $candidates
+        Add-AvmIssueTriageTimelineCandidate -Context $context -CandidateList $CandidateList
     .OUTPUTS
         None. Adds to Candidates.
     #>
@@ -356,7 +356,7 @@ function Add-AvmIssueTriageTimelineCandidate {
     [OutputType([void])]
     param(
         [Parameter(Mandatory)] [hashtable] $Context,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Candidates
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $CandidateList
     )
 
     try {
@@ -370,7 +370,7 @@ function Add-AvmIssueTriageTimelineCandidate {
     try {
         $found = [Collections.Generic.List[object]]::new()
         $repositoryUrl = "https://api.github.com/repos/$($Context.Repository)"
-        foreach ($entry in @(Get-AvmIssueTriagePaginatedItem -Pages $pages)) {
+        foreach ($entry in @(Get-AvmIssueTriagePaginatedItem -PaginatedResponse $pages)) {
             if ((Get-AvmIssueTriageJsonProperty -InputObject $entry -Path 'event') -cne 'cross-referenced') { continue }
             $source = Get-AvmIssueTriageJsonProperty -InputObject $entry -Path 'source'
             $issue = if ($source -is [Collections.IDictionary]) { Get-AvmIssueTriageJsonProperty -InputObject $source -Path 'issue' } else { $null }
@@ -384,7 +384,7 @@ function Add-AvmIssueTriageTimelineCandidate {
                         -Body (Get-AvmIssueTriageJsonProperty -InputObject $issue -Path 'body') -Source 'timeline_cross_reference' `
                         -Detail 'Timeline cross-reference on the issue (includes non-closing mentions)'))
         }
-        $Candidates.AddRange($found)
+        $CandidateList.AddRange($found)
     }
     catch {
         Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "timeline: jq processing failed for issue #$($Context.IssueNumber)"
@@ -400,10 +400,10 @@ function Add-AvmIssueTriageReferenceScanCandidate {
         then fetches the remaining commits of any scanned PR with more than 100 commits.
     .PARAMETER Context
         PR evidence context with Repository, IssueNumber, IssueCreated, Configuration, and Errors.
-    .PARAMETER Candidates
+    .PARAMETER CandidateList
         Candidate list that receives the matches.
     .EXAMPLE
-        Add-AvmIssueTriageReferenceScanCandidate -Context $context -Candidates $candidates
+        Add-AvmIssueTriageReferenceScanCandidate -Context $context -CandidateList $CandidateList
     .OUTPUTS
         None. Adds to Candidates.
     #>
@@ -411,7 +411,7 @@ function Add-AvmIssueTriageReferenceScanCandidate {
     [OutputType([void])]
     param(
         [Parameter(Mandatory)] [hashtable] $Context,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Candidates
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $CandidateList
     )
 
     $owner, $name = $Context.Repository.Split('/', 2)
@@ -466,7 +466,7 @@ function Add-AvmIssueTriageReferenceScanCandidate {
             }
             foreach ($candidate in @(Get-AvmIssueTriageCommitCandidate -PullRequest $pr -Pattern $pattern -IssueNumber $number)) { $found.Add($candidate) }
         }
-        $Candidates.AddRange($found)
+        $CandidateList.AddRange($found)
     }
     catch {
         Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "graphql pr scan: jq processing failed for issue #$number"
@@ -511,7 +511,7 @@ function Add-AvmIssueTriageReferenceScanCandidate {
             $pr = Get-AvmIssueTriageJsonProperty -InputObject $response -Path 'data', 'repository', 'pullRequest'
             try {
                 if ($pr -is [Collections.IDictionary]) {
-                    $Candidates.AddRange([object[]]@(Get-AvmIssueTriageCommitCandidate -PullRequest $pr -Pattern $pattern -IssueNumber $number))
+                    $CandidateList.AddRange([object[]]@(Get-AvmIssueTriageCommitCandidate -PullRequest $pr -Pattern $pattern -IssueNumber $number))
                 }
             }
             catch {
@@ -532,10 +532,10 @@ function Add-AvmIssueTriageOpenInventoryCandidate {
         Add open PRs that change, name, or cannot be ruled out for the module; every open PR when unscoped.
     .PARAMETER Context
         PR evidence context with Repository, ModulePath, and Errors; OpenPullRequestTotal is set.
-    .PARAMETER Candidates
+    .PARAMETER CandidateList
         Candidate list that receives the matches.
     .EXAMPLE
-        Add-AvmIssueTriageOpenInventoryCandidate -Context $context -Candidates $candidates
+        Add-AvmIssueTriageOpenInventoryCandidate -Context $context -CandidateList $CandidateList
     .OUTPUTS
         None. Adds to Candidates.
     #>
@@ -543,7 +543,7 @@ function Add-AvmIssueTriageOpenInventoryCandidate {
     [OutputType([void])]
     param(
         [Parameter(Mandatory)] [hashtable] $Context,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Candidates
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $CandidateList
     )
 
     $owner, $name = $Context.Repository.Split('/', 2)
@@ -583,7 +583,7 @@ function Add-AvmIssueTriageOpenInventoryCandidate {
             $candidate['touches_module'] = $touches
             $found.Add($candidate)
         }
-        $Candidates.AddRange($found)
+        $CandidateList.AddRange($found)
     }
     catch {
         Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message 'open pr inventory: jq processing failed'
@@ -600,10 +600,10 @@ function Add-AvmIssueTriageMergedInventoryCandidate {
         Add recently merged default-branch PRs that changed the module, newest merge first.
     .PARAMETER Context
         PR evidence context with Repository, ModulePath, Configuration, and Errors.
-    .PARAMETER Candidates
+    .PARAMETER CandidateList
         Candidate list that receives the matches.
     .EXAMPLE
-        Add-AvmIssueTriageMergedInventoryCandidate -Context $context -Candidates $candidates
+        Add-AvmIssueTriageMergedInventoryCandidate -Context $context -CandidateList $CandidateList
     .OUTPUTS
         None. Adds to Candidates.
     #>
@@ -611,7 +611,7 @@ function Add-AvmIssueTriageMergedInventoryCandidate {
     [OutputType([void])]
     param(
         [Parameter(Mandatory)] [hashtable] $Context,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Candidates
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $CandidateList
     )
 
     $owner, $name = $Context.Repository.Split('/', 2)
@@ -657,7 +657,7 @@ function Add-AvmIssueTriageMergedInventoryCandidate {
             $candidate['touches_module'] = $module -ne ''
             $found.Add($candidate)
         }
-        $Candidates.AddRange($found)
+        $CandidateList.AddRange($found)
     }
     catch {
         Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message 'merged pr inventory: jq processing failed'
@@ -672,10 +672,10 @@ function Add-AvmIssueTriageCommentSearchCandidate {
         Searches for both #N and owner/name#N. Results beyond the search cap are recorded as incomplete evidence.
     .PARAMETER Context
         PR evidence context with Repository, IssueNumber, and Errors.
-    .PARAMETER Candidates
+    .PARAMETER CandidateList
         Candidate list that receives the matches.
     .EXAMPLE
-        Add-AvmIssueTriageCommentSearchCandidate -Context $context -Candidates $candidates
+        Add-AvmIssueTriageCommentSearchCandidate -Context $context -CandidateList $CandidateList
     .OUTPUTS
         None. Adds to Candidates.
     #>
@@ -683,7 +683,7 @@ function Add-AvmIssueTriageCommentSearchCandidate {
     [OutputType([void])]
     param(
         [Parameter(Mandatory)] [hashtable] $Context,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Candidates
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $CandidateList
     )
 
     foreach ($variant in @("#$($Context.IssueNumber)", "$($Context.Repository)#$($Context.IssueNumber)")) {
@@ -707,7 +707,7 @@ function Add-AvmIssueTriageCommentSearchCandidate {
                                 -Body $item['body'] -Source 'issue_number_search_comment' -Detail 'Matched via GitHub search in a PR comment'))
                 }
             }
-            $Candidates.AddRange($found)
+            $CandidateList.AddRange($found)
         }
         catch {
             Add-AvmIssueTriageError -ErrorLog $Context.Errors -ErrorRecord $_ -Message "comment search: jq processing failed for variant $variant"
@@ -726,24 +726,24 @@ function Merge-AvmIssueTriagePullRequestCandidate {
         Merge candidates by PR number, keeping every source and its evidence, sorted by number.
     .DESCRIPTION
         The body excerpt is cut to limits.pullRequestBodyLength code points.
-    .PARAMETER Candidates
+    .PARAMETER CandidateList
         Candidates from every source, possibly with repeated PR numbers.
     .PARAMETER Configuration
         Issue triage configuration from Get-AvmIssueTriageConfiguration.
     .EXAMPLE
-        Merge-AvmIssueTriagePullRequestCandidate -Candidates $candidates -Configuration $configuration
+        Merge-AvmIssueTriagePullRequestCandidate -CandidateList $CandidateList -Configuration $configuration
     .OUTPUTS
         List[object] of OrderedDictionary values, one per PR.
     #>
     [CmdletBinding()]
     [OutputType([System.Collections.Generic.List[object]], [object[]])]
     param(
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Candidates,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $CandidateList,
         [Parameter(Mandatory)] [hashtable] $Configuration
     )
 
     $bodyLength = [int]$Configuration['limits']['pullRequestBodyLength']
-    $sorted = Get-AvmIssueTriageStableSortedItem -InputObject $Candidates.ToArray() -Comparison { param($a, $b) Compare-AvmIssueTriageJsonScalar $a['number'] $b['number'] }
+    $sorted = Get-AvmIssueTriageStableSortedItem -InputObject $CandidateList.ToArray() -Comparison { param($a, $b) Compare-AvmIssueTriageJsonScalar $a['number'] $b['number'] }
     $groups = [Collections.Generic.List[object]]::new()
     foreach ($candidate in $sorted) {
         if ($groups.Count -eq 0 -or (Compare-AvmIssueTriageJsonScalar $groups[$groups.Count - 1][0]['number'] $candidate['number']) -ne 0) {
@@ -792,18 +792,18 @@ function Test-AvmIssueTriageCandidateSource {
         Test whether a merged candidate has any of the named sources.
     .PARAMETER Candidate
         Merged candidate with a sources list.
-    .PARAMETER Names
+    .PARAMETER SourceName
         Source names to look for, compared case-sensitively.
     .EXAMPLE
-        Test-AvmIssueTriageCandidateSource -Candidate $candidate -Names @('timeline_cross_reference')
+        Test-AvmIssueTriageCandidateSource -Candidate $candidate -SourceName @('timeline_cross_reference')
     .OUTPUTS
         Boolean.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
-    param([Parameter(Mandatory)] [Collections.IDictionary] $Candidate, [Parameter(Mandatory)] [string[]] $Names)
+    param([Parameter(Mandatory)] [Collections.IDictionary] $Candidate, [Parameter(Mandatory)] [string[]] $SourceName)
 
-    foreach ($source in @($Candidate['sources'])) { if ($Names -ccontains $source) { return $true } }
+    foreach ($source in @($Candidate['sources'])) { if ($SourceName -ccontains $source) { return $true } }
     return $false
 }
 
@@ -989,12 +989,12 @@ function Save-AvmIssueTriagePullRequestEvidence {
     if (Test-AvmIssueTriageJsonTruthy -Value $created) { $context.IssueCreated = [string]$created }
 
     $candidates = [Collections.Generic.List[object]]::new()
-    Add-AvmIssueTriageTimelineCandidate -Context $context -Candidates $candidates
-    Add-AvmIssueTriageReferenceScanCandidate -Context $context -Candidates $candidates
-    Add-AvmIssueTriageOpenInventoryCandidate -Context $context -Candidates $candidates
-    Add-AvmIssueTriageMergedInventoryCandidate -Context $context -Candidates $candidates
-    Add-AvmIssueTriageCommentSearchCandidate -Context $context -Candidates $candidates
-    try { $merged = Merge-AvmIssueTriagePullRequestCandidate -Candidates $candidates -Configuration $Configuration }
+    Add-AvmIssueTriageTimelineCandidate -Context $context -CandidateList $candidates
+    Add-AvmIssueTriageReferenceScanCandidate -Context $context -CandidateList $candidates
+    Add-AvmIssueTriageOpenInventoryCandidate -Context $context -CandidateList $candidates
+    Add-AvmIssueTriageMergedInventoryCandidate -Context $context -CandidateList $candidates
+    Add-AvmIssueTriageCommentSearchCandidate -Context $context -CandidateList $candidates
+    try { $merged = Merge-AvmIssueTriagePullRequestCandidate -CandidateList $candidates -Configuration $Configuration }
     catch {
         Add-AvmIssueTriageError -ErrorLog $context.Errors -ErrorRecord $_ -Message 'dedupe: jq processing failed'
         $merged = [Collections.Generic.List[object]]::new()
@@ -1011,8 +1011,8 @@ function Save-AvmIssueTriagePullRequestEvidence {
             IssueBodyTokens  = Get-AvmIssueTriageLexicalToken -StopWordSet $Configuration['StopWordSet'] -Text (Get-AvmIssueTriageBodyProse `
                     -Text ([string](Get-AvmIssueTriageJsonFallback -Value $issue['body'] -Fallback '')) -Boilerplate $Configuration['issueFormBoilerplate'])
         }
-        $required = @($merged | Where-Object { Test-AvmIssueTriageCandidateSource -Candidate $_ -Names $script:AvmIssueTriageRequiredSources })
-        $screening = @($merged | Where-Object { -not (Test-AvmIssueTriageCandidateSource -Candidate $_ -Names $script:AvmIssueTriageRequiredSources) })
+        $required = @($merged | Where-Object { Test-AvmIssueTriageCandidateSource -Candidate $_ -SourceName $script:AvmIssueTriageRequiredSources })
+        $screening = @($merged | Where-Object { -not (Test-AvmIssueTriageCandidateSource -Candidate $_ -SourceName $script:AvmIssueTriageRequiredSources) })
         $errorLines = Get-AvmIssueTriageErrorLine -ErrorLog $context.Errors -Configuration $Configuration
         $index = [ordered]@{
             version                     = 1
@@ -1042,8 +1042,8 @@ function Save-AvmIssueTriagePullRequestEvidence {
     }
 
     $numbersWith = {
-        param([string[]] $Names)
-        Get-AvmIssueTriageSortedUniqueNumber -InputObject @($merged | Where-Object { Test-AvmIssueTriageCandidateSource -Candidate $_ -Names $Names } | ForEach-Object { $_['number'] })
+        param([string[]] $SourceName)
+        Get-AvmIssueTriageSortedUniqueNumber -InputObject @($merged | Where-Object { Test-AvmIssueTriageCandidateSource -Candidate $_ -SourceName $SourceName } | ForEach-Object { $_['number'] })
     }
     $exact = & $numbersWith $script:AvmIssueTriageExactSources
     $timeline = & $numbersWith @('timeline_cross_reference')

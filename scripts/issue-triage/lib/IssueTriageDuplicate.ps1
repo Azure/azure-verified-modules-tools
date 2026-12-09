@@ -105,34 +105,34 @@ function Add-AvmIssueTriageDuplicateSearchResult {
         Convert one search page into query summaries and per-issue results, excluding PRs and the target issue.
     .DESCRIPTION
         Each body excerpt is cut to limits.excerptLength code points.
-    .PARAMETER Pages
+    .PARAMETER PaginatedResponse
         Search responses for one query.
     .PARAMETER Query
         Query that produced the pages.
     .PARAMETER Target
         Issue being triaged, excluded from the results.
-    .PARAMETER Results
+    .PARAMETER ResultList
         Result list that receives one entry per matching issue.
     .PARAMETER Configuration
         Issue triage configuration from Get-AvmIssueTriageConfiguration.
     .EXAMPLE
-        Add-AvmIssueTriageDuplicateSearchResult -Pages @($response) -Query 'diagnostic private' -Target 7593 -Results $results -Configuration $configuration
+        Add-AvmIssueTriageDuplicateSearchResult -PaginatedResponse @($response) -Query 'diagnostic private' -Target 7593 -ResultList $ResultList -Configuration $configuration
     .OUTPUTS
         None. Adds to Results.
     #>
     [CmdletBinding()]
     [OutputType([void])]
     param(
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Pages,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $PaginatedResponse,
         [Parameter(Mandatory)] [string] $Query,
         [Parameter(Mandatory)] [long] $Target,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $Results,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [Collections.Generic.List[object]] $ResultList,
         [Parameter(Mandatory)] [hashtable] $Configuration
     )
 
     $excerptLength = [int]$Configuration['limits']['excerptLength']
     $found = [Collections.Generic.List[object]]::new()
-    foreach ($page in $Pages) {
+    foreach ($page in $PaginatedResponse) {
         foreach ($item in @(Get-AvmIssueTriageJsonArrayItem -InputObject (Get-AvmIssueTriageJsonProperty -InputObject $page -Path 'items'))) {
             if ($null -ne (Get-AvmIssueTriageJsonProperty -InputObject $item -Path 'pull_request') -or $item['number'] -eq $Target) { continue }
             $found.Add([ordered]@{
@@ -146,38 +146,38 @@ function Add-AvmIssueTriageDuplicateSearchResult {
                 })
         }
     }
-    $Results.AddRange($found)
+    $ResultList.AddRange($found)
 }
 
 function Get-AvmIssueTriageDuplicateSearchSummary {
     <#
     .SYNOPSIS
         Summarize one query's search pages as its total count and the sorted matching issue numbers.
-    .PARAMETER Pages
+    .PARAMETER PaginatedResponse
         Search responses for one query.
     .PARAMETER Query
         Query that produced the pages.
     .PARAMETER Target
         Issue being triaged, excluded from the numbers.
     .EXAMPLE
-        Get-AvmIssueTriageDuplicateSearchSummary -Pages @($response) -Query 'diagnostic private' -Target 7593
+        Get-AvmIssueTriageDuplicateSearchSummary -PaginatedResponse @($response) -Query 'diagnostic private' -Target 7593
     .OUTPUTS
         OrderedDictionary with query, total_count, and numbers.
     #>
     [CmdletBinding()]
     [OutputType([System.Collections.Specialized.OrderedDictionary])]
     param(
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Pages,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $PaginatedResponse,
         [Parameter(Mandatory)] [string] $Query,
         [Parameter(Mandatory)] [long] $Target
     )
 
-    $numbers = foreach ($page in $Pages) {
+    $numbers = foreach ($page in $PaginatedResponse) {
         foreach ($item in @(Get-AvmIssueTriageJsonArrayItem -InputObject (Get-AvmIssueTriageJsonProperty -InputObject $page -Path 'items'))) {
             if ($null -eq (Get-AvmIssueTriageJsonProperty -InputObject $item -Path 'pull_request') -and $item['number'] -ne $Target) { $item['number'] }
         }
     }
-    $totals = @(foreach ($page in $Pages) { Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $page -Path 'total_count') -Fallback 0 })
+    $totals = @(foreach ($page in $PaginatedResponse) { Get-AvmIssueTriageJsonFallback -Value (Get-AvmIssueTriageJsonProperty -InputObject $page -Path 'total_count') -Fallback 0 })
     return [ordered]@{
         query       = $Query
         total_count = if ($totals.Count -gt 0) { [long]($totals | Measure-Object -Maximum).Maximum } else { [long]0 }
@@ -193,14 +193,14 @@ function Invoke-AvmIssueTriageDuplicateSearch {
         Throws when GitHub returns anything other than a search result object.
     .PARAMETER Repository
         Repository to search, in owner/name form.
-    .PARAMETER Terms
+    .PARAMETER SearchQuery
         Search terms appended after `repo:<Repository> is:issue`.
     .PARAMETER PerPage
         Results per page.
     .PARAMETER Page
         Page number to request; 0 omits the page parameter.
     .EXAMPLE
-        Invoke-AvmIssueTriageDuplicateSearch -Repository Azure/bicep-registry-modules -Terms 'diagnostic private' -PerPage 30
+        Invoke-AvmIssueTriageDuplicateSearch -Repository Azure/bicep-registry-modules -SearchQuery 'diagnostic private' -PerPage 30
     .OUTPUTS
         OrderedDictionary with the search response.
     #>
@@ -208,12 +208,12 @@ function Invoke-AvmIssueTriageDuplicateSearch {
     [OutputType([System.Collections.Specialized.OrderedDictionary], [object[]])]
     param(
         [Parameter(Mandatory)] [string] $Repository,
-        [Parameter(Mandatory)] [string] $Terms,
+        [Parameter(Mandatory)] [string] $SearchQuery,
         [Parameter(Mandatory)] [int] $PerPage,
         [int] $Page = 0
     )
 
-    $arguments = @('api', '-X', 'GET', 'search/issues', '-f', "q=repo:$Repository is:issue $Terms", '-f', "per_page=$PerPage")
+    $arguments = @('api', '-X', 'GET', 'search/issues', '-f', "q=repo:$Repository is:issue $SearchQuery", '-f', "per_page=$PerPage")
     if ($Page -gt 0) { $arguments += @('-f', "page=$Page") }
     $response = Invoke-AvmIssueTriageGitHubCli -ArgumentList $arguments
     if ($response -isnot [Collections.IDictionary]) { throw [IO.InvalidDataException]::new('GitHub search returned an invalid response.') }
@@ -289,10 +289,10 @@ function Save-AvmIssueTriageDuplicateEvidence {
         if ($moduleQuery -and $query -cnotmatch ' (allow|support|custom)$') { $query = "$moduleQuery $query" }
         $queryCount++
         try {
-            $response = Invoke-AvmIssueTriageDuplicateSearch -Repository $Repository -Terms $query -PerPage 30
-            try { $queries.Add((Get-AvmIssueTriageDuplicateSearchSummary -Pages @($response) -Query $query -Target $target)) }
+            $response = Invoke-AvmIssueTriageDuplicateSearch -Repository $Repository -SearchQuery $query -PerPage 30
+            try { $queries.Add((Get-AvmIssueTriageDuplicateSearchSummary -PaginatedResponse @($response) -Query $query -Target $target)) }
             catch { Add-AvmIssueTriageError -ErrorLog $errors -ErrorRecord $_ -Message "search: jq summary failed for query [$query]" }
-            try { Add-AvmIssueTriageDuplicateSearchResult -Pages @($response) -Query $query -Target $target -Results $results -Configuration $Configuration }
+            try { Add-AvmIssueTriageDuplicateSearchResult -PaginatedResponse @($response) -Query $query -Target $target -ResultList $results -Configuration $Configuration }
             catch { Add-AvmIssueTriageError -ErrorLog $errors -ErrorRecord $_ -Message "search: jq extraction failed for query [$query]" }
         }
         catch {
@@ -307,7 +307,7 @@ function Save-AvmIssueTriageDuplicateEvidence {
         $collected = 0
         $total = 0
         for ($page = 1; $page -le $limits['modulePages']; $page++) {
-            try { $pages.Add((Invoke-AvmIssueTriageDuplicateSearch -Repository $Repository -Terms $moduleQuery -PerPage 100 -Page $page)) }
+            try { $pages.Add((Invoke-AvmIssueTriageDuplicateSearch -Repository $Repository -SearchQuery $moduleQuery -PerPage 100 -Page $page)) }
             catch {
                 Add-AvmIssueTriageError -ErrorLog $errors -ErrorRecord $_ -Message "search: gh api failed for module query page $page"
                 break
@@ -320,9 +320,9 @@ function Save-AvmIssueTriageDuplicateEvidence {
         if ($collected -lt $total) {
             Add-AvmIssueTriageError -ErrorLog $errors -Message "search: module query returned $collected of $total results"
         }
-        try { $queries.Add((Get-AvmIssueTriageDuplicateSearchSummary -Pages $pages.ToArray() -Query $moduleQuery -Target $target)) }
+        try { $queries.Add((Get-AvmIssueTriageDuplicateSearchSummary -PaginatedResponse $pages.ToArray() -Query $moduleQuery -Target $target)) }
         catch { Add-AvmIssueTriageError -ErrorLog $errors -ErrorRecord $_ -Message 'search: jq summary failed for module query' }
-        try { Add-AvmIssueTriageDuplicateSearchResult -Pages $pages.ToArray() -Query $moduleQuery -Target $target -Results $results -Configuration $Configuration }
+        try { Add-AvmIssueTriageDuplicateSearchResult -PaginatedResponse $pages.ToArray() -Query $moduleQuery -Target $target -ResultList $results -Configuration $Configuration }
         catch { Add-AvmIssueTriageError -ErrorLog $errors -ErrorRecord $_ -Message 'search: jq extraction failed for module query' }
     }
 

@@ -144,7 +144,7 @@ function Get-AvmIssueTriagePublishedModuleVersion {
     $pages = Invoke-AvmIssueTriageGitHubCli -ArgumentList @(
         'api', '--paginate', '--slurp', "repos/$Repository/git/matching-refs/tags/$ModulePath/")
     $pattern = '^refs/tags/' + [regex]::Escape($ModulePath) + '/([0-9]+\.[0-9]+\.[0-9]+)$'
-    $versions = foreach ($reference in @(Get-AvmIssueTriagePaginatedItem -Pages $pages)) {
+    $versions = foreach ($reference in @(Get-AvmIssueTriagePaginatedItem -PaginatedResponse $pages)) {
         $name = Get-AvmIssueTriageJsonProperty -InputObject $reference -Path 'ref'
         if ($name -is [string]) {
             $match = [regex]::Match($name, $pattern)

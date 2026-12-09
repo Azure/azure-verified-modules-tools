@@ -113,18 +113,18 @@ function ConvertTo-AvmIssueTriageSortedNumberJson {
     <#
     .SYNOPSIS
         Return jq `unique | sort` of the numbers in an array, failing on any non-number.
-    .PARAMETER Values
+    .PARAMETER InputObject
         Array of scalars to sort and deduplicate.
     .EXAMPLE
-        ConvertTo-AvmIssueTriageSortedNumberJson -Values @(62, 50, 62)
+        ConvertTo-AvmIssueTriageSortedNumberJson -InputObject @(62, 50, 62)
     .OUTPUTS
         String with the compact JSON array.
     #>
     [CmdletBinding()]
     [OutputType([string])]
-    param([AllowNull()] [object] $Values)
+    param([AllowNull()] [object] $InputObject)
 
-    $sorted = Get-AvmIssueTriageStableSortedItem -InputObject @(Get-AvmIssueTriageJsonArrayItem -InputObject $Values) -Comparison { param($a, $b) Compare-AvmIssueTriageJsonScalar $a $b }
+    $sorted = Get-AvmIssueTriageStableSortedItem -InputObject @(Get-AvmIssueTriageJsonArrayItem -InputObject $InputObject) -Comparison { param($a, $b) Compare-AvmIssueTriageJsonScalar $a $b }
     $unique = [Collections.Generic.List[object]]::new()
     foreach ($value in $sorted) {
         if ($value -is [Collections.ICollection] -and $value -isnot [string]) { throw [IO.InvalidDataException]::new('Expected scalar values.') }
@@ -227,7 +227,7 @@ function Test-AvmIssueTriagePullRequestStatusContract {
             if ([double]$Status["${prefix}required_inspection_count"] -ne $Status["${prefix}required_inspection_numbers"].Count) { return $false }
         }
         $union = @($Status['exact_required_inspection_numbers']) + @($Status['timeline_required_inspection_numbers']) + @($Status['commit_required_inspection_numbers'])
-        if ((ConvertTo-AvmIssueTriageJson -InputObject $Status['required_inspection_numbers'] -Compress) -cne (ConvertTo-AvmIssueTriageSortedNumberJson -Values $union)) { return $false }
+        if ((ConvertTo-AvmIssueTriageJson -InputObject $Status['required_inspection_numbers'] -Compress) -cne (ConvertTo-AvmIssueTriageSortedNumberJson -InputObject $union)) { return $false }
         $candidateCount = [double]$Status['candidate_count']
         foreach ($name in @('required_inspection_count', 'open_inventory_count', 'merged_inventory_count')) {
             if ([double]$Status[$name] -gt $candidateCount) { return $false }
@@ -275,12 +275,12 @@ function Test-AvmIssueTriagePullRequestIndexContract {
         $screening = $Index['open_inventory_screening']
         if ([double]$Index['required_inspection_count'] -ne $required.Count) { return $false }
         $requiredNumbers = @($required | ForEach-Object { Get-AvmIssueTriageJsonProperty -InputObject $_ -Path 'number' })
-        if ((ConvertTo-AvmIssueTriageJson -InputObject $Index['required_inspection_numbers'] -Compress) -cne (ConvertTo-AvmIssueTriageSortedNumberJson -Values $requiredNumbers)) { return $false }
+        if ((ConvertTo-AvmIssueTriageJson -InputObject $Index['required_inspection_numbers'] -Compress) -cne (ConvertTo-AvmIssueTriageSortedNumberJson -InputObject $requiredNumbers)) { return $false }
         $all = @($required) + @($screening)
         $numbers = @($all | ForEach-Object { Get-AvmIssueTriageJsonProperty -InputObject $_ -Path 'number' })
         $candidateCount = [double]$Index['candidate_count']
         if ($numbers.Count -ne $candidateCount) { return $false }
-        if ((ConvertFrom-AvmIssueTriageJson -Json (ConvertTo-AvmIssueTriageSortedNumberJson -Values $numbers)).Count -ne $candidateCount) { return $false }
+        if ((ConvertFrom-AvmIssueTriageJson -Json (ConvertTo-AvmIssueTriageSortedNumberJson -InputObject $numbers)).Count -ne $candidateCount) { return $false }
         $openCount = @($all | Where-Object { Test-AvmIssueTriageJsonTruthy (Get-AvmIssueTriageJsonProperty -InputObject $_ -Path 'open_inventory') }).Count
         $mergedCount = @($all | Where-Object { Test-AvmIssueTriageJsonTruthy (Get-AvmIssueTriageJsonProperty -InputObject $_ -Path 'merged_inventory') }).Count
         if ($openCount -ne [double]$Index['open_inventory_count']) { return $false }
@@ -403,7 +403,7 @@ function Format-AvmIssueTriageScreeningStatus {
         $sorted = Get-AvmIssueTriageStableSortedItem -InputObject $items -Comparison { param($a, $b) Compare-AvmIssueTriageJsonScalar $a $b }
         return (@($sorted | ForEach-Object { '`#' + (ConvertTo-AvmIssueTriageJson -InputObject $_) + '`' }) -join ', ')
     }
-    $plausible = ConvertFrom-AvmIssueTriageJson -Json (ConvertTo-AvmIssueTriageSortedNumberJson -Values @($Index['open_inventory_screening'] |
+    $plausible = ConvertFrom-AvmIssueTriageJson -Json (ConvertTo-AvmIssueTriageSortedNumberJson -InputObject @($Index['open_inventory_screening'] |
                 Where-Object { Test-AvmIssueTriageJsonTrue (Get-AvmIssueTriageJsonProperty -InputObject $_ -Path 'lexical_relevance', 'plausible') } |
                 ForEach-Object { $_['number'] }))
     $text = { param($Value) ConvertTo-AvmIssueTriageJson -InputObject $Value }

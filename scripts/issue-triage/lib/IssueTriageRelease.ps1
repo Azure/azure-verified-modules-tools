@@ -6,10 +6,10 @@ function New-AvmIssueTriageReleaseBudget {
         Create the shared request count and time budget for the release lookup.
     .PARAMETER OutputDirectory
         Directory that receives release-status.json.
-    .PARAMETER Limits
+    .PARAMETER ReleaseConfiguration
         The configuration's release section with requestLimit, deadlineSeconds, and requestTimeoutSeconds.
     .EXAMPLE
-        New-AvmIssueTriageReleaseBudget -OutputDirectory /tmp/gh-aw/agent -Limits $configuration['release']
+        New-AvmIssueTriageReleaseBudget -OutputDirectory /tmp/gh-aw/agent -ReleaseConfiguration $configuration['release']
     .OUTPUTS
         Hashtable with the budget, the release status path, and the lookup state.
     #>
@@ -18,7 +18,7 @@ function New-AvmIssueTriageReleaseBudget {
     [OutputType([hashtable])]
     param(
         [Parameter(Mandatory)] [string] $OutputDirectory,
-        [Parameter(Mandatory)] [hashtable] $Limits
+        [Parameter(Mandatory)] [hashtable] $ReleaseConfiguration
     )
 
     return @{
@@ -27,10 +27,10 @@ function New-AvmIssueTriageReleaseBudget {
         HasRelease      = $null
         LatestTag       = ''
         RequestCount    = 0
-        RequestLimit    = [int]$Limits['requestLimit']
+        RequestLimit    = [int]$ReleaseConfiguration['requestLimit']
         Deadline        = [Diagnostics.Stopwatch]::StartNew()
-        DeadlineSeconds = [int]$Limits['deadlineSeconds']
-        TimeoutSeconds  = [int]$Limits['requestTimeoutSeconds']
+        DeadlineSeconds = [int]$ReleaseConfiguration['deadlineSeconds']
+        TimeoutSeconds  = [int]$ReleaseConfiguration['requestTimeoutSeconds']
         Exhausted       = $false
     }
 }
@@ -258,13 +258,13 @@ function Get-AvmIssueTriagePullRequestReleaseStatus {
         Current commit SHA of the default branch.
     .PARAMETER Number
         PR number.
-    .PARAMETER Tags
+    .PARAMETER ReleaseTag
         Module tags, newest first.
-    .PARAMETER TagCommits
+    .PARAMETER TagCommitCache
         Cache of tag commit SHAs shared across PRs; failed lookups are cached as empty strings.
     .EXAMPLE
         Get-AvmIssueTriagePullRequestReleaseStatus -State $state -Repository Azure/bicep-registry-modules -DefaultBranch main `
-            -DefaultSha $defaultSha -Number 7600 -Tags $tags -TagCommits @{}
+            -DefaultSha $defaultSha -Number 7600 -ReleaseTag $ReleaseTag -TagCommitCache @{}
     .OUTPUTS
         Ordered dictionary with number, status, reason, and release_tag.
     #>
@@ -276,8 +276,8 @@ function Get-AvmIssueTriagePullRequestReleaseStatus {
         [Parameter(Mandatory)] [string] $DefaultBranch,
         [Parameter(Mandatory)] [string] $DefaultSha,
         [Parameter(Mandatory)] [long] $Number,
-        [Parameter(Mandatory)] [string[]] $Tags,
-        [Parameter(Mandatory)] [hashtable] $TagCommits
+        [Parameter(Mandatory)] [string[]] $ReleaseTag,
+        [Parameter(Mandatory)] [hashtable] $TagCommitCache
     )
 
     $result = {
@@ -305,18 +305,18 @@ function Get-AvmIssueTriagePullRequestReleaseStatus {
 
     $status = 'awaiting_release'
     $reason = 'all_releases_precede_merge_commit'
-    foreach ($tag in $Tags) {
-        if (-not $TagCommits.ContainsKey($tag)) {
-            try { $TagCommits[$tag] = Resolve-AvmIssueTriageCommitSha -State $State -Repository $Repository -Reference "refs/tags/$tag" }
-            catch { $TagCommits[$tag] = '' }
+    foreach ($tag in $ReleaseTag) {
+        if (-not $TagCommitCache.ContainsKey($tag)) {
+            try { $TagCommitCache[$tag] = Resolve-AvmIssueTriageCommitSha -State $State -Repository $Repository -Reference "refs/tags/$tag" }
+            catch { $TagCommitCache[$tag] = '' }
         }
-        if (-not $TagCommits[$tag]) {
+        if (-not $TagCommitCache[$tag]) {
             $status = 'unknown'
             $reason = 'release_tag_unavailable'
             if ($State.Exhausted) { break }
             continue
         }
-        try { $relation = Get-AvmIssueTriageCommitRelation -State $State -Repository $Repository -Base $mergeSha -Head $TagCommits[$tag] }
+        try { $relation = Get-AvmIssueTriageCommitRelation -State $State -Repository $Repository -Base $mergeSha -Head $TagCommitCache[$tag] }
         catch {
             $status = 'unknown'
             $reason = 'release_comparison_unavailable'
@@ -362,7 +362,7 @@ function Save-AvmIssueTriageReleaseStatus {
         [Parameter(Mandatory)] [hashtable] $Configuration
     )
 
-    $state = New-AvmIssueTriageReleaseBudget -OutputDirectory $OutputDirectory -Limits $Configuration['release']
+    $state = New-AvmIssueTriageReleaseBudget -OutputDirectory $OutputDirectory -ReleaseConfiguration $Configuration['release']
     if (-not $PSCmdlet.ShouldProcess($state.Path, 'Write release status')) { return }
     Write-AvmIssueTriageUnknownReleaseStatus -State $state -Reason 'lookup_incomplete'
     try {
@@ -372,7 +372,7 @@ function Save-AvmIssueTriageReleaseStatus {
             if ($value -isnot [Collections.Generic.List[object]]) { throw [IO.InvalidDataException]::new("Missing $name.") }
             Get-AvmIssueTriageJsonArrayItem -InputObject $value
         }
-        $numbers = ConvertFrom-AvmIssueTriageJson -Json (ConvertTo-AvmIssueTriageSortedNumberJson -Values @($entries | ForEach-Object { Get-AvmIssueTriageJsonProperty -InputObject $_ -Path 'number' }))
+        $numbers = ConvertFrom-AvmIssueTriageJson -Json (ConvertTo-AvmIssueTriageSortedNumberJson -InputObject @($entries | ForEach-Object { Get-AvmIssueTriageJsonProperty -InputObject $_ -Path 'number' }))
         foreach ($number in $numbers) {
             if ($number -isnot [long] -or $number -le 0) { throw [IO.InvalidDataException]::new('Candidate numbers must be positive integers.') }
         }
@@ -419,7 +419,7 @@ function Save-AvmIssueTriageReleaseStatus {
     $prs = [Collections.Generic.List[object]]::new()
     foreach ($number in $state.Numbers) {
         $prs.Add((Get-AvmIssueTriagePullRequestReleaseStatus -State $state -Repository $Repository -DefaultBranch $DefaultBranch `
-                    -DefaultSha $defaultSha -Number $number -Tags $tags -TagCommits $tagCommits))
+                    -DefaultSha $defaultSha -Number $number -ReleaseTag $tags -TagCommitCache $tagCommits))
     }
     Write-AvmIssueTriageJsonFile -Path $state.Path -InputObject ([ordered]@{
             version = 1; loaded = $true; has_release = $true; latest_tag = $state.LatestTag
