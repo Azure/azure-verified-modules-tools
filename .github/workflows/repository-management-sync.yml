@@ -33,6 +33,9 @@ on:
         description: 'Also add closed issues and closed/merged PRs to the project (heavy historical back-fill). Off by default.'
         default: false
         type: boolean
+      example_cutover_plan_sha256:
+        description: 'Approved preview fingerprint for the temporary example cutover apply.'
+        type: string
       project_lookback_days:
         description: 'Only add issues/PRs updated in the last N days (keeps runs under API rate limits). Use 0 to disable the look-back and sweep everything not already on the project (one-off initial back-fill).'
         default: '3'
@@ -60,14 +63,17 @@ jobs:
       - name: Authorize example repository branch apply
         if: github.event_name == 'workflow_dispatch' && inputs.allow_example_repository_branch_apply
         shell: pwsh
+        env:
+          SYNC_REQUESTED_REPOSITORIES: ${{ inputs.repositories }}
+          SYNC_PLAN_ONLY: ${{ inputs.plan_only }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_REPOSITORY -cne 'Azure/azure-verified-modules-tools' -or
               $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
               $env:GITHUB_REF -notmatch '^refs/heads/[^/\r\n][^\r\n]*$' -or
               $env:GITHUB_REF -ceq 'refs/heads/main' -or
-              "${{ inputs.plan_only }}".ToLowerInvariant() -ne 'false' -or
-              "${{ inputs.repositories }}" -cne 'avm-ptn-example-repo') {
+              $env:SYNC_PLAN_ONLY -ne 'false' -or
+              $env:SYNC_REQUESTED_REPOSITORIES -cne 'avm-ptn-example-repo') {
             throw [System.InvalidOperationException]::new(
               'The branch-apply opt-in is limited to one manual avm-ptn-example-repo apply from a non-main tools branch.')
           }
@@ -75,6 +81,13 @@ jobs:
       - name: Generate matrix
         uses: ./repository-management/repository-sync/actions/avm-repos
         id: matrix
+        env:
+          AVM_EXAMPLE_CUTOVER_SAFE_OPTIONS: >-
+            ${{ !inputs.allow_example_repository_branch_apply &&
+                !inputs.use_workflow_authoring_source &&
+                !inputs.force_file_update &&
+                !inputs.sync_project_items &&
+                !inputs.include_closed_project_items }}
         with:
           repositories: ${{ case(github.event_name == 'workflow_dispatch', inputs.repositories, 'All') }}
           clientId: ${{ vars.AVM_APP_CLIENT_ID }}
@@ -111,6 +124,7 @@ jobs:
           persist-credentials: false
 
       - name: Checkout Terraform monorepo metadata
+        id: monorepo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Azure/avm
@@ -251,6 +265,8 @@ jobs:
           SYNC_PLAN_ONLY: ${{ inputs.plan_only }}
           SYNC_ALLOW_EXAMPLE_APPLY: ${{ inputs.allow_example_repository_branch_apply }}
           SYNC_FORCE_FILE_UPDATE: ${{ inputs.force_file_update }}
+          AVM_EXAMPLE_CUTOVER_PLAN_SHA256: ${{ inputs.example_cutover_plan_sha256 }}
+          AVM_EXAMPLE_CUTOVER_MONOREPO_SHA: ${{ steps.monorepo.outputs.commit }}
           SYNC_REPO_NAME: ${{ matrix.repoName }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           AVM_APP_BOT_LOGIN: ${{ vars.AVM_APP_BOT_LOGIN }}

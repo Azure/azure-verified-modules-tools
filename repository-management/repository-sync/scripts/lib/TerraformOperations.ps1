@@ -362,13 +362,17 @@ function Invoke-RepositorySyncBamiStateRotation {
         [Parameter(Mandatory)] [string] $BlobName,
         [Parameter(Mandatory)] [ValidateSet('Repository', 'Bicep')] [string] $Kind,
         [Parameter(Mandatory)] [hashtable] $Environment,
-        [hashtable] $LockRecovery = @{}
+        [hashtable] $LockRecovery = @{},
+        [switch] $RefuseRotation
     )
 
     $state = Invoke-RepositorySyncTerraform -Root $Root -Environment $Environment `
         -Arguments @('show', '-json') -Json
     $rotation = Get-RepositorySyncBamiStateRotation -State $state -Settings $Settings -Kind $Kind
     if (-not $rotation.Rotated) { return $false }
+    if ($RefuseRotation) {
+        throw [System.InvalidOperationException]::new('Example cutover cannot rotate BAMI state.')
+    }
     if ($rotation.Addresses.Count -eq 0) {
         throw [System.InvalidOperationException]::new('BAMI rotation was detected without a state address to forget.')
     }
@@ -437,6 +441,62 @@ terraform {
     return $issueLog
 }
 
+function Assert-RepositorySyncExampleCutoverPlan {
+    param(
+        [System.Collections.IDictionary] $Plan,
+        [hashtable] $Imports,
+        [bool] $PlanOnly,
+        [string[]] $Revisions,
+        [string] $ApprovedHash
+    )
+
+    $expected = @{}
+    foreach ($key in $Imports.Keys) {
+        $expected["module.bami[0].azapi_resource.federated_credentials[`"$key`"]"] = $Imports[$key]
+    }
+    $found = 0
+    $imported = 0
+    $deltas = @(
+        foreach ($resource in $Plan['resource_changes']) {
+            if ($resource['mode'] -cne 'managed') { continue }
+            $address = $resource['address']
+            $change = $resource['change']
+            $import = $change['importing']
+            $noOp = @($change['actions']).Count -eq 1 -and $change['actions'][0] -ceq 'no-op'
+            if ($resource['previous_address'] -or $resource['deposed']) {
+                throw [System.InvalidOperationException]::new("Example cutover cannot move or reconcile deposed state at '$address'.")
+            }
+            if ($expected.ContainsKey($address)) {
+                $id = $expected[$address]
+                $resourceId = $id.Split('?')[0]
+                if (-not $noOp -or $change['after'] -isnot [System.Collections.IDictionary] -or
+                    $change['after']['id'] -ine $resourceId -or
+                    ($null -ne $import -and $import['id'] -cne $id) -or
+                    ($null -eq $import -and ($change['before'] -isnot [System.Collections.IDictionary] -or
+                        $change['before']['id'] -ine $resourceId))) {
+                    throw [System.InvalidOperationException]::new("Example cutover requires the unchanged expected FIC at '$address'.")
+                }
+                $found++
+            }
+            elseif ($null -ne $import -or (-not $noOp -and -not $address.StartsWith('module.github.', [StringComparison]::Ordinal))) {
+                throw [System.InvalidOperationException]::new("Example cutover plan contains an unexpected import or non-GitHub write at '$address'.")
+            }
+            if ($null -ne $import) { $imported++ }
+            if (-not $noOp -or $null -ne $import) { $resource }
+        }
+    )
+    if ($expected.Count -ne 2 -or $found -ne 2 -or ($imported -ne 2 -and (-not $PlanOnly -or $imported -ne 0))) {
+        throw [System.InvalidOperationException]::new('Example cutover apply requires two no-op imports; verification allows two already-bound FICs only in plan mode.')
+    }
+    $evidence = [ordered]@{ revisions = $Revisions; changes = @($deltas | Sort-Object { $_['address'] }) }
+    $json = ConvertTo-Json -InputObject $evidence -Depth 100 -Compress
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($json))).ToLowerInvariant()
+    if (-not $PlanOnly -and $hash -cne $ApprovedHash) {
+        throw [System.InvalidOperationException]::new('Example cutover saved plan does not match the approved preview.')
+    }
+    Write-Information "Example cutover plan fingerprint: $hash" -InformationAction Continue
+}
+
 function Invoke-TerraformPlanAndApply {
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -457,7 +517,10 @@ function Invoke-TerraformPlanAndApply {
         [string] $repositorySyncRepositoryId,
         [string[]] $entraGroupNames = @(),
         [AllowNull()] [System.Collections.IDictionary] $existingIdentity,
-        [string] $jobWorkflowPath
+        [string] $jobWorkflowPath,
+        [hashtable] $exampleCutoverFederationImports,
+        [string[]] $exampleCutoverRevisions,
+        [string] $exampleCutoverApprovedHash
     )
 
     if (-not $PSCmdlet.ShouldProcess($orgAndRepoName, 'Plan repository configuration and test identity')) {
@@ -477,12 +540,19 @@ function Invoke-TerraformPlanAndApply {
         }
     }
     $planPath = Join-Path $terraformModulePath "$repoId.tfplan"
+    $exampleCutover = $null -ne $exampleCutoverFederationImports
+    if ($exampleCutover -and ($lockRecovery.Count -eq 0 -or $null -eq $bamiSettings -or
+            $exampleCutoverRevisions.Count -ne 2 -or @($exampleCutoverRevisions -cnotmatch '^[0-9a-f]{40}$').Count -gt 0 -or
+            (-not $planOnly -and $exampleCutoverApprovedHash -cnotmatch '^[0-9a-f]{64}$'))) {
+        throw [System.InvalidOperationException]::new('Example cutover requires the verified backend, both checked-out commit SHAs and an approved fingerprint for apply.')
+    }
     if ($null -ne $bamiSettings -and $lockRecovery.Count -gt 0) {
         $null = Invoke-RepositorySyncBamiStateRotation `
             -Root $terraformModulePath -Settings $bamiSettings `
             -Backend ([pscustomobject]$lockRecovery) -BlobName "$repoId.tfstate" -Kind Repository `
-            -Environment $environment -LockRecovery $lockRecovery
+            -Environment $environment -LockRecovery $lockRecovery -RefuseRotation:$exampleCutover
     }
+    if ($exampleCutover) { $lockRecovery = @{} }
     Invoke-RepositorySyncTerraform -Root $terraformModulePath -Environment $environment -LockRecovery $lockRecovery -Arguments @(
         'plan', '-input=false', '-no-color', '-lock-timeout=5m', "-out=$planPath"
     )
@@ -493,6 +563,10 @@ function Invoke-TerraformPlanAndApply {
         -ExistingIdentity $existingIdentity `
         -JobWorkflowPath $jobWorkflowPath `
         -ResourceTypesThatCannotBeDestroyed $resourceTypesThatCannotBeDestroyed
+    if ($exampleCutover) {
+        Assert-RepositorySyncExampleCutoverPlan -Plan $plan -Imports $exampleCutoverFederationImports `
+            -PlanOnly $planOnly -Revisions $exampleCutoverRevisions -ApprovedHash $exampleCutoverApprovedHash
+    }
     if (-not $planOnly -and $PSCmdlet.ShouldProcess($orgAndRepoName, 'Apply the verified saved repository plan')) {
         Invoke-RepositorySyncTerraform -Root $terraformModulePath -Environment $environment -LockRecovery $lockRecovery -Arguments @(
             'apply', '-input=false', '-no-color', '-lock-timeout=5m', $planPath

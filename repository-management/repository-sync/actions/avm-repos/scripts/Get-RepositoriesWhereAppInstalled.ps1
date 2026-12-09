@@ -4,7 +4,9 @@
 param(
   [array]$repoFilter = @(),
   [array]$validProviders = @("azure", "azurerm", "azapi"),
-  [string]$outputDirectory = "."
+  [string]$outputDirectory = ".",
+  [switch]$exampleCutoverDispatch,
+  [string]$repoConfigFilePath = (Join-Path $PSScriptRoot '..' '..' '..' '..' 'repository-config' 'config.json')
 )
 
 Set-StrictMode -Version 3.0
@@ -16,6 +18,7 @@ $null = Import-Module -Name $manifest -Scope Local -Force -ErrorAction Stop
 . (Join-Path $syncRoot 'scripts' 'lib' 'RepoTree.ps1')
 . (Join-Path $syncRoot 'scripts' 'lib' 'RepositoryDiscovery.ps1')
 . (Join-Path $syncRoot 'scripts' 'lib' 'RepositoryMetadata.ps1')
+. (Join-Path $syncRoot 'scripts' 'lib' 'RepositoryConfig.ps1')
 
 Write-Host "Generating matrix for AVM repositories"
 
@@ -24,6 +27,10 @@ $repos = [System.Collections.Generic.List[object]]::new()
 Write-Host "Getting repositories from app installation"
 
 $installedRepositories = @(Get-RepositoryInstalledRepositories)
+$repositoryConfig = Get-Content -LiteralPath $repoConfigFilePath -Raw | ConvertFrom-Json -AsHashtable
+$groups = @($repositoryConfig['repositoryGroups'])
+$pausedExampleDispatch = $exampleCutoverDispatch -and
+  (Resolve-RepositorySyncPaused -Groups $groups -RepoId 'avm-ptn-example-repo')
 
 $issues = [System.Collections.Generic.List[object]]::new()
 
@@ -45,6 +52,16 @@ foreach ($installedRepository in $installedRepositories | Sort-Object -Property 
   $moduleName = $identity.ModuleName
   if ($repoFilter.Count -gt 0 -and $repoFilter -notcontains $moduleName)
   {
+    continue
+  }
+  if ($pausedExampleDispatch -and ($installedRepository.id -ne 1015344414 -or
+      $installedRepository.full_name -cne 'Azure/terraform-azurerm-avm-ptn-example-repo'))
+  {
+    continue
+  }
+  if (-not $pausedExampleDispatch -and (Resolve-RepositorySyncPaused -Groups $groups -RepoId $moduleName))
+  {
+    Write-Host "Skipping $($installedRepository.full_name) because repository sync is paused."
     continue
   }
   $moduleType = $identity.ModuleType
@@ -84,6 +101,11 @@ foreach ($installedRepository in $installedRepositories | Sort-Object -Property 
     repoSubType         = $moduleType
     repoMetaData        = $metadata.Metadata
   })
+}
+
+if ($pausedExampleDispatch -and $repos.Count -ne 1)
+{
+  throw [System.InvalidOperationException]::new('Example cutover requires exactly one verified repository in the matrix.')
 }
 
 if ($issues.Count -gt 0)

@@ -8,6 +8,7 @@ BeforeAll {
     . (Join-Path $script:repoRoot (
             'repository-management/repository-sync/scripts/lib/TerraformOperations.ps1'
         ))
+        . (Join-Path $script:repoRoot 'repository-management/repository-sync/scripts/lib/TestTenant.ps1')
 }
 
 Describe 'Invoke-TerraformInit' {
@@ -242,6 +243,101 @@ Describe 'Invoke-RepositorySyncBamiStateRotation' {
         $script:commands | Should -HaveCount 1
         Should -Invoke Invoke-RepositorySyncProcess -Exactly 0
     }
+
+    It 'refuses example cutover rotation before backing up or forgetting state' {
+        $state = New-RotationState -TenantId '20000000-0000-4000-8000-000000000001' `
+            -SubscriptionId $script:settings.TEST_BAMI_ADMIN_SUBSCRIPTION_ID -Addresses @('module.bami[0]')
+        Mock Invoke-RepositorySyncTerraform { $state }
+        Mock Save-RepositorySyncTerraformStateBackup { throw 'Unexpected state backup.' }
+
+        {
+            Invoke-RepositorySyncBamiStateRotation -Root $script:rotationRoot -Settings $script:settings `
+                -Backend $script:backend -BlobName 'example.tfstate' -Kind Repository -Environment @{} -RefuseRotation
+        } | Should -Throw '*cannot rotate BAMI state*'
+        Should -Invoke Invoke-RepositorySyncTerraform -Exactly 1
+        Should -Invoke Save-RepositorySyncTerraformStateBackup -Exactly 0
+    }
+}
+
+Describe 'Example cutover saved plan' {
+    BeforeEach {
+        $script:imports = @{}
+        $script:plan = @{
+            resource_changes = @(
+                foreach ($key in 'monorepo-tf-avm-ptn-example-repo', 'monorepo-e2e-tf-avm-ptn-example-repo') {
+                    $id = "/subscriptions/fake/resourceGroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/uami/federatedIdentityCredentials/$key"
+                    $script:imports[$key] = "$id`?api-version=2025-01-31-preview"
+                    @{
+                        address = "module.bami[0].azapi_resource.federated_credentials[`"$key`"]"
+                        mode = 'managed'
+                        change = @{ actions = @('no-op'); importing = @{ id = $script:imports[$key] }; after = @{ id = $id } }
+                    }
+                }
+            )
+        }
+        $script:parameters = @{
+            terraformModulePath = $TestDrive
+            orgAndRepoName = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            repoId = 'avm-ptn-example-repo'
+            stateStorageAccountName = 'example'
+            bamiSettings = @{}
+            jobWorkflowPath = 'test'
+            exampleCutoverFederationImports = $script:imports
+            exampleCutoverRevisions = @(('a' * 40), ('b' * 40))
+        }
+        Mock Invoke-RepositorySyncBamiStateRotation {}
+        Mock Assert-AvmRepositorySyncPlan {}
+        Mock Invoke-RepositorySyncTerraform {
+            if ($Arguments[0] -ceq 'show') { return $script:plan }
+        }
+    }
+
+    It 'applies only the saved plan matching the approved preview' {
+        $log = Invoke-TerraformPlanAndApply @script:parameters -PlanOnly $true 6>&1
+        $fingerprint = $log | Where-Object { $_ -is [System.Management.Automation.InformationRecord] -and $_.MessageData -like '*fingerprint:*' }
+        $hash = ([string]$fingerprint.MessageData).Split(' ')[-1]
+        $hash | Should -Match '^[0-9a-f]{64}$'
+        $null = Invoke-TerraformPlanAndApply @script:parameters -exampleCutoverApprovedHash $hash
+        Should -Invoke Invoke-RepositorySyncTerraform -Exactly 1 -ParameterFilter {
+            $Arguments[0] -ceq 'apply' -and $Arguments[-1] -ceq (Join-Path $TestDrive 'avm-ptn-example-repo.tfplan')
+        }
+    }
+
+    It 'blocks writes for <Scenario>' -ForEach @(
+        @{ Scenario = 'unapproved preview'; Reason = '*does not match the approved preview*' }
+        @{ Scenario = 'wrong import'; Reason = '*unchanged expected FIC*' }
+        @{ Scenario = 'FIC replacement'; Reason = '*unchanged expected FIC*' }
+        @{ Scenario = 'missing import'; Reason = '*requires two no-op imports*' }
+        @{ Scenario = 'extra import'; Reason = '*unexpected import*' }
+    ) {
+        $change = $script:plan.resource_changes[0].change
+        switch ($Scenario) {
+            'wrong import' { $change.importing.id += '-wrong' }
+            'FIC replacement' { $change.actions = @('delete', 'create') }
+            'missing import' {
+                $change.Remove('importing')
+                $change.before = $change.after
+            }
+            'extra import' {
+                $script:plan.resource_changes += @{
+                    address = 'module.bami[0].azapi_resource.federated_credentials["old"]'
+                    mode = 'managed'
+                    change = @{ actions = @('no-op'); importing = @{ id = '/wrong' } }
+                }
+            }
+        }
+        { Invoke-TerraformPlanAndApply @script:parameters -exampleCutoverApprovedHash ('0' * 64) } | Should -Throw $Reason
+        Should -Invoke Invoke-RepositorySyncTerraform -Exactly 0 -ParameterFilter { $Arguments[0] -ceq 'apply' }
+    }
+
+    It 'verifies already-adopted bindings without applying' {
+        foreach ($resource in $script:plan.resource_changes) {
+            $resource.change.Remove('importing')
+            $resource.change.before = $resource.change.after
+        }
+        { Invoke-TerraformPlanAndApply @script:parameters -PlanOnly $true } | Should -Not -Throw
+        Should -Invoke Invoke-RepositorySyncTerraform -Exactly 0 -ParameterFilter { $Arguments[0] -ceq 'apply' }
+    }
 }
 
 Describe 'State identity wiring' {
@@ -271,14 +367,18 @@ Describe 'State identity wiring' {
         @([regex]::Matches($dispatch.Value, '(?m)^      ([a-z][a-z0-9_]+):\r?$') |
             ForEach-Object { $_.Groups[1].Value }) | Should -Be @(
             'repositories', 'plan_only', 'allow_example_repository_branch_apply', 'use_workflow_authoring_source', 'force_file_update',
-            'sync_project_items', 'include_closed_project_items', 'project_lookback_days'
+            'sync_project_items', 'include_closed_project_items', 'example_cutover_plan_sha256', 'project_lookback_days'
         )
         $branchApply = [regex]::Match($dispatch.Value, '(?ms)^      allow_example_repository_branch_apply:\r?\n.*?(?=^      \S|\z)')
         $branchApply.Success | Should -BeTrue
         $branchApply.Value | Should -Match '(?m)^        default: false\r?$'
         $branchApply.Value | Should -Match '(?m)^        type: boolean\r?$'
         $workflow | Should -Match 'Authorize example repository branch apply'
-        $workflow | Should -Match 'inputs\.repositories }}" -cne ''avm-ptn-example-repo'''
+        $workflow | Should -Match '\$env:SYNC_REQUESTED_REPOSITORIES -cne ''avm-ptn-example-repo'''
+        foreach ($flag in 'allow_example_repository_branch_apply', 'use_workflow_authoring_source',
+                'force_file_update', 'sync_project_items', 'include_closed_project_items') {
+            $workflow | Should -Match "!inputs\.$flag"
+        }
         $workflow | Should -Match 'inputs\.allow_example_repository_branch_apply \|\|'
         $workflow | Should -Match '-allowExampleRepositoryBranchApply \$allowExampleRepositoryBranchApply'
     }

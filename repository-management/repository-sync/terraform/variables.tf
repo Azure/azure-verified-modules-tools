@@ -228,6 +228,12 @@ variable "github_repository_no_approval_environment_name" {
   default     = "no-approval"
 }
 
+variable "example_cutover_federation_imports" {
+  type        = map(string)
+  description = "Pre-staged FIC IDs for the temporary example repository cutover."
+  default     = {}
+}
+
 variable "terraform_monorepo_migration_state" {
   type        = string
   description = "Persistent publishing-only marker for repositories migrated to the Terraform monorepo."

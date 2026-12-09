@@ -128,6 +128,24 @@ function Resolve-AvmRepositoryEntraGroups {
     return Resolve-AvmGroupEntraGroups -Groups $Groups -SelectorProperty 'repositories' -Item $RepositoryId
 }
 
+function Resolve-RepositorySyncPaused {
+    param(
+        [AllowEmptyCollection()] [object[]] $Groups,
+        [string] $RepoId
+    )
+
+    $paused = $false
+    foreach ($entry in @(Get-AvmOrderedGroup -Groups $Groups -SelectorProperty 'repositories' -Item $RepoId)) {
+        if ($entry.Group.Contains('syncPaused')) {
+            if ($entry.Group['syncPaused'] -isnot [bool]) {
+                throw [System.ArgumentException]::new("Repository group '$($entry.Group['name'])' syncPaused must be a boolean.")
+            }
+            $paused = $entry.Group['syncPaused']
+        }
+    }
+    return $paused
+}
+
 function Resolve-RepositorySettings {
     param(
         [object]$repositoryConfig,
