@@ -47,7 +47,7 @@ function Get-AvmVerbRegistry {
         [pscustomobject]@{
             Path    = [string[]]@('init')
             Cmdlet  = 'Initialize-AvmModule'
-            Summary = 'Initialize a local Bicep module, or create and set up a Terraform module repository (resumable).'
+            Summary = 'Initialize a local Bicep module, or an existing public Terraform module repository (resumable).'
         }
         [pscustomobject]@{
             Path    = [string[]]@('release-branch')

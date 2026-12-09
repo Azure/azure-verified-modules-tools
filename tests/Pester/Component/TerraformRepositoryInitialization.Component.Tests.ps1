@@ -177,7 +177,7 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
             Id             = 123
             Bare           = $bare
             Exists         = $false
-            PortalComplete = $false
+            Visibility     = 'public'
             Admin          = $false
             Interactive    = $false
             OptOut         = 'false'
@@ -200,18 +200,11 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
                 $fake.Calls.Add("$verb $Endpoint")
                 $repository = "repos/Azure/$($fake.Name)"
                 if ($Endpoint -eq $repository) {
-                    if ($fake.Exists -and $fake.PortalComplete) {
-                        return @{ id = $fake.Id; name = $fake.Name; visibility = 'public'; permissions = @{ admin = $fake.Admin; push = $true } }
+                    if ($fake.Exists) {
+                        return @{ id = $fake.Id; name = $fake.Name; visibility = $fake.Visibility; permissions = @{ admin = $fake.Admin; push = $true } }
                     }
                     if ($AllowNotFound) { return $null }
                     throw $gitHubError::new('Not Found', 404)
-                }
-                if ($verb -eq 'POST' -and $Endpoint -eq 'orgs/Azure/repos') {
-                    if ($fake.Exists) {
-                        throw $gitHubError::new('Repository creation failed. name already exists on this account', 422)
-                    }
-                    $fake.Exists = $true
-                    return @{ name = $Body.name }
                 }
                 if ($Endpoint -eq "$repository/contents/metadata.json?ref=main") {
                     $json = @(& git --git-dir $fake.Bare show 'main:metadata.json' 2>$null)
@@ -295,7 +288,6 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         Mock -ModuleName Avm.Authoring Test-AvmInteractiveHost -MockWith ({ $fake.Interactive }.GetNewClosure())
         Mock -ModuleName Avm.Authoring Read-Host -MockWith ({
                 $fake.Prompts++
-                $fake.PortalComplete = $true
                 $fake.Admin = $true
                 'yes'
             }.GetNewClosure())
@@ -324,7 +316,7 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         $init = @{ Ecosystem = 'terraform'; ModuleType = 'resource'; Path = $path; SkipModuleVersionCheck = $true }
         $ready = {
             $fake.Exists = $true
-            $fake.PortalComplete = $true
+            $fake.Visibility = 'public'
             $fake.Admin = $true
         }
         $publishModule = {
@@ -338,7 +330,9 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         }
     }
 
-    It 'creates, sets up, and publishes a new repository in one interactive run' {
+    It 'initializes an existing public repository after interactive JIT elevation' {
+        & $ready
+        $fake.Admin = $false
         $fake.Interactive = $true
         Mock -ModuleName Avm.Authoring Write-AvmLog {}
 
@@ -348,22 +342,17 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         $result.Changed | Should -BeTrue
         $result.Repository | Should -BeExactly $script:repository
         @($result.Steps | ForEach-Object { ($_.Step -split ':')[0] }) | Should -Be @(
-            'metadata', 'repository', 'open source portal setup', 'team access', 'initial content', 'app installation', 'local clone',
-            'just-in-time rule', 'direct owners')
-        @($result.Steps.Status) | Should -Be @('pass', 'pass', 'pass', 'pass', 'pass', 'pending', 'pass', 'manual', 'manual')
-        $result.Steps[-2].Step | Should -BeExactly ('just-in-time rule: if not already done, tie the repository to ' +
-            'service-AVM-azure-verified-modules-module-owners in the open source portal')
+            'repository', 'metadata', 'administrator access', 'team access', 'initial content', 'app installation', 'local clone',
+            'direct owners')
+        @($result.Steps.Status) | Should -Be @('pass', 'pass', 'pass', 'pass', 'pass', 'pending', 'pass', 'manual')
         $result.Steps[-1].Step | Should -BeExactly ('direct owners: last, make jaredholgate and jatracey the only individual ' +
             'Direct Owners in the open source portal')
         Should -Invoke Write-AvmLog -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
             $Message -eq ("Finish the setup of Azure/$($script:repositoryName) in the open source portal: " +
                 "https://repos.opensource.microsoft.com/orgs/Azure/repos/$($script:repositoryName)") -and $Level -eq 'Info'
         }
-        Should -Invoke Write-AvmLog -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-            $Message -like '*enter the rule ID service-AVM-azure-verified-modules-module-owners*' -and $Level -eq 'Info'
-        }
-        Should -Invoke Write-AvmLog -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-            $Message -like '*email avm@microsoft.com*' -and $Level -eq 'Info'
+        Should -Invoke Write-AvmLog -ModuleName Avm.Authoring -Exactly 0 -ParameterFilter {
+            $Message -like '*Create tie*' -or $Message -like '*Complete Setup*'
         }
         Should -Invoke Write-AvmLog -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
             $Message -like '*Last, once everything else is done, make jaredholgate and jatracey the only individual Direct Owners.' -and
@@ -372,6 +361,7 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         $result.AppInstallationPullRequest | Should -Be 'https://github.com/microsoft/github-operations/pull/1'
         $result.Metadata.telemetryIdPrefix | Should -BeExactly '46d3xtrf.res.abc1234'
         $fake.Prompts | Should -Be 1
+        $fake.Calls | Should -Not -Contain 'POST orgs/Azure/repos'
         $fake.Teams['azure-verified-modules-module-contributors'] | Should -Be 'push'
         $fake.Teams['azure-verified-modules-module-readers'] | Should -Be 'triage'
 
@@ -395,27 +385,23 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
     }
 
     It 'resumes after each interruption and changes nothing once setup is complete' {
+        & $ready
+        $fake.Admin = $false
         $first = Initialize-AvmModule @init -InputObject $script:metadataInput
         $first.Status | Should -Be 'fail'
         $failed = @($first.Steps | Where-Object { $_.Status -eq 'fail' })
-        $failed.Step | Should -Be 'open source portal setup'
-        $failed.Error | Should -Match "Complete the open source portal setup for $([regex]::Escape($script:repository))"
+        $failed.Step | Should -Be 'administrator access'
+        $failed.Error | Should -Match "Elevate your access to $([regex]::Escape($script:repository)) with JIT"
         $fake.Exists | Should -BeTrue
         @(Get-ChildItem -LiteralPath $path -Force).Name | Should -Be @('metadata.json')
         Get-TestRemoteLog -Bare $bare | Should -HaveCount 1
 
-        $fake.PortalComplete = $true
-        $callsBefore = $fake.Calls.Count
-        $second = Initialize-AvmModule @init
-        $second.Status | Should -Be 'fail'
-        @($second.Steps | Where-Object { $_.Status -eq 'fail' }).Step | Should -Be 'administrator access'
-        @($fake.Calls | Select-Object -Skip $callsBefore) | Should -Not -Contain 'POST orgs/Azure/repos' -Because 'the repository already exists'
         $fake.Teams.Count | Should -Be 0
 
         $fake.Admin = $true
-        $third = Initialize-AvmModule @init
-        $third.Status | Should -Be 'pass' -Because (
-            ($third.Steps | Where-Object Status -EQ 'fail' |
+        $second = Initialize-AvmModule @init
+        $second.Status | Should -Be 'pass' -Because (
+            ($second.Steps | Where-Object Status -EQ 'fail' |
                 ForEach-Object { "$($_.Step): $($_.Error)" }) -join '; ')
         Get-TestRemoteLog -Bare $bare | Should -HaveCount 2
         ((Invoke-TestGit @('--git-dir', $bare, 'show', 'main:metadata.json')) -join "`n" | ConvertFrom-Json).telemetryIdPrefix |
@@ -426,13 +412,14 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         Should -Invoke Read-Host -ModuleName Avm.Authoring -Exactly 0
 
         $callsBefore = $fake.Calls.Count
-        $fourth = Initialize-AvmModule @init
-        $fourth.Status | Should -Be 'pass'
-        $fourth.Changed | Should -BeFalse
-        @($fourth.Steps.Status) | Should -Be @('pass', 'pass', 'pass', 'pass', 'pending', 'pass', 'manual', 'manual')
-        $fourth.Steps[2].Step | Should -Match 'already granted'
-        $fourth.Steps[3].Step | Should -Be 'initial content: metadata.json and module files are on main'
-        $fourth.Steps[5].Step | Should -Match 'existing clone'
+        $fake.Admin = $false
+        $third = Initialize-AvmModule @init
+        $third.Status | Should -Be 'pass'
+        $third.Changed | Should -BeFalse
+        @($third.Steps.Status) | Should -Be @('pass', 'pass', 'pass', 'pending', 'pass', 'manual')
+        $third.Steps[1].Step | Should -Match 'already granted'
+        $third.Steps[2].Step | Should -Be 'initial content: metadata.json and module files are on main'
+        $third.Steps[4].Step | Should -Match 'existing clone'
         @($fake.Calls | Select-Object -Skip $callsBefore | Where-Object { $_ -match '^(POST|PUT|PATCH) ' }) | Should -BeNullOrEmpty
         Should -Invoke Invoke-AvmPreCommit -ModuleName Avm.Authoring -Exactly 1
         Get-TestRemoteLog -Bare $bare | Should -HaveCount 2
@@ -658,8 +645,8 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         $result.Status | Should -Be 'pass'
         $result.Changed | Should -BeFalse
         $result.Metadata.moduleDisplayName | Should -Be 'Azure Storage Account'
-        @($result.Steps.Status) | Should -Be @('pass', 'pass', 'pass', 'pass', 'pass', 'pass', 'manual', 'manual')
-        $result.Steps[-3].Step | Should -Be "local clone: cloned to $path"
+        @($result.Steps.Status) | Should -Be @('pass', 'pass', 'pass', 'pass', 'pass', 'manual')
+        $result.Steps[-2].Step | Should -Be "local clone: cloned to $path"
         $fake.Teams['azure-verified-modules-module-readers'] | Should -Be 'admin'
         Test-Path -LiteralPath (Join-Path $path 'terraform.tf') | Should -BeTrue
         Should -Invoke Invoke-AvmPreCommit -ModuleName Avm.Authoring -Exactly 0
@@ -714,22 +701,62 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
         Test-Path -LiteralPath (Join-Path $path '.git') | Should -BeFalse
     }
 
-    It 'plans a new repository under WhatIf without local or remote writes' {
+    It 'rejects a <Visibility> repository before any change including under WhatIf=<Preview>' -TestCases @(
+        @{ Visibility = 'missing'; Preview = $false }
+        @{ Visibility = 'missing'; Preview = $true }
+        @{ Visibility = 'private'; Preview = $false }
+        @{ Visibility = 'private'; Preview = $true }
+    ) {
+        param($Visibility, $Preview)
+        $fake.Exists = $Visibility -ne 'missing'
+        $fake.Visibility = $Visibility
+        $fake.Admin = $true
+
+        $result = Initialize-AvmModule @init -InputObject $script:metadataInput -WhatIf:$Preview
+
+        $result.Status | Should -Be 'fail'
+        $result.Changed | Should -BeFalse
+        $result.Steps | Should -HaveCount 1
+        $result.Steps[0].Step | Should -Be 'repository'
+        $result.Steps[0].Error | Should -Match 'Open Source Portal'
+        $result.Steps[0].Error | Should -Match 'confirmed AVM exception'
+        if ($Visibility -eq 'missing') {
+            $result.Steps[0].Error | Should -Match 'does not exist or is not accessible'
+        }
+        else {
+            $result.Steps[0].Error | Should -Match 'must already be public'
+        }
+        Test-Path -LiteralPath $path | Should -BeFalse
+        $fake.Calls | Should -Be @("GET repos/$($script:repository)")
+        Get-TestRemoteLog -Bare $bare | Should -HaveCount 1
+        Should -Invoke New-AvmTelemetryIdPrefix -ModuleName Avm.Authoring -Exactly 0
+        Should -Invoke Invoke-AvmPreCommit -ModuleName Avm.Authoring -Exactly 0
+        Should -Invoke Request-AvmAppInstallation -ModuleName Avm.Authoring -Exactly 0
+    }
+
+    It 'plans an existing public repository under WhatIf without local or remote writes' {
+        & $ready
+        Mock -ModuleName Avm.Authoring Request-AvmAppInstallation {
+            [pscustomobject]@{ Status = 'planned'; PullRequest = $null; Files = @() }
+        }
         $result = Initialize-AvmModule @init -InputObject $script:metadataInput -WhatIf
 
         $result.Status | Should -Be 'pass'
-        @($result.Steps.Status) | Should -Be @('planned', 'planned')
+        @($result.Steps.Status) | Should -Be @('pass', 'planned', 'planned', 'planned', 'planned')
         Test-Path -LiteralPath $path | Should -BeFalse
-        $fake.Exists | Should -BeFalse
+        $fake.AppRequests | Should -Be 0
+        Get-TestRemoteLog -Bare $bare | Should -HaveCount 1
         @($fake.Calls | Where-Object { $_ -match '^(POST|PUT|PATCH) ' }) | Should -BeNullOrEmpty
     }
 
     It 'dispatches avm init for Terraform to repository setup' {
+        & $ready
+        $fake.Admin = $false
         $result = avm -SkipModuleVersionCheck init -Ecosystem terraform -ModuleType resource -Path $path `
             -InputObject $script:metadataInput -WhatIf --passthru
 
         $result.Repository | Should -BeExactly $script:repository
-        @($result.Steps.Status) | Should -Be @('planned', 'planned')
+        @($result.Steps.Status) | Should -Be @('pass', 'planned', 'planned')
     }
 
     It 'stops before any change when the GitHub CLI token lacks required scopes' {
@@ -744,12 +771,14 @@ Describe 'Component: resumable Terraform avm init' -Tag Component {
     }
 
     It 'accepts a token whose organization scope implies read:org' {
+        & $ready
+        $fake.Admin = $false
         Mock -ModuleName Avm.Authoring Invoke-AvmProcess {
             [pscustomobject]@{ ExitCode = 0; StdOut = "  - Token scopes: 'admin:org', 'repo', 'workflow'`n"; StdErr = '' }
         } -ParameterFilter { $FilePath -eq 'fake-gh' }
 
         $result = Initialize-AvmModule @init -InputObject $script:metadataInput -WhatIf
 
-        @($result.Steps.Status) | Should -Be @('planned', 'planned')
+        @($result.Steps.Status) | Should -Be @('pass', 'planned', 'planned')
     }
 }

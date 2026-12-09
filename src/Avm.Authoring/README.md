@@ -331,8 +331,13 @@ rerunning either check.
 
 ## Initialize a Terraform module repository
 
-`avm init` creates and sets up a Terraform module repository in the `Azure`
-GitHub organization. Install Git and the GitHub CLI, sign in with
+`avm init` initializes an existing public Terraform module repository in the
+`Azure` GitHub organization. It never creates a repository or changes its
+visibility. Before running it, create the private repository through the Open
+Source Portal after Partner approval and start the separate review. An
+authorized operator must assign the shared JIT v2 tie, elevate, and, under
+the confirmed AVM exception, make the repository public directly in GitHub.
+Install Git and the GitHub CLI, sign in with
 `gh auth login` (the token needs the `repo`, `read:org`, and `workflow`
 scopes), then run:
 
@@ -351,10 +356,14 @@ Each stage checks what already exists, so rerunning the command after an
 interruption continues where it stopped. A failed stage is reported and
 stops the run:
 
+1. Verify that the repository exists, is accessible, and is public. Missing,
+   inaccessible, or private repositories fail before any local or remote write,
+   including under `-WhatIf`.
 1. Write `metadata.json` to the folder, which keeps the answers for later runs.
-1. Create the public repository if it does not exist.
-1. Wait for the open source portal setup and just-in-time (JIT) elevation,
-   printing the portal answers. A non-interactive session stops here.
+1. Wait for just-in-time (JIT) administrator elevation if the remaining changes
+   need it. A non-interactive session stops with instructions to elevate and
+   rerun the command. Completed setups need no elevation when nothing remains
+   to change.
 1. Grant `azure-verified-modules-module-contributors` push and
    `azure-verified-modules-module-readers` triage access. Higher existing
    access is kept.
@@ -376,20 +385,14 @@ stops the run:
    published `metadata.json`. The clone is made beside the folder and then
    moved into place, so a failed clone leaves the folder as it was. Otherwise
    your files are left untouched.
-1. Show the final Open Source Portal steps, which `avm init` cannot check
-   because the portal offers no API for them. Both are listed with the status
-   `manual` on every completed run:
-   1. Tie the repository to the shared
-      `service-AVM-azure-verified-modules-module-owners` just-in-time rule,
-      which also upgrades it to JIT v2. Do it after the stages above, which
-      need your elevated access. If you cannot propose the tie, email
-      avm@microsoft.com instead.
-   1. **Last, once everything else is done**, make `jaredholgate` and
-      `jatracey` the only individual Direct Owners. While elevated to
-      administrator, select **Change owners** under Direct Owners on the
-      repository overview, remove everyone else, including yourself and
-      whoever created the repository, and keep the
-      `azure-verified-modules-module-owners` fallback security group.
+1. Show the final Open Source Portal step, which `avm init` cannot check
+   because the portal offers no API for it. It is listed with the status
+   `manual` on every completed run: **last, once everything else is done**,
+   make `jaredholgate` and `jatracey` the only individual Direct Owners.
+   While elevated to administrator, select **Change owners** under Direct
+   Owners on the repository overview, remove everyone else, including yourself
+   and whoever created the repository, and keep the
+   `azure-verified-modules-module-owners` fallback security group.
 
 The organization's production ruleset requires pull requests on `main`, even
 for JIT-elevated administrators. The first push therefore runs with the
@@ -416,10 +419,11 @@ An AI agent such as GitHub Copilot CLI can guide you through the whole setup
 with the
 [`avm-tf-module-repository-creation`](https://msft.ghe.com/azure-cloud-native/Azure-Verified-Modules-Docs/blob/main/.github/skills/avm-tf-module-repository-creation/SKILL.md)
 agent skill in Engineering Docs. The skill collects the approved values from
-the module proposal, uses the Open Source Portal to create the repository after
-Partner approval, then runs `avm init` against the existing repository to add
-AVM files. It checks the result and finishes with the Direct Owners step.
-It asks for your approval before it
+the module proposal, uses the Open Source Portal to create the private repository
+after Partner approval, and guides the shared JIT v2 tie, elevation, and public
+visibility change under the confirmed AVM exception. It then runs `avm init`
+against the existing public repository to add AVM files, checks the result,
+and finishes with the Direct Owners step. It asks for your approval before it
 creates the repository and before it changes anything in the portal for you.
 
 ## Local smoke test

@@ -12,39 +12,35 @@ AfterAll {
 
 Describe 'Wait-AvmTerraformRepositoryAccess' {
     BeforeEach {
-        $script:wait = @{ Repository = 'Azure/terraform-azure-avm-res-web-site'; ModuleName = 'avm-res-web-site' }
+        $script:wait = @{ Repository = 'Azure/terraform-azure-avm-res-web-site' }
     }
 
-    It 'returns immediately when the <Requirement> requirement is already met' -TestCases @(
-        @{ Requirement = 'PortalSetup' }
-        @{ Requirement = 'Elevation' }
-    ) {
-        param($Requirement)
-        $result = InModuleScope 'Avm.Authoring' -Parameters @{ Wait = $script:wait; Requirement = $Requirement } {
-            param($Wait, $Requirement)
+    It 'returns immediately when the caller is already an administrator on the public repository' {
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ Wait = $script:wait } {
+            param($Wait)
             Mock Invoke-AvmGitHubApi { @{ visibility = 'public'; permissions = @{ admin = $true } } }
             Mock Read-Host { throw 'No prompt expected.' }
-            Wait-AvmTerraformRepositoryAccess @Wait -Requirement $Requirement
+            Wait-AvmTerraformRepositoryAccess @Wait
         }
         $result['visibility'] | Should -Be 'public'
     }
 
-    It 'writes the portal answers and returns nothing when it cannot prompt' {
+    It 'writes elevation guidance and returns nothing when it cannot prompt' {
         $captured = InModuleScope 'Avm.Authoring' -Parameters @{ Wait = $script:wait } {
             param($Wait)
             $script:logLines = [System.Collections.Generic.List[string]]::new()
-            Mock Invoke-AvmGitHubApi { $null }
+            Mock Invoke-AvmGitHubApi { @{ visibility = 'public'; permissions = @{ admin = $false } } }
             Mock Test-AvmInteractiveHost { $false }
             Mock Read-Host { throw 'No prompt expected.' }
             Mock Write-AvmLog { $script:logLines.Add($Message) }
-            $result = Wait-AvmTerraformRepositoryAccess @Wait -Requirement PortalSetup
+            $result = Wait-AvmTerraformRepositoryAccess @Wait
             [pscustomobject]@{ Result = $result; Lines = $script:logLines.ToArray() }
         }
 
         $captured.Result | Should -BeNullOrEmpty
-        $captured.Lines | Should -Contain '  1. Open https://repos.opensource.microsoft.com/orgs/Azure/repos/terraform-azure-avm-res-web-site'
-        $captured.Lines | Should -Contain "       Project name: Azure Verified Module (Terraform) for 'avm-res-web-site'"
-        ($captured.Lines -join "`n") | Should -Match "Uncheck 'Repository template' and 'Add \.gitignore'"
+        $captured.Lines | Should -Contain (
+            "  Open https://repos.opensource.microsoft.com/orgs/Azure/repos/terraform-azure-avm-res-web-site and use the repository's shared JIT v2 rule to elevate to Administrator.")
+        ($captured.Lines -join "`n") | Should -Not -Match 'Complete Setup|Classification:|Create tie'
     }
 
     It 're-checks GitHub after each confirmation until elevation is complete' {
@@ -59,7 +55,7 @@ Describe 'Wait-AvmTerraformRepositoryAccess' {
             Mock Test-AvmInteractiveHost { $true }
             Mock Read-Host { $script:answers.Dequeue() }
             Mock Write-AvmLog {}
-            Wait-AvmTerraformRepositoryAccess @Wait -Requirement Elevation
+            Wait-AvmTerraformRepositoryAccess @Wait
             Should -Invoke Read-Host -Exactly 3
             Should -Invoke Invoke-AvmGitHubApi -Exactly 3
             Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter { $Level -eq 'Warning' -and $Message -like '*administrator access*' }
@@ -70,24 +66,31 @@ Describe 'Wait-AvmTerraformRepositoryAccess' {
     It 'stops when the operator answers no' {
         $result = InModuleScope 'Avm.Authoring' -Parameters @{ Wait = $script:wait } {
             param($Wait)
-            Mock Invoke-AvmGitHubApi { @{ visibility = 'private' } }
+            Mock Invoke-AvmGitHubApi { @{ visibility = 'public'; permissions = @{ admin = $false } } }
             Mock Test-AvmInteractiveHost { $true }
             Mock Read-Host { 'no' }
             Mock Write-AvmLog {}
-            Wait-AvmTerraformRepositoryAccess @Wait -Requirement PortalSetup
+            Wait-AvmTerraformRepositoryAccess @Wait
         }
         $result | Should -BeNullOrEmpty
     }
 
-    It 'asks for confirmation after creation even when GitHub already reports the repository as public' {
-        InModuleScope 'Avm.Authoring' -Parameters @{ Wait = $script:wait } {
-            param($Wait)
-            Mock Invoke-AvmGitHubApi { @{ visibility = 'public' } }
-            Mock Test-AvmInteractiveHost { $true }
-            Mock Read-Host { 'yes' }
+    It 'does not accept administrator access after the repository becomes <Visibility>' -TestCases @(
+        @{ Visibility = 'private' }
+        @{ Visibility = 'inaccessible' }
+    ) {
+        param($Visibility)
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ Wait = $script:wait; Visibility = $Visibility } {
+            param($Wait, $Visibility)
+            Mock Invoke-AvmGitHubApi {
+                if ($Visibility -eq 'inaccessible') { return $null }
+                @{ visibility = $Visibility; permissions = @{ admin = $true } }
+            }
+            Mock Test-AvmInteractiveHost { $false }
+            Mock Read-Host { throw 'No prompt expected.' }
             Mock Write-AvmLog {}
-            $null = Wait-AvmTerraformRepositoryAccess @Wait -Requirement PortalSetup -AlwaysPrompt
-            Should -Invoke Read-Host -Exactly 1
+            Wait-AvmTerraformRepositoryAccess @Wait
         }
+        $result | Should -BeNullOrEmpty
     }
 }

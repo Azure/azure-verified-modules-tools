@@ -4,7 +4,7 @@
 
 ## Synopsis
 
-Initialize a Bicep module locally, or create and set up a Terraform module repository.
+Initialize a Bicep module locally, or initialize an existing public Terraform module repository.
 
 ## Description
 
@@ -16,12 +16,15 @@ source, version, changelog, and root e2e test files without overwriting
 existing files. For nested child paths, it also initializes missing
 ancestors. Bicep initialization never creates a remote repository.
 
-Terraform initialization sets up the Azure/<repository> GitHub
-repository named by -Path. It writes metadata.json to that directory,
-creates the repository, waits for open source portal setup and JIT
-elevation, and grants the module contributors and readers teams. It
-then publishes metadata.json, the packaged minimal scaffold, and the
-avm pre-commit output as the first commit on main, requests the AVM app
+Terraform initialization requires an existing public Azure/<repository>
+GitHub repository named by -Path. Create it privately through the Open Source
+Portal after Partner approval, assign the shared JIT v2 tie, elevate,
+and make it public in GitHub under the confirmed AVM exception first.
+The command never creates repositories or changes their visibility.
+It writes metadata.json to the local directory, waits for JIT
+administrator elevation if needed, and grants the module contributors
+and readers teams. It then publishes metadata.json, the packaged minimal
+scaffold, and the avm pre-commit output as the first commit on main, requests the AVM app
 installations, and clones the repository into the directory. Other
 local files are never published. Every stage checks what already
 exists, so running the command again resumes an interrupted setup.
@@ -169,4 +172,4 @@ avm init -Ecosystem terraform -ModuleType resource -Path ./terraform-azure-avm-r
 
 ## Outputs
 
-- `System.Management.Automation.PSObject`
+- `System.Management.Automation.PSCustomObject`
