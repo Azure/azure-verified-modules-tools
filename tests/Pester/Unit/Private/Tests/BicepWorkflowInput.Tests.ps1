@@ -140,33 +140,57 @@ Describe 'Bicep workflow CI parameter inputs' {
                 subscriptionBillingScope = @{ type = 'secureString' }
             } -Secrets @{
                 VALIDATE_MODULE_BILLING_SCOPES = '{"avm/ptn/lz/sub-vending":"/providers/Microsoft.Billing/billingAccounts/ABC:123/billingProfiles/profile/invoiceSections/section"}'
-            } -ModulePath 'avm/ptn/lz/sub-vending'
+            }
             $actual['subscriptionBillingScope'] | Should -BeOfType [securestring]
             $actual['subscriptionBillingScope'].Length | Should -Be $scope.Length
         }
     }
 
-    It 'prefers the billing-scope map from repository variables over legacy secrets' {
+    It 'prefers the published tenant scope over legacy billing inputs regardless of the map key' {
         InModuleScope Avm.Authoring {
             $scope = '/providers/Microsoft.Billing/billingAccounts/ABC:123/billingProfiles/profile/invoiceSections/section'
             $actual = Get-AvmBicepCiParameter -TemplateParameters @{
                 subscriptionBillingScope = @{ type = 'secureString' }
             } -Variables @{
-                VALIDATE_MODULE_BILLING_SCOPES = "{`"avm/ptn/lz/sub-vending`":`"$scope`"}"
+                VALIDATE_MODULE_BILLING_SCOPES = "{`"avm/ptn/example/module`":`"$scope`"}"
             } -Secrets @{
                 VALIDATE_MODULE_BILLING_SCOPES = '{"avm/ptn/lz/sub-vending":"not-a-scope"}'
-            } -ModulePath 'avm/ptn/lz/sub-vending'
+                CI_SUBSCRIPTION_BILLING_SCOPE = 'legacy-scope'
+            }
             $actual['subscriptionBillingScope'] | Should -BeOfType [securestring]
             [System.Net.NetworkCredential]::new('', $actual['subscriptionBillingScope']).Password | Should -BeExactly $scope
         }
     }
+
+    It 'ignores the published scope for a fixture without a subscriptionBillingScope parameter' {
+        InModuleScope Avm.Authoring {
+            $actual = Get-AvmBicepCiParameter -TemplateParameters @{ name = @{ type = 'string' } } `
+                -Variables @{ CI_NAME = 'test-name'; VALIDATE_MODULE_BILLING_SCOPES = '{}' }
+            $actual.Count | Should -Be 1
+            $actual['name'] | Should -BeExactly 'test-name'
+        }
+    }
+
+    It 'rejects a published map with <Label> rather than using a legacy billing input' -ForEach @(
+        @{ Label = 'no scopes'; Map = '{}' }
+        @{ Label = 'multiple scopes'; Map = '{"first":"scope1","second":"scope2"}' }
+    ) {
+        InModuleScope Avm.Authoring -Parameters @{ Map = $Map } {
+            param($Map)
+            {
+                Get-AvmBicepCiParameter -TemplateParameters @{ subscriptionBillingScope = @{ type = 'secureString' } } `
+                    -Variables @{ VALIDATE_MODULE_BILLING_SCOPES = $Map } `
+                    -Secrets @{ CI_SUBSCRIPTION_BILLING_SCOPE = 'legacy-scope' }
+            } | Should -Throw -ExpectedMessage '*exactly one invoice-section scope*'
+        }
+    }
+
     It 'rejects malformed canonical billing-scope input without exposing its value' {
         InModuleScope Avm.Authoring {
             $failure = $null
             try {
                 $null = Get-AvmBicepCiParameter -TemplateParameters @{ subscriptionBillingScope = @{ type = 'secureString' } } `
-                    -Secrets @{ VALIDATE_MODULE_BILLING_SCOPES = '{"avm/ptn/lz/sub-vending":"not-a-scope"}' } `
-                    -ModulePath 'avm/ptn/lz/sub-vending'
+                    -Secrets @{ VALIDATE_MODULE_BILLING_SCOPES = '{"avm/ptn/lz/sub-vending":"not-a-scope"}' }
             }
             catch { $failure = $_ }
             $failure | Should -Not -BeNullOrEmpty
@@ -178,8 +202,7 @@ Describe 'Bicep workflow CI parameter inputs' {
         InModuleScope Avm.Authoring {
             {
                 Get-AvmBicepCiParameter -TemplateParameters @{ subscriptionBillingScope = @{ type = 'string' } } `
-                    -Secrets @{ VALIDATE_MODULE_BILLING_SCOPES = '{"avm/ptn/lz/sub-vending":"/providers/Microsoft.Billing/billingAccounts/ABC:123/billingProfiles/profile/invoiceSections/section"}' } `
-                    -ModulePath 'avm/ptn/lz/sub-vending'
+                    -Secrets @{ VALIDATE_MODULE_BILLING_SCOPES = '{"avm/ptn/lz/sub-vending":"/providers/Microsoft.Billing/billingAccounts/ABC:123/billingProfiles/profile/invoiceSections/section"}' }
             } | Should -Throw -ExpectedMessage '*secureString*'
         }
     }
