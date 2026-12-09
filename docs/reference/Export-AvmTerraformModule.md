@@ -40,7 +40,9 @@ parsing Terraform configuration.
 
 ### -Commit
 
-Full SHA of the selected commit. Defaults to the current HEAD.
+Full SHA of the selected commit, which must match HEAD. Pinned exports
+read Git objects without checking worktree status. If omitted, tracked
+worktree changes are rejected.
 
 | Property | Value |
 | --- | --- |

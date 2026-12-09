@@ -1,6 +1,18 @@
 BeforeAll {
     $script:repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
     Import-Module (Join-Path $script:repoRoot 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
+    $sync = Join-Path $script:repoRoot 'repository-management' 'repository-sync' 'scripts' 'lib'
+    . (Join-Path $sync 'AvmPreCommit.ps1')
+    . (Join-Path $sync 'RepositoryConfig.ps1')
+    $repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+    $metadata = [pscustomobject]@{
+        ModuleId = 'avm-ptn-example-repo'; ModulePath = 'tf/ptn/example-repo'; Repository = $repository
+        RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+    }
+    $config = Get-Content -Raw (Join-Path $script:repoRoot 'repository-management' 'repository-config' 'config.json') | ConvertFrom-Json
+    $migration = Resolve-AvmRepositoryMigration -RepositoryConfig $config `
+        -RepositoryId $metadata.ModuleId -Repository $repository -TerraformModule @($metadata)
+    $script:projectionPolicy = Get-AvmPublishingPolicy -Migration $migration
 
     function New-ExportGitCommit {
         param(
@@ -13,29 +25,24 @@ BeforeAll {
     }
 
     function Invoke-ProjectionFixture {
-        param([string] $Notes, [string] $PreviousCommit, [object[]] $LegacyTree = @())
+        param([string] $Notes, [string] $PreviousCommit, [object[]] $LegacyTree = @(), [switch] $InvalidEncoding)
 
         $tag = 'tf/ptn/example-repo/0.1.4'
         $file = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
-        [IO.File]::WriteAllText($file, $Notes)
+        $bytes = [Text.Encoding]::UTF8.GetBytes($Notes)
+        if ($InvalidEncoding) { $bytes += [byte]0xff }
+        [IO.File]::WriteAllBytes($file, $bytes)
         & git -C $script:source tag -a $tag --cleanup=verbatim -F $file
         $commit = & git -C $script:source rev-parse HEAD
         $object = & git -C $script:source rev-parse "refs/tags/$tag"
         $argsForProjection = @{
-            Root = $script:source; Tag = $tag; TagObject = $object; Commit = $commit
-            ModulePath = 'tf/ptn/example-repo'; PreviousCommit = $PreviousCommit
-            LegacyTree = $LegacyTree; Destination = "$file-export"; SkipModuleVersionCheck = $true
+            Root = $script:source; Tag = $tag; TagObject = $object; Commit = $commit; ModulePath = 'tf/ptn/example-repo'
+            LegacyTree = $LegacyTree; Destination = "$file-export"; SkipModuleVersionCheck = $true; Policy = $script:projectionPolicy
             PullRequestAuthors = @(@{ Login = 'contributor'; Id = 42 }, @{ Login = 'linked-only' })
         }
+        if ($PreviousCommit) { $argsForProjection.PreviousCommit = $PreviousCommit }
         & (Get-Module Avm.Authoring) {
             param($ProjectionParams)
-            $blobs = @('older policy', 'reviewed policy' | ForEach-Object {
-                    Get-AvmGitBlobSha -Bytes ([Text.Encoding]::UTF8.GetBytes($_))
-                })
-            $ProjectionParams.Policy = @{
-                GeneratedFiles = @{ 'SUPPORT.md' = 'reviewed policy' }
-                PolicyBlobs = @{ 'SUPPORT.md' = $blobs }
-            }
             New-AvmTerraformPublicationProjection @ProjectionParams
         } $argsForProjection
     }
@@ -112,7 +119,6 @@ module "child" {
         $base = & git -C $script:source rev-parse HEAD
         $binary = Join-Path $script:module 'asset.bin'
         [IO.File]::WriteAllBytes($binary, [byte[]]@(0, 255, 13, 10, 128))
-        [IO.File]::WriteAllText((Join-Path $script:module 'SUPPORT.md'), 'older policy')
         [IO.File]::WriteAllText((Join-Path $script:module 'NOTICE'), 'module-owned notice')
         [IO.File]::WriteAllText((Join-Path $script:module '.gitattributes'), 'asset.bin text eol=lf')
         [IO.File]::WriteAllText((Join-Path $script:module 'README.md'),
@@ -126,13 +132,26 @@ module "child" {
         }
         & git -C $script:source update-index --skip-worktree 'tf/ptn/example-repo/asset.bin'
         & git -C $script:source commit --quiet --author 'Contributor <42+contributor@users.noreply.github.com>' `
-            -m 'Update module' -m "Co-authored-by: Contributor <contributor@users.noreply.github.com>`nCo-authored-by: Another <99+another@users.noreply.github.com>"
+            -m 'Update module' -m (@(
+                'Co-authored-by: Contributor <contributor@users.noreply.github.com>'
+                'Co-authored-by: Another <99+another@users.noreply.github.com>'
+                'Co-authored-by: Unlinked Contributor <unlinked@example.invalid>'
+            ) -join "`n")
 
-        $notes = "## Frozen notes`n`nPreserve trailing space. `n`n"
+        $notes = if ($Automated) { "## Frozen notes`n`nPreserve trailing space. `n`n" } else {
+            "## Frozen notes`n`nPreserve trailing space and literal `u{FFFD}. `n`n"
+        }
         $annotation = if ($Automated) {
             "AVM Terraform release tf/ptn/example-repo/0.1.4`nBump: patch`nPull requests: #1`nProposal digest: $('a' * 64)`n`n$notes"
         } else { $notes }
-        $projection = Invoke-ProjectionFixture -PreviousCommit $base -Notes $annotation
+        # A Git tag object with SSH armor tests message extraction without relying on a signing tool.
+        $tagMessage = if ($Automated) { $annotation } else {
+            $annotation + "-----BEGIN SSH SIGNATURE-----`nZml4dHVyZQ==`n-----END SSH SIGNATURE-----`n"
+        }
+        $legacy = @([pscustomobject]@{
+                Path = 'SUPPORT.md'; Mode = '100644'; Object = '72a727815a03b8da373793c414e379f6fada4296'
+            })
+        $projection = Invoke-ProjectionFixture -PreviousCommit $base -Notes $tagMessage -LegacyTree $legacy
         $projection.Notes | Should -BeExactly $notes
         $projection.Annotation | Should -BeExactly $annotation
         $projection.Trailers | Should -Be @(
@@ -140,10 +159,13 @@ module "child" {
             'Co-authored-by: contributor <42+contributor@users.noreply.github.com>'
         )
         $projection.ContributorLinks | Should -Contain 'https://github.com/linked-only'
+        $projection.UnresolvedCoAuthors | Should -Be @('Unlinked Contributor')
         (& git -C $projection.ObjectRepository ls-tree $projection.Tree -- 'asset.bin') |
             Should -BeExactly "100755 blob $blob`tasset.bin"
-        (& git -C $projection.ObjectRepository show "$($projection.Tree):SUPPORT.md") |
-            Should -BeExactly 'reviewed policy'
+        foreach ($path in @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md')) {
+            [IO.File]::ReadAllText((Join-Path $projection.Destination $path)) |
+                Should -BeExactly $script:projectionPolicy.GeneratedFiles[$path]
+        }
         (& git -C $projection.ObjectRepository show "$($projection.Tree):NOTICE") |
             Should -BeExactly 'module-owned notice'
         [IO.File]::ReadAllText((Join-Path $projection.Destination 'README.md')) |
@@ -164,6 +186,26 @@ module "child" {
                 } $projection $changedTree } | Should -Throw '*Candidate Git tree*'
             & git -C $projection.ObjectRepository read-tree $projection.Tree
         }
+
+        $empty = @() | & git -C $projection.ObjectRepository mktree
+        $treeInput = Join-Path $TestDrive 'extra-tree-input'
+        $changedTree = & (Get-Module Avm.Authoring) {
+            param($Projection, $EmptyTree, $InputPath)
+            $root = $Projection.ObjectRepository
+            $entries = (Invoke-AvmReleaseGit -Root $root -Arguments @('ls-tree', '-z', $Projection.Tree)).StdOut
+            [IO.File]::WriteAllText($InputPath, $entries + "040000 tree $EmptyTree`textra`0")
+            $git = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+            (Invoke-AvmProcess -FilePath $git -WorkingDirectory $root -StandardInputPath $InputPath `
+                -ArgumentList @('mktree', '-z')).StdOut.Trim()
+        } $projection $empty $treeInput
+        { & (Get-Module Avm.Authoring) {
+                param($Projection, $Tree)
+                Assert-AvmTerraformProjectionTree -Root $Projection.ObjectRepository -Tree $Tree -Expected $Projection.Manifest
+            } $projection $changedTree } | Should -Throw '*Candidate Git tree*extra*'
+    }
+
+    It 'rejects malformed UTF-8 rather than rewriting the frozen notes' {
+        { Invoke-ProjectionFixture -Notes 'Manual release' -InvalidEncoding } | Should -Throw '*not valid UTF-8*'
     }
 
     It 'stops on an unknown <Side> policy collision' -ForEach @(
@@ -204,9 +246,12 @@ module "sibling" {
             }
         }
 
-        { Export-AvmTerraformModule -Root $script:source `
-                -ModulePath 'tf/ptn/example-repo' -Destination $destination -SkipModuleVersionCheck } |
-            Should -Throw '*outside*'
+        1..2 | ForEach-Object {
+            { Export-AvmTerraformModule -Root $script:source `
+                    -ModulePath 'tf/ptn/example-repo' -Destination $destination -SkipModuleVersionCheck } |
+                Should -Throw '*outside the exported projection*'
+            Test-Path -LiteralPath $destination | Should -BeFalse
+        }
     }
 
     It 'rejects absolute local module source <Source>' -ForEach @(
@@ -214,6 +259,8 @@ module "sibling" {
         @{ Source = 'C:\shared\module' }
         @{ Source = 'C:shared\module' }
         @{ Source = 'file:///opt/shared/module' }
+        @{ Source = 'git::file:///opt/shared/module' }
+        @{ Source = 'hg::C:\shared\module' }
     ) {
         param($Source)
         New-ExportGitCommit -Root $script:source -Message 'Absolute source'
@@ -302,6 +349,30 @@ module "sibling" {
         { Export-AvmTerraformModule -Root $script:source -ModulePath 'tf/ptn/example-repo' `
                 -Commit $selected -Destination (Join-Path $TestDrive 'wrong-commit') -SkipModuleVersionCheck } |
             Should -Throw '*must match the selected commit*'
+    }
+
+    It 'exports a pinned commit without invoking worktree clean filters' {
+        [IO.File]::WriteAllText((Join-Path $script:module '.gitattributes'), 'README.md filter=avmfixture')
+        New-ExportGitCommit -Root $script:source -Message 'Declare a clean filter'
+        $selected = & git -C $script:source rev-parse HEAD
+        [IO.File]::WriteAllText((Join-Path $script:module 'README.md'), 'Dirty checkout content')
+
+        $previousTrace = $env:GIT_TRACE
+        $trace = Join-Path $TestDrive 'pinned-git-trace'
+        try {
+            $env:GIT_TRACE = $trace
+            $result = Export-AvmTerraformModule -Root $script:source -ModulePath 'tf/ptn/example-repo' `
+                -Commit $selected -Destination (Join-Path $TestDrive 'pinned') -SkipModuleVersionCheck
+            [IO.File]::ReadAllText((Join-Path $result.Destination 'README.md')) | Should -Match '# Example'
+            [IO.File]::ReadAllText($trace) | Should -Not -Match 'built-in: git status'
+            { Export-AvmTerraformModule -Root $script:source -ModulePath 'tf/ptn/example-repo' `
+                    -Destination (Join-Path $TestDrive 'unpinned') -SkipModuleVersionCheck } |
+                Should -Throw '*differs from the selected Git tree*'
+            [IO.File]::ReadAllText($trace) | Should -Match 'built-in: git status'
+        }
+        finally {
+            $env:GIT_TRACE = $previousTrace
+        }
     }
 
     It 'copies tracked bytes from the Git index instead of the working tree' {

@@ -1,11 +1,13 @@
 function Get-AvmTerraformPublicationTree {
-    param([string] $Root, [string] $Tree, [string] $Path)
+    param([string] $Root, [string] $Tree, [string] $Path, [switch] $IncludeTrees)
 
-    $argsList = @('ls-tree', '-r', '-z', '--full-tree', $Tree)
+    $argsList = @('ls-tree', '-r', '-z', '--full-tree')
+    if ($IncludeTrees) { $argsList += '-t' }
+    $argsList += $Tree
     if ($Path) { $argsList += @('--', $Path) }
     $result = Invoke-AvmReleaseGit -Root $Root -Arguments $argsList
     foreach ($record in $result.StdOut.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)) {
-        if ($record -cnotmatch '\A(?<mode>[0-7]{6}) (?:blob|commit) (?<object>[0-9a-f]{40})\t(?<path>.+)\z') {
+        if ($record -cnotmatch '\A(?<mode>[0-7]{6}) (?:blob|commit|tree) (?<object>[0-9a-f]{40})\t(?<path>.+)\z') {
             throw [AvmConfigurationException]::new("Invalid Git manifest record for '$Tree'.")
         }
         [pscustomobject]@{ Path = $Matches.path; Mode = $Matches.mode; Object = $Matches.object }
@@ -15,15 +17,18 @@ function Get-AvmTerraformPublicationTree {
 function Assert-AvmTerraformProjectionTree {
     param([string] $Root, [string] $Tree, [Collections.IDictionary] $Expected)
 
-    $actual = @(Get-AvmTerraformPublicationTree -Root $Root -Tree $Tree)
+    $actual = @(Get-AvmTerraformPublicationTree -Root $Root -Tree $Tree -IncludeTrees)
     foreach ($file in $actual) {
+        if ($file.Mode -ceq '040000' -and @($Expected.Keys | Where-Object {
+                    $_.StartsWith("$($file.Path)/", [StringComparison]::Ordinal)
+                }).Count) { continue }
         $entry = $Expected[$file.Path]
         if ($null -eq $entry -or $entry.Path -cne $file.Path -or
             $entry.Mode -cne $file.Mode -or $entry.Object -cne $file.Object) {
             throw [AvmConfigurationException]::new("Candidate Git tree differs from the intended projection at '$($file.Path)'.")
         }
     }
-    if ($actual.Count -ne $Expected.Count) {
+    if (@($actual | Where-Object Mode -CNE '040000').Count -ne $Expected.Count) {
         throw [AvmConfigurationException]::new('Candidate Git tree is missing projected paths.')
     }
 }
@@ -69,16 +74,22 @@ function Get-AvmTerraformProjectionCredit {
         $range = "$PreviousCommit..$Commit"
     }
     $history = Invoke-AvmReleaseGit -Root $Root -Arguments @(
-        'log', '--full-history', '--format=%an <%ae>%n%(trailers:key=Co-authored-by,valueonly,unfold)',
+        'log', '--full-history', '--format=%an <%ae>%n%(trailers:key=Co-authored-by,unfold)',
         $range, '--', $ModulePath)
     $credits = @{}
     $contributors = @{}
+    $unresolved = @{}
     foreach ($line in $history.StdOut -split '\r?\n') {
-        if ($line -match '\A[^<>\p{C}]+ <(?:(?<id>[1-9][0-9]*)\+)?(?<login>[a-z0-9][a-z0-9-]{0,38})@users\.noreply\.github\.com>\z') {
+        if ($line -notmatch '\A(?:(?<credit>Co-authored-by):[ \t]+)?(?<name>[^<>\p{C}]+) <(?<email>[^<>\s]+@[^<>\s]+)>\z') { continue }
+        $name, $email, $isCoAuthor = $Matches['name'], $Matches['email'], $Matches['credit']
+        if ($email -match '\A(?:(?<id>[1-9][0-9]*)\+)?(?<login>[a-z0-9][a-z0-9-]{0,38})@users\.noreply\.github\.com\z') {
             $login = $Matches.login
             if (-not $credits.ContainsKey($login) -or $Matches['id']) {
-                $credits[$login] = $line
+                $credits[$login] = "$name <$email>"
             }
+        }
+        elseif ($isCoAuthor) {
+            $unresolved[$email] = $name
         }
     }
     foreach ($author in $PullRequestAuthors) {
@@ -93,8 +104,9 @@ function Get-AvmTerraformProjectionCredit {
         }
     }
     return @{
-        Trailers         = @($credits.Keys | Sort-Object | ForEach-Object { "Co-authored-by: $($credits[$_])" })
-        ContributorLinks = @($contributors.Keys | Sort-Object | ForEach-Object { $contributors[$_] })
+        Trailers            = @($credits.Keys | Sort-Object | ForEach-Object { "Co-authored-by: $($credits[$_])" })
+        ContributorLinks    = @($contributors.Keys | Sort-Object | ForEach-Object { $contributors[$_] })
+        UnresolvedCoAuthors = @($unresolved.Values | Sort-Object -Unique)
     }
 }
 
@@ -123,14 +135,27 @@ function New-AvmTerraformPublicationProjection {
     if ($ref.StdOut.Trim() -cne $TagObject) {
         throw [AvmConfigurationException]::new("Terraform publication tag '$Tag' changed after selection.")
     }
-    $rawTag = (Invoke-AvmReleaseGit -Root $Root -Arguments @('cat-file', 'tag', $TagObject)).StdOut
+    $tagFile = New-TemporaryFile
+    try {
+        $null = Invoke-AvmProcess -FilePath $git -WorkingDirectory $Root `
+            -ArgumentList @('cat-file', 'tag', $TagObject) -StandardOutputPath $tagFile.FullName
+        $rawTag = [Text.UTF8Encoding]::new($false, $true).GetString([IO.File]::ReadAllBytes($tagFile.FullName))
+    }
+    catch [Text.DecoderFallbackException] {
+        throw [AvmConfigurationException]::new("Terraform publication tag '$Tag' is not valid UTF-8.", $_.Exception)
+    }
+    finally {
+        Remove-Item -LiteralPath $tagFile.FullName
+    }
     $parts = $rawTag -split "`n`n", 2
     if ($parts.Count -ne 2 -or [string]::IsNullOrWhiteSpace($parts[1]) -or
-        $rawTag.Contains([char]0xfffd) -or
         -not $parts[0].StartsWith("object $Commit`ntype commit`ntag $Tag`n", [StringComparison]::Ordinal)) {
         throw [AvmConfigurationException]::new("Terraform publication tag '$Tag' does not annotate '$Commit'.")
     }
-    $annotation = $parts[1]
+    $annotation = $parts[1] -creplace '(?m)^-----BEGIN (?<kind>PGP SIGNATURE|PGP MESSAGE|SSH SIGNATURE|SIGNED MESSAGE)-----\r?\n[\s\S]*?\r?\n-----END \k<kind>-----\r?\n?\z', ''
+    if ([string]::IsNullOrWhiteSpace($annotation)) {
+        throw [AvmConfigurationException]::new("Terraform publication tag '$Tag' has no release notes.")
+    }
     $header = '\AAVM Terraform release ' + [regex]::Escape($Tag) +
     '\nBump: [^\n]+\nPull requests: [^\n]*\nProposal digest: [0-9a-f]{64}\n\n'
     $notes = $annotation -creplace $header, ''
@@ -178,5 +203,6 @@ function New-AvmTerraformPublicationProjection {
     return [pscustomobject]@{
         Destination = $export.Destination; Manifest = $export.Manifest; ObjectRepository = $repo; Tree = $tree
         Notes = $notes; Annotation = $annotation; Trailers = $credit.Trailers; ContributorLinks = $credit.ContributorLinks
+        UnresolvedCoAuthors = $credit.UnresolvedCoAuthors
     }
 }
