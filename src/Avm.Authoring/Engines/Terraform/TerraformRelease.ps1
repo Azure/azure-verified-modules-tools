@@ -24,37 +24,127 @@ function Assert-AvmTerraformReleaseContext {
     }
 }
 
+function Assert-AvmTerraformReleaseTagCandidate {
+    param([string] $Root, [string] $Tag, [object] $Record)
+
+    if ($Record.ObjectId -ceq $Record.Commit) {
+        throw [AvmConfigurationException]::new(
+            "Terraform release tag '$Tag' is occupied by a lightweight tag. Import tags must be annotated in the monorepo; legacy tags can stay lightweight.")
+    }
+    $available = Invoke-AvmReleaseGit -Root $Root `
+        -Arguments @('cat-file', '-e', $Record.ObjectId) -AllowFailure
+    if ($available.ExitCode -ne 0) {
+        $null = Invoke-AvmReleaseGit -Root $Root `
+            -Arguments @('fetch', '--no-tags', '--no-write-fetch-head', 'origin', "refs/tags/$Tag") -Remote
+    }
+    $object = Invoke-AvmReleaseGit -Root $Root -Arguments @('cat-file', 'tag', $Record.ObjectId)
+    $parts = $object.StdOut -split "`n`n", 2
+    if ($parts.Count -ne 2 -or [string]::IsNullOrWhiteSpace($parts[1]) -or
+        -not $parts[0].StartsWith("object $($Record.Commit)`ntype commit`ntag $Tag`n", [StringComparison]::Ordinal)) {
+        throw [AvmConfigurationException]::new("Terraform release tag '$Tag' does not annotate the expected commit.")
+    }
+}
+
+function Get-AvmTerraformReleaseImportMapping {
+    param([string] $Root, [string] $ModulePath, [string] $TargetCommit, [Collections.IDictionary] $Versions,
+        [Collections.IDictionary] $Tags)
+
+    $path = ".github/terraform-imports/$ModulePath.json"
+    $file = Invoke-AvmReleaseGit -Root $Root -Arguments @('ls-tree', $TargetCommit, '--', $path)
+    if ([string]::IsNullOrWhiteSpace($file.StdOut)) { return @{} }
+    $json = Invoke-AvmReleaseGit -Root $Root -Arguments @('show', "${TargetCommit}:$path")
+    try {
+        $imports = ConvertFrom-Json -InputObject $json.StdOut -AsHashtable -NoEnumerate -ErrorAction Stop
+    }
+    catch [ArgumentException] {
+        throw [AvmConfigurationException]::new("Terraform import record '$path' contains invalid JSON.", $_.Exception)
+    }
+    if ($imports -isnot [Collections.IDictionary]) {
+        throw [AvmConfigurationException]::new("Terraform import record '$path' must be a JSON object keyed by tag.")
+    }
+    foreach ($tag in $imports.Keys) {
+        if ($Versions.Keys -cnotcontains $tag -or -not (Test-AvmTerraformImportMapping `
+                    -Mapping $imports[$tag] -Version $Versions[$tag].ToString() -SourceTag $Tags[$tag])) {
+            throw [AvmConfigurationException]::new("Terraform import record '$path' is incomplete or does not match source tag '$tag'.")
+        }
+    }
+    return $imports
+}
+
 function Get-AvmTerraformReleaseTagState {
     param(
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $ModulePath,
         [Parameter(Mandatory)] [string] $TargetCommit,
-        [Parameter(Mandatory)] [Collections.IDictionary] $Tags
+        [Parameter(Mandatory)] [Collections.IDictionary] $Tags,
+        [string] $ExpectedTag
     )
 
     $prefix = "$ModulePath/"
-    $versionPattern = '(?<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$'
+    $versionPattern = '(?<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\z'
     $pattern = '^' + [regex]::Escape($prefix) + $versionPattern
     $versions = @{}
     foreach ($tag in @($Tags.Keys)) {
         if (-not $tag.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
         $match = [regex]::Match([string]$tag, $pattern)
+        $version = $null
         if (-not $match.Success) {
-            throw [AvmConfigurationException]::new(
-                "Terraform release tag '$tag' is not stable SemVer for '$ModulePath'.")
+            Write-Warning "Ignoring Terraform release tag '$tag': not a supported stable SemVer for '$ModulePath'."
+            continue
         }
-        $versions[[string]$tag] = [version]$match.Groups['version'].Value
+        if (-not [version]::TryParse($match.Groups['version'].Value, [ref]$version)) {
+            throw [AvmConfigurationException]::new("Terraform release tag '$tag' exceeds the supported version range.")
+        }
+        $versions[[string]$tag] = $version
     }
     $ordered = @($versions.Keys | Sort-Object { $versions[$_] } -Descending)
+    $imports = Get-AvmTerraformReleaseImportMapping -Root $Root -ModulePath $ModulePath `
+        -TargetCommit $TargetCommit -Versions $versions -Tags $Tags
+    if ($ordered.Count -gt 0) {
+        Assert-AvmTerraformReleaseTagCandidate -Root $Root -Tag $ordered[0] -Record $Tags[$ordered[0]]
+    }
+    $laterCommit = $TargetCommit
+    $laterRef = 'the release target'
+    $laterTag = $null
+    foreach ($tag in $ordered) {
+        $commit = $Tags[$tag].Commit
+        if ($commit -cne $laterCommit) {
+            $available = Invoke-AvmReleaseGit -Root $Root `
+                -Arguments @('cat-file', '-e', "${commit}^{commit}") -AllowFailure
+            if ($available.ExitCode -ne 0) {
+                $null = Invoke-AvmReleaseGit -Root $Root `
+                    -Arguments @('fetch', '--no-tags', 'origin', $commit) -Remote
+            }
+            $ancestor = Invoke-AvmReleaseGit -Root $Root `
+                -Arguments @('merge-base', '--is-ancestor', $commit, $laterCommit) -AllowFailure
+            if ($ancestor.ExitCode -eq 1) {
+                throw [AvmConfigurationException]::new("Terraform release tag '$tag' is not an ancestor of $laterRef.")
+            }
+            if ($ancestor.ExitCode -ne 0) {
+                throw [InvalidOperationException]::new("Cannot verify Terraform release ancestry for '$tag': $($ancestor.StdErr)")
+            }
+        }
+        if ($laterTag -and -not $imports.Contains($laterTag) -and
+            -not (Test-AvmTerraformReleaseTreeChanged -Root $Root -ModulePath $ModulePath `
+                    -BaseCommit $commit -TargetCommit $laterCommit)) {
+            throw [AvmConfigurationException]::new("Terraform release tag '$laterTag' has no net module change since '$tag'.")
+        }
+        $laterCommit = $commit
+        $laterRef = "'$tag'"
+        $laterTag = $tag
+    }
     $reusedTag = if ($ordered.Count -gt 0 -and
-        $Tags[$ordered[0]] -ceq $TargetCommit) {
+        $Tags[$ordered[0]].Commit -ceq $TargetCommit) {
         $ordered[0]
     }
     else { $null }
+    if ($reusedTag -and $reusedTag -cne $ExpectedTag) {
+        return [pscustomobject]@{ ReusedTag = $reusedTag }
+    }
     $baselineTag = @($ordered | Where-Object { $_ -cne $reusedTag } |
             Select-Object -First 1)
     $baseCommit = if ($baselineTag.Count -eq 0) { '' } else {
-        [string]$Tags[$baselineTag[0]]
+        [string]$Tags[$baselineTag[0]].Commit
     }
     $baseVersion = if ($baselineTag.Count -eq 0) {
         [version]'0.0.0'
@@ -62,20 +152,8 @@ function Get-AvmTerraformReleaseTagState {
     else {
         [version]$baselineTag[0].Substring($ModulePath.Length + 1)
     }
-    if ($baseCommit) {
-        $available = Invoke-AvmReleaseGit -Root $Root `
-            -Arguments @('cat-file', '-e', "${baseCommit}^{commit}") -AllowFailure
-        if ($available.ExitCode -ne 0) {
-            $null = Invoke-AvmReleaseGit -Root $Root `
-                -Arguments @('fetch', '--no-tags', 'origin', $baseCommit) -Remote
-        }
-        $ancestor = Invoke-AvmReleaseGit -Root $Root `
-            -Arguments @('merge-base', '--is-ancestor', $baseCommit, $TargetCommit) `
-            -AllowFailure
-        if ($ancestor.ExitCode -ne 0) {
-            throw [InvalidOperationException]::new(
-                "The latest release tag for $ModulePath is not an ancestor of the release target.")
-        }
+    if ($baseCommit -and $reusedTag) {
+        Assert-AvmTerraformReleaseTagCandidate -Root $Root -Tag $baselineTag[0] -Record $Tags[$baselineTag[0]]
     }
     return [pscustomobject]@{
         BaseCommit     = $baseCommit
@@ -289,7 +367,8 @@ function Get-AvmTerraformReleasePlanInternal {
     param(
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [string] $TargetCommit,
-        [AllowEmptyString()] [string] $ModulePath = ''
+        [AllowEmptyString()] [string] $ModulePath = '',
+        [string] $ExpectedTag
     )
 
     Assert-AvmTerraformReleaseContext -Root $Root -TargetCommit $TargetCommit
@@ -305,9 +384,17 @@ function Get-AvmTerraformReleasePlanInternal {
     $plan = [Collections.Generic.List[object]]::new()
     foreach ($entry in $entries) {
         $tags = Get-AvmReleaseRemoteTags -Root $resolvedRoot `
-            -Pattern "$($entry.ModulePath)/*"
-        $state = Get-AvmTerraformReleaseTagState -Root $resolvedRoot `
-            -ModulePath $entry.ModulePath -TargetCommit $TargetCommit -Tags $tags
+            -Pattern "$($entry.ModulePath)/*" -IncludeObjectId
+        try {
+            $state = Get-AvmTerraformReleaseTagState -Root $resolvedRoot `
+                -ModulePath $entry.ModulePath -TargetCommit $TargetCommit -Tags $tags -ExpectedTag $ExpectedTag
+        }
+        catch [AvmConfigurationException] {
+            if ($ModulePath) { throw }
+            Write-Warning "Skipping Terraform release for '$($entry.ModulePath)': $($_.Exception.Message)"
+            continue
+        }
+        if ($state.ReusedTag -and $state.ReusedTag -cne $ExpectedTag) { continue }
         if (-not (Test-AvmTerraformReleaseTreeChanged `
                     -Root $resolvedRoot -ModulePath $entry.ModulePath `
                     -BaseCommit $state.BaseCommit -TargetCommit $TargetCommit)) {
@@ -368,7 +455,7 @@ function Set-AvmTerraformReleaseTagsInternal {
 
     $plan = @(
         Get-AvmTerraformReleasePlanInternal -Root $Root `
-            -ModulePath $ModulePath -TargetCommit $TargetCommit
+            -ModulePath $ModulePath -TargetCommit $TargetCommit -ExpectedTag $ExpectedTag
     )
     if ($plan.Count -ne 1 -or $plan[0].Tag -cne $ExpectedTag -or
         $plan[0].ProposalId -cne $ExpectedProposalId) {

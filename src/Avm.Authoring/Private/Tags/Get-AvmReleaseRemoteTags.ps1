@@ -5,7 +5,8 @@ function Get-AvmReleaseRemoteTags {
     [OutputType([hashtable])]
     param(
         [Parameter(Mandatory)] [string] $Root,
-        [Parameter(Mandatory)] [string] $Pattern
+        [Parameter(Mandatory)] [string] $Pattern,
+        [switch] $IncludeObjectId
     )
 
     $result = Invoke-AvmReleaseGit -Root $Root `
@@ -22,6 +23,16 @@ function Get-AvmReleaseRemoteTags {
         if ($match.Groups[3].Success) { $peeled[$name] = $match.Groups[1].Value }
         else { $tags[$name] = $match.Groups[1].Value }
     }
-    foreach ($name in $peeled.Keys) { $tags[$name] = $peeled[$name] }
+    if ($IncludeObjectId) {
+        foreach ($name in @($tags.Keys)) {
+            $tags[$name] = [pscustomobject]@{
+                ObjectId = $tags[$name]
+                Commit   = if ($peeled.ContainsKey($name)) { $peeled[$name] } else { $tags[$name] }
+            }
+        }
+    }
+    else {
+        foreach ($name in $peeled.Keys) { $tags[$name] = $peeled[$name] }
+    }
     return $tags
 }
