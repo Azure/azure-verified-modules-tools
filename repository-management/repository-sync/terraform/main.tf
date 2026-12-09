@@ -69,17 +69,3 @@ import {
   id = var.github_repository_name
   to = module.github.github_repository.this
 }
-
-import {
-  for_each = (
-    var.module_id == "avm-ptn-example-repo" &&
-    var.github_repository_owner == "Azure" &&
-    var.github_repository_name == "terraform-azurerm-avm-ptn-example-repo" &&
-    var.terraform_monorepo_migration_state == "publishing-only" &&
-    var.github_monorepo_repository_id == "1480483029" &&
-    toset(var.github_monorepo_environment_names) == toset(["tf-avm-ptn-example-repo"]) &&
-    !var.repository_creation_mode_enabled && var.bami_test_settings != null && var.existing_identity == null
-  ) ? var.example_cutover_federation_imports : {}
-  id = each.value
-  to = module.bami[0].azapi_resource.federated_credentials[each.key]
-}

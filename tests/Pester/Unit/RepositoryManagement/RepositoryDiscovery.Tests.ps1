@@ -238,12 +238,16 @@ Describe "Repository discovery regex filtering" {
                 if ($Expected.Count -gt 0) { $rows.repoId | Should -BeExactly $Expected }
             }
 
-        It 'returns the example to fleet discovery after removing its marker' {
+        It 'returns the example to fleet discovery when the pause group is <Label>' -ForEach @(
+            @{ Label = 'removed'; Groups = '[]' }
+            @{ Label = 'empty'; Groups = '[{"name":"migration-paused","syncPaused":true,"repositories":[]}]' }
+        ) {
             $config = Join-Path $TestDrive 'config-without-cutover.json'
-            '{"repositoryGroups":[]}' | Set-Content -LiteralPath $config
+            "{`"repositoryGroups`":$Groups}" | Set-Content -LiteralPath $config
             $repo = New-TestRepository -Name 'terraform-azurerm-avm-ptn-example-repo' -Id 1015344414
-            $rows = @(Invoke-RepositoryDiscovery -InstalledRepositories @($repo) -Parameters @{ repoConfigFilePath = $config })
-            $rows.repoId | Should -BeExactly 'avm-ptn-example-repo'
+            $other = New-TestRepository -Name 'terraform-azurerm-avm-res-normal' -Id 987
+            $rows = @(Invoke-RepositoryDiscovery -InstalledRepositories @($repo, $other) -Parameters @{ repoConfigFilePath = $config })
+            $rows.repoId | Should -Be @('avm-ptn-example-repo', 'avm-res-normal')
         }
 
         It 'rejects mixed All and empty explicit lists before discovery: <Selection>' -ForEach @(

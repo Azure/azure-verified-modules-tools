@@ -31,6 +31,9 @@ function Get-AvmOrderedGroup {
             throw [System.ArgumentException]::new('Every group must have a nonempty name.')
         }
         $selectors = $group[$SelectorProperty]
+        if ($SelectorProperty -ceq 'repositories' -and $selectors -is [System.Collections.IList] -and $selectors.Count -eq 0) {
+            continue
+        }
         if ($selectors -isnot [System.Collections.IList] -or $selectors.Count -eq 0 -or
             @($selectors | Where-Object { $_ -isnot [string] -or [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
             throw [System.ArgumentException]::new("Group '$($group['name'])' must have a nonempty $SelectorProperty array of strings.")

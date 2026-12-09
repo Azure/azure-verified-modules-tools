@@ -462,20 +462,14 @@ Do not turn it into an always-running migration framework.
 1. Submit and merge the import only with approval. Repository sync then derives
    publishing-only from the merged metadata, writes the persistent migration
    marker, and synchronizes the protected environment/OIDC and policy state.
-1. For the example, dispatch the exact `avm-ptn-example-repo` on Tools `main`
-   with branch apply, source override, force update and project sync off.
-   Preview both pre-staged FIC imports with no Azure changes. Pass the
-   reviewed fingerprint as `example_cutover_plan_sha256` for apply; the
-   freshly generated saved plan must match it.
 1. Verify the marker, environment, federated credential, required
    `Report check status`, registry publication state, and absent
    standalone writers before removing the temporary freeze. Before enabling
    the module, run the release planner against the actual imported tags and
    committed records on `Azure/avm` main. Publishing-only
-   sync preserves temporary repository rulesets. Defer policy writes blocked
-   by the freeze rather than rerunning adoption. After handoff, remove the
-   example from `migration-paused` to return it to fleet sync. If it was the
-   only member, remove the entire group.
+   sync preserves temporary repository rulesets; retry any policy commit
+   blocked by the freeze only after its approved removal. After handoff,
+   remove the example from `migration-paused` to return it to fleet sync.
 
 GitHub repository environments, rule changes, Azure federated credentials, and
 workflow-disable/resume operations require their normal live authorization.

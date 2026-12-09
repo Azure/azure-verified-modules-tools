@@ -116,15 +116,6 @@ $hasAzureLocalConsumerInputs = $settings.AzureLocalEnvironment -ceq 'consumer' -
     (-not [string]::IsNullOrWhiteSpace($azureLocalEnvironmentLock) -or
         -not [string]::IsNullOrWhiteSpace($azureLocalEntraGroups))
 $existingIdentity = Resolve-AvmSubscriptionVendingIdentity -ExistingIdentity $settings.ExistingIdentity -Values $bamiSettings
-$exampleCutover = $repoId -ieq 'avm-ptn-example-repo' -and
-    (Resolve-RepositorySyncPaused -Groups $repositoryConfig.repositoryGroups -RepoId $repoId)
-if ($exampleCutover -and ($repositoryCreationModeEnabled -or $repoId -cne 'avm-ptn-example-repo' -or
-        $orgAndRepoName -cne 'Azure/terraform-azurerm-avm-ptn-example-repo' -or
-        $migration.Mode -cne 'publishing-only' -or $migration.Environment -cne 'tf-avm-ptn-example-repo' -or
-        $settings.TerraformMonorepo.RepositoryId -ne 1480483029 -or $null -eq $testTenant.Settings -or
-        $null -ne $existingIdentity -or $allowExampleRepositoryBranchApply -or $authoringModulePath -or $forceFileUpdate)) {
-    throw [System.InvalidOperationException]::new('Example cutover requires the exact publishing-only repository, default authoring source and dedicated BAMI identity.')
-}
 if (-not $PSCmdlet.ShouldProcess($orgAndRepoName, ($planOnly ? 'Plan repository sync' : 'Apply repository sync'))) {
     return [pscustomobject]@{ Status = 'Preview'; Repository = $orgAndRepoName }
 }
@@ -184,9 +175,6 @@ if ($migration.Mode -ceq 'publishing-only') {
     }
     $migration.RepositoryId = [long]$target.id
 }
-if ($exampleCutover -and $migration.RepositoryId -ne 1015344414) {
-    throw [System.InvalidOperationException]::new('Example cutover repository ID does not match its temporary marker.')
-}
 $repoTree = $discovery.Tree
 $githubTeams = $discovery.Teams
 $issueLog = @($discovery.IssueLog)
@@ -245,15 +233,6 @@ if ($migration.Mode -cne 'legacy') {
         @([string]$migration.Environment)
     $terraformVariables["terraform_monorepo_migration_state"] = 'publishing-only'
 }
-if ($exampleCutover) {
-    $bami = $terraformVariables['bami_test_settings']
-    $identityName = 'id-test-terraform-azurerm-avm-ptn-example-repo'
-    $parent = "/subscriptions/$($bami.admin_subscription_id)/resourceGroups/$($bami.identity_resource_group_name)/providers/Microsoft.ManagedIdentity/userAssignedIdentities/$identityName"
-    $terraformVariables['example_cutover_federation_imports'] = @{
-        'monorepo-tf-avm-ptn-example-repo' = "$parent/federatedIdentityCredentials/$identityName-fic-mm-tf-avm-ptn-example-repo?api-version=2025-01-31-preview"
-        'monorepo-e2e-tf-avm-ptn-example-repo' = "$parent/federatedIdentityCredentials/$identityName-fic-me-tf-avm-ptn-example-repo?api-version=2025-01-31-preview"
-    }
-}
 
 $terraformVariables | ConvertTo-Json -Depth 100 |
     Set-Content -LiteralPath (Join-Path $terraformModulePath 'terraform.tfvars.json') -Encoding utf8NoBOM
@@ -283,11 +262,6 @@ $issueLog = @(Invoke-RepositorySyncLogGroup -Name 'Terraform repository configur
         entraGroupNames = @($effectiveEntraGroups)
         existingIdentity = $existingIdentity
         issueLog = $issues
-    }
-    if ($exampleCutover) {
-        $planParameters.exampleCutoverFederationImports = $terraformVariables['example_cutover_federation_imports']
-        $planParameters.exampleCutoverRevisions = @($env:GITHUB_SHA, $env:AVM_EXAMPLE_CUTOVER_MONOREPO_SHA)
-        $planParameters.exampleCutoverApprovedHash = $env:AVM_EXAMPLE_CUTOVER_PLAN_SHA256
     }
     if ($null -ne $repositorySyncContext) {
         $planParameters.repository = $repositorySyncContext.Repository
