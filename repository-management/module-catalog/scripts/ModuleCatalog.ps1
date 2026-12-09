@@ -56,7 +56,7 @@ function Get-AvmCatalogOrdinal {
 
     $sorted = [string[]]@($Values)
     [Array]::Sort($sorted, [StringComparer]::Ordinal)
-    return ,$sorted
+    return [string[]]$sorted
 }
 
 function New-AvmCatalogIdentity {
