@@ -52,7 +52,6 @@ function Resolve-AvmTerraformMonorepoConfiguration {
 
 function Resolve-AvmRepositoryMigration {
     param(
-        [Parameter(Mandatory)] [object] $RepositoryConfig,
         [Parameter(Mandatory)] [string] $RepositoryId,
         [string] $Repository,
         [AllowEmptyCollection()] [object[]] $TerraformModule = @(),
@@ -82,29 +81,8 @@ function Resolve-AvmRepositoryMigration {
             "Terraform monorepo metadata for '$RepositoryId' does not match the selected repository '$Repository'.")
     }
     $paths = @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md')
-    $legacyBlobs = if ($RepositoryConfig.PSObject.Properties['legacyPolicyBlobs']) {
-        $override = $RepositoryConfig.legacyPolicyBlobs.PSObject.Properties[$Repository]
-        if ($override -and $override.Name -ceq $Repository) { $override.Value }
-    }
-    if ($null -ne $legacyBlobs) {
-        if ($legacyBlobs -isnot [pscustomobject]) {
-            throw [System.ArgumentException]::new(
-                "Repository '$Repository' legacy policy blobs must be a path-to-blob object.")
-        }
-        foreach ($blob in $legacyBlobs.PSObject.Properties) {
-            if ($blob.Name -cnotin $paths -or $blob.Value -isnot [string] -or
-                $blob.Value -cnotmatch '^[0-9a-f]{40}$') {
-                throw [System.ArgumentException]::new(
-                    "Repository '$Repository' has an invalid legacy policy blob for '$($blob.Name)'.")
-            }
-        }
-    }
     $policyFiles = foreach ($path in $paths) {
-        $entry = [pscustomobject]@{ source = $path; target = $path }
-        if ($legacyBlobs -and $legacyBlobs.PSObject.Properties[$path]) {
-            $entry | Add-Member -NotePropertyName legacyBlob -NotePropertyValue $legacyBlobs.$path
-        }
-        $entry
+        [pscustomobject]@{ source = $path; target = $path }
     }
 
     return @{
@@ -250,7 +228,7 @@ function Resolve-RepositorySettings {
         TestTenant                                      = Resolve-AvmGroupTestTenant -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
         EntraGroups                                     = Resolve-AvmRepositoryEntraGroups -Groups $repositoryConfig.repositoryGroups -RepositoryId $repoId
         ExistingIdentity                                = Resolve-AvmGroupExistingIdentity -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
-        Migration                                       = Resolve-AvmRepositoryMigration -RepositoryConfig $repositoryConfig -RepositoryId $repoId -Repository $Repository -TerraformModule $TerraformModule -PreviouslyMigrated $PreviouslyMigrated
+        Migration                                       = Resolve-AvmRepositoryMigration -RepositoryId $repoId -Repository $Repository -TerraformModule $TerraformModule -PreviouslyMigrated $PreviouslyMigrated
         AzureLocalEnvironment                           = Resolve-AvmGroupAzureLocalEnvironment -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
     }
 }

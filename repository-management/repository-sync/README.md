@@ -70,22 +70,19 @@ disappears.
 
 Publishing-only sync skips module authoring and copies only the configured
 allowlist under `repository-sync/publishing-files/`: `LICENSE`, `SECURITY.md`,
-`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `SUPPORT.md`. It adds missing files
-and updates only regular files whose Git blobs match current or previous
-reviewed Tools policy. At first cutover, `legacyPolicyBlobs` may approve an
-exact existing blob for a repository and path after matching it to the
-same path in the pinned legacy managed-files source. Do not approve a
-module-owned notice as managed content. Resolve any other collision explicitly
-before retrying. Publishing-only sync reduces existing team write, maintain,
-and admin grants to triage without raising read grants. Even the AVM App
-cannot rewrite a publisher staging ref, rewind or delete the default branch,
-or change an existing tag.
+`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `SUPPORT.md`. These centrally
+managed files are added when missing and overwritten when their contents differ.
+Publishing-only sync reduces existing team write, maintain, and admin grants
+to triage without raising read grants. Even the AVM App cannot rewrite a
+publisher staging ref, rewind or delete the default branch, or change an
+existing tag.
 
-Terraform publication preparation uses the same reviewed policy files and blob
-allowlist. It verifies the complete projected Git tree before Terraform
-initialization; validation must use a disposable copy, not the candidate tree.
-It also writes the `tf-<moduleId>` monorepo environment's OIDC subjects and
-the persistent migration marker through
+Terraform publication preparation overlays the same reviewed policy files and
+verifies the projected Git tree before Terraform initialization. Validation
+must use a disposable copy, not the candidate tree.
+
+Publishing-only sync also writes the `tf-<moduleId>` monorepo environment's
+OIDC subjects and the persistent migration marker through
 repository Terraform. Settings and policy work keep `repository-sync-state-<moduleId>`.
 When a live publisher is introduced, drain queued and running jobs under the
 old key before switching either workflow to a shared key.

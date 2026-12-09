@@ -9,9 +9,8 @@ BeforeAll {
         ModuleId = 'avm-ptn-example-repo'; ModulePath = 'tf/ptn/example-repo'; Repository = $repository
         RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
     }
-    $config = Get-Content -Raw (Join-Path $script:repoRoot 'repository-management' 'repository-config' 'config.json') | ConvertFrom-Json
-    $migration = Resolve-AvmRepositoryMigration -RepositoryConfig $config `
-        -RepositoryId $metadata.ModuleId -Repository $repository -TerraformModule @($metadata)
+    $migration = Resolve-AvmRepositoryMigration -RepositoryId $metadata.ModuleId `
+        -Repository $repository -TerraformModule @($metadata)
     $script:projectionPolicy = Get-AvmPublishingPolicy -Migration $migration
 
     function New-ExportGitCommit {
@@ -25,7 +24,7 @@ BeforeAll {
     }
 
     function Invoke-ProjectionFixture {
-        param([string] $Notes, [string] $PreviousCommit, [object[]] $LegacyTree = @(), [switch] $InvalidEncoding)
+        param([string] $Notes, [string] $PreviousCommit, [switch] $InvalidEncoding)
 
         $tag = 'tf/ptn/example-repo/0.1.4'
         $file = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -37,7 +36,7 @@ BeforeAll {
         $object = & git -C $script:source rev-parse "refs/tags/$tag"
         $argsForProjection = @{
             Root = $script:source; Tag = $tag; TagObject = $object; Commit = $commit; ModulePath = 'tf/ptn/example-repo'
-            LegacyTree = $LegacyTree; Destination = "$file-export"; SkipModuleVersionCheck = $true; Policy = $script:projectionPolicy
+            Destination = "$file-export"; SkipModuleVersionCheck = $true; Policy = $script:projectionPolicy
             PullRequestAuthors = @(@{ Login = 'contributor'; Id = 42 }, @{ Login = 'linked-only' })
         }
         if ($PreviousCommit) { $argsForProjection.PreviousCommit = $PreviousCommit }
@@ -168,10 +167,7 @@ module "child" {
         $tagMessage = if ($Automated) { $annotation } else {
             $annotation + $signature
         }
-        $legacy = @([pscustomobject]@{
-                Path = 'SUPPORT.md'; Mode = '100644'; Object = '72a727815a03b8da373793c414e379f6fada4296'
-            })
-        $projection = Invoke-ProjectionFixture -PreviousCommit $base -Notes $tagMessage -LegacyTree $legacy
+        $projection = Invoke-ProjectionFixture -PreviousCommit $base -Notes $tagMessage
         $projection.Notes | Should -BeExactly $notes
         $projection.Annotation | Should -BeExactly $annotation
         $projection.Trailers | Should -Be @(
@@ -238,20 +234,15 @@ module "child" {
             Should -Throw '*getter-prefixed local module source*'
     }
 
-    It 'stops on an unknown <Side> policy collision' -ForEach @(
-        @{ Side = 'source' }
-        @{ Side = 'legacy' }
-    ) {
+    It 'overwrites a differing source LICENSE with the central policy' {
         $base = & git -C $script:source rev-parse HEAD
-        if ($Side -ceq 'source') {
-            [IO.File]::WriteAllText((Join-Path $script:module 'SUPPORT.md'), 'module-owned support')
-            New-ExportGitCommit -Root $script:source -Message 'Add module support'
-            $legacy = @()
-        } else {
-            $legacy = @([pscustomobject]@{ Path = 'SUPPORT.md'; Mode = '100644'; Object = 'b' * 40 })
-        }
-        { Invoke-ProjectionFixture -PreviousCommit $base -Notes "Emergency notes`n" -LegacyTree $legacy } |
-            Should -Throw '*module-owned content*SUPPORT.md*'
+        [IO.File]::WriteAllText((Join-Path $script:module 'LICENSE'), 'different license')
+        New-ExportGitCommit -Root $script:source -Message 'Add differing license'
+
+        $projection = Invoke-ProjectionFixture -PreviousCommit $base -Notes "Emergency notes`n"
+
+        (& git -C $projection.ObjectRepository rev-parse "$($projection.Tree):LICENSE") |
+            Should -BeExactly $script:projectionPolicy.PolicyBlobs['LICENSE']
     }
 
     It 'rejects a relative source outside the module root' {

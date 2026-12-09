@@ -278,7 +278,7 @@ function Invoke-AvmPolicySyncForRepository {
     $policy = Get-AvmPublishingPolicy -Migration $migration
     Invoke-RepositoryFileSync -Repository $orgAndRepoName -DefaultBranch $defaultBranch `
         -PlanOnly:$planOnly -DirectCommit -ExpectedRepositoryId $migration.RepositoryId -ExpectedBaseSha $baseSha `
-        -GeneratedFiles $policy.GeneratedFiles -AllowedPaths @($policy.PolicyBlobs.Keys) -PolicyBlobs $policy.PolicyBlobs `
+        -GeneratedFiles $policy.GeneratedFiles -AllowedPaths @($policy.PolicyBlobs.Keys) `
         -Title 'chore: sync shared AVM repository files [skip ci]' `
         -CommitMessage 'chore: sync shared AVM repository files [skip ci]'
 }
@@ -297,27 +297,16 @@ function Get-AvmPublishingPolicy {
         }
         $target = [string]$entry.target
         $bytes = [System.IO.File]::ReadAllBytes($sourcePath)
-        $history = Invoke-RepositoryGit -WorkingDirectory $publishingFilesRoot -Arguments @(
-            'log', '--first-parent', '--diff-merges=first-parent', '--format=', '--raw',
-            '--no-abbrev', '--diff-filter=AMT', 'HEAD', '--', [string]$entry.source
+        $treeEntry = Invoke-RepositoryGit -WorkingDirectory $publishingFilesRoot -Arguments @(
+            'ls-tree', 'HEAD', '--', [string]$entry.source
         )
-        $blobs = @(
-            foreach ($line in $history -split '\r?\n') {
-                if ($line -cmatch '^:[0-7]{6} 100(?:644|755) [0-9a-f]{40} ([0-9a-f]{40}) [AMT]\t') {
-                    $Matches[1]
-                }
-            }
-        )
-        if ($blobs.Count -eq 0 -or (Get-RepositoryGitBlobSha -Bytes $bytes) -cne $blobs[0]) {
+        if ($treeEntry -cnotmatch '^100(?:644|755) blob ([0-9a-f]{40})\t' -or
+            (Get-RepositoryGitBlobSha -Bytes $bytes) -cne $Matches[1]) {
             throw [System.IO.InvalidDataException]::new(
                 "Publishing file '$($entry.source)' differs from the reviewed Tools checkout.")
         }
+        $policyBlobs[$target] = $Matches[1]
         $generated[$target] = [System.Text.UTF8Encoding]::new($false, $true).GetString($bytes)
-        $policyBlobs[$target] = if ($entry.PSObject.Properties['legacyBlob']) {
-            $blobs + [string]$entry.legacyBlob
-        } else {
-            $blobs
-        }
     }
     return @{ GeneratedFiles = $generated; PolicyBlobs = $policyBlobs }
 }
