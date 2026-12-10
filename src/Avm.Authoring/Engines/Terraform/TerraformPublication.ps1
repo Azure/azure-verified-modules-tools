@@ -8,7 +8,8 @@ function Select-AvmTerraformPublicationVersion {
         [Parameter(Mandatory)] [long] $ExpectedRepositoryId,
         [Parameter(Mandatory)] [long] $RepositoryId,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $SourceTags,
-        [Parameter(Mandatory)] [hashtable] $LegacyTags
+        [Parameter(Mandatory)] [hashtable] $LegacyTags,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $PublishedLegacyReleaseTags
     )
 
     $null = Assert-AvmTerraformMonorepoIdentity -ModuleId $ModuleId -ModulePath $ModulePath `
@@ -20,6 +21,7 @@ function Select-AvmTerraformPublicationVersion {
     $stableVersion = '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
     $sha = '\A[0-9a-f]{40}\z'
     $legacy = @{}
+    $published = @{}
     $versions = @{}
     foreach ($name in $LegacyTags.Keys) {
         $match = [regex]::Match($name, "\Av?(?<version>$stableVersion)\z")
@@ -34,6 +36,7 @@ function Select-AvmTerraformPublicationVersion {
             throw [AvmConfigurationException]::new("Conflicting legacy tag targets for '$Repository' version '$key'.")
         }
         $legacy[$key] = $commit
+        if ($PublishedLegacyReleaseTags -ccontains $name) { $published[$key] = $true }
         $versions[$version] = $null
     }
 
@@ -66,21 +69,19 @@ function Select-AvmTerraformPublicationVersion {
     foreach ($version in $ordered) {
         $tag = $versions[$version]
         $key = $version.ToString()
-        if ($legacy.ContainsKey($key)) {
-            if ($tag -and $tag.ObjectId -cmatch $sha -and $tag.Commit -cmatch $sha -and
-                $tag.ObjectId -cne $tag.Commit -and $tag.IsOnMain -eq $true) {
-                $historical[$key] = $true
-                $frontier = $version
-            }
-            else {
-                $discrepancies[$key] = 'Existing legacy version has no valid monorepo tag'
-            }
+        if (-not $legacy.ContainsKey($key)) { continue }
+        if (-not $tag -or $tag.ObjectId -cnotmatch $sha -or $tag.Commit -cnotmatch $sha -or
+            $tag.ObjectId -ceq $tag.Commit -or $tag.IsOnMain -ne $true) {
+            $discrepancies[$key] = 'Existing legacy version has no valid monorepo tag'
+        }
+        elseif ($published.ContainsKey($key)) {
+            $historical[$key] = $true
+            $frontier = $version
         }
     }
 
     $held = $held -or $discrepancies.Count -gt 0
     $previous = $null
-    # TreeId is the module subtree at Commit; AncestorCommits contains verified predecessors from the same snapshot.
     foreach ($version in $ordered) {
         $tag = $versions[$version]
         $key = $version.ToString()
@@ -94,7 +95,7 @@ function Select-AvmTerraformPublicationVersion {
             $status = 'Blocked'
             $reason = $discrepancies[$key]
         }
-        elseif ($frontier -and $version -lt $frontier) {
+        elseif ($frontier -and $version -lt $frontier -and -not $legacy.ContainsKey($key)) {
             $status = 'Rejected'
             $reason = 'Version is older than verified history'
         }
@@ -112,11 +113,9 @@ function Select-AvmTerraformPublicationVersion {
             $reason = 'The module has an unresolved tag discrepancy'
         }
         elseif ($previous -and ($tag.Commit -ceq $previous.Commit -or
-                $tag.AncestorCommits -cnotcontains $previous.Commit -or
-                $tag.TreeId -cnotmatch $sha -or $previous.TreeId -cnotmatch $sha -or
-                $tag.TreeId -ceq $previous.TreeId)) {
+                $tag.AncestorCommits -cnotcontains $previous.Commit)) {
             $status = 'Blocked'
-            $reason = 'No evidence of a forward commit with a changed module tree'
+            $reason = 'No evidence of a forward commit'
         }
 
         if ($status -eq 'Pending') { $previous = $tag }

@@ -477,7 +477,8 @@ Do not turn it into an always-running migration framework.
    Save the annotated tag object, peeled commit and original legacy ref and
    commit in the migration evidence, not in the import PR. Historical tags
    can share a module tree. The latest valid tag is the release baseline; the
-   publisher skips versions that already have a corresponding legacy tag.
+   publisher skips versions with a corresponding legacy tag and published
+   GitHub Release. Resolve any missing historical Releases during inventory.
 1. After history import, inspect each module-root `_header.md` and editorially
    move only useful module-specific guidance into the optional root
    `README.notes.md`. Omit headings, descriptions, and boilerplate already

@@ -20,15 +20,16 @@ BeforeAll {
     }
 
     function Get-PublicationSelection {
-        param([object[]] $Tags, [hashtable] $Legacy = @{}, [long] $DestinationId = 1015344414)
+        param([object[]] $Tags, [hashtable] $Legacy = @{}, [string[]] $Published = @(),
+            [long] $DestinationId = 1015344414)
 
         InModuleScope Avm.Authoring -Parameters @{
-            Tags = $Tags; Legacy = $Legacy; DestinationId = $DestinationId
+            Tags = $Tags; Legacy = $Legacy; Published = $Published; DestinationId = $DestinationId
         } {
-            param($Tags, $Legacy, $DestinationId)
+            param($Tags, $Legacy, $Published, $DestinationId)
             Select-AvmTerraformPublicationVersion -ModulePath 'tf/ptn/example-repo' -ModuleId 'avm-ptn-example-repo' `
                 -Repository 'Azure/terraform-azurerm-avm-ptn-example-repo' -ExpectedRepositoryId 1015344414 `
-                -RepositoryId $DestinationId -SourceTags $Tags -LegacyTags $Legacy
+                -RepositoryId $DestinationId -SourceTags $Tags -LegacyTags $Legacy -PublishedLegacyReleaseTags $Published
         }
     }
 }
@@ -62,8 +63,21 @@ Describe 'Terraform publication version selection' {
             New-PublicationTag '0.1.3' -Historical -Commit ('e' * 40) -Tree ('a' * 40) -Ancestors ('a' * 40)
             New-PublicationTag '0.1.4' -Commit ('c' * 40) -Ancestors ('e' * 40)
         )
-        $selection = @(Get-PublicationSelection -Tags $tags -Legacy @{ 'v0.1.2' = 'd' * 40; '0.1.3' = 'f' * 40 })
+        $selection = @(Get-PublicationSelection -Tags $tags -Legacy @{ 'v0.1.2' = 'd' * 40; '0.1.3' = 'f' * 40 } `
+                -Published @('v0.1.2', '0.1.3'))
         $selection.Status | Should -Be @('Historical', 'Historical', 'Pending')
+    }
+
+    It 'reselects an existing destination tag until its published Release is observed' {
+        $tags = @(
+            New-PublicationTag '0.1.3' -Historical
+            New-PublicationTag '0.1.4' -Commit ('c' * 40) -Ancestors ('a' * 40)
+        )
+        $legacy = @{ 'v0.1.3' = 'd' * 40; 'v0.1.4' = 'e' * 40 }
+        $pending = @(Get-PublicationSelection -Tags $tags -Legacy $legacy -Published @('v0.1.3', '0.1.4'))
+        $pending.Status | Should -Be @('Historical', 'Pending')
+        $complete = @(Get-PublicationSelection -Tags $tags -Legacy $legacy -Published @('v0.1.3', 'v0.1.4'))
+        $complete.Status | Should -Be @('Historical', 'Historical')
     }
 
     It 'holds the module for an unexplained legacy-only version without advancing the floor' {
@@ -72,22 +86,29 @@ Describe 'Terraform publication version selection' {
             New-PublicationTag '0.1.4' -Commit ('c' * 40) -Ancestors ('a' * 40)
             New-PublicationTag '0.1.6' -Commit ('e' * 40) -Ancestors ('c' * 40)
         )
-        $selection = @(Get-PublicationSelection -Tags $tags -Legacy @{ 'v0.1.3' = 'd' * 40; 'v0.1.5' = 'f' * 40 })
+        $selection = @(Get-PublicationSelection -Tags $tags -Legacy @{ 'v0.1.3' = 'd' * 40; 'v0.1.5' = 'f' * 40 } `
+                -Published 'v0.1.3')
         $selection.Version | Should -Be @('0.1.3', '0.1.4', '0.1.5', '0.1.6')
         $selection.Status | Should -Be @('Historical', 'Blocked', 'Blocked', 'Blocked')
         $selection[2].Reason | Should -Match 'no valid monorepo tag'
     }
 
-    It 'blocks a later version without forward ancestry and a changed module tree: <Case>' -ForEach @(
-        @{ Case = 'same commit'; PriorAncestor = $false; SameCommit = $true; SameTree = $true }
-        @{ Case = 'older commit'; PriorAncestor = $false; SameCommit = $false; SameTree = $false }
-        @{ Case = 'unchanged module tree'; PriorAncestor = $true; SameCommit = $false; SameTree = $true }
+    It 'selects a valid forward tag with the same module tree without stalling later versions' {
+        $tags = @(
+            New-PublicationTag '0.1.4'
+            New-PublicationTag '0.1.5' -Commit ('c' * 40) -Tree ('a' * 40) -Ancestors ('a' * 40)
+            New-PublicationTag '0.1.6' -Commit ('e' * 40) -Ancestors ('c' * 40)
+        )
+        $selection = @(Get-PublicationSelection -Tags $tags)
+        $selection.Status | Should -Be @('Pending', 'Pending', 'Pending')
+    }
+
+    It 'blocks a later version without forward ancestry: <Case>' -ForEach @(
+        @{ Case = 'same commit'; Commit = 'a' * 40 }
+        @{ Case = 'older commit'; Commit = 'c' * 40 }
     ) {
         $first = New-PublicationTag '0.1.4'
-        $later = New-PublicationTag '0.1.5' -Commit ('c' * 40)
-        if ($PriorAncestor) { $later.AncestorCommits = @($first.Commit) }
-        if ($SameCommit) { $later.Commit = $first.Commit }
-        if ($SameTree) { $later.TreeId = $first.TreeId }
+        $later = New-PublicationTag '0.1.5' -Commit $Commit
         $selection = @(Get-PublicationSelection -Tags @($first, $later))
         $selection.Status | Should -Be @('Pending', 'Blocked')
         $selection[1].Reason | Should -Match 'forward commit'
