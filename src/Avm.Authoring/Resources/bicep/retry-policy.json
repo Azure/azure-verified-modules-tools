@@ -206,6 +206,19 @@
       "code": "SkuNotAvailable",
       "allowEmptyDetails": true,
       "messagePatterns": ["(?i)\\b(capacity|not available)\\b", "(?i)\\b(region|location)\\b"]
+    },
+    {
+      "id": "image-builder-sku-capacity",
+      "mode": "Fresh",
+      "code": "DeploymentScriptError",
+      "allowEmptyDetails": true,
+      "targetTypes": ["Microsoft.Resources/deploymentScripts"],
+      "messagePatterns": [
+        "\\AThe provided script failed with the following error:\\s+System\\.Management\\.Automation\\.RuntimeException: Image Template \\[[^\\]\\r\\n]+\\] build failed with status \\[Failed\\]\\. API reply: \\[Validation failed: resources\\.DeploymentsClient#Validate: Failure sending request: StatusCode=400 -- Original Error: Code=\"InvalidTemplateDeployment\" Message=\"[^\"\\r\\n]+\" Details=\\[(?<json>\\{[^\\r\\n]*\\})\\]\\]\\s+at [^\\r\\n]+(?:\\r?\\n\\s*at [^\\r\\n]+)*\\. Please refer to https://aka\\.ms/DeploymentScriptsTroubleshoot for more deployment script information\\.\\z"
+      ],
+      "jsonEquals": { "code": "SkuNotAvailable" },
+      "jsonMessagePattern": "\\AThe requested VM size for resource '[^'\\r\\n]+' is currently not available in location '(?<region>[A-Za-z0-9]+(?: [A-Za-z0-9]+)*)'\\. Please try another size or deploy to a different location or different zone\\. See https://aka\\.ms/azureskunotavailable for details\\.\\z",
+      "regionCapture": "region"
     }
   ]
 }

@@ -119,6 +119,120 @@ Describe 'Bicep deployment diagnostics' {
         }
     }
 
+    It 'surfaces typed SDK bodies and every aggregate cause as redacted errors' {
+        InModuleScope Avm.Authoring {
+            $script:diagnosticMessages = [Collections.Generic.List[string]]::new()
+            Mock Write-AvmLog { $script:diagnosticMessages.Add($Message) }
+            $location = '/subscriptions/example/resourceGroups/image-build/providers/Microsoft.Storage/storageAccounts/logs/blobServices/default/containers/packerlogs/build/customization.log'
+            $first = [InvalidOperationException]::new('First submission failure.')
+            $first | Add-Member -NotePropertyName Body -NotePropertyValue ([pscustomobject]@{
+                    Code = 'MultipleErrorsOccurred'
+                    Message = 'See details.'
+                    Details = @(
+                        [pscustomobject]@{ Code = 'BadRequest'; Message = 'First invalid resource; private-value' }
+                        [pscustomobject]@{ Code = 'DeploymentScriptError'; Message = "Packer build logs are at location $location" }
+                    )
+                })
+            $second = [InvalidOperationException]::new('Second submission failure; token=hidden-token')
+            $second.Data['Parameters'] = 'never-log-this'
+            $aggregate = [AggregateException]::new('Submission failed.', [Exception[]]@($first, $second))
+            $failure = [Management.Automation.ErrorRecord]::new($aggregate, 'Fixture', 'InvalidResult', $null)
+            $failure.ErrorDetails = [Management.Automation.ErrorDetails]::new(
+                '{"code":"MultipleErrorsOccurred","message":"See details."}')
+            Write-AvmBicepDeploymentDiagnostic -DeploymentId 'fixture' -Failure $failure -SensitiveValues @('private-value') |
+                Should -BeExactly ''
+            $text = $script:diagnosticMessages -join "`n"
+            foreach ($expected in @('BadRequest', 'First invalid resource', 'First submission failure',
+                    'Second submission failure', 'DeploymentScriptError', $location)) {
+                $text | Should -Match ([regex]::Escape($expected))
+            }
+            $text | Should -Not -Match 'private-value|hidden-token|never-log-this'
+            Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter {
+                $Level -eq 'Error' -and $Message -match 'code: BadRequest; message: First invalid resource'
+            }
+            Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter {
+                $Level -eq 'Error' -and $Message -match 'code: MultipleErrorsOccurred; message: See details\.'
+            }
+        }
+    }
+
+    It 'preserves source errors and exposes redacted diagnostic-read failures without confirming an outcome' {
+        InModuleScope Avm.Authoring {
+            $script:diagnosticMessages = [Collections.Generic.List[string]]::new()
+            Mock Write-AvmLog { $script:diagnosticMessages.Add($Message) }
+            Mock Invoke-AzRestMethod { throw [InvalidOperationException]::new('HTTP 404 DeploymentNotFound; password=hidden') }
+            $failure = [Management.Automation.ErrorRecord]::new(
+                [InvalidOperationException]::new('Original submission failed; private-value'), 'Fixture', 'InvalidResult', $null)
+            $result = Write-AvmBicepDeploymentDiagnostic -DeploymentId 'fixture' -Failure $failure -ReadDeployment `
+                -SensitiveValues @('private-value')
+            $result | Should -BeExactly ''
+            $text = $script:diagnosticMessages -join "`n"
+            $text | Should -Match 'could not be read completely:.*HTTP 404 DeploymentNotFound'
+            $text | Should -Match 'Original submission failed'
+            $text | Should -Not -Match 'private-value|password=hidden'
+        }
+    }
+
+    It 'reports JSON and plain-text details, additional information and cyclic causes once' {
+        InModuleScope Avm.Authoring {
+            $script:diagnosticMessages = [Collections.Generic.List[string]]::new()
+            Mock Write-AvmLog { $script:diagnosticMessages.Add($Message) }
+            $body = @{
+                code = 'BadRequest'; message = 'Root cause'
+                details = @(
+                    '{"error":{"code":"NestedFailure","message":"Nested reason"}}'
+                    'Plain-text reason'
+                )
+                additionalInfo = @(@{ info = @{ errors = @(@{ message = 'Additional reason' }) } })
+            }
+            $body.innererror = $body
+            $exception = [InvalidOperationException]::new('Submission failed.')
+            $exception | Add-Member -NotePropertyName Body -NotePropertyValue $body
+            $failure = [Management.Automation.ErrorRecord]::new($exception, 'Fixture', 'InvalidResult', $null)
+            $null = Write-AvmBicepDeploymentDiagnostic -DeploymentId 'fixture' -Failure $failure
+            $text = $script:diagnosticMessages -join "`n"
+            $text | Should -Match 'NestedFailure'
+            $text | Should -Match 'Nested reason'
+            $text | Should -Match 'Plain-text reason'
+            $text | Should -Match 'Additional reason'
+            $text | Should -Not -Match 'truncated'
+            Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter { $Message -match 'code: BadRequest; message: Root cause' }
+        }
+    }
+
+    It 'continues reading sibling failures when one nested deployment cannot be read' {
+        InModuleScope Avm.Authoring {
+            $id = '/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Resources/deployments/test'
+            $script:diagnosticMessages = [Collections.Generic.List[string]]::new()
+            Mock Write-AvmLog { $script:diagnosticMessages.Add($Message) }
+            Mock Invoke-AzRestMethod {
+                if ($Path -like '*/unreadable/operations?*') { throw 'HTTP 403; token=hidden' }
+                $body = if ($Path -like "$id/operations?*") {
+                    @{ value = @('unreadable', 'readable' | ForEach-Object {
+                                @{ properties = @{
+                                        provisioningState = 'Failed'
+                                        targetResource = @{ id = $id -replace '/test$', "/$_"; resourceType = 'Microsoft.Resources/deployments' }
+                                    } }
+                            }) }
+                }
+                elseif ($Path -like '*/readable/operations?*') {
+                    @{ value = @(@{ properties = @{
+                                    provisioningState = 'Failed'
+                                    statusMessage = @{ error = @{ code = 'NestedFailure'; message = 'Available sibling cause' } }
+                                } }) }
+                }
+                else { @{ id = $id; properties = @{ provisioningState = 'Failed' } } }
+                @{ StatusCode = 200; Content = ($body | ConvertTo-Json -Depth 20 -Compress) }
+            }
+            Write-AvmBicepDeploymentDiagnostic -DeploymentId $id -ReadDeployment | Should -BeExactly 'Failed'
+            $text = $script:diagnosticMessages -join "`n"
+            $text | Should -Match 'unreadable.*could not be read:.*HTTP 403'
+            $text | Should -Match 'Available sibling cause'
+            $text | Should -Not -Match 'token=hidden'
+            Should -Invoke Invoke-AzRestMethod -Exactly 4
+        }
+    }
+
     It 'reports and redacts a failed operation with a plain-text status message' {
         InModuleScope Avm.Authoring {
             $id = '/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Resources/deployments/test'

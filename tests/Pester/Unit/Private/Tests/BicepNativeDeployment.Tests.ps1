@@ -397,17 +397,23 @@ Describe 'Bicep native deployment retries' {
             param($Recovered, $Outcome, $Status)
             Mock Invoke-AvmBicepNativeArmOperation { throw [Net.Http.HttpRequestException]::new('Transport failed.') }
             Mock Wait-AvmBicepNativeDeployment {
-                if ($Recovered -eq 'unreadable') { throw [TimeoutException]::new('Recovery timed out.') }
+                if ($Recovered -eq 'unreadable') { throw [TimeoutException]::new('Recovery timed out; token=hidden-token; private-value') }
                 @{ State = $Recovered; Outputs = @{} }
             }
             Mock Get-AvmBicepDeploymentRetryKind { 'None' }
             $result = New-AvmBicepNativeDeployment -State $script:state -StatePath 'state.json' `
-                -DeploymentInput $script:inputOptions -ClassifyRetry
+                -DeploymentInput $script:inputOptions -ClassifyRetry -SensitiveValues @('private-value')
             $result.Status | Should -BeExactly $Status
             $result.Outcome | Should -BeExactly $Outcome
             $result.RetryMode | Should -BeExactly ''
             Should -Invoke Invoke-AvmBicepNativeArmOperation -Exactly 1
             Should -Invoke Wait-AvmBicepNativeDeployment -Exactly 1
+            if ($Recovered -eq 'unreadable') {
+                Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter {
+                    $Level -eq 'Warning' -and $Message -match 'Status recovery.*Recovery timed out' -and
+                    $Message -notmatch 'hidden-token|private-value'
+                }
+            }
         }
     }
 

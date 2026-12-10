@@ -208,8 +208,9 @@ function New-AvmBicepNativeDeployment {
             }
             catch {
                 $recoveryFailure = $_
+                $detail = Protect-AvmBicepDiagnosticText -Text $_.Exception.Message -SensitiveValues $SensitiveValues
                 Write-AvmLog -Level Warning -Message (
-                    "Submission absence for '$name' could not be confirmed; outcome remains unknown."
+                    "Submission absence for '$name' could not be confirmed: $detail Outcome remains unknown."
                 )
             }
         }
@@ -252,7 +253,8 @@ function New-AvmBicepNativeDeployment {
                     Save-AvmBicepCleanupState -State $State -Path $StatePath -Confirm:$false
                     throw
                 }
-                Write-AvmLog -Level Warning -Message "Status recovery for '$name' did not confirm success; outcome '$($entry['status'])'."
+                $detail = Protect-AvmBicepDiagnosticText -Text $_.Exception.Message -SensitiveValues $SensitiveValues
+                Write-AvmLog -Level Warning -Message "Status recovery for '$name' did not confirm success: $detail Outcome '$($entry['status'])'."
             }
         }
     }
@@ -300,7 +302,8 @@ function New-AvmBicepNativeDeployment {
                 throw
             }
             $recoveryFailure = $_
-            Write-AvmLog -Level Warning -Message "Failure evidence for '$name' could not be confirmed; no retry is permitted."
+            $detail = Protect-AvmBicepDiagnosticText -Text $_.Exception.Message -SensitiveValues $SensitiveValues
+            Write-AvmLog -Level Warning -Message "Failure evidence for '$name' could not be confirmed: $detail No retry is permitted."
         }
     }
     Save-AvmBicepCleanupState -State $State -Path $StatePath -Confirm:$false
