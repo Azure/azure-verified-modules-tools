@@ -316,6 +316,18 @@ The selector and tag writer both require `TerraformMonorepoRelease = 7`.
 Update the caller pins after a compatible Avm.Authoring package is available
 in the configured source. Avm.Authoring 1.8.0 is rejected.
 
+After creating or verifying the approved tag, the release job writes a
+GitHub Release in `Azure/avm` using `GITHUB_TOKEN` and the same approved
+notes. The tag is the title, and breaking changes are called out explicitly.
+Terraform uses Releases instead of Bicep's `CHANGELOG.md` because the version
+is computed from PR labels at release time. If Release creation fails after
+the tag push, rerun the **failed job** while its target is still current
+`main`. A published Release with the same body is a no-op; the job does not
+overwrite a conflicting Release. If `main` has moved, an authorized owner
+can create the missing Release for the verified tag using the notes after the
+provenance header in the annotated tag. This does not publish to the
+Terraform Registry.
+
 ```yaml
 name: ".Module - Release"
 
@@ -494,6 +506,50 @@ Do not turn it into an always-running migration framework.
    marker, and synchronizes policy state and the module's `TEST_CLIENT_IDS`
    entry without editing monorepo environments or OIDC settings.
    Confirm the existing FIC plans as a no-op.
+1. After the approved historical tags are pushed and verified, copy their
+   Release notes to `Azure/avm` with separate approval. Use the reviewed
+   version list and the authenticated GitHub CLI. Preserve the legacy title
+   and body; use a migration note for a tag without a legacy Release. Do not
+   dispatch a module release or change the legacy repository.
+
+   ```powershell
+   $legacy = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+   $modulePath = 'tf/ptn/example-repo'
+   $versions = '0.1.0', '0.1.1', '0.1.2', '0.1.3'
+   $source = @(gh api --paginate "repos/$legacy/releases" --jq '.[] | select(.draft == false) | {tag_name,name,body}')
+   if ($LASTEXITCODE -ne 0) { throw 'Cannot read legacy Releases.' }
+   $source = @($source | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+   $destination = @(gh api --paginate 'repos/Azure/avm/releases' --jq '.[] | {tag_name,draft,name,body}')
+   if ($LASTEXITCODE -ne 0) { throw 'Cannot read monorepo Releases.' }
+   $destination = @($destination | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+   $notesFile = New-TemporaryFile
+   try {
+       foreach ($version in $versions) {
+           $legacyTag = "v$version"
+           $tag = "$modulePath/$version"
+           $release = $source | Where-Object tag_name -CEQ $legacyTag
+           $title = if ($release.name) { $release.name } else { $legacyTag }
+           $body = if ($release) { [string]$release.body } else { "Migrated from $legacy $legacyTag." }
+           $existing = $destination | Where-Object tag_name -CEQ $tag
+           if ($existing) {
+               if ($existing.draft -or $existing.name -cne $title -or [string]$existing.body -cne $body) {
+                   throw "Conflicting monorepo Release for '$tag'."
+               }
+               continue
+           }
+           [IO.File]::WriteAllText($notesFile.FullName, $body)
+           gh release create $tag --repo Azure/avm --verify-tag --latest=false "--title=$title" --notes-file $notesFile.FullName
+           if ($LASTEXITCODE -ne 0) { throw "Cannot create monorepo Release for '$tag'." }
+       }
+   }
+   finally {
+       Remove-Item -LiteralPath $notesFile.FullName
+   }
+   ```
+
+   Read back each Release with `gh release view "$modulePath/$version"
+   --repo Azure/avm --json tagName,name,body,isDraft` and compare it to its
+   source or migration note before continuing.
 1. Verify the marker, environment, federated credential, required
    `Report check status`, registry publication state, and absent
    standalone writers before removing the temporary freeze. Before enabling

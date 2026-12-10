@@ -288,18 +288,30 @@ function Get-AvmTerraformReleaseNote {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $PullRequest
     )
 
+    $ordered = @($PullRequest | Sort-Object Number)
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add('## Pull requests')
-    foreach ($request in @($PullRequest | Sort-Object Number)) {
+    foreach ($request in $ordered) {
         $lines.Add("- #$($request.Number) $($request.Title) [$($request.Bump)]")
     }
-    $additional = @($PullRequest | Where-Object {
+    $breaking = @($ordered | Where-Object {
+            $_.Bump -ceq 'major' -or $_.Title -cmatch '^[-a-z]+(?:\([^)]+\))?!:' -or
+            $_.AdditionalNote -match '(?m)^[ \t]*(?:#{1,6}[ \t]+)?BREAKING[ -]CHANGES?(?:[ \t]*:|[ \t]*$)'
+        })
+    if ($breaking.Count -gt 0) {
+        $lines.Add('')
+        $lines.Add('### Breaking changes')
+        foreach ($request in $breaking) {
+            $lines.Add("- #$($request.Number) $($request.Title)")
+        }
+    }
+    $additional = @($ordered | Where-Object {
             -not [string]::IsNullOrWhiteSpace([string]$_.AdditionalNote)
         })
     if ($additional.Count -gt 0) {
         $lines.Add('')
         $lines.Add('## Additional release notes')
-        foreach ($note in @($additional | Sort-Object Number)) {
+        foreach ($note in $additional) {
             $lines.Add('')
             $lines.Add("### #$($note.Number) $($note.Title)")
             $lines.Add($note.AdditionalNote)

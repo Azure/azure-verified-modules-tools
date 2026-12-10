@@ -305,6 +305,7 @@ Keep this authored section.
             Ecosystem = 'terraform'; Scope = 'ptn'
         }
 
+        Mock Get-AvmTerraformMonorepoModule -ModuleName Avm.Authoring { @{ ModulePath = 'tf/res/storage/storage-account' } }
         $first = InModuleScope 'Avm.Authoring' -Parameters @{
             T = $script:moduleDir
         } {
@@ -324,6 +325,8 @@ Keep this authored section.
         $first.Footer | Should -BeExactly $second.Footer
         ([regex]::Matches($first.Header, '# Example module')).Count | Should -Be 1
         $first.Header | Should -Match 'Standard generated introduction.'
+        $releaseLink = '[Release notes](https://github.com/Azure/avm/releases?q=tf%2Fres%2Fstorage%2Fstorage-account%2F)'
+        ([regex]::Matches($first.Header, [regex]::Escape($releaseLink))).Count | Should -Be 1
         $first.Header | Should -Match 'Module-specific details'
         $first.Header | Should -Match 'Important note'
         $first.Footer | Should -Match 'Custom legal notice'
