@@ -82,6 +82,9 @@ function Invoke-AvmTerraformCheckConvention {
     $null = $AllowPathFallback
 
     $rules = @(Read-AvmRuleSet -Path $Context.Root)
+    if ($Context.PSObject.Properties['Kind']?.Value -ceq 'terraform-monorepo-module') {
+        $rules = @($rules | Where-Object Id -CNE 'avm.tf.header-md-must-exist')
+    }
     if ($FixableOnly) {
         $rules = @($rules | Where-Object { Test-AvmRuleFixable -Rule $_ })
     }

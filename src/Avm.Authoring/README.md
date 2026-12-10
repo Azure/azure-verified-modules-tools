@@ -111,10 +111,11 @@ name. Mixed direct Bicep and Terraform source requires explicit `-Ecosystem`.
 Mapped Terraform monorepo modules retain metadata, convention, transform,
 format and docs pre-commit work, but deliberately omit legacy managed-file
 sync. Their docs use versioned resources packaged with Avm.Authoring: a
-metadata-derived heading, an optional Bicep-style `README.notes.md` sidecar,
-and a shared footer. Existing `_header.md` and `_footer.md` content remains
-author input. Legacy repositories keep their existing docs configuration and
-managed-file sync stage until migration.
+metadata-derived module introduction, folder-derived headings for examples and
+submodules, optional `README.notes.md` sidecars, and a shared footer. Mapped
+modules do not require or generate `_header.md`, `_footer.md`, or
+`.terraform-docs.yml` files in source control. Legacy repositories keep their
+existing docs configuration and managed-file sync stage until migration.
 
 ## External fork E2E handoff
 

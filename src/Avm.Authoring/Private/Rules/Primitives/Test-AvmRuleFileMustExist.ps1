@@ -55,10 +55,7 @@ function Test-AvmRuleFileMustExist {
 
     if ($Fix -and $fixContentTemplate -and -not (Test-Path -LiteralPath $full)) {
         $directoryName = [System.IO.DirectoryInfo]::new($TargetRoot).Name
-        $textInfo = [System.Globalization.CultureInfo]::InvariantCulture.TextInfo
-        $directoryTitle = (($directoryName -split '[-_ ]+' | ForEach-Object {
-                    $textInfo.ToTitleCase($_.ToLowerInvariant())
-                }) -join ' ')
+        $directoryTitle = ConvertTo-AvmDirectoryTitle -Name $directoryName
         $content = $fixContentTemplate.
         Replace('{DirectoryName}', $directoryName).
         Replace('{DirectoryTitle}', $directoryTitle).

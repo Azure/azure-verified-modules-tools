@@ -88,6 +88,62 @@ Describe 'Invoke-AvmPreCommit' {
         $result.Status | Should -Be 'pass'
     }
 
+    It 'generates stable mapped READMEs twice without creating legacy docs files' {
+        $root = Join-Path $TestDrive 'mapped-docs'
+        $example = Join-Path $root 'examples' 'with_notes'
+        $child = Join-Path $root 'modules' 'child-module'
+        $null = New-Item -ItemType Directory -Path $example, $child, (Join-Path $root 'tests' 'unit') -Force
+        foreach ($target in @($root, $example, $child)) {
+            Set-Content -LiteralPath (Join-Path $target 'terraform.tf') -Value 'terraform {}'
+        }
+        Set-Content -LiteralPath (Join-Path $root 'tests' 'unit' 'main.tftest.hcl') -Value '# fixture'
+        Set-Content -LiteralPath (Join-Path $root 'metadata.json') -Value @'
+{"moduleDisplayName":"Mapped module","moduleDescription":"From metadata."}
+'@
+        [IO.File]::WriteAllText((Join-Path $example 'README.notes.md'), "Example guidance.`n")
+
+        InModuleScope 'Avm.Authoring' -Parameters @{ D = $root; E = $example; C = $child } {
+            param($D, $E, $C)
+            Mock Get-AvmModuleContextInternal {
+                [pscustomobject]@{
+                    Kind = 'terraform-monorepo-module'; Root = $D; Ecosystem = 'terraform'
+                    Scope = 'ptn'; Source = 'metadata'
+                }
+            }
+            Mock Invoke-AvmTransform { [pscustomobject]@{ Status = 'pass' } }
+            Mock Invoke-AvmFormat { [pscustomobject]@{ Status = 'pass' } }
+            Mock Resolve-AvmTool {
+                [pscustomobject]@{ Name = 'terraform-docs'; Version = '0.25.1'; Path = 'mock-terraform-docs'; Source = 'cache' }
+            } -ParameterFilter { $Name -eq 'terraform-docs' }
+            Mock Invoke-AvmProcess {
+                $config = Join-Path $WorkingDirectory $ArgumentList[1]
+                $staging = Split-Path -Parent $config
+                $readme = Join-Path $WorkingDirectory $ArgumentList[-1] 'README.md'
+                $header = [IO.File]::ReadAllText((Join-Path $staging 'header.md'))
+                $footer = [IO.File]::ReadAllText((Join-Path $staging 'footer.md'))
+                [IO.File]::WriteAllText($readme, $header + "`n" + $footer)
+                [pscustomobject]@{ ExitCode = 0 }
+            } -ParameterFilter { $FilePath -eq 'mock-terraform-docs' }
+
+            $first = Invoke-AvmPreCommit -Path $D -Ecosystem terraform -SkipModuleVersionCheck
+            $first.Status | Should -Be 'pass' -Because ($first.Steps | ConvertTo-Json -Compress -Depth 4)
+            $readmes = @($D, $E, $C | ForEach-Object { Join-Path $_ 'README.md' })
+            Get-Content -LiteralPath $readmes[0] -Raw | Should -Match '^# Mapped module\n\nFrom metadata\.'
+            Get-Content -LiteralPath $readmes[1] -Raw | Should -Match '^# With Notes\n\nExample guidance\.'
+            Get-Content -LiteralPath $readmes[2] -Raw | Should -Match '^# Child Module\n\n<!--'
+            $before = (Get-FileHash -LiteralPath $readmes).Hash
+
+            $second = Invoke-AvmPreCommit -Path $D -Ecosystem terraform -SkipModuleVersionCheck
+            $second.Status | Should -Be 'pass'
+            (Get-FileHash -LiteralPath $readmes).Hash | Should -Be $before
+            (Invoke-AvmCheckConvention -Path $D -Ecosystem terraform -SkipModuleVersionCheck).Status |
+                Should -Be 'pass'
+            Get-ChildItem -LiteralPath $D -Force -File -Recurse |
+                Where-Object Name -In '_header.md', '_footer.md', '.terraform-docs.yml' |
+                Should -BeNullOrEmpty
+        }
+    }
+
     It 'rejects legacy managed-file options for a mapped Terraform monorepo module' {
         $dir = Join-Path $TestDrive ("precommit-tf-monorepo-options-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
         New-Item -ItemType Directory -Path $dir -Force | Out-Null

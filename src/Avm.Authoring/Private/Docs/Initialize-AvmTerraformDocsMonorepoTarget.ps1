@@ -51,11 +51,11 @@ function Initialize-AvmTerraformDocsMonorepoTarget {
     $standardFooter = [System.IO.File]::ReadAllText(
         (Join-Path $resourceRoot 'footer.md'), $utf8)
 
-    $legacyHeader = Read-AvmTerraformDocsAuthoredText `
-        -Path (Join-Path $Target '_header.md') -Name '_header.md'
     $notes = Read-AvmTerraformDocsAuthoredText `
         -Path (Join-Path $Target 'README.notes.md') -Name 'README.notes.md'
     if ($TargetKind -ceq 'root') {
+        $legacyHeader = Read-AvmTerraformDocsAuthoredText `
+            -Path (Join-Path $Target '_header.md') -Name '_header.md'
         $metadataPath = Join-Path $Target 'metadata.json'
         $metadataJson = Read-AvmMetadataJson -Path $metadataPath
         $metadata = ConvertFrom-AvmMetadataJson -Json $metadataJson
@@ -84,14 +84,10 @@ function Initialize-AvmTerraformDocsMonorepoTarget {
         }
     }
     else {
-        $header = $legacyHeader.Trim()
+        $folder = [IO.DirectoryInfo]::new($Target).Name
+        $header = '# ' + (ConvertTo-AvmDirectoryTitle -Name $folder)
         if ($notes) {
-            $header = (@($header, $notes.Trim()) |
-                    Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n`n"
-        }
-        if ([string]::IsNullOrWhiteSpace($header)) {
-            throw [AvmConfigurationException]::new(
-                "Terraform monorepo documentation target '$Target' requires _header.md or README.notes.md.")
+            $header += "`n`n" + $notes.Trim()
         }
     }
 
