@@ -73,7 +73,11 @@ Describe 'Terraform monorepo release planning' {
         Mock Assert-AvmTerraformReleaseTagCandidate -ModuleName Avm.Authoring {}
     }
 
-    It 'derives release identity and the highest bump from metadata and PRs without onboarding configuration' {
+    It 'derives release identity, bump, and notes for <Marker> without onboarding configuration' -ForEach @(
+        @{ Marker = 'Breaking change:' }
+        @{ Marker = '**Breaking changes:**' }
+        @{ Marker = '### bReAking changes ###' }
+    ) {
         $fixture = New-TerraformReleaseFixture
         $plan = InModuleScope Avm.Authoring -Parameters @{
             F = $fixture
@@ -81,7 +85,7 @@ Describe 'Terraform monorepo release planning' {
                 Get-TestTerraformReleasePullRequest -Number 42 -Bump patch
                 Get-TestTerraformReleasePullRequest -Number 43 -Bump minor `
                     -Title 'feat(example): add mode' `
-                    -AdditionalNote 'Additional upgrade guidance.'
+                    -AdditionalNote "$Marker`n`nAdditional upgrade guidance."
             )
         } {
             param($F, $Requests)
@@ -101,6 +105,7 @@ Describe 'Terraform monorepo release planning' {
         $plan[0].PullRequests | Should -Be @(42, 43)
         $plan[0].Notes | Should -Match '#42 fix\(example\): correct behavior \[patch\]'
         $plan[0].Notes | Should -Match '#43 feat\(example\): add mode \[minor\]'
+        $plan[0].Notes | Should -Match '### Breaking changes\n- #43 feat\(example\): add mode'
         $plan[0].Notes | Should -Match 'Additional upgrade guidance\.'
         $plan[0].Annotation | Should -Match 'Pull requests: #42, #43'
         $plan[0].ProposalId | Should -Match '^[0-9a-f]{64}$'
@@ -125,6 +130,7 @@ Describe 'Terraform monorepo release planning' {
         }
 
         $plan[0].Version | Should -BeExactly '0.4.0'
+        $plan[0].Notes | Should -Match '### Breaking changes\n- #42 fix\(example\): correct behavior'
     }
 
     It 'rejects a v1 module before reading pull requests or writing tags' {

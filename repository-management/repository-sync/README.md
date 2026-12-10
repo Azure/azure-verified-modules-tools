@@ -312,9 +312,26 @@ jobs:
 
 #### `.github/workflows/release.yml`
 
-The selector and tag writer both require `TerraformMonorepoRelease = 7`.
-Update the caller pins after a compatible Avm.Authoring package is available
-in the configured source. Avm.Authoring 1.8.0 is rejected.
+The selector and tag writer both require `TerraformMonorepoRelease = 7`
+and `TerraformMonorepoReleaseNotes = 1`. Update the caller pins after a
+compatible Avm.Authoring package is available in the configured source.
+
+After creating or verifying the approved tag, the release job writes a
+GitHub Release in `Azure/avm` using `GITHUB_TOKEN` and the same approved
+notes. The tag is the title, and breaking changes are called out explicitly.
+Terraform uses Releases instead of Bicep's `CHANGELOG.md` because the version
+is computed from PR labels at release time. If Release creation fails after
+the tag push, rerun the **failed job** while its target is still current
+`main`. A published Release with the same body is a no-op; the job does not
+overwrite a conflicting Release. If `main` has moved, an authorized owner
+can recover the missing Release manually. Use the same fallback if the
+proposal digest changed after tagging even though `main` did not move.
+Compare the remote annotated tag and peeled commit to the approved run,
+including the digest in the annotation. Recover the notes after the blank
+line following the digest into `$notesFile` without rebuilding them from
+current PRs. Verify the Release is absent, then run
+`gh release create $tag --repo Azure/avm --verify-tag --latest=false "--title=$tag" --notes-file $notesFile`.
+This does not publish to the Terraform Registry.
 
 ```yaml
 name: ".Module - Release"
@@ -501,6 +518,64 @@ Do not turn it into an always-running migration framework.
    marker, and synchronizes policy state and the module's `TEST_CLIENT_IDS`
    entry without editing monorepo environments or OIDC settings.
    Confirm the existing FIC plans as a no-op.
+1. After the approved historical tags are pushed and verified, copy their
+   Release notes to `Azure/avm` with separate approval. Use the reviewed
+   version list and the authenticated GitHub CLI. Title each Release with
+   its full monorepo tag and preserve the legacy body except for compare
+   and version-history links, which must target the imported tags. Use a
+   migration note for a tag without a legacy Release. Do not dispatch a
+   module release or change the legacy repository.
+
+   ```powershell
+   $legacy = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+   $modulePath = 'tf/ptn/example-repo'
+   $versions = '0.1.0', '0.1.1', '0.1.2', '0.1.3'
+   $source = @(gh api --paginate "repos/$legacy/releases" --jq '.[] | select(.draft == false) | {tag_name,body}')
+   if ($LASTEXITCODE -ne 0) { throw 'Cannot read legacy Releases.' }
+   $source = @($source | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+   $destination = @(gh api --paginate 'repos/Azure/avm/releases' --jq '.[] | {tag_name,draft,name,body}')
+   if ($LASTEXITCODE -ne 0) { throw 'Cannot read monorepo Releases.' }
+   $destination = @($destination | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+   $legacyUrl = [regex]::Escape("https://github.com/$legacy")
+   $versionPattern = '\d+\.\d+\.\d+'
+   $linkPattern = "$legacyUrl/(?:compare/v($versionPattern)\.\.\.v($versionPattern)|commits/v($versionPattern))(?![0-9A-Za-z_/-])"
+   $notesFile = New-TemporaryFile
+   try {
+       foreach ($version in $versions) {
+           $legacyTag = "v$version"
+           $tag = "$modulePath/$version"
+           $release = $source | Where-Object tag_name -CEQ $legacyTag
+           $body = if ($release) { [string]$release.body } else { "Migrated from $legacy $legacyTag." }
+           $body = [regex]::Replace($body, $linkPattern, {
+               param($link)
+               $linkedVersions = @($link.Groups | Select-Object -Skip 1 | Where-Object Success | ForEach-Object Value)
+               if ($linkedVersions | Where-Object { $_ -cnotin $versions }) {
+                   throw "No imported tag for '$($link.Value)'."
+               }
+               $refs = @($linkedVersions | ForEach-Object { [uri]::EscapeDataString("$modulePath/$_") })
+               if ($refs.Count -eq 1) { "https://github.com/Azure/avm/commits/$($refs[0])" }
+               else { "https://github.com/Azure/avm/compare/$($refs -join '...')" }
+           })
+           $existing = $destination | Where-Object tag_name -CEQ $tag
+           if ($existing) {
+               if ($existing.draft -or $existing.name -cne $tag -or [string]$existing.body -cne $body) {
+                   throw "Conflicting monorepo Release for '$tag'."
+               }
+               continue
+           }
+           [IO.File]::WriteAllText($notesFile.FullName, $body)
+           gh release create $tag --repo Azure/avm --verify-tag --latest=false "--title=$tag" --notes-file $notesFile.FullName
+           if ($LASTEXITCODE -ne 0) { throw "Cannot create monorepo Release for '$tag'." }
+       }
+   }
+   finally {
+       Remove-Item -LiteralPath $notesFile.FullName
+   }
+   ```
+
+   Read back each Release with `gh release view "$modulePath/$version"
+   --repo Azure/avm --json tagName,name,body,isDraft` and verify the tag title,
+   rewritten source notes or migration note, and published state.
 1. Verify the marker, environment, federated credential, required
    `Report check status`, registry publication state, and absent
    standalone writers before removing the temporary freeze. Before enabling

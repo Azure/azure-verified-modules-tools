@@ -114,6 +114,9 @@ jobs:
           if ($capabilities.TerraformMonorepoRelease -ne 7) {
               throw 'Tag-only releases require Avm.Authoring with TerraformMonorepoRelease = 7.'
           }
+          if ($capabilities['TerraformMonorepoReleaseNotes'] -ne 1) {
+              throw 'GitHub release notes require Avm.Authoring with TerraformMonorepoReleaseNotes = 1.'
+          }
           $skipped = @()
           $plan = @(
               Initialize-AvmTerraformReleaseMatrix -Root $env:GITHUB_WORKSPACE `

@@ -22,6 +22,8 @@ Describe 'Terraform release reusable workflows' {
         $script:writerScript = [scriptblock]::Create(
             [string]($script:runtimeDefinition.jobs.release.steps |
                 Where-Object name -EQ 'Revalidate and create tag').run)
+        $script:publishScript = [string]($script:runtimeDefinition.jobs.release.steps |
+            Where-Object name -EQ 'Publish GitHub release notes').with.script
         function Invoke-AvmReleaseWorkflowScript {
             param(
                 [Parameter(Mandatory)] [string] $Script,
@@ -29,7 +31,8 @@ Describe 'Terraform release reusable workflows' {
                 [Parameter(Mandatory)] [string] $MainSha,
                 [string] $ContextRef = 'refs/heads/main',
                 [AllowEmptyString()] [string] $RequestedCommit = '',
-                [AllowEmptyString()] [string] $InitializeOnly = 'true'
+                [AllowEmptyString()] [string] $InitializeOnly = 'true',
+                [string] $ReleaseLookup = 'missing'
             )
 
             $prefix = @'
@@ -43,11 +46,24 @@ const outputs = {};
 const core = { setOutput: (name, value) => { outputs[name] = value; } };
 const github = { rest: { repos: {
   getBranch: async () => ({ data: { commit: { sha: process.env.MAIN_SHA } } }),
-  getEnvironment: async () => ({ data: { protection_rules: [] } })
+  getEnvironment: async () => ({ data: { protection_rules: [] } }),
+  getReleaseByTag: async ({ owner, repo, tag }) => {
+    if (owner !== 'Azure' || repo !== 'avm' || tag !== process.env.RELEASE_TAG) throw new Error('Wrong release lookup');
+    const state = process.env.RELEASE_LOOKUP;
+    if (state === 'missing' || state === 'forbidden') {
+      throw Object.assign(new Error(state), { status: state === 'missing' ? 404 : 403 });
+    }
+    const name = state === 'renamed' ? 'Renamed Release' : tag;
+    const body = ['matching', 'renamed'].includes(state) ? 'Release notes\n- #42' : 'Different notes';
+    return { data: { draft: false, name, body } };
+  },
+  createRelease: async (release) => { outputs.release = release; }
 } } };
 (async () => {
+  await (async () => {
 '@
             $suffix = @'
+  })();
 console.log(JSON.stringify(outputs));
 })().catch(error => { console.error(error); process.exit(1); });
 '@
@@ -69,6 +85,9 @@ console.log(JSON.stringify(outputs));
                 TARGET_COMMIT    = $RequestedCommit
                 INITIALIZE_ONLY  = $InitializeOnly
                 MODULE_PATH      = ''
+                RELEASE_TAG      = 'tf/ptn/example-repo/0.2.3'
+                RELEASE_LOOKUP   = $ReleaseLookup
+                RUNNER_TEMP      = $TestDrive
             }
         }
     }
@@ -130,7 +149,7 @@ console.log(JSON.stringify(outputs));
         $writer.StdErr | Should -Match 'upstream main advanced after approval'
     }
 
-    It 'rejects capability 6 before <Job> can plan or write a release' -ForEach @(
+    It 'rejects pre-release-notes runtimes before <Job> can plan or write a release' -ForEach @(
         @{ Job = 'the selector'; Command = 'Initialize-AvmTerraformReleaseMatrix' }
         @{ Job = 'the writer'; Command = 'Set-AvmTerraformReleaseTags' }
     ) {
@@ -140,14 +159,14 @@ console.log(JSON.stringify(outputs));
         }
         else { $script:writerScript }
         Mock Import-Module
-        Mock Get-Module { @{ PrivateData = @{ AvmCapabilities = @{ TerraformMonorepoRelease = 6 } } } } `
+        Mock Get-Module { @{ PrivateData = @{ AvmCapabilities = @{ TerraformMonorepoRelease = 7 } } } } `
             -ParameterFilter { $Name -eq 'Avm.Authoring' }
         Mock Initialize-AvmTerraformReleaseMatrix { throw 'Unexpected release planning.' }
         Mock Set-AvmTerraformReleaseTags { throw 'Unexpected release writing.' }
         $savedTemp = $env:RUNNER_TEMP
         try {
             $env:RUNNER_TEMP = $TestDrive
-            { & $step } | Should -Throw '*TerraformMonorepoRelease = 7*'
+            { & $step } | Should -Throw '*TerraformMonorepoReleaseNotes = 1*'
             Should -Invoke $Command -Exactly 0
         }
         finally {
@@ -155,7 +174,7 @@ console.log(JSON.stringify(outputs));
         }
     }
 
-    It 'creates only the frozen tag for an <State> digest' -ForEach @(
+    It 'uses the frozen tag and notes for an <State> digest' -ForEach @(
         @{ State = 'unchanged'; Digest = 'a' * 64; Creates = $true }
         @{ State = 'edited'; Digest = 'b' * 64; Creates = $false }
     ) {
@@ -190,6 +209,8 @@ console.log(JSON.stringify(outputs));
                 }
                 if ($Creates) {
                     & $Writer | Should -BeExactly "$($env:EXPECTED_TAG): created=True, reused=False"
+                    [IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'terraform-release-notes.md')) |
+                        Should -BeExactly $script:currentProposal.Notes
                     Should -Invoke Set-AvmReleaseTagProposalsInternal -Exactly 1 -ParameterFilter {
                         $Root -ceq $env:GITHUB_WORKSPACE -and
                         $TargetCommit -ceq $env:TARGET_COMMIT -and
@@ -202,13 +223,38 @@ console.log(JSON.stringify(outputs));
                     Should -Invoke Set-AvmReleaseTagProposalsInternal -Exactly 0
                 }
             }
-            $script:runtime | Should -Not -Match 'SourceRelease|source release|Repair|repair|REPAIR|/releases'
         }
         finally {
             foreach ($name in @('RUNNER_TEMP', 'GITHUB_WORKSPACE', 'MODULE_PATH',
                     'EXPECTED_TAG', 'EXPECTED_PROPOSAL_ID', 'TARGET_COMMIT')) {
                 Remove-Item "Env:$name" -ErrorAction SilentlyContinue
             }
+        }
+    }
+
+    It 'creates a release only when the exact tag has no existing Release: <Lookup>' -ForEach @(
+        @{ Lookup = 'missing'; ExitCode = 0 }
+        @{ Lookup = 'matching'; ExitCode = 0 }
+        @{ Lookup = 'renamed'; ExitCode = 0 }
+        @{ Lookup = 'different'; ExitCode = 1 }
+        @{ Lookup = 'forbidden'; ExitCode = 1 }
+    ) {
+        [IO.File]::WriteAllText((Join-Path $TestDrive 'terraform-release-notes.md'), "Release notes`n- #42")
+        $result = Invoke-AvmReleaseWorkflowScript -Script $script:publishScript `
+            -ContextSha ('a' * 40) -MainSha ('a' * 40) -ReleaseLookup $Lookup
+        $result.ExitCode | Should -Be $ExitCode -Because $result.StdErr
+        if ($Lookup -eq 'missing') {
+            $release = ($result.StdOut | ConvertFrom-Json).release
+            $release.tag_name | Should -BeExactly 'tf/ptn/example-repo/0.2.3'
+            $release.name | Should -BeExactly $release.tag_name
+            $release.body | Should -BeExactly "Release notes`n- #42"
+            $release.make_latest | Should -BeExactly 'false'
+        }
+        elseif ($Lookup -in 'matching', 'renamed') {
+            $result.StdOut.Trim() | Should -BeExactly '{}'
+        }
+        else {
+            $result.StdErr | Should -Match $(if ($Lookup -eq 'different') { 'does not match the approved notes' } else { 'forbidden' })
         }
     }
 
