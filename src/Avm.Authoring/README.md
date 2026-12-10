@@ -112,7 +112,7 @@ Mapped Terraform monorepo modules retain metadata, convention, transform,
 format and docs pre-commit work, but deliberately omit legacy managed-file
 sync; `avm sync` rejects monorepo roots and mapped modules. Mapped docs use
 versioned resources packaged with Avm.Authoring: a metadata-derived module introduction,
-folder-derived headings for examples and submodules, optional
+folder-derived headings (`Example - <Title>` for examples), optional
 `README.notes.md` sidecars, and a shared footer. Mapped
 modules do not require or generate `_header.md`, `_footer.md`, or
 `.terraform-docs.yml` files in source control. Legacy repositories keep their

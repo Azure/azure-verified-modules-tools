@@ -497,9 +497,10 @@ Do not turn it into an always-running migration framework.
    publisher skips versions with a corresponding legacy tag and published
    GitHub Release. Resolve any missing historical Releases during inventory.
 1. In the import PR's final cleanup commit, review the legacy doc fragments at
-   the module root, in examples, and in submodules. Move useful guidance to
-   optional `README.notes.md` sidecars, not headings or boilerplate supplied by
-   metadata and managed templates. Remove `.gitignore`, `.terraform-docs.yml`,
+   the module root, in examples, and in submodules. Move useful guidance and
+   example descriptions from `_header.md` into the corresponding
+   `README.notes.md`. Omit legacy headings and boilerplate; the renderer supplies
+   each `Example - <Title>` heading. Remove `.gitignore`, `.terraform-docs.yml`,
    `_header.md`, `_footer.md`, and the duplicated `LICENSE`, `SECURITY.md`,
    `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `SUPPORT.md` with the other
    standalone scaffolding. The monorepo root `.gitignore` covers Terraform
