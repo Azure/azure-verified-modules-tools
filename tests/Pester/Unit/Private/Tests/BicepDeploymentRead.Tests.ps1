@@ -302,7 +302,8 @@ Describe 'Bicep native original-root read recovery' {
         InModuleScope Avm.Authoring {
             $script:recoveryMode = 'Failed'
             Mock Get-AvmBicepDeploymentRetryKind { 'Transient' }
-            $result = New-AvmBicepNativeDeployment -State $script:readState -StatePath state.json -DeploymentInput $script:readInput -ClassifyRetry
+            $result = New-AvmBicepNativeDeployment -State $script:readState -StatePath state.json -DeploymentInput $script:readInput `
+                -ClassifyRetry -SensitiveValues @('Private nested-read diagnostic.')
             $result.Status | Should -Be 'fail'
             $result.Outcome | Should -Be 'Failed'
             $result.RetryMode | Should -Be 'InPlace'
@@ -325,7 +326,8 @@ Describe 'Bicep native original-root read recovery' {
                 $script:recoveryMode = 'Failed'
                 Mock Get-AvmBicepDeploymentRetryKind { throw [InvalidOperationException]::new('Failure history unavailable.') }
             }
-            $result = New-AvmBicepNativeDeployment -State $script:readState -StatePath state.json -DeploymentInput $script:readInput -ClassifyRetry
+            $result = New-AvmBicepNativeDeployment -State $script:readState -StatePath state.json -DeploymentInput $script:readInput `
+                -ClassifyRetry -SensitiveValues @('Private nested-read diagnostic.')
             $result.Status | Should -Be 'fail'
             $result.RetryMode | Should -Be ''
             $result.ErrorRecord.ErrorDetails.Message | Should -BeExactly 'Private nested-read diagnostic.'
@@ -333,7 +335,8 @@ Describe 'Bicep native original-root read recovery' {
             $result.RecoveryErrorRecord | Should -Not -BeNullOrEmpty
             Should -Invoke Invoke-AvmBicepNativeArmOperation -Exactly 1
             Should -Invoke Invoke-AzRestMethod -Exactly $Reads
-            Should -Invoke Write-AvmLog -Exactly 0 -ParameterFilter { $Message -match 'Private nested-read diagnostic' }
+            Should -Invoke Write-AvmLog -Exactly 0 -ParameterFilter { $Message -match 'Private nested-read diagnostic|original-target' }
+            Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter { $Level -eq 'Error' -and $Message -match 'code: DeploymentNotFound' }
             if ($Failure -eq 'timeout') {
                 $result.RecoveryErrorRecord.Exception.Data['ReadErrorRecord'].Exception | Should -BeOfType ([TimeoutException])
             }
