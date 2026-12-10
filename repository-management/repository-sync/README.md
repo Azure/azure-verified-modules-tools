@@ -496,13 +496,20 @@ Do not turn it into an always-running migration framework.
    can share a module tree. The latest valid tag is the release baseline; the
    publisher skips versions with a corresponding legacy tag and published
    GitHub Release. Resolve any missing historical Releases during inventory.
-1. After history import, inspect each module-root `_header.md` and editorially
-   move only useful module-specific guidance into the optional root
-   `README.notes.md`. Omit headings, descriptions, and boilerplate already
-   supplied by metadata or the standard template; remove the migrated
-   module-root `_header.md`. This is judgment-based editing, not an exact
-   conversion, and needs no converter tool. Do not apply this step to examples
-   or nested modules.
+1. In the import PR's final cleanup commit, review the legacy doc fragments at
+   the module root, in examples, and in submodules. Move useful guidance to
+   optional `README.notes.md` sidecars, not headings or boilerplate supplied by
+   metadata and managed templates. Remove `.gitignore`, `.terraform-docs.yml`,
+   `_header.md`, `_footer.md`, and the duplicated `LICENSE`, `SECURITY.md`,
+   `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `SUPPORT.md` with the other
+   standalone scaffolding. The monorepo root `.gitignore` covers Terraform
+   working directories, state, and other local artifacts. Keep Terraform
+   sources, generated READMEs, metadata, notes sidecars, and functional test
+   and E2E files. Do not filter the imported history; each historical tag's
+   subtree must still match its source.
+   The publishing-only repository receives shared policy files separately.
+   Run `avm pre-commit` twice; stop if any removed file is recreated or the
+   second run changes the generated docs.
 1. Rebuild docs and verify metadata, local source projection, tag ancestry,
    annotation bytes, release bodies, policy files, and the shared environment,
    OIDC claims, and module map entry. A failed check stops the batch before merge.

@@ -269,7 +269,7 @@ Describe 'Invoke-AvmTerraformDocs' {
         }
     }
 
-    It 'packages deterministic monorepo fragments while preserving authored details' {
+    It 'packages deterministic monorepo fragments and ignores the legacy root header' {
         $metadata = @{
             '$schema'         = 'fixture'
             moduleDisplayName = 'Example module'
@@ -324,11 +324,10 @@ Keep this authored section.
         $first.Header | Should -BeExactly $second.Header
         $first.Footer | Should -BeExactly $second.Footer
         ([regex]::Matches($first.Header, '# Example module')).Count | Should -Be 1
-        $first.Header | Should -Match 'Standard generated introduction.'
+        $first.Header | Should -Match '(?s)Standard generated introduction\..*Important note'
+        $first.Header | Should -Not -Match 'Module-specific details'
         $releaseLink = '[Release notes](https://github.com/Azure/avm/releases?q=%22tf%2Fres%2Fstorage%2Fstorage-account%2F%22)'
         ([regex]::Matches($first.Header, [regex]::Escape($releaseLink))).Count | Should -Be 1
-        $first.Header | Should -Match 'Module-specific details'
-        $first.Header | Should -Match 'Important note'
         $first.Footer | Should -Match 'Custom legal notice'
         $first.Footer | Should -Match 'Data Collection'
         (Get-Content -LiteralPath $first.Config -Raw) | Should -Match 'header-from: "\.avm-docs-[^/"]+/header\.md"'

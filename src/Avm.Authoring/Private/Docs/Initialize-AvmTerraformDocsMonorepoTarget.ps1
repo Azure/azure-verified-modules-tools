@@ -51,8 +51,6 @@ function Initialize-AvmTerraformDocsMonorepoTarget {
     $standardFooter = [System.IO.File]::ReadAllText(
         (Join-Path $resourceRoot 'footer.md'), $utf8)
 
-    $legacyHeader = Read-AvmTerraformDocsAuthoredText `
-        -Path (Join-Path $Target '_header.md') -Name '_header.md'
     $notes = Read-AvmTerraformDocsAuthoredText `
         -Path (Join-Path $Target 'README.notes.md') -Name 'README.notes.md'
     if ($TargetKind -ceq 'root') {
@@ -68,36 +66,18 @@ function Initialize-AvmTerraformDocsMonorepoTarget {
         }
         $header = $standardHeader.Replace('{{moduleDisplayName}}', $metadata.moduleDisplayName).
         Replace('{{moduleDescription}}', $metadata.moduleDescription)
-        $headerIdentity = $header.TrimEnd()
         $module = Get-AvmTerraformMonorepoModule -Path $Target
         if ($module) {
             $query = [uri]::EscapeDataString('"' + $module.ModulePath + '/"')
-            $header = $headerIdentity + "`n`n[Release notes](https://github.com/Azure/avm/releases?q=$query)"
-        }
-        if ($legacyHeader.StartsWith($headerIdentity, [StringComparison]::Ordinal)) {
-            $legacyHeader = $legacyHeader.Substring($headerIdentity.Length).TrimStart()
-        }
-        elseif ($legacyHeader) {
-            $header += "`n`n" + $legacyHeader.Trim()
-            $legacyHeader = ''
-        }
-        if ($notes) {
-            $header += "`n`n" + $notes.Trim()
-        }
-        if ($legacyHeader) {
-            $header += "`n`n" + $legacyHeader.Trim()
+            $header = $header.TrimEnd() + "`n`n[Release notes](https://github.com/Azure/avm/releases?q=$query)"
         }
     }
     else {
-        $header = $legacyHeader.Trim()
-        if ($notes) {
-            $header = (@($header, $notes.Trim()) |
-                    Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n`n"
-        }
-        if ([string]::IsNullOrWhiteSpace($header)) {
-            throw [AvmConfigurationException]::new(
-                "Terraform monorepo documentation target '$Target' requires _header.md or README.notes.md.")
-        }
+        $folder = [IO.DirectoryInfo]::new($Target).Name
+        $header = '# ' + (ConvertTo-AvmDirectoryTitle -Name $folder)
+    }
+    if ($notes) {
+        $header += "`n`n" + $notes.Trim()
     }
 
     $footer = $standardFooter.Trim()

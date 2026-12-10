@@ -64,10 +64,6 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
                 -Value "<!-- BEGIN_TF_DOCS -->`n<!-- END_TF_DOCS -->`n" -Encoding utf8NoBOM
             Set-Content -LiteralPath (Join-Path $example 'main.tf.json') `
                 -Value '{"variable":{"name":{"type":"string"}}}' -Encoding utf8NoBOM
-            [IO.File]::WriteAllText(
-                (Join-Path $example '_header.md'),
-                "# JSON-only example`n",
-                [Text.UTF8Encoding]::new($false))
             Set-Content -LiteralPath (Join-Path $example 'README.md') `
                 -Value "<!-- BEGIN_TF_DOCS -->`n<!-- END_TF_DOCS -->`n" -Encoding utf8NoBOM
 
@@ -80,7 +76,7 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
             $readme | Should -Match '# Pinned docs module'
             $readme | Should -Match 'Generated from metadata.'
             $exampleReadme = Get-Content -LiteralPath (Join-Path $example 'README.md') -Raw
-            $exampleReadme | Should -Match '# JSON-only example'
+            $exampleReadme | Should -Match '(?m)^# Json Only\r?$'
             $exampleReadme | Should -Match '```json'
             $exampleReadme | Should -Match '"variable"'
             @(Get-ChildItem -LiteralPath $module -Recurse -Directory -Force |
@@ -188,8 +184,8 @@ Describe 'Integration: Terraform monorepo docs with pinned terraform-docs' -Tag 
             Set-Content -LiteralPath (Join-Path $module 'README.md') `
                 -Value "<!-- BEGIN_TF_DOCS -->`n<!-- END_TF_DOCS -->`n" -Encoding utf8NoBOM
             [IO.File]::WriteAllText(
-                (Join-Path $example '_header.md'),
-                "# Named example`n",
+                (Join-Path $example 'README.notes.md'),
+                "Example-specific guidance.`n",
                 [Text.UTF8Encoding]::new($false))
             Set-Content -LiteralPath (Join-Path $example 'example.tf') `
                 -Value 'variable "example" { type = string }' -Encoding utf8NoBOM
@@ -214,7 +210,8 @@ content: |-
             $custom = Join-Path $example 'CUSTOM.md'
             Test-Path -LiteralPath $custom | Should -BeTrue
             $rendered = Get-Content -LiteralPath $custom -Raw
-            $rendered | Should -Match '# Named example'
+            $rendered | Should -Match '(?m)^# Named\r?$'
+            $rendered | Should -Match 'Example-specific guidance\.'
             $rendered | Should -Match 'variable "example"'
         }
 
