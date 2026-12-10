@@ -74,7 +74,8 @@ function Initialize-AvmTerraformDocsMonorepoTarget {
     }
     else {
         $folder = [IO.DirectoryInfo]::new($Target).Name
-        $header = '# ' + (ConvertTo-AvmDirectoryTitle -Name $folder)
+        $title = ConvertTo-AvmDirectoryTitle -Name $folder
+        $header = if ($TargetKind -ceq 'example') { "# Example - $title" } else { "# $title" }
     }
     if ($notes) {
         $header += "`n`n" + $notes.Trim()

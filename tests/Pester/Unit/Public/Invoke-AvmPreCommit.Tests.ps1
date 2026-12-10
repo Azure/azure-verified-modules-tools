@@ -129,7 +129,7 @@ Describe 'Invoke-AvmPreCommit' {
             $first.Status | Should -Be 'pass' -Because ($first.Steps | ConvertTo-Json -Compress -Depth 4)
             $readmes = @($D, $E, $C | ForEach-Object { Join-Path $_ 'README.md' })
             Get-Content -LiteralPath $readmes[0] -Raw | Should -Match '^# Mapped module\n\nFrom metadata\.'
-            Get-Content -LiteralPath $readmes[1] -Raw | Should -Match '^# With Notes\n\nExample guidance\.'
+            Get-Content -LiteralPath $readmes[1] -Raw | Should -Match '^# Example - With Notes\n\nExample guidance\.'
             Get-Content -LiteralPath $readmes[2] -Raw | Should -Match '^# Child Module\n\n<!--'
             $before = (Get-FileHash -LiteralPath $readmes).Hash
 
