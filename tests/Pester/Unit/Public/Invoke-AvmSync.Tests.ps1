@@ -121,6 +121,22 @@ Describe 'Invoke-AvmSync' {
         }
     }
 
+    It 'rejects mapped Terraform monorepo sync before calling the managed-file engine' {
+        InModuleScope 'Avm.Authoring' -Parameters @{ D = $TestDrive } {
+            param($D)
+            Mock Get-AvmModuleContextInternal {
+                [pscustomobject]@{
+                    Kind = 'terraform-monorepo-module'; Root = $D; Ecosystem = 'terraform'
+                }
+            }
+            Mock Sync-AvmManagedFile { throw 'should not be called' }
+
+            { Invoke-AvmSync -Path $D } |
+                Should -Throw '*mapped monorepo modules do not use legacy managed files*'
+            Should -Invoke Sync-AvmManagedFile -Exactly 0
+        }
+    }
+
     It 'rejects a bicep context with AvmNotSupportedException' {
         $dir = Join-Path $TestDrive ("bicep-sync-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
         New-Item -ItemType Directory -Path $dir -Force | Out-Null

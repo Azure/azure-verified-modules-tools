@@ -485,9 +485,11 @@ Do not turn it into an always-running migration framework.
    metadata and managed templates. Remove `.gitignore`, `.terraform-docs.yml`,
    `_header.md`, `_footer.md`, and the duplicated `LICENSE`, `SECURITY.md`,
    `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `SUPPORT.md` with the other
-   standalone scaffolding. Keep Terraform sources, generated READMEs, metadata,
-   any notes sidecars, and functional test and E2E files. Do not filter the
-   imported history; each historical tag's subtree must still match its source.
+   standalone scaffolding. The monorepo root `.gitignore` covers Terraform
+   working directories, state, and other local artifacts. Keep Terraform
+   sources, generated READMEs, metadata, notes sidecars, and functional test
+   and E2E files. Do not filter the imported history; each historical tag's
+   subtree must still match its source.
    The publishing-only repository receives shared policy files separately.
    Run `avm pre-commit` twice; stop if any removed file is recreated or the
    second run changes the generated docs.

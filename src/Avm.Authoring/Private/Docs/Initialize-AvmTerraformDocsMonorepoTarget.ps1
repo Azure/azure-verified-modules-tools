@@ -54,8 +54,6 @@ function Initialize-AvmTerraformDocsMonorepoTarget {
     $notes = Read-AvmTerraformDocsAuthoredText `
         -Path (Join-Path $Target 'README.notes.md') -Name 'README.notes.md'
     if ($TargetKind -ceq 'root') {
-        $legacyHeader = Read-AvmTerraformDocsAuthoredText `
-            -Path (Join-Path $Target '_header.md') -Name '_header.md'
         $metadataPath = Join-Path $Target 'metadata.json'
         $metadataJson = Read-AvmMetadataJson -Path $metadataPath
         $metadata = ConvertFrom-AvmMetadataJson -Json $metadataJson
@@ -68,27 +66,13 @@ function Initialize-AvmTerraformDocsMonorepoTarget {
         }
         $header = $standardHeader.Replace('{{moduleDisplayName}}', $metadata.moduleDisplayName).
         Replace('{{moduleDescription}}', $metadata.moduleDescription)
-        $headerIdentity = $header.TrimEnd()
-        if ($legacyHeader.StartsWith($headerIdentity, [StringComparison]::Ordinal)) {
-            $legacyHeader = $legacyHeader.Substring($headerIdentity.Length).TrimStart()
-        }
-        elseif ($legacyHeader) {
-            $header += "`n`n" + $legacyHeader.Trim()
-            $legacyHeader = ''
-        }
-        if ($notes) {
-            $header += "`n`n" + $notes.Trim()
-        }
-        if ($legacyHeader) {
-            $header += "`n`n" + $legacyHeader.Trim()
-        }
     }
     else {
         $folder = [IO.DirectoryInfo]::new($Target).Name
         $header = '# ' + (ConvertTo-AvmDirectoryTitle -Name $folder)
-        if ($notes) {
-            $header += "`n`n" + $notes.Trim()
-        }
+    }
+    if ($notes) {
+        $header += "`n`n" + $notes.Trim()
     }
 
     $footer = $standardFooter.Trim()
