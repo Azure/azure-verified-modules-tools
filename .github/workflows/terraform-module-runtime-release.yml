@@ -79,6 +79,9 @@ jobs:
           if ($capabilities.TerraformMonorepoRelease -ne 7) {
               throw 'Tag-only releases require Avm.Authoring with TerraformMonorepoRelease = 7.'
           }
+          if ($capabilities['TerraformMonorepoReleaseNotes'] -ne 1) {
+              throw 'GitHub release notes require Avm.Authoring with TerraformMonorepoReleaseNotes = 1.'
+          }
           $result = Set-AvmTerraformReleaseTags -Root $env:GITHUB_WORKSPACE `
               -ModulePath $env:MODULE_PATH -ExpectedTag $env:EXPECTED_TAG `
               -ExpectedProposalId $env:EXPECTED_PROPOSAL_ID `
@@ -104,7 +107,7 @@ jobs:
               if (error.status !== 404) throw error;
             }
             if (existing) {
-              if (existing.draft || existing.body !== body) {
+              if (existing.draft || existing.name !== tag || existing.body !== body) {
                 throw new Error(`Existing GitHub Release for '${tag}' does not match the approved notes.`);
               }
               return;

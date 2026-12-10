@@ -325,7 +325,7 @@ Keep this authored section.
         $first.Footer | Should -BeExactly $second.Footer
         ([regex]::Matches($first.Header, '# Example module')).Count | Should -Be 1
         $first.Header | Should -Match 'Standard generated introduction.'
-        $releaseLink = '[Release notes](https://github.com/Azure/avm/releases?q=tf%2Fres%2Fstorage%2Fstorage-account%2F)'
+        $releaseLink = '[Release notes](https://github.com/Azure/avm/releases?q=%22tf%2Fres%2Fstorage%2Fstorage-account%2F%22)'
         ([regex]::Matches($first.Header, [regex]::Escape($releaseLink))).Count | Should -Be 1
         $first.Header | Should -Match 'Module-specific details'
         $first.Header | Should -Match 'Important note'

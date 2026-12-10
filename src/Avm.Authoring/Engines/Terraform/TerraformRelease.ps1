@@ -296,7 +296,7 @@ function Get-AvmTerraformReleaseNote {
     }
     $breaking = @($ordered | Where-Object {
             $_.Bump -ceq 'major' -or $_.Title -cmatch '^[-a-z]+(?:\([^)]+\))?!:' -or
-            $_.AdditionalNote -match '(?m)^[ \t]*(?:#{1,6}[ \t]+)?BREAKING[ -]CHANGES?(?:[ \t]*:|[ \t]*$)'
+            $_.AdditionalNote -match '(?m)^[ \t]*(?:(?:#{1,6}[ \t]+)?breaking[ -]changes?(?:[ \t]*:|[ \t]*(?:[ \t]#+[ \t]*)?\r?$)|\*\*breaking[ -]changes?(?:[ \t]*:\*\*|\*\*[ \t]*:))'
         })
     if ($breaking.Count -gt 0) {
         $lines.Add('')

@@ -53,7 +53,7 @@ const github = { rest: { repos: {
     if (state === 'missing' || state === 'forbidden') {
       throw Object.assign(new Error(state), { status: state === 'missing' ? 404 : 403 });
     }
-    return { data: { draft: false, body: state === 'matching' ? 'Release notes\n- #42' : 'Different notes' } };
+    return { data: { draft: false, name: tag, body: state === 'matching' ? 'Release notes\n- #42' : 'Different notes' } };
   },
   createRelease: async (release) => { outputs.release = release; }
 } } };
@@ -147,7 +147,7 @@ console.log(JSON.stringify(outputs));
         $writer.StdErr | Should -Match 'upstream main advanced after approval'
     }
 
-    It 'rejects capability 6 before <Job> can plan or write a release' -ForEach @(
+    It 'rejects pre-release-notes runtimes before <Job> can plan or write a release' -ForEach @(
         @{ Job = 'the selector'; Command = 'Initialize-AvmTerraformReleaseMatrix' }
         @{ Job = 'the writer'; Command = 'Set-AvmTerraformReleaseTags' }
     ) {
@@ -157,14 +157,14 @@ console.log(JSON.stringify(outputs));
         }
         else { $script:writerScript }
         Mock Import-Module
-        Mock Get-Module { @{ PrivateData = @{ AvmCapabilities = @{ TerraformMonorepoRelease = 6 } } } } `
+        Mock Get-Module { @{ PrivateData = @{ AvmCapabilities = @{ TerraformMonorepoRelease = 7 } } } } `
             -ParameterFilter { $Name -eq 'Avm.Authoring' }
         Mock Initialize-AvmTerraformReleaseMatrix { throw 'Unexpected release planning.' }
         Mock Set-AvmTerraformReleaseTags { throw 'Unexpected release writing.' }
         $savedTemp = $env:RUNNER_TEMP
         try {
             $env:RUNNER_TEMP = $TestDrive
-            { & $step } | Should -Throw '*TerraformMonorepoRelease = 7*'
+            { & $step } | Should -Throw '*TerraformMonorepoReleaseNotes = 1*'
             Should -Invoke $Command -Exactly 0
         }
         finally {

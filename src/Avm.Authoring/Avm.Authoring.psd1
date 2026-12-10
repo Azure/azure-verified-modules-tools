@@ -69,6 +69,7 @@
             BicepWorkflowOrchestration      = 1
             BicepReleaseSelection           = 1
             TerraformMonorepoRelease        = 7
+            TerraformMonorepoReleaseNotes   = 1
             BicepAzureDependencyInventory   = 1
             PublicProviderRegistration      = 1
         }

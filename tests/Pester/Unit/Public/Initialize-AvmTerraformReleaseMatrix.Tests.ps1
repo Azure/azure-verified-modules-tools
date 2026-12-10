@@ -73,7 +73,11 @@ Describe 'Terraform monorepo release planning' {
         Mock Assert-AvmTerraformReleaseTagCandidate -ModuleName Avm.Authoring {}
     }
 
-    It 'derives release identity and the highest bump from metadata and PRs without onboarding configuration' {
+    It 'derives release identity, bump, and notes for <Marker> without onboarding configuration' -ForEach @(
+        @{ Marker = 'Breaking change:' }
+        @{ Marker = '**Breaking changes:**' }
+        @{ Marker = '### bReAking changes ###' }
+    ) {
         $fixture = New-TerraformReleaseFixture
         $plan = InModuleScope Avm.Authoring -Parameters @{
             F = $fixture
@@ -81,7 +85,7 @@ Describe 'Terraform monorepo release planning' {
                 Get-TestTerraformReleasePullRequest -Number 42 -Bump patch
                 Get-TestTerraformReleasePullRequest -Number 43 -Bump minor `
                     -Title 'feat(example): add mode' `
-                    -AdditionalNote "Breaking change: replace the old mode.`n`nAdditional upgrade guidance."
+                    -AdditionalNote "$Marker`n`nAdditional upgrade guidance."
             )
         } {
             param($F, $Requests)

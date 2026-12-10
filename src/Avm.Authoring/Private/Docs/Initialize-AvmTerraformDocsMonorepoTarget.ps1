@@ -71,7 +71,7 @@ function Initialize-AvmTerraformDocsMonorepoTarget {
         $headerIdentity = $header.TrimEnd()
         $module = Get-AvmTerraformMonorepoModule -Path $Target
         if ($module) {
-            $query = [uri]::EscapeDataString("$($module.ModulePath)/")
+            $query = [uri]::EscapeDataString('"' + $module.ModulePath + '/"')
             $header = $headerIdentity + "`n`n[Release notes](https://github.com/Azure/avm/releases?q=$query)"
         }
         if ($legacyHeader.StartsWith($headerIdentity, [StringComparison]::Ordinal)) {
