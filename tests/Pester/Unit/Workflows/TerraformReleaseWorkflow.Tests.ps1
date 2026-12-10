@@ -53,7 +53,9 @@ const github = { rest: { repos: {
     if (state === 'missing' || state === 'forbidden') {
       throw Object.assign(new Error(state), { status: state === 'missing' ? 404 : 403 });
     }
-    return { data: { draft: false, name: tag, body: state === 'matching' ? 'Release notes\n- #42' : 'Different notes' } };
+    const name = state === 'renamed' ? 'Renamed Release' : tag;
+    const body = ['matching', 'renamed'].includes(state) ? 'Release notes\n- #42' : 'Different notes';
+    return { data: { draft: false, name, body } };
   },
   createRelease: async (release) => { outputs.release = release; }
 } } };
@@ -233,6 +235,7 @@ console.log(JSON.stringify(outputs));
     It 'creates a release only when the exact tag has no existing Release: <Lookup>' -ForEach @(
         @{ Lookup = 'missing'; ExitCode = 0 }
         @{ Lookup = 'matching'; ExitCode = 0 }
+        @{ Lookup = 'renamed'; ExitCode = 0 }
         @{ Lookup = 'different'; ExitCode = 1 }
         @{ Lookup = 'forbidden'; ExitCode = 1 }
     ) {
@@ -247,7 +250,7 @@ console.log(JSON.stringify(outputs));
             $release.body | Should -BeExactly "Release notes`n- #42"
             $release.make_latest | Should -BeExactly 'false'
         }
-        elseif ($Lookup -eq 'matching') {
+        elseif ($Lookup -in 'matching', 'renamed') {
             $result.StdOut.Trim() | Should -BeExactly '{}'
         }
         else {
