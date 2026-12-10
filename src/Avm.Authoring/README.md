@@ -110,8 +110,8 @@ name. Mixed direct Bicep and Terraform source requires explicit `-Ecosystem`.
 
 Mapped Terraform monorepo modules retain metadata, convention, transform,
 format and docs pre-commit work, but deliberately omit legacy managed-file
-sync; `avm sync` rejects mapped modules. Their docs use versioned resources
-packaged with Avm.Authoring: a metadata-derived module introduction,
+sync; `avm sync` rejects monorepo roots and mapped modules. Mapped docs use
+versioned resources packaged with Avm.Authoring: a metadata-derived module introduction,
 folder-derived headings for examples and submodules, optional
 `README.notes.md` sidecars, and a shared footer. Mapped
 modules do not require or generate `_header.md`, `_footer.md`, or

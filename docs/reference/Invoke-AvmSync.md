@@ -9,9 +9,9 @@ against the AVM governance source-of-truth (file sync only, no PR).
 
 ## Description
 
-Standalone Terraform repositories only. Mapped monorepo modules
-reject legacy managed-file sync. Get-AvmModuleContext resolves the
-enclosing module, and Sync-AvmManagedFile reconciles the working
+Standalone Terraform repositories only. Monorepo roots and mapped
+modules reject legacy managed-file sync. Get-AvmModuleContext resolves
+the enclosing module, and Sync-AvmManagedFile reconciles the working
 tree's managed files with the governance source: it adds missing
 managed files, updates stale ones, and removes deprecated files.
 

@@ -5,9 +5,9 @@ function Invoke-AvmSync {
         against the AVM governance source-of-truth (file sync only, no PR).
 
     .DESCRIPTION
-        Standalone Terraform repositories only. Mapped monorepo modules
-        reject legacy managed-file sync. Get-AvmModuleContext resolves the
-        enclosing module, and Sync-AvmManagedFile reconciles the working
+        Standalone Terraform repositories only. Monorepo roots and mapped
+        modules reject legacy managed-file sync. Get-AvmModuleContext resolves
+        the enclosing module, and Sync-AvmManagedFile reconciles the working
         tree's managed files with the governance source: it adds missing
         managed files, updates stale ones, and removes deprecated files.
 
@@ -146,9 +146,9 @@ function Invoke-AvmSync {
     Test-AvmModuleVersion -SkipModuleVersionCheck:$SkipModuleVersionCheck
 
     $context = Get-AvmModuleContextInternal -Path $Path -Ecosystem $Ecosystem
-    if ($context.Kind -ceq 'terraform-monorepo-module') {
+    if ($context.Kind -cin @('terraform-monorepo', 'terraform-monorepo-module')) {
         throw [AvmNotSupportedException]::new(
-            'avm sync is only supported for standalone Terraform repositories; mapped monorepo modules do not use legacy managed files.')
+            'avm sync is only supported for standalone Terraform repositories; monorepo roots and mapped modules do not use legacy managed files.')
     }
 
     switch ($context.Ecosystem) {
