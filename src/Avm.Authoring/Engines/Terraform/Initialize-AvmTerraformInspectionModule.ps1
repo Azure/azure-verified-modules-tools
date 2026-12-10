@@ -54,6 +54,10 @@ function Get-AvmTerraformInspectionPackageFingerprint {
     $pending.Push($directory)
     while ($pending.Count -gt 0) {
         foreach ($entry in Get-ChildItem -LiteralPath $pending.Pop() -Force) {
+            if ($entry.PSIsContainer -and $entry.Name -ieq '.git') {
+                Write-AvmLog "inspection cache: package entry '$($entry.FullName)' contains VCS metadata and is not reusable." -Level Verbose | Out-Null
+                return $null
+            }
             if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
                 Write-AvmLog "inspection cache: linked package entry '$($entry.FullName)' is not reusable." -Level Verbose | Out-Null
                 return $null

@@ -201,13 +201,17 @@ Describe 'Component: invocation-owned inspection packages' -Tag Component {
         @{ Case = 'private'; Source = 'private.example/Azure/example/azure'; Version = '1.2.3' }
         @{ Case = 'subdirectory'; Source = 'Azure/example/azure//nested'; Version = '1.2.3' }
         @{ Case = 'ranged selection'; Source = 'Azure/example/azure'; Version = '~> 1.2' }
+        @{ Case = 'vcs metadata'; Source = 'Azure/example/azure'; Version = '1.2.3'; VcsMetadata = $true }
         @{ Case = 'source tree'; Source = 'Azure/example/azure'; Version = '1.2.3'; SourceTree = $true }
         @{ Case = 'test-only key'; Source = 'Azure/example/azure'; Version = '1.2.3'; Key = 'test.tests/unit.x' }
     ) {
-        param($Source, $Version, $SourceTree = $false, $Key)
+        param($Source, $Version, $SourceTree = $false, $Key, $VcsMetadata = $false)
         $record = $script:fixture.Manifest.Modules[1]
         $record.Source = $Source
         $record.Version = $Version
+        if ($VcsMetadata) {
+            $null = New-Item -ItemType Directory -Path (Join-Path $script:fixture.Download '.git') -Force
+        }
         if ($SourceTree) { $record.Dir = $script:fixture.Owner }
         if ($Key) { $record.Key = $Key }
         Register-InspectionFixture $script:fixture
