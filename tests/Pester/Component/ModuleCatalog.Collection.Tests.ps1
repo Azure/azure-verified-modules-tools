@@ -4,6 +4,7 @@
 BeforeAll {
     $repoRoot = Join-Path $PSScriptRoot '..' '..' '..'
     $catalogScripts = Join-Path $repoRoot 'repository-management' 'module-catalog' 'scripts'
+    . (Join-Path $PSScriptRoot '..' 'Helpers' 'ModuleCatalogFixture.ps1')
     . (Join-Path $catalogScripts 'ModuleCatalog.ps1')
     . (Join-Path $catalogScripts 'ModuleCatalog.Collection.ps1')
     . (Join-Path $catalogScripts 'ModuleCatalog.Publication.ps1')
@@ -613,6 +614,9 @@ Describe 'Component: Terraform catalog snapshot sources' -Tag Component {
         $revisions | Should -HaveCount $expectedCount
         $revisions.repository | Should -Contain 'Azure/terraform-azurerm-avm-ptn-example-repo'
         if ($Migrated) {
+            Should -Invoke Get-AvmCatalogTerraformRepositoryRevisions -Times 1 -Exactly -ParameterFilter {
+                @($Repository).Count -eq 1 -and $Repository[0] -ceq $edge
+            }
             $revisions.repository | Should -Contain $edge
             @($revisions | Where-Object repository -CEQ $edge).archived | Should -BeFalse
             @($revisions | Where-Object repository -CEQ 'Azure/avm').commit | Should -BeExactly ('b' * 40)
@@ -623,11 +627,245 @@ Describe 'Component: Terraform catalog snapshot sources' -Tag Component {
             Join-Path $projected 'modules' 'child' '.avm-source-present' | Should -Exist
         }
         else {
+            Should -Invoke Get-AvmCatalogTerraformRepositoryRevisions -Times 0 -Exactly
             $revisions.repository | Should -Contain $edge
             $revisions.repository | Should -Not -Contain 'Azure/avm'
             $destination | Should -Not -Exist
             Should -Invoke Invoke-AvmCatalogProcess -Exactly 0
         }
+    }
+}
+
+Describe 'Component: migrated repository archive-state revisions' -Tag Component {
+    BeforeEach {
+        $script:repos = @('Azure/terraform-azurerm-avm-res-first', 'Azure/terraform-azurerm-avm-res-second')
+        $script:commit = 'a' * 40
+    }
+
+    It 'collects active, archived and empty repository archive states without source downloads' {
+        Mock Invoke-AvmCatalogRequestSet {
+            foreach ($request in $Requests) {
+                if ([string]$request.Uri -ne 'https://api.github.com/graphql') {
+                    throw [System.InvalidOperationException]::new("Unexpected request: $([string]$request.Uri)")
+                }
+                [pscustomobject]@{
+                    StatusCode = 200
+                    Content = ConvertTo-AvmCatalogJson -Value @{
+                        data = Get-AvmCatalogGraphQlMockRepositoryData -Body $request.Body -ResolveRepository {
+                            param($repository)
+                            switch ($repository) {
+                                'Azure/terraform-azurerm-avm-res-first' {
+                                    @{
+                                        nameWithOwner = $repository; isPrivate = $false; isArchived = $false
+                                        defaultBranchRef = @{ target = @{ oid = $script:commit } }
+                                    }
+                                    break
+                                }
+                                'Azure/terraform-azurerm-avm-res-second' {
+                                    @{
+                                        nameWithOwner = $repository; isPrivate = $false; isArchived = $true
+                                        defaultBranchRef = $null
+                                    }
+                                    break
+                                }
+                                default { $null }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        $result = Get-AvmCatalogTerraformRepositoryRevisions -Repository $script:repos -GitHubToken (ConvertTo-SecureString 'fixture' -AsPlainText)
+        $result | Should -HaveCount 2
+        $result[0].repository | Should -BeExactly $script:repos[0]
+        $result[0].status | Should -BeExactly 'collected'
+        $result[0].commit | Should -BeExactly $script:commit
+        $result[0].archived | Should -BeFalse
+        $result[0].provenance | Should -BeExactly 'archive-only'
+        $result[1].repository | Should -BeExactly $script:repos[1]
+        $result[1].status | Should -BeExactly 'empty'
+        $result[1].commit | Should -BeNullOrEmpty
+        $result[1].archived | Should -BeTrue
+        Should -Invoke Invoke-AvmCatalogRequestSet -Times 1 -Exactly -ParameterFilter {
+            @($Requests).Count -eq 1 -and [string]$Requests[0].Uri -eq 'https://api.github.com/graphql'
+        }
+    }
+
+    It 'fails fast when migrated metadata points to an unavailable standalone publishing repository' {
+        Mock Invoke-AvmCatalogRequestSet {
+            foreach ($request in $Requests) {
+                [pscustomobject]@{ StatusCode = 200; Content = ConvertTo-AvmCatalogJson -Value @{ data = @{ g0 = $null } } }
+            }
+        }
+        { Get-AvmCatalogTerraformRepositoryRevisions -Repository @('Azure/terraform-azurerm-avm-res-missing') `
+                -GitHubToken (ConvertTo-SecureString 'fixture' -AsPlainText) } |
+            Should -Throw '*declares migrated Terraform repository*'
+    }
+
+    It 'rejects private, renamed, invalid archive and invalid commit metadata: <Case>' -TestCases @(
+        @{
+            Case = 'private repository'
+            Entry = @{ nameWithOwner = 'Azure/terraform-azurerm-avm-res-first'; isPrivate = $true; isArchived = $false; defaultBranchRef = @{ target = @{ oid = 'a' * 40 } } }
+            Message = '*public, unrenamed repository*'
+        }
+        @{
+            Case = 'renamed repository'
+            Entry = @{ nameWithOwner = 'Azure/terraform-azurerm-avm-res-renamed'; isPrivate = $false; isArchived = $false; defaultBranchRef = @{ target = @{ oid = 'a' * 40 } } }
+            Message = '*public, unrenamed repository*'
+        }
+        @{
+            Case = 'invalid archive flag'
+            Entry = @{ nameWithOwner = 'Azure/terraform-azurerm-avm-res-first'; isPrivate = $false; isArchived = 'false'; defaultBranchRef = @{ target = @{ oid = 'a' * 40 } } }
+            Message = '*valid archived flag*'
+        }
+        @{
+            Case = 'invalid commit'
+            Entry = @{ nameWithOwner = 'Azure/terraform-azurerm-avm-res-first'; isPrivate = $false; isArchived = $false; defaultBranchRef = @{ target = @{ oid = 'not-a-sha' } } }
+            Message = '*immutable source commit*'
+        }
+    ) {
+        param($Entry, $Message)
+        Mock Invoke-AvmCatalogRequestSet {
+            foreach ($request in $Requests) {
+                [pscustomobject]@{ StatusCode = 200; Content = ConvertTo-AvmCatalogJson -Value @{ data = @{ g0 = [pscustomobject]$Entry } } }
+            }
+        }
+        { Get-AvmCatalogTerraformRepositoryRevisions -Repository @('Azure/terraform-azurerm-avm-res-first') `
+                -GitHubToken (ConvertTo-SecureString 'fixture' -AsPlainText) } |
+            Should -Throw $Message
+    }
+
+    It 'returns no revisions and does not call GitHub when the input repository list is empty' {
+        Mock Invoke-AvmCatalogRequestSet { throw 'should-not-call' }
+        $result = Get-AvmCatalogTerraformRepositoryRevisions -Repository @() -GitHubToken (ConvertTo-SecureString 'fixture' -AsPlainText)
+        @($result).Count | Should -Be 0
+        Should -Invoke Invoke-AvmCatalogRequestSet -Times 0 -Exactly
+    }
+}
+
+Describe 'Component: migrated archive-state offline bundle validation' -Tag Component {
+    It 'accepts migrated archive-state revisions in bundle generation for archived=<Archived>' -TestCases @(
+        @{ Archived = $false }
+        @{ Archived = $true }
+    ) {
+        param($Archived)
+        $repository = 'Azure/terraform-azurerm-avm-res-edge-site'
+        $key = 'terraform|azure/terraform-azurerm-avm-res-edge-site|.'
+        $configuration = Read-AvmCatalogConfiguration
+        $fixture = New-CatalogFixture -AdoptAll
+        $row = [ordered]@{}
+        foreach ($entry in $fixture.Original['TerraformResourceModules.csv'].GetEnumerator()) {
+            $row[$entry.Key] = $entry.Value
+        }
+        $row['ProviderNamespace'] = 'Microsoft.Edge'
+        $row['ResourceType'] = 'sites'
+        $row['ModuleDisplayName'] = 'Edge site'
+        $row['ModuleName'] = 'avm-res-edge-site'
+        $row['ParentModule'] = 'n/a'
+        $row['ModuleStatus'] = 'Available'
+        $row['RepoURL'] = 'https://github.com/Azure/terraform-azurerm-avm-res-edge-site'
+        $row['PublicRegistryReference'] = 'https://registry.terraform.io/modules/Azure/avm-res-edge-site/azurerm'
+        $row['PrimaryModuleOwnerGHHandle'] = 'owner-one'
+        $row['PrimaryModuleOwnerDisplayName'] = 'Profile One'
+        $row['SecondaryModuleOwnerGHHandle'] = 'owner-two'
+        $row['SecondaryModuleOwnerDisplayName'] = 'Profile Two'
+        $row['Description'] = 'Edge site module'
+        $row['Comments'] = ''
+        $row['FirstPublishedIn'] = '2024-02'
+        $record = [ordered]@{
+            ecosystem = 'terraform'
+            moduleType = 'resource'
+            moduleStatus = $null
+            moduleName = 'avm-res-edge-site'
+            modulePath = '.'
+            repository = $repository
+            repoURL = 'https://github.com/Azure/terraform-azurerm-avm-res-edge-site'
+            parentModule = $null
+            familyModule = '.'
+            provider = 'azurerm'
+            canonicalType = 'Microsoft.Edge/sites'
+            providerNamespace = 'Microsoft.Edge'
+            resourceType = 'sites'
+            metadataSource = 'metadata'
+            moduleDisplayName = 'Edge site'
+            moduleDescription = 'Edge site module'
+            alternativeNames = @()
+            comments = ''
+            owners = @('owner-one', 'owner-two')
+            telemetryIdPrefix = '46d3xtrf.res.a1b2c3d'
+            alternativeTelemetryIdPrefixes = @()
+            publicRegistryReference = 'https://registry.terraform.io/modules/Azure/avm-res-edge-site/azurerm'
+            registry = $null
+        }
+        $tables = [ordered]@{}
+        foreach ($output in $configuration.outputs | Where-Object { $_.kind -ceq 'csv' }) {
+            $file = [string]$output.sourceFile
+            $sourceRows = if ($file -ceq 'TerraformResourceModules.csv') { @($row) } else { @($fixture.Original[$file]) }
+            $rows = [System.Collections.Generic.List[object]]::new()
+            foreach ($sourceRow in $sourceRows) {
+                $rows.Add($sourceRow)
+            }
+            $tables[$file] = [pscustomobject]@{
+                Headers = [string[]]$fixture.Headers[$file]
+                Rows = $rows
+                OriginalRowCount = $sourceRows.Count
+                SourceRows = Get-AvmCatalogCsvRowSnapshot -Rows $sourceRows
+            }
+        }
+        $inventory = [pscustomobject]@{
+            Configuration = $configuration
+            Items = @(
+                [pscustomobject]@{
+                    Identity = [pscustomobject]@{
+                        Key = $key; Ecosystem = 'terraform'; Repository = $repository; ModulePath = '.'
+                        SourcePending = $false; ParentModule = $null; Deprecated = $false; ModuleType = 'resource'
+                    }
+                    Row = $row
+                    File = 'TerraformResourceModules.csv'
+                    Record = $record
+                }
+            )
+            Tables = $tables
+            RowRemovalReasons = [ordered]@{}
+            RowRenames = @()
+            Report = [ordered]@{
+                schemaVersion = 1
+                missingMetadata = @()
+                unresolvedLegacy = @()
+                parity = [ordered]@{ bicepOnly = @(); terraformOnly = @() }
+            }
+        }
+        $registry = [ordered]@{
+            $key = [ordered]@{ status = 'available'; currentVersion = '1.2.3'; firstPublishedIn = '2024-02'; downloads = 123 }
+        }
+        $github = [ordered]@{
+            users = @{
+                'owner-one' = @{ login = 'owner-one'; name = 'Profile One'; type = 'User' }
+                'owner-two' = @{ login = 'owner-two'; name = 'Profile Two'; type = 'User' }
+                'owner-three' = @{ login = 'owner-three'; name = $null; type = 'User' }
+            }
+            teams = @{
+                '@Azure/avm-core-modules' = @{ slug = 'avm-core-modules'; organization = 'Azure'; description = 'Maintains AVM core modules.' }
+                '@Azure/second-team' = @{ slug = 'second-team'; organization = 'Azure'; description = $null }
+            }
+        }
+        $revisions = @(
+            foreach ($terraformRepository in @($inventory.Items | Where-Object { $_.Identity.Ecosystem -eq 'terraform' } |
+                    ForEach-Object { $_.Identity.Repository } | Sort-Object -Unique)) {
+                [ordered]@{
+                    repository = $terraformRepository
+                    commit = 'a' * 40
+                    status = 'collected'
+                    archived = if ($terraformRepository -ceq $repository) { $Archived } else { $false }
+                    provenance = if ($terraformRepository -ceq $repository) { 'archive-only' } else { 'source-snapshot' }
+                }
+            }
+            [ordered]@{ repository = 'Azure/avm'; commit = 'b' * 40; status = 'collected'; provenance = 'monorepo-source' }
+        )
+        (Get-AvmCatalogArchivedRepositories -RepositoryRevisions $revisions)[$repository] | Should -Be $Archived
+        { New-AvmCatalogBundle -Inventory $inventory -Registry $registry -GitHub $github -RepositoryRevisions $revisions } |
+            Should -Not -Throw
     }
 }
 
