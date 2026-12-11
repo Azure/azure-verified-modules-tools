@@ -33,12 +33,13 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
         $null = Invoke-FixtureGit $remote @('init', '--bare')
         $null = Invoke-FixtureGit $remote @('fetch', $source, 'main:refs/heads/main')
         [IO.File]::WriteAllText((Join-Path $source 'main.tf'), "# candidate`n")
-        [IO.File]::WriteAllText((Join-Path $source 'LICENSE'), "Fixture policy`n")
-        $null = Invoke-FixtureGit $source @('add', 'main.tf', 'LICENSE')
+        $policyPaths = @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md')
+        foreach ($path in $policyPaths) { [IO.File]::WriteAllText((Join-Path $source $path), "Fixture policy`n") }
+        $null = Invoke-FixtureGit $source (@('add', 'main.tf') + $policyPaths)
         $tree = Invoke-FixtureGit $source @('write-tree')
         $script:state = @{
             Remote = $remote; Interrupt = ''; RepositoryId = 1234; GrantId = 1234; DefaultBranch = 'main'; DriftAtStage = $false
-            Releases = @()
+            Releases = @(); UncertainPush = ''; InterruptWithDraft = $false; ReadMigration = $false
             Writes = [Collections.Generic.List[string]]::new()
         }
         $script:request = @{
@@ -50,7 +51,7 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
                 ObjectRepository = $source; Tree = $tree; Notes = "Frozen release notes`n"; ContributorLinks = @('https://github.com/example')
                 Trailers = @('Co-authored-by: Example <1+example@users.noreply.github.com>') * 2
             }
-            ValidatedTree = $tree; PolicyPaths = @('LICENSE'); AppPrivateKey = $script:fixtureKey; PullRequests = @(42)
+            ValidatedTree = $tree; PolicyPaths = $policyPaths; AppPrivateKey = $script:fixtureKey; PullRequests = @(42)
         }
 
         Mock Invoke-AvmProcess -ModuleName Avm.Authoring -ParameterFilter { $ArgumentList[0] -in 'ls-remote', 'fetch', 'push' } {
@@ -66,6 +67,7 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
                 $script:state.Writes.Add($ref)
                 if ($script:state.DriftAtStage -and $ref -like 'refs/heads/avm-publisher/staging/*') { $script:state.DefaultBranch = 'renamed' }
                 if ($script:state.Interrupt -ceq $ref) { throw [OperationCanceledException]::new('Publication interrupted.') }
+                if ($script:state.UncertainPush -ceq $ref) { throw [TimeoutException]::new('Push response lost.') }
             }
             return $result
         }
@@ -86,9 +88,13 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
                     $scope.repository_ids | Should -HaveCount 1
                     $scope.repository_ids[0] | Should -Be 1234
                     $scope.permissions.Keys | Should -HaveCount 1
-                    $scope.permissions.contents | Should -BeExactly 'write'
+                    if ($script:state.ReadMigration) {
+                        $scope.permissions.actions_variables | Should -BeExactly 'read'
+                    }
+                    else { $scope.permissions.contents | Should -BeExactly 'write' }
                     $code = 201
-                    @{ token = 'fixture-only'; repositories = @(@{ id = $script:state.GrantId }); permissions = @{ contents = 'write'; metadata = 'read' } }
+                    $scope.permissions['metadata'] = 'read'
+                    @{ token = 'fixture-only'; repositories = @(@{ id = $script:state.GrantId }); permissions = $scope.permissions }
                 }
                 "GET https://api.github.com/repos/$repo/releases?per_page=100&page=1" {
                     $Headers.Authorization | Should -BeExactly 'Bearer fixture-only'
@@ -99,8 +105,10 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
                     $record = ConvertFrom-Json $Body -AsHashtable
                     $record.id = 1
                     $record.assets = @()
+                    if ($script:state.InterruptWithDraft) { $record.draft = $true }
                     $script:state.Releases += $record
                     $script:state.Writes.Add('Release')
+                    if ($script:state.InterruptWithDraft) { throw [OperationCanceledException]::new('Draft interrupted.') }
                     if ($script:state.Interrupt -eq 'Release') { throw [OperationCanceledException]::new('Publication interrupted.') }
                     $code = 201
                     $record
@@ -141,6 +149,73 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
                 Where-Object { $_ -match '^Co-authored-by:' } ).Count | Should -Be 1
         $script:state.Releases[0].body | Should -Match '^Frozen release notes\n\n\nSource: .*[\s\S]*Pull request: .*42[\s\S]*Contributor: '
         ($script:state.Writes -join ',') | Should -BeExactly 'refs/heads/avm-publisher/staging/v0.1.4,refs/tags/v0.1.4,Release'
+    }
+
+    It 'reads back an uncertain tag push without replaying it' {
+        $script:state.UncertainPush = 'refs/tags/v0.1.4'
+        $result = Publish-Fixture
+        $result.Status | Should -BeExactly 'AwaitingRegistry'
+        (Invoke-FixtureGit $script:state.Remote @('rev-parse', 'refs/tags/v0.1.4')) | Should -BeExactly $result.TagObject
+        ($script:state.Writes -join ',') | Should -BeExactly 'refs/heads/avm-publisher/staging/v0.1.4,refs/tags/v0.1.4,Release'
+    }
+
+    It 'scopes the migration marker token to Actions Variables read on the exact repository' {
+        $script:state.ReadMigration = $true
+        $token = & $script:authoring {
+            param($request)
+            Get-AvmTerraformPublicationToken -Repository $request.Repository -RepositoryId $request.RepositoryId `
+                -DefaultBranch main -AppPrivateKey $request.AppPrivateKey -ReadMigration
+        } $script:request
+        $token | Should -BeExactly 'fixture-only'
+    }
+
+    It 'finalizes the exact matching interrupted draft rather than creating another Release' {
+        $script:state.InterruptWithDraft = $true
+        { Publish-Fixture } | Should -Throw '*Draft interrupted*'
+        $result = Publish-Fixture
+        $result.Status | Should -BeExactly 'AwaitingRegistry'
+        $script:state.Releases | Should -HaveCount 1
+        $script:state.Releases[0].draft | Should -BeFalse
+        ($script:state.Writes -join ',') |
+            Should -BeExactly 'refs/heads/avm-publisher/staging/v0.1.4,refs/tags/v0.1.4,Release,Finalize draft'
+    }
+
+    It 'promotes only the verified candidate from the expected parent and never force-pushes' {
+        $delivery = Publish-Fixture
+        $publication = @{
+            Status = $delivery.Status; Tag = $delivery.Tag; Commit = $delivery.Commit; TagObject = $delivery.TagObject
+            Tree = $delivery.Tree; Parent = $delivery.Parent; ReleaseBodySha256 = $delivery.ReleaseBodySha256
+            Repository = $script:request.Repository; RepositoryId = $script:request.RepositoryId; DefaultBranch = 'main'
+            Version = '0.1.4'; SourceTag = $script:request.SourceTag; RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+        }
+        Mock Assert-AvmTerraformPublishingOnly -ModuleName Avm.Authoring {}
+        Mock Invoke-AvmProcess -ModuleName Avm.Authoring -ParameterFilter {
+            $ArgumentList[0] -in 'fetch', 'push', 'ls-remote'
+        } {
+            $remote = $ArgumentList.IndexOf('https://github.com/Azure/terraform-azurerm-avm-ptn-example-repo.git')
+            $remote | Should -BeGreaterThan 0
+            $ArgumentList[$remote] = $script:state.Remote
+            if ($ArgumentList[0] -eq 'push') {
+                $ArgumentList | Should -HaveCount 3
+                $ArgumentList[-1] | Should -Match '\A[0-9a-f]{40}:refs/heads/main\z'
+            }
+            & $script:process -FilePath $FilePath -WorkingDirectory $WorkingDirectory `
+                -ArgumentList $ArgumentList -EnvVars $EnvVars -IgnoreExitCode
+        }
+
+        $competing = Invoke-FixtureGit $script:state.Remote @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+            'commit-tree', $delivery.Tree, '-p', $delivery.Parent, '-m', 'competing update')
+        $null = Invoke-FixtureGit $script:state.Remote @('update-ref', 'refs/heads/main', $competing)
+        {
+            & $script:authoring { param($Publication, $Key) Invoke-AvmTerraformPublicationCompletion -Publication $Publication -AppPrivateKey $Key } `
+                $publication $script:fixtureKey
+        } | Should -Throw '*moved away from the verified parent*'
+        (Invoke-FixtureGit $script:state.Remote @('rev-parse', 'refs/heads/main')) | Should -BeExactly $competing
+
+        $null = Invoke-FixtureGit $script:state.Remote @('update-ref', 'refs/heads/main', $delivery.Parent)
+        & $script:authoring { param($Publication, $Key) Invoke-AvmTerraformPublicationCompletion -Publication $Publication -AppPrivateKey $Key } `
+            $publication $script:fixtureKey
+        (Invoke-FixtureGit $script:state.Remote @('rev-parse', 'refs/heads/main')) | Should -BeExactly $delivery.Commit
     }
 
     It 'recognizes a delivered first-parent candidate after cleanup and later releases' {

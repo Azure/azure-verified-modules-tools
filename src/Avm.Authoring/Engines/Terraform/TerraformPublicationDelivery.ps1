@@ -65,6 +65,7 @@ function Publish-AvmTerraformPublication {
 
     $null = Assert-AvmTerraformMonorepoIdentity -ModuleId $ModuleId -ModulePath $ModulePath `
         -Repository $Repository -MetadataPath 'Reviewed publication identity'
+    Assert-AvmTerraformPublishingPolicyPaths -Paths $PolicyPaths
     if ($SourceTag -cnotmatch ('\A' + [regex]::Escape($ModulePath) + '/(?<version>(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})\z') -or
         $SourceObject -ceq $SourceCommit -or $Projection.Tree -cne $ValidatedTree -or
         [string]::IsNullOrWhiteSpace($Projection.Notes) -or ($PullRequests | Where-Object { $_ -le 0 })) {
@@ -168,10 +169,10 @@ function Publish-AvmTerraformPublication {
                     throw [AvmConfigurationException]::new('Publication validation must identify a Git tree object.')
                 }
                 $manifest = Invoke-AvmTerraformPublicationGit @gitContext -GitArgs @('ls-tree', '-r', '-z', $tree)
+                Assert-AvmTerraformPublishingPolicyPaths -Paths $paths
                 $policy = [ordered]@{}
                 foreach ($path in $paths | Sort-Object -CaseSensitive -Unique) {
-                    if ($path -cnotmatch '\A[A-Z_]+(?:\.md)?\z' -or
-                        $manifest -cnotmatch ('(?:\A|\x00)100(?:644|755) blob ([0-9a-f]{40})\t' + [regex]::Escape($path) + '\x00')) {
+                    if ($manifest -cnotmatch ('(?:\A|\x00)100(?:644|755) blob ([0-9a-f]{40})\t' + [regex]::Escape($path) + '\x00')) {
                         throw [AvmConfigurationException]::new("Unverified publishing policy path '$path'.")
                     }
                     $policy[$path] = $Matches[1]
@@ -224,7 +225,8 @@ function Publish-AvmTerraformPublication {
             if ($complete) {
                 return [pscustomobject]@{
                     Status = if ($delivered) { 'Delivered' } else { 'AwaitingRegistry' }
-                    Tag = $tag; Commit = $candidate; TagObject = $tagObject; Tree = $tree
+                    Tag = $tag; Commit = $candidate; TagObject = $tagObject; Tree = $tree; Parent = $parent
+                    ReleaseBodySha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($releaseBody))).ToLowerInvariant()
                 }
             }
             $next = if (-not $refs[$stagingRef]) { $stagingRef } elseif (-not $refs[$tagRef]) { $tagRef } else { 'Release' }
