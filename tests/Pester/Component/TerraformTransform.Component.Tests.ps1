@@ -2484,6 +2484,49 @@ Describe 'Get-AvmTerraformTransformTarget' -Tag Component {
         @($targets.Path) | Should -Not -Contain $notModule
         @($targets.Path) | Should -Not -Contain $helperWrapper
     }
+
+    It 'excludes fixture trees from discovered test targets' {
+        $root = Join-Path $TestDrive 'repo'
+        $testsWrapper = Join-Path $root 'tests' 'wrapper'
+        $testsFixture = Join-Path $root 'tests' 'fixtures' 'private_authentication'
+        $testsUnitFixture = Join-Path $root 'tests' 'unit' 'fixtures' 'unknown-identities'
+        New-Item -ItemType Directory -Path $testsWrapper, $testsFixture, $testsUnitFixture -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $root 'main.tf') -Value 'output "id" { value = "mock" }' -Encoding utf8NoBOM
+        Set-Content -LiteralPath (Join-Path $root 'metadata.json') -Value $script:terraformMetadata -Encoding utf8NoBOM
+        Set-Content -LiteralPath (Join-Path $testsWrapper 'terraform.tf') -Value 'terraform {}' -Encoding utf8NoBOM
+        Set-Content -LiteralPath (Join-Path $testsFixture 'terraform.tf') -Value 'terraform {}' -Encoding utf8NoBOM
+        Set-Content -LiteralPath (Join-Path $testsUnitFixture 'terraform.tf') -Value 'terraform {}' -Encoding utf8NoBOM
+
+        $targets = InModuleScope 'Avm.Authoring' -Parameters @{ R = $root } {
+            param($R)
+            @(Get-AvmTerraformTransformTarget -Root $R)
+        }
+
+        @($targets.Path) | Should -Contain $testsWrapper
+        @($targets.Path) | Should -Not -Contain $testsFixture
+        @($targets.Path) | Should -Not -Contain $testsUnitFixture
+    }
+}
+
+Describe 'Remove-AvmTerraformInspectionRoot' -Tag Component {
+    It 'returns without error for an empty path' {
+        InModuleScope 'Avm.Authoring' {
+            { Remove-AvmTerraformInspectionRoot -Path '' -TimeoutSec 1 } | Should -Not -Throw
+        }
+    }
+
+    It 'removes an inspection root directory when cleanup succeeds' {
+        $root = Join-Path $TestDrive ('inspection-root-' + [guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $root -Force
+        Set-Content -LiteralPath (Join-Path $root 'terraform.tf') -Encoding utf8NoBOM -Value 'terraform {}'
+
+        InModuleScope 'Avm.Authoring' -Parameters @{ P = $root } {
+            param($P)
+            Remove-AvmTerraformInspectionRoot -Path $P -TimeoutSec 60
+        }
+
+        Test-Path -LiteralPath $root | Should -BeFalse
+    }
 }
 
 Describe 'Resolve-AvmMapotfConfigDir' -Tag Component {

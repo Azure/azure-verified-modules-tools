@@ -127,6 +127,73 @@ function Get-AvmTerraformFile {
     )
 }
 
+function Remove-AvmTerraformInspectionRoot {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string] $Path,
+
+        [ValidateRange(1, 600)]
+        [int] $TimeoutSec = 60
+    )
+
+    Set-StrictMode -Version 3.0
+    $ErrorActionPreference = 'Stop'
+
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) {
+        return
+    }
+
+    $pwshPath = [System.Environment]::ProcessPath
+    if ([string]::IsNullOrWhiteSpace($pwshPath)) {
+        $pwshPath = (Get-Command -Name 'pwsh' -CommandType Application -ErrorAction Stop).Source
+    }
+
+    $cleanupScriptPath = Join-Path ([System.IO.Path]::GetTempPath()) ('avm-inspection-cleanup-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    Set-Content -LiteralPath $cleanupScriptPath -Encoding utf8NoBOM -WhatIf:$false -Value @'
+param(
+    [Parameter(Mandatory)]
+    [string] $Root
+)
+if (Test-Path -LiteralPath $Root) {
+    Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction Stop -ProgressAction SilentlyContinue
+}
+'@
+    try {
+        $processInfo = [System.Diagnostics.ProcessStartInfo]::new()
+        $processInfo.FileName = $pwshPath
+        $processInfo.UseShellExecute = $false
+        $processInfo.RedirectStandardOutput = $true
+        $processInfo.RedirectStandardError = $true
+        foreach ($arg in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $cleanupScriptPath, '-Root', $Path)) {
+            $null = $processInfo.ArgumentList.Add($arg)
+        }
+
+        $process = [System.Diagnostics.Process]::new()
+        $process.StartInfo = $processInfo
+        $process.Start() | Out-Null
+        if (-not $process.WaitForExit($TimeoutSec * 1000)) {
+            try { $process.Kill($true) } catch { }
+            Write-AvmLog ("provider-inspection cleanup timed out for '{0}' after {1}s; leaving temp directory for bounded progress." -f $Path, $TimeoutSec) -Level Warning | Out-Null
+            return
+        }
+
+        if ($process.ExitCode -ne 0) {
+            $stdOut = $process.StandardOutput.ReadToEnd()
+            $stdErr = $process.StandardError.ReadToEnd()
+            $detail = Add-AvmProcessFailureDetail `
+                -Message ("provider-inspection cleanup exited with code {0} for '{1}'." -f $process.ExitCode, $Path) `
+                -StdOut $stdOut `
+                -StdErr $stdErr
+            Write-AvmLog $detail -Level Warning | Out-Null
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $cleanupScriptPath -Force -ErrorAction SilentlyContinue -WhatIf:$false
+    }
+}
+
 function Get-AvmTerraformTransformTarget {
     [CmdletBinding()]
     [OutputType([pscustomobject[]])]
@@ -209,9 +276,26 @@ function Get-AvmTerraformTransformTarget {
     foreach ($moduleTarget in @($targets | Where-Object { $_.Profiles -contains 'root' })) {
         $testsDir = Join-Path $moduleTarget.Path 'tests'
         if (Test-Path -LiteralPath $testsDir -PathType Container) {
-            $testRoots = Get-ChildItem -LiteralPath $testsDir -Recurse -File -Filter '*.tf' -ErrorAction SilentlyContinue |
-                ForEach-Object { $_.Directory.FullName } |
-                Sort-Object -Unique
+            $testRoots = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            $pending = [System.Collections.Generic.Queue[string]]::new()
+            $pending.Enqueue($testsDir)
+            while ($pending.Count -gt 0) {
+                $scanDir = $pending.Dequeue()
+                foreach ($terraformFile in @(Get-ChildItem -LiteralPath $scanDir -File -Filter '*.tf' -ErrorAction SilentlyContinue)) {
+                    $null = $testRoots.Add($terraformFile.Directory.FullName)
+                }
+                foreach ($childDir in @(Get-ChildItem -LiteralPath $scanDir -Directory -ErrorAction SilentlyContinue)) {
+                    $relativePath = [System.IO.Path]::GetRelativePath($testsDir, $childDir.FullName)
+                    if (@($relativePath -split '[\\/]' | Where-Object {
+                            $_.StartsWith('.') -or
+                            $_ -eq 'node_modules' -or
+                            $_ -eq 'fixtures'
+                        }).Count -gt 0) {
+                        continue
+                    }
+                    $pending.Enqueue($childDir.FullName)
+                }
+            }
             foreach ($testRoot in $testRoots) {
                 $rel = [System.IO.Path]::GetRelativePath($testsDir, $testRoot)
                 if (@($rel -split '[\\/]' | Where-Object { $_.StartsWith('.') -or $_ -eq 'node_modules' }).Count -gt 0) {
@@ -804,7 +888,7 @@ plugin "terraform" {
     }
     finally {
         if (Test-Path -LiteralPath $inspectionRoot -PathType Container) {
-            Remove-Item -LiteralPath $inspectionRoot -Recurse -Force -ErrorAction Stop -ProgressAction SilentlyContinue -WhatIf:$false
+            Remove-AvmTerraformInspectionRoot -Path $inspectionRoot -TimeoutSec 60
         }
     }
 }
@@ -1214,9 +1298,11 @@ function Invoke-AvmTerraformTransform {
         'unit-test'            = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'unit-test'
         test                   = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'test' -Optional
     }
+    Write-AvmLog 'transform: collecting scoped targets' -Level Info | Out-Null
     $targets = @(Get-AvmTerraformTransformTarget -Root $Context.Root)
     Write-AvmLog ("transform: discovered {0} target(s)" -f $targets.Count) -Level Verbose | Out-Null
 
+    Write-AvmLog 'transform: collecting terraform file inventory' -Level Info | Out-Null
     $beforeFiles = Get-AvmTerraformFile -Root $Context.Root
     Write-AvmLog ("transform: discovered {0} terraform file(s)" -f $beforeFiles.Count) -Level Verbose | Out-Null
 
@@ -1485,7 +1571,7 @@ function Invoke-AvmTerraformTransform {
         }
         finally {
             if (Test-Path -LiteralPath $inspectionRoot) {
-                Remove-Item -LiteralPath $inspectionRoot -Recurse -Force -ErrorAction Stop -ProgressAction SilentlyContinue
+                Remove-AvmTerraformInspectionRoot -Path $inspectionRoot -TimeoutSec 60
             }
         }
     }
