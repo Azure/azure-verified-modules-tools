@@ -579,6 +579,41 @@ Describe 'Invoke-AvmWorkflowFailureIssues diagnostics' {
         $script:workflow1 = [pscustomobject]@{ id = 11; name = 'avm.res.storage.storage-account' }
     }
 
+    It 'uses pre-resolved members for individual mentions without looking up the team again' {
+        Mock Get-AvmWorkflowFailureWorkflows {
+            @([pscustomobject]@{ id = 11; name = 'Repos: Catalog Sync' })
+        }
+        Mock Get-AvmWorkflowFailureOpenIssues { @() }
+        Mock Get-AvmWorkflowFailureLatestRun {
+            [pscustomobject]@{
+                name = 'Repos: Catalog Sync'; conclusion = 'failure'
+                html_url = 'https://github.com/Azure/azure-verified-modules-tools/actions/runs/1'
+            }
+        }
+        Mock Invoke-RepositoryGitHub { 'https://github.com/Azure/azure-verified-modules-tools/issues/99' }
+
+        Invoke-AvmWorkflowFailureIssues -Repository 'Azure/azure-verified-modules-tools' `
+            -PlatformTeam 'Azure/engineering-owners' -PlatformMembers @('member-three', 'member-four')
+
+        Should -Invoke Get-AvmWorkflowFailureTeamMembers -Times 0 -Exactly
+        Should -Invoke Invoke-RepositoryGitHub -Times 1 -Exactly -ParameterFilter {
+            $Arguments[0] -eq 'issue' -and $Arguments[1] -eq 'create' -and
+            ($Arguments -join ' ') -match '@Azure/engineering-owners, @member-three, @member-four'
+        }
+    }
+
+    It 'rejects invalid pre-resolved members before contacting GitHub: <Case>' -ForEach @(
+        @{ Case = 'empty'; Members = @() }
+        @{ Case = 'invalid login'; Members = @('invalid/name') }
+        @{ Case = 'oversized login'; Members = @('a' * 40) }
+    ) {
+        Mock Get-AvmWorkflowFailureWorkflows { throw 'Unexpected GitHub request.' }
+        { Invoke-AvmWorkflowFailureIssues -Repository 'Azure/azure-verified-modules-tools' `
+                -PlatformTeam 'Azure/engineering-owners' -PlatformMembers $Members } | Should -Throw '*PlatformMembers*'
+        Should -Invoke Get-AvmWorkflowFailureWorkflows -Times 0 -Exactly
+        Should -Invoke Get-AvmWorkflowFailureTeamMembers -Times 0 -Exactly
+    }
+
     It 'applies a three-failure threshold without fetching the module catalog: <Failures> failure(s)' -ForEach @(
         @{ Failures = 1; ExpectedWrites = 0 }
         @{ Failures = 2; ExpectedWrites = 0 }
@@ -701,22 +736,38 @@ Describe 'Workflow failure issue management workflow safety' {
             $script:alertTriggers | Should -Not -Match 'workflow_call:'
         }
 
-        It 'uses trusted code and a scoped GitHub App token without artifact downloads' {
+        It 'separates organization membership lookup from repository operations without requiring an app installation on Tools' {
             $script:alertWorkflow | Should -Not -Match 'download-artifact'
             $script:alertWorkflow | Should -Match 'create-github-app-token'
-            $script:alertWorkflow | Should -Match '(?m)^\s+repositories: azure-verified-modules-tools$'
-            $script:alertWorkflow | Should -Match '(?m)^\s+permission-actions: read$'
-            $script:alertWorkflow | Should -Match '(?m)^\s+permission-issues: write$'
-            $script:alertWorkflow | Should -Match '(?m)^\s+permission-members: read$'
-            $script:alertWorkflow | Should -Match 'GH_TOKEN: \$\{\{ steps.app-token.outputs.token \}\}'
+            $script:alertWorkflow | Should -Match '(?m)^      actions: read$'
+            $script:alertWorkflow | Should -Match '(?m)^      issues: write$'
+            $tokenStep = [regex]::Match($script:alertWorkflow, '(?ms)^      - name: Create team membership token\n(.*?)(?=^      - name:)').Value
+            $tokenStep | Should -Match '(?m)^          owner: Azure$'
+            $tokenStep | Should -Match '(?m)^          permission-members: read$'
+            $tokenStep | Should -Not -Match 'repositories:|permission-actions:|permission-issues:'
+            $memberStep = [regex]::Match($script:alertWorkflow, '(?ms)^      - name: Resolve maintenance notification members\n(.*?)(?=^      - name:)').Value
+            $memberStep | Should -Match 'GH_TOKEN: \$\{\{ steps.app-token.outputs.token \}\}'
+            $memberStep | Should -Match 'Get-AvmWorkflowFailureTeamMembers -Team \$env:NOTIFY_TEAM'
+            $memberStep | Should -Match 'ConvertTo-Json -InputObject \$members -Compress'
+            $issueStep = [regex]::Match($script:alertWorkflow, '(?ms)^      - name: Manage shared maintenance failure issues\n(.*)$').Value
+            $issueStep | Should -Match 'GH_TOKEN: \$\{\{ github.token \}\}'
+            $issueStep | Should -Match 'PLATFORM_MEMBERS: \$\{\{ steps.team-members.outputs.members \}\}'
+            $issueStep | Should -Match '-PlatformMembers @\(\$env:PLATFORM_MEMBERS \| ConvertFrom-Json\)'
+            $issueStep | Should -Not -Match 'steps.app-token.outputs.token|AVM_APP_PRIVATE_KEY'
+        }
+
+        It 'uses trusted code without interpolating expressions into PowerShell' {
             $script:alertWorkflow | Should -Match 'head_repository.full_name == github.repository'
             $script:alertWorkflow | Should -Match "workflow_run.event != 'pull_request'"
             $script:alertWorkflow | Should -Match "workflow_run.event != 'pull_request_target'"
             $script:alertWorkflow | Should -Match 'github.event.repository.default_branch'
             $script:alertWorkflow | Should -Not -Match 'workflow_run.head_sha|workflow_run.head_branch'
-            $run = [regex]::Match($script:alertWorkflow, '(?ms)        run: \|\n(.*)$').Groups[1].Value
-            $run | Should -Not -Match '\$\{\{'
-            $run | Should -Match 'Import-Module .+ -Force -ErrorAction Stop'
+            $runs = [regex]::Matches($script:alertWorkflow, '(?ms)^        run: \|\n(.*?)(?=^      - |\z)')
+            $runs.Count | Should -Be 2
+            foreach ($run in $runs) {
+                $run.Groups[1].Value | Should -Not -Match '\$\{\{'
+                $run.Groups[1].Value | Should -Match 'Import-Module .+ -Force -ErrorAction Stop'
+            }
         }
 
         It 'configures three consecutive failures, the engineering owners team and a write-free manual default' {
