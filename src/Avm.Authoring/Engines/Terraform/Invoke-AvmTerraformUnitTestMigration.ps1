@@ -958,9 +958,10 @@ function Get-AvmTerraformUnitTestProviderSource {
     if ($null -ne $inspectionCache -and $inspectionCache.Value -isnot [hashtable]) {
         throw [AvmConfigurationException]::new('InspectionModuleCache must be an invocation-owned hashtable.')
     }
+    $seededModules = 0
     try {
         if ($null -ne $inspectionCache) {
-            $null = Initialize-AvmTerraformInspectionModule -Path $Path -DataDirectory $environment.TF_DATA_DIR `
+            $seededModules = Initialize-AvmTerraformInspectionModule -Path $Path -DataDirectory $environment.TF_DATA_DIR `
                 -ModuleTargets $ModuleTargets -Options $Options -Cache $inspectionCache.Value -Confirm:$false
         }
         $providerDirectory = Join-Path -Path $Path -ChildPath '.terraform' -AdditionalChildPath 'providers'
@@ -975,9 +976,48 @@ function Get-AvmTerraformUnitTestProviderSource {
                 $null = New-Item -ItemType $linkType -Path (Join-Path $environment.TF_DATA_DIR 'providers') `
                     -Target $providerDirectory -ErrorAction Stop
             }
-            $null = Invoke-AvmProcess -FilePath $Options.TerraformPath -ArgumentList @('get', '-no-color') `
-                -WorkingDirectory $Path -EnvVars $environment -RetryNetworkFailure `
-                -Label 'terraform get (unit-test provider dependencies)'
+            $getArguments = @{
+                FilePath            = $Options.TerraformPath
+                ArgumentList        = @('get', '-no-color')
+                WorkingDirectory    = $Path
+                EnvVars             = $environment
+                RetryNetworkFailure = $true
+                Label               = 'terraform get (unit-test provider dependencies)'
+            }
+            if ($seededModules -gt 0) {
+                $getArguments.TimeoutSec = 180
+            }
+            try {
+                $null = Invoke-AvmProcess @getArguments
+            }
+            catch {
+                $timeout = if ($_.Exception -is [System.TimeoutException]) {
+                    $_.Exception
+                }
+                elseif ($_.Exception.InnerException -is [System.TimeoutException]) {
+                    $_.Exception.InnerException
+                }
+                else {
+                    $null
+                }
+                if ($null -eq $timeout -or $seededModules -le 0) { throw }
+                Write-AvmLog ("inspection cache: terraform get timed out for '{0}' with seeded modules; retrying with a fresh data directory." -f $Path) -Level Warning | Out-Null
+                Remove-Item -LiteralPath $environment.TF_DATA_DIR -Recurse -Force -ErrorAction Stop
+                $null = New-Item -ItemType Directory -Path $environment.TF_DATA_DIR -Force -ErrorAction Stop
+                if ($lockExists) {
+                    $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+                    try {
+                        $null = New-Item -ItemType $linkType -Path (Join-Path $environment.TF_DATA_DIR 'providers') `
+                            -Target $providerDirectory -ErrorAction Stop
+                    }
+                    catch {
+                        $null = New-Item -ItemType Directory -Path (Join-Path $environment.TF_DATA_DIR 'providers') -Force -ErrorAction Stop
+                    }
+                }
+                $null = Invoke-AvmTerraformInit -TerraformPath $Options.TerraformPath -WorkingDirectory $Path `
+                    -EnvVars $environment -BackendFalse -NoColor -PreserveDependencySelections `
+                    -Label 'terraform init (unit-test provider dependencies retry)'
+            }
         }
         $result = Invoke-AvmProcess -FilePath $Options.TerraformPath `
             -ArgumentList @('providers', '-no-color', '-test-directory=tests') `

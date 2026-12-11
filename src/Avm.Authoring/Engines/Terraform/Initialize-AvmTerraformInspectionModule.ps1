@@ -23,12 +23,16 @@ function Get-AvmTerraformInspectionPackageFingerprint {
     [OutputType([string])]
     param(
         [Parameter(Mandatory)] [string] $Path,
-        [Parameter(Mandatory)] [string] $InspectionRoot
+        [Parameter(Mandatory)] [string] $InspectionRoot,
+        [ref] $ContainsVcsMetadata
     )
 
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
     $root = [System.IO.Path]::GetFullPath($InspectionRoot)
+    if ($PSBoundParameters.ContainsKey('ContainsVcsMetadata')) {
+        $ContainsVcsMetadata.Value = $false
+    }
     $directory = [System.IO.Path]::GetFullPath($Path)
     $relative = [System.IO.Path]::GetRelativePath($root, $directory)
     if ($relative -ceq '.' -or [System.IO.Path]::IsPathRooted($relative) -or
@@ -54,7 +58,12 @@ function Get-AvmTerraformInspectionPackageFingerprint {
     $pending.Push($directory)
     while ($pending.Count -gt 0) {
         foreach ($entry in Get-ChildItem -LiteralPath $pending.Pop() -Force) {
-            if ($entry.Name -ieq '.git') { continue }
+            if ($entry.Name -ieq '.git') {
+                if ($PSBoundParameters.ContainsKey('ContainsVcsMetadata')) {
+                    $ContainsVcsMetadata.Value = $true
+                }
+                continue
+            }
             if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
                 Write-AvmLog "inspection cache: linked package entry '$($entry.FullName)' is not reusable." -Level Verbose | Out-Null
                 return $null
@@ -111,6 +120,27 @@ function Copy-AvmTerraformInspectionPackage {
     }
 }
 
+function New-AvmTerraformInspectionPackageLink {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [string] $Source,
+        [Parameter(Mandatory)] [string] $Destination
+    )
+
+    Set-StrictMode -Version 3.0
+    $ErrorActionPreference = 'Stop'
+    try {
+        $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+        $null = New-Item -ItemType $linkType -Path $Destination -Target $Source -ErrorAction Stop
+        return $true
+    }
+    catch {
+        Write-AvmLog "inspection cache: package link '$Destination' could not be created; falling back to copy." -Level Verbose | Out-Null
+        return $false
+    }
+}
+
 function Register-AvmTerraformInspectionModule {
     [CmdletBinding()]
     param(
@@ -131,7 +161,9 @@ function Register-AvmTerraformInspectionModule {
         $directory = [System.IO.Path]::GetFullPath($record.Dir, $WorkingDirectory)
         $expected = [System.IO.Path]::GetFullPath((Join-Path -Path $DataDirectory -ChildPath 'modules' -AdditionalChildPath $record.Key))
         if ([System.IO.Path]::GetRelativePath($expected, $directory) -cne '.') { continue }
-        $fingerprint = Get-AvmTerraformInspectionPackageFingerprint -Path $directory -InspectionRoot $InspectionRoot
+        $containsVcsMetadata = $false
+        $fingerprint = Get-AvmTerraformInspectionPackageFingerprint -Path $directory -InspectionRoot $InspectionRoot `
+            -ContainsVcsMetadata ([ref]$containsVcsMetadata)
         if ($null -eq $fingerprint) {
             $null = $nonReusable.Add($key)
             continue
@@ -141,6 +173,7 @@ function Register-AvmTerraformInspectionModule {
             Fingerprint = $fingerprint
             Source      = $key.Substring(0, $key.LastIndexOf('@'))
             Version     = $record.Version
+            ContainsVcsMetadata = $containsVcsMetadata
         }
     }
 }
@@ -246,7 +279,10 @@ function Initialize-AvmTerraformInspectionModule {
                 throw [AvmConfigurationException]::new("Downloaded inspection module '$source' changed; retry the transform before reusing it.")
             }
             $destination = Join-Path -Path $DataDirectory -ChildPath 'modules' -AdditionalChildPath $moduleKey
-            $copies.Add(@{ Source = $cached.Directory; Destination = $destination })
+            $copies.Add(@{
+                    Source = $cached.Directory; Destination = $destination
+                    ContainsVcsMetadata = [bool]$cached.ContainsVcsMetadata
+                })
             $records.Add(@{
                     Key = $moduleKey; Source = $cached.Source; Version = $cached.Version; Dir = $destination.Replace('\', '/')
                 })
@@ -256,7 +292,15 @@ function Initialize-AvmTerraformInspectionModule {
     $modulesPath = Join-Path $DataDirectory 'modules'
     $null = New-Item -ItemType Directory -Path $modulesPath -Force
     foreach ($copy in $copies) {
-        Copy-AvmTerraformInspectionPackage -Source $copy.Source -Destination $copy.Destination
+        if (New-AvmTerraformInspectionPackageLink -Source $copy.Source -Destination $copy.Destination) {
+            Write-AvmLog "inspection cache: linked package '$($copy.Source)' for reuse." -Level Verbose | Out-Null
+            continue
+        }
+        if ($copy.ContainsVcsMetadata) {
+            Copy-AvmTerraformInspectionPackage -Source $copy.Source -Destination $copy.Destination
+            continue
+        }
+        Copy-Item -LiteralPath $copy.Source -Destination $copy.Destination -Recurse -ErrorAction Stop -ProgressAction SilentlyContinue
     }
     $payload = ConvertTo-Json -InputObject @{ Modules = $records.ToArray() } -Depth 10 -Compress
     [System.IO.File]::WriteAllText((Join-Path $modulesPath 'modules.json'), $payload, [System.Text.UTF8Encoding]::new($false))

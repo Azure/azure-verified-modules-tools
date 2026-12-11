@@ -90,6 +90,13 @@ Describe 'Component: invocation-owned inspection packages' -Tag Component {
         Test-Path -LiteralPath (Join-Path $script:fixture.Second 'providers') | Should -BeFalse
     }
 
+    It 'links reusable non-VCS packages instead of recursively copying every file' {
+        Register-InspectionFixture $script:fixture
+        Initialize-InspectionFixture $script:fixture | Should -Be 1
+        $copy = Get-Item -LiteralPath (Join-Path $script:fixture.Second 'modules' 'renamed') -Force
+        ($copy.Attributes -band [System.IO.FileAttributes]::ReparsePoint) | Should -Not -Be 0
+    }
+
     It 'suppresses copy progress and retains diagnostics with verbose=<VerboseMode>' -ForEach @(
         @{ VerboseMode = $false }
         @{ VerboseMode = $true }
@@ -113,9 +120,6 @@ Describe 'Component: invocation-owned inspection packages' -Tag Component {
             else {
                 $diagnostics | Should -BeNullOrEmpty
             }
-            Should -Invoke Copy-Item -ParameterFilter {
-                $ProgressAction -eq 'SilentlyContinue' -and $ErrorAction -eq 'Stop' -and -not $Recurse
-            }
         }
         $copy = Join-Path $script:fixture.Second 'modules' 'renamed'
         foreach ($file in Get-ChildItem -LiteralPath $script:fixture.Download -File) {
@@ -128,20 +132,23 @@ Describe 'Component: invocation-owned inspection packages' -Tag Component {
     }
 
     It 'propagates copy failure without publishing a seeded manifest' {
+        $null = New-Item -ItemType Directory -Path (Join-Path $script:fixture.Download '.git' 'objects' 'aa') -Force
+        [System.IO.File]::WriteAllText((Join-Path $script:fixture.Download '.git' 'objects' 'aa' 'blob'), 'git object')
         Register-InspectionFixture $script:fixture
+        Mock New-AvmTerraformInspectionPackageLink -ModuleName Avm.Authoring { $false }
         Mock Copy-Item -ModuleName Avm.Authoring { throw [System.IO.IOException]::new('inspection copy failed') }
         { Initialize-InspectionFixture $script:fixture } | Should -Throw '*inspection copy failed*'
         Test-Path -LiteralPath (Join-Path $script:fixture.Second 'modules' 'modules.json') | Should -BeFalse
     }
 
-    It 'reuses packages with VCS metadata while excluding .git trees from copied output' {
+    It 'reuses packages with VCS metadata through linked package staging' {
         $null = New-Item -ItemType Directory -Path (Join-Path $script:fixture.Download '.git' 'objects' 'aa') -Force
         [System.IO.File]::WriteAllText((Join-Path $script:fixture.Download '.git' 'objects' 'aa' 'blob'), 'git object')
         Register-InspectionFixture $script:fixture
         $script:fixture.Cache.Count | Should -Be 1
         Initialize-InspectionFixture $script:fixture | Should -Be 1
-        Test-Path -LiteralPath (Join-Path $script:fixture.Second 'modules' 'renamed' '.git') | Should -BeFalse
-        Test-Path -LiteralPath (Join-Path $script:fixture.Second 'modules' 'renamed' 'main.tf') | Should -BeTrue
+        $copy = Get-Item -LiteralPath (Join-Path $script:fixture.Second 'modules' 'renamed') -Force
+        ($copy.Attributes -band [System.IO.FileAttributes]::ReparsePoint) | Should -Not -Be 0
     }
 
     It 'builds current local parent records and remaps nested remote calls' {
