@@ -35,9 +35,11 @@ function Get-AvmTerraformPublicationSourceTag {
     param([string] $Root, [string] $Main, [pscustomobject] $Module, [string[]] $Published)
 
     $tags = Get-AvmReleaseRemoteTags -Root $Root -Pattern "refs/tags/$($Module.ModulePath)/*" -IncludeObjectId
+    $canonical = "\A$([regex]::Escape($Module.ModulePath))/(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}\z"
+    $names = @($tags.Keys | Where-Object { $_ -cmatch $canonical })
     $commits = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($name in $tags.Keys) { $null = $commits.Add($tags[$name].Commit) }
-    foreach ($name in $tags.Keys) {
+    foreach ($name in $names) { $null = $commits.Add($tags[$name].Commit) }
+    foreach ($name in $names) {
         $record = $tags[$name]
         $onMain = $false
         $metadata = $null
