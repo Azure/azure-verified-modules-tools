@@ -103,12 +103,18 @@ Describe 'Terraform publication version selection' {
         $selection.Status | Should -Be @('Pending', 'Pending', 'Pending')
     }
 
-    It 'blocks a later version without forward ancestry: <Case>' -ForEach @(
-        @{ Case = 'same commit'; Commit = 'a' * 40 }
-        @{ Case = 'older commit'; Commit = 'c' * 40 }
-    ) {
+    It 'selects two distinct annotated versions on the same commit in version order' {
         $first = New-PublicationTag '0.1.4'
-        $later = New-PublicationTag '0.1.5' -Commit $Commit
+        $later = New-PublicationTag '0.1.5'
+        $later.ObjectId = 'c' * 40
+        $selection = @(Get-PublicationSelection -Tags @($later, $first))
+        $selection.Version | Should -Be @('0.1.4', '0.1.5')
+        $selection.Status | Should -Be @('Pending', 'Pending')
+    }
+
+    It 'blocks a later version without forward ancestry' {
+        $first = New-PublicationTag '0.1.4'
+        $later = New-PublicationTag '0.1.5' -Commit ('c' * 40)
         $selection = @(Get-PublicationSelection -Tags @($first, $later))
         $selection.Status | Should -Be @('Pending', 'Blocked')
         $selection[1].Reason | Should -Match 'forward commit'

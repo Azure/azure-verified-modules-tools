@@ -112,8 +112,8 @@ function Select-AvmTerraformPublicationVersion {
             $status = 'Blocked'
             $reason = 'The module has an unresolved tag discrepancy'
         }
-        elseif ($previous -and ($tag.Commit -ceq $previous.Commit -or
-                $tag.AncestorCommits -cnotcontains $previous.Commit)) {
+        elseif ($previous -and $tag.Commit -cne $previous.Commit -and
+            $tag.AncestorCommits -cnotcontains $previous.Commit) {
             $status = 'Blocked'
             $reason = 'No evidence of a forward commit'
         }

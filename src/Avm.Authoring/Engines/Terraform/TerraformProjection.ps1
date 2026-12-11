@@ -33,13 +33,46 @@ function Assert-AvmTerraformProjectionTree {
     }
 }
 
+function Get-AvmTerraformPublishingPolicyPath {
+    'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md'
+}
+
+function Assert-AvmTerraformPublishingPolicyPathSet {
+    param([string[]] $Paths)
+
+    $required = @(Get-AvmTerraformPublishingPolicyPath)
+    if ($Paths.Count -ne $required.Count -or ($required | Where-Object { $Paths -cnotcontains $_ })) {
+        throw [AvmConfigurationException]::new('Invalid shared publishing policy paths: expected exactly the five central policy files.')
+    }
+}
+
+function Get-AvmTerraformPublicationPolicy {
+    param([string] $ToolsRoot, [string] $Revision)
+
+    $generated = @{}
+    $blobs = @{}
+    foreach ($path in Get-AvmTerraformPublishingPolicyPath) {
+        $file = "repository-management/repository-sync/publishing-files/$path"
+        $entries = @(Get-AvmTerraformPublicationTree -Root $ToolsRoot -Tree $Revision -Path $file)
+        if ($entries.Count -ne 1 -or $entries[0].Path -cne $file -or $entries[0].Mode -cne '100644') {
+            throw [AvmConfigurationException]::new("Missing reviewed publishing policy '$path'.")
+        }
+        $bytes = [IO.File]::ReadAllBytes((Join-Path $ToolsRoot $file))
+        if ((Get-AvmGitBlobSha -Bytes $bytes) -cne $entries[0].Object) {
+            throw [AvmConfigurationException]::new("Unreviewed shared publishing policy bytes at '$path'.")
+        }
+        $generated[$path] = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+        $blobs[$path] = $entries[0].Object
+    }
+    return @{ GeneratedFiles = $generated; PolicyBlobs = $blobs }
+}
+
 function Add-AvmTerraformProjectionPolicy {
     param([string] $Destination, [Collections.IDictionary] $Expected, [hashtable] $Policy)
 
+    Assert-AvmTerraformPublishingPolicyPathSet -Paths @($Policy.GeneratedFiles.Keys)
+    Assert-AvmTerraformPublishingPolicyPathSet -Paths @($Policy.PolicyBlobs.Keys)
     foreach ($path in $Policy.GeneratedFiles.Keys) {
-        if ($path -cnotmatch '\A[A-Z_]+(?:\.md)?\z' -or -not $Policy.PolicyBlobs.ContainsKey($path)) {
-            throw [AvmConfigurationException]::new("Invalid shared publishing policy path '$path'.")
-        }
         $bytes = [Text.Encoding]::UTF8.GetBytes($Policy.GeneratedFiles[$path])
         $object = Get-AvmGitBlobSha -Bytes $bytes
         if ($object -cne $Policy.PolicyBlobs[$path]) {

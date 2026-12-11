@@ -121,11 +121,34 @@ module "child" {
             [IO.File]::GetUnixFileMode($destination) |
                 Should -Be ([IO.UnixFileMode]'UserRead,UserWrite,UserExecute')
         }
+        Should -Invoke Read-AvmTerraformConfigurationDocument -ModuleName Avm.Authoring -ParameterFilter {
+            [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($StageRoot)) -ceq 'export'
+        }
         Test-Path -LiteralPath (Join-Path $destination 'modules' 'child' 'main.tf') | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $destination '.github' 'workflows' 'ci.yml') | Should -BeFalse
         $readme = Get-Content -LiteralPath (Join-Path $destination 'README.md') -Raw
         ([regex]::Matches($readme, 'avm-monorepo-development-location')).Count | Should -Be 1
         $readme | Should -Match '# Example'
+    }
+
+    It 'rejects a matching but non-policy README blob without overwriting the destination' {
+        $destination = Join-Path $TestDrive 'policy-target'
+        $null = New-Item -ItemType Directory -Path $destination
+        $readme = Join-Path $destination 'README.md'
+        [IO.File]::WriteAllText($readme, 'original')
+        $generated = $script:projectionPolicy.GeneratedFiles.Clone()
+        $blobs = $script:projectionPolicy.PolicyBlobs.Clone()
+        $generated['README.md'] = $generated['SUPPORT.md']
+        $blobs['README.md'] = $blobs['SUPPORT.md']
+        $generated.Remove('SUPPORT.md')
+        $blobs.Remove('SUPPORT.md')
+        $policy = @{ GeneratedFiles = $generated; PolicyBlobs = $blobs }
+        { & (Get-Module Avm.Authoring) {
+                param($destination, $policy)
+                Add-AvmTerraformProjectionPolicy -Destination $destination -Expected @{} -Policy $policy
+            } $destination $policy } | Should -Throw '*Invalid shared publishing policy paths*'
+        [IO.File]::ReadAllText($readme) | Should -BeExactly 'original'
+        @(Get-ChildItem -LiteralPath $destination) | Should -HaveCount 1
     }
 
     It 'prepares a filter-free Git tree with frozen notes and distinct author credit' -ForEach @(

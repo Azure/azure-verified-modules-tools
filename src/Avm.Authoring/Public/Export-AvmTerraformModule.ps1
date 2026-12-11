@@ -145,15 +145,21 @@ function Export-AvmTerraformModule {
             Destination = $destinationFull; Files = $expected.Count; Manifest = $null
         }
     }
-    $scratch = Join-Path (Split-Path -Parent $destinationFull) ('.avm-export-' + [guid]::NewGuid().ToString('N'))
+    $destinationExists = [IO.Directory]::Exists($destinationFull)
+    if ($destinationExists -and
+        ([IO.File]::GetAttributes($destinationFull) -band [IO.FileAttributes]::ReparsePoint)) {
+        throw [IO.IOException]::new('The Terraform module export destination must be an empty regular directory.')
+    }
+    $scratchParent = if ($destinationExists) { $destinationFull } else { Split-Path -Parent $destinationFull }
+    $scratch = Join-Path $scratchParent ('.avm-export-' + [guid]::NewGuid().ToString('N'))
     $toolRoot = if (-not $Commit) { $source }
     try {
         Write-AvmTerraformExport -Git $git -RepositoryRoot $repositoryRoot -ModulePath $ModulePath `
             -StageRoot $scratch -Expected $expected -ToolRoot $toolRoot -AllowPathFallback:$AllowPathFallback
-        if ([IO.Directory]::Exists($destinationFull)) {
+        if ($destinationExists) {
             $destinationInfo = [IO.DirectoryInfo]::new($destinationFull)
             if ($destinationInfo.Attributes -band [IO.FileAttributes]::ReparsePoint -or
-                @($destinationInfo.EnumerateFileSystemInfos()).Count) {
+                ($destinationInfo.EnumerateFileSystemInfos() | Where-Object FullName -CNE $scratch)) {
                 throw [IO.IOException]::new('The Terraform module export destination must be an empty regular directory.')
             }
             foreach ($item in Get-ChildItem -LiteralPath $scratch -Force) {
