@@ -128,6 +128,8 @@ function Get-AvmTerraformFile {
 }
 
 function Remove-AvmTerraformInspectionRoot {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Internal bounded cleanup helper; callers already gate transform execution through ShouldProcess.')]
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
@@ -174,7 +176,7 @@ if (Test-Path -LiteralPath $Root) {
         $process.StartInfo = $processInfo
         $process.Start() | Out-Null
         if (-not $process.WaitForExit($TimeoutSec * 1000)) {
-            try { $process.Kill($true) } catch { }
+            try { $process.Kill($true) } catch { Write-AvmLog "provider-inspection cleanup kill failed for '$Path': $($_.Exception.Message)" -Level Verbose | Out-Null }
             Write-AvmLog ("provider-inspection cleanup timed out for '{0}' after {1}s; leaving temp directory for bounded progress." -f $Path, $TimeoutSec) -Level Warning | Out-Null
             return
         }
@@ -286,11 +288,8 @@ function Get-AvmTerraformTransformTarget {
                 }
                 foreach ($childDir in @(Get-ChildItem -LiteralPath $scanDir -Directory -ErrorAction SilentlyContinue)) {
                     $relativePath = [System.IO.Path]::GetRelativePath($testsDir, $childDir.FullName)
-                    if (@($relativePath -split '[\\/]' | Where-Object {
-                            $_.StartsWith('.') -or
-                            $_ -eq 'node_modules' -or
-                            $_ -eq 'fixtures'
-                        }).Count -gt 0) {
+                    $relativeParts = @($relativePath -split '[\\/]')
+                    if (@($relativeParts | Where-Object { $_.StartsWith('.') -or $_ -eq 'node_modules' -or $_ -eq 'fixtures' }).Count -gt 0) {
                         continue
                     }
                     $pending.Enqueue($childDir.FullName)
