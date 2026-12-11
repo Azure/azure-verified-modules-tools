@@ -213,6 +213,23 @@ Describe 'Component: invocation-owned inspection packages' -Tag Component {
         Test-Path -LiteralPath (Join-Path $script:fixture.Second 'modules') | Should -BeFalse
     }
 
+    It 'falls back to normal installation when module-call inspection times out' {
+        Register-InspectionFixture $script:fixture
+        InModuleScope Avm.Authoring {
+            Mock Invoke-AvmProcess {
+                throw [System.TimeoutException]::new('module-call inspection timed out')
+            } -ParameterFilter { $ArgumentList[0] -ceq 'debug' }
+            Mock Write-AvmLog
+        }
+        Initialize-InspectionFixture $script:fixture | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $script:fixture.Second 'modules') | Should -BeFalse
+        InModuleScope Avm.Authoring {
+            Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter {
+                $Level -ceq 'Warning' -and $Message -like '*module-call inspection timed out*'
+            }
+        }
+    }
+
     It 'never registers local, private, ranged or unexpected package locations: <Case>' -ForEach @(
         @{ Case = 'local'; Source = '../child'; Version = $null }
         @{ Case = 'private'; Source = 'private.example/Azure/example/azure'; Version = '1.2.3' }

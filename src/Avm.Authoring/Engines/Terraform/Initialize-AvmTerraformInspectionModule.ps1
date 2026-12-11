@@ -230,9 +230,25 @@ function Initialize-AvmTerraformInspectionModule {
                     return 0
                 }
             }
-            $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
-                'debug', '--tf-dir', $scope.Path, '--mptf-dir', $inspectionProfile, '--eval', 'data.module.avm_inspection.result'
-            ) -WorkingDirectory $scope.Path -EnvVars $Options.EnvVars
+            try {
+                $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
+                    'debug', '--tf-dir', $scope.Path, '--mptf-dir', $inspectionProfile, '--eval', 'data.module.avm_inspection.result'
+                ) -WorkingDirectory $scope.Path -EnvVars $Options.EnvVars -TimeoutSec 180
+            }
+            catch {
+                $timeout = if ($_.Exception -is [System.TimeoutException]) {
+                    $_.Exception
+                }
+                elseif ($_.Exception.InnerException -is [System.TimeoutException]) {
+                    $_.Exception.InnerException
+                }
+                else {
+                    $null
+                }
+                if ($null -eq $timeout) { throw }
+                Write-AvmLog "inspection cache: module-call inspection timed out in '$($scope.Path)'; requiring normal Terraform installation." -Level Warning | Out-Null
+                return 0
+            }
             try {
                 $calls = ConvertFrom-Json -InputObject $result.StdOut -AsHashtable -NoEnumerate -ErrorAction Stop
             }
