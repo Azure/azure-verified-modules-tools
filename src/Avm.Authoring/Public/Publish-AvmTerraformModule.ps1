@@ -90,7 +90,7 @@ function Publish-AvmTerraformModule {
         $rows = @(Select-AvmTerraformPublicationVersion -ModulePath $path -ModuleId $module.ModuleId `
                 -Repository $module.Repository -ExpectedRepositoryId $RepositoryId -RepositoryId $RepositoryId `
                 -SourceTags $tags -LegacyTags $destination.LegacyTags -PublishedLegacyReleaseTags $destination.Published)
-        $next = $rows | Where-Object Status -eq 'Pending' | Select-Object -First 1
+        $next = $rows | Where-Object Status -EQ 'Pending' | Select-Object -First 1
         $requested = $rows | Where-Object Ref -CEQ "refs/tags/$Selection" | Select-Object -First 1
         if ($destination.Pending.Count -and (-not $next -or $destination.Pending[0] -cne "v$($next.Version)")) {
             throw [AvmConfigurationException]::new('The staged publication does not match the next source version.')

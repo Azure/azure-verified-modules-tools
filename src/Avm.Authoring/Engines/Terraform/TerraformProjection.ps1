@@ -37,7 +37,7 @@ function Get-AvmTerraformPublishingPolicyPath {
     'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md'
 }
 
-function Assert-AvmTerraformPublishingPolicyPaths {
+function Assert-AvmTerraformPublishingPolicyPathSet {
     param([string[]] $Paths)
 
     $required = @(Get-AvmTerraformPublishingPolicyPath)
@@ -70,8 +70,8 @@ function Get-AvmTerraformPublicationPolicy {
 function Add-AvmTerraformProjectionPolicy {
     param([string] $Destination, [Collections.IDictionary] $Expected, [hashtable] $Policy)
 
-    Assert-AvmTerraformPublishingPolicyPaths -Paths @($Policy.GeneratedFiles.Keys)
-    Assert-AvmTerraformPublishingPolicyPaths -Paths @($Policy.PolicyBlobs.Keys)
+    Assert-AvmTerraformPublishingPolicyPathSet -Paths @($Policy.GeneratedFiles.Keys)
+    Assert-AvmTerraformPublishingPolicyPathSet -Paths @($Policy.PolicyBlobs.Keys)
     foreach ($path in $Policy.GeneratedFiles.Keys) {
         $bytes = [Text.Encoding]::UTF8.GetBytes($Policy.GeneratedFiles[$path])
         $object = Get-AvmGitBlobSha -Bytes $bytes
