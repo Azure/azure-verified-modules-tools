@@ -72,6 +72,9 @@ The first successful check adds a recovery
 comment linking to that run and closes the issue. The existing daily Bicep module
 failure sweep and owner routing remain separate and do not re-trigger runs.
 Team members still control notification delivery in their GitHub settings.
+The AVM app token only resolves organization team membership; the repository's
+`GITHUB_TOKEN` reads workflow runs and manages issues. The app does not need
+to be installed on Tools.
 
 Manual runs default to `what_if: true`. The alert workflow does not monitor
 itself; retain native Actions

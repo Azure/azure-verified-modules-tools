@@ -46,6 +46,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: avm
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    env:
+      NOTIFY_TEAM: Azure/azure-verified-modules-engineering-owners
     steps:
       - name: Checkout trusted maintenance reporting code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,23 +64,31 @@ jobs:
             repository-management/repository-sync/scripts/lib
             repository-management/reviewer-routing/scripts/lib
 
-      - name: Create scoped maintenance alert token
+      - name: Create team membership token
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: ${{ vars.AVM_APP_CLIENT_ID }}
           private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
           owner: Azure
-          repositories: azure-verified-modules-tools
-          permission-actions: read
-          permission-issues: write
           permission-members: read
+
+      - name: Resolve maintenance notification members
+        id: team-members
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          Import-Module (Join-Path $env:GITHUB_WORKSPACE 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force -ErrorAction Stop
+          . ./repository-management/repository-sync/scripts/lib/RetryHelpers.ps1
+          . ./repository-management/workflow-failure-issues/scripts/lib/WorkflowFailureIssues.ps1
+          $members = @(Get-AvmWorkflowFailureTeamMembers -Team $env:NOTIFY_TEAM)
+          "members=$(ConvertTo-Json -InputObject $members -Compress)" >> $env:GITHUB_OUTPUT
 
       - name: Manage shared maintenance failure issues
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM_MEMBERS: ${{ steps.team-members.outputs.members }}
           WHAT_IF: ${{ inputs.what_if }}
-          NOTIFY_TEAM: Azure/azure-verified-modules-engineering-owners
           FAILURE_THRESHOLD: '3'
           REMINDER_INTERVAL_HOURS: '24'
           MONITORED_WORKFLOWS: >-
@@ -90,6 +104,7 @@ jobs:
             -Repository $env:GITHUB_REPOSITORY `
             -WorkflowName $workflowNames `
             -PlatformTeam $env:NOTIFY_TEAM `
+            -PlatformMembers @($env:PLATFORM_MEMBERS | ConvertFrom-Json) `
             -FailureThreshold ([int]$env:FAILURE_THRESHOLD) `
             -ReminderIntervalHours ([int]$env:REMINDER_INTERVAL_HOURS) `
             -WhatIf:$whatIf

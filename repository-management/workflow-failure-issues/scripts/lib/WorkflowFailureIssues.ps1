@@ -614,6 +614,8 @@ function Invoke-AvmWorkflowFailureIssues {
         [string] $DefaultRef = 'main',
         [string[]] $WorkflowName = @(),
         [string] $PlatformTeam,
+        [ValidateNotNullOrEmpty()][ValidateLength(1, 39)]
+        [ValidatePattern('^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$')][string[]] $PlatformMembers = @(),
         [ValidateRange(1, 100)][int] $FailureThreshold = 1,
         [ValidateRange(1, 8760)][int] $ReminderIntervalHours = 24
     )
@@ -622,8 +624,7 @@ function Invoke-AvmWorkflowFailureIssues {
         $workflows = @(Get-AvmWorkflowFailureWorkflows -Repository $Repository -WorkflowName $WorkflowName)
         Write-Verbose "Evaluating [$($workflows.Count)] workflow(s) in [$Repository]." -Verbose
         $openIssues = @(Get-AvmWorkflowFailureOpenIssues -Repository $Repository -Maintenance:([bool]$PlatformTeam))
-        $platformMembers = @()
-        if ($PlatformTeam) {
+        if ($PlatformTeam -and -not $PSBoundParameters.ContainsKey('PlatformMembers')) {
             $platformMembers = @(Get-AvmWorkflowFailureTeamMembers -Team $PlatformTeam)
         }
         $catalogIndex = @{}
