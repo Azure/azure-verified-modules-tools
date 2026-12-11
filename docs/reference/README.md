@@ -49,6 +49,7 @@ This reference is generated from the comment-based help on the public PowerShell
 | [Initialize-AvmTerraformReleaseMatrix](Initialize-AvmTerraformReleaseMatrix.md) |  | Build the guarded release matrix for Terraform AVM monorepo modules. |
 | [Invoke-Avm](Invoke-Avm.md) | `avm` | Avm CLI dispatcher. The 'avm' alias is the user-facing entry point. |
 | [New-AvmTelemetryIdPrefix](New-AvmTelemetryIdPrefix.md) |  | Generate a seven-character hexadecimal telemetry identifier. |
+| [Publish-AvmTerraformModule](Publish-AvmTerraformModule.md) |  | Deliver one released Terraform module to its publishing repository. |
 | [Select-AvmTestSubscription](Select-AvmTestSubscription.md) |  | Select a Bicep test subscription using the repository's exact reservation map. |
 | [Set-AvmBicepReleaseTags](Set-AvmBicepReleaseTags.md) |  | Create guarded Bicep module release tags from a checked-out target. |
 | [Set-AvmTerraformReleaseTags](Set-AvmTerraformReleaseTags.md) |  | Create one guarded Terraform AVM monorepo release tag. |

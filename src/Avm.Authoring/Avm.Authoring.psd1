@@ -30,6 +30,7 @@
         'Initialize-AvmTerraformReleaseMatrix',
         'Install-AvmTool',
         'New-AvmTelemetryIdPrefix',
+        'Publish-AvmTerraformModule',
         'Invoke-Avm',
         'Invoke-AvmCheckConvention',
         'Invoke-AvmCheckPolicy',
