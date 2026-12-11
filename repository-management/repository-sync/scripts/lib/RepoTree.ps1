@@ -114,6 +114,34 @@ function Get-RepositoryBranchHead {
     }
 }
 
+function Test-RepositoryTerraformPublicationPending {
+    param([string] $Repository, [string] $DefaultSha)
+
+    $staging = @(Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/git/matching-refs/heads/avm-publisher/staging/")
+    if ($staging.Count -eq 0) { return $false }
+    foreach ($ref in $staging) {
+        if ($ref.ref -cnotmatch '\Arefs/heads/avm-publisher/staging/v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}\z' -or
+            $ref.object.type -cne 'commit' -or $ref.object.sha -cnotmatch '\A[0-9a-f]{40}\z') {
+            throw [System.IO.InvalidDataException]::new("Invalid Terraform publication staging ref in '$Repository'.")
+        }
+    }
+
+    $directory = [IO.Directory]::CreateTempSubdirectory('avm-policy-staging-')
+    try {
+        $null = Invoke-RepositoryGit -WorkingDirectory $directory.FullName -Arguments @('init', '--quiet', '--template=')
+        $null = Invoke-RepositoryGit -WorkingDirectory $directory.FullName -Arguments @(
+            'fetch', '--no-tags', '--no-recurse-submodules', '--filter=tree:0', "https://github.com/$Repository.git", $DefaultSha
+        ) -ReadOnly -MaxRetries 5
+        $lineage = (Invoke-RepositoryGit -WorkingDirectory $directory.FullName `
+                -Arguments @('rev-list', '--first-parent', $DefaultSha)) -split '\r?\n'
+        if ($lineage -cnotcontains $DefaultSha) {
+            throw [System.IO.InvalidDataException]::new("Could not verify default branch history for '$Repository'.")
+        }
+        return [bool]($staging | Where-Object { $lineage -cnotcontains $_.object.sha } | Select-Object -First 1)
+    }
+    finally { Remove-Item -LiteralPath $directory.FullName -Recurse -Force -ProgressAction SilentlyContinue -ErrorAction Continue }
+}
+
 function Get-RepositoryDefaultBranchTree {
     param(
         [string]$orgAndRepoName
