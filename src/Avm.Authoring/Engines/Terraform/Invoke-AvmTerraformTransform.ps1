@@ -1071,6 +1071,15 @@ function Invoke-AvmMapotfTransformTarget {
 
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
+    $timeoutSec = 600
+    try {
+        if ($Options.TransformTimeoutSec -is [int] -and $Options.TransformTimeoutSec -gt 0) {
+            $timeoutSec = $Options.TransformTimeoutSec
+        }
+    }
+    catch [System.Management.Automation.PropertyNotFoundException] {
+        $timeoutSec = 600
+    }
 
     $transformArguments = New-Object System.Collections.Generic.List[string]
     $transformArguments.Add('transform')
@@ -1109,14 +1118,31 @@ function Invoke-AvmMapotfTransformTarget {
     }
 
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-    $transform = Invoke-AvmProcess `
-        -FilePath $Options.ToolPath `
-        -ArgumentList $transformArguments.ToArray() `
-        -WorkingDirectory $Target.Path `
-        -EnvVars $Options.EnvVars `
-        -IgnoreExitCode `
-        -RetryNetworkFailure `
-        -Label ('mapotf transform {0} target' -f $Target.Scope)
+    try {
+        $transform = Invoke-AvmProcess `
+            -FilePath $Options.ToolPath `
+            -ArgumentList $transformArguments.ToArray() `
+            -WorkingDirectory $Target.Path `
+            -EnvVars $Options.EnvVars `
+            -IgnoreExitCode `
+            -RetryNetworkFailure `
+            -TimeoutSec $timeoutSec `
+            -Label ('mapotf transform {0} target' -f $Target.Scope)
+    }
+    catch {
+        $timeout = if ($_.Exception -is [System.TimeoutException]) {
+            $_.Exception
+        }
+        elseif ($_.Exception.InnerException -is [System.TimeoutException]) {
+            $_.Exception.InnerException
+        }
+        else {
+            $null
+        }
+        if ($null -eq $timeout) { throw }
+        throw [AvmConfigurationException]::new(
+            "Cannot complete mapotf transform for '$($Target.Path)': timed out after $timeoutSec seconds.")
+    }
     if ($transform.ExitCode -ne 0) {
         $message = Add-AvmProcessFailureDetail `
             -Message ('mapotf transform exited with code {0} for {1} target {2}.' -f $transform.ExitCode, $Target.Scope, $Target.Path) `
@@ -1388,13 +1414,16 @@ function Invoke-AvmTerraformTransform {
             UtilityTelemetryPaths  = @()
             UtilityProviderSources = @{}
             InspectionModuleCache  = [hashtable]::new([StringComparer]::Ordinal)
+            TransformTimeoutSec    = 600
         }
         $moduleTargets = @($targets | Where-Object { $_.Scope -in @('root', 'module') })
         $testTargets = @($targets | Where-Object { $_.Scope -eq 'test' })
         $exampleTargets = @($targets | Where-Object { $_.Scope -eq 'example' })
         $unitTestTargets = @($moduleTargets + $testTargets + $exampleTargets)
+        Write-AvmLog 'transform: planning utility migration' -Level Info | Out-Null
         $utilityPlans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $unitTestTargets -Options $transformOptions `
                 -PreserveSelections:($utilityMigrationMode -ceq 'preserve'))
+        Write-AvmLog 'transform: utility migration plan completed' -Level Info | Out-Null
         $transformOptions.UtilityTelemetryPaths = @($utilityPlans | Where-Object Telemetry | ForEach-Object { $_.Target.Path })
         $originalProviderRequirements = @{}
         foreach ($target in $unitTestTargets) { $originalProviderRequirements[$target.Path] = @{} }
@@ -1416,15 +1445,19 @@ function Invoke-AvmTerraformTransform {
                 }
             }
         )
+        Write-AvmLog 'transform: collecting unit-test migration snapshots' -Level Info | Out-Null
         $unitSnapshots = @(Get-AvmTerraformUnitTestSnapshot -Root $Context.Root `
                 -ModuleTargets $unitTestTargets -Options $transformOptions)
+        Write-AvmLog 'transform: unit-test migration snapshots completed' -Level Info | Out-Null
         Invoke-AvmTerraformUtilityMigration -Plans $utilityPlans -Options $transformOptions
 
+        Write-AvmLog 'transform: mapotf root/module batch starting' -Level Info | Out-Null
         Invoke-AvmParallel `
             -InputObject $moduleTargets `
             -FunctionName 'Invoke-AvmMapotfTransformTarget' `
             -Argument $transformOptions `
             -ThrottleLimit $ThrottleLimit
+        Write-AvmLog 'transform: mapotf root/module batch completed' -Level Info | Out-Null
         $moduleCallTargets = @($moduleTargets | ForEach-Object {
                 $relativePath = [System.IO.Path]::GetRelativePath($Context.Root, $_.Path)
                 [pscustomobject]@{
@@ -1435,6 +1468,7 @@ function Invoke-AvmTerraformTransform {
                 }
             })
         if ($moduleCallTargets.Count -gt 0) {
+            Write-AvmLog 'transform: module-call depth batches starting' -Level Info | Out-Null
             foreach ($depthGroup in @($moduleCallTargets | Group-Object Depth | Sort-Object { [int]$_.Name } -Descending)) {
                 Invoke-AvmParallel `
                     -InputObject @($depthGroup.Group) `
@@ -1442,15 +1476,19 @@ function Invoke-AvmTerraformTransform {
                     -Argument $transformOptions `
                     -ThrottleLimit $ThrottleLimit
             }
+            Write-AvmLog 'transform: module-call depth batches completed' -Level Info | Out-Null
         }
         if ($exampleTargets.Count -gt 0) {
+            Write-AvmLog 'transform: example transform batch starting' -Level Info | Out-Null
             Invoke-AvmParallel `
                 -InputObject $exampleTargets `
                 -FunctionName 'Invoke-AvmMapotfTransformTarget' `
                 -Argument $transformOptions `
                 -ThrottleLimit $ThrottleLimit
+            Write-AvmLog 'transform: example transform batch completed' -Level Info | Out-Null
         }
         if ($testTargets.Count -gt 0) {
+            Write-AvmLog 'transform: test depth batches starting' -Level Info | Out-Null
             $testDepthGroups = @($testTargets | Group-Object {
                     @([System.IO.Path]::GetRelativePath($Context.Root, $_.Path) -split '[\\/]').Count
                 } | Sort-Object { [int]$_.Name } -Descending)
@@ -1461,12 +1499,15 @@ function Invoke-AvmTerraformTransform {
                     -Argument $transformOptions `
                     -ThrottleLimit $ThrottleLimit
             }
+            Write-AvmLog 'transform: test depth batches completed' -Level Info | Out-Null
         }
         $retainedProviderSources = @{}
         Invoke-AvmTerraformUtilityProviderCleanup -Plans $utilityPlans -ModuleTargets $unitTestTargets -Options $transformOptions `
             -RetainedProviderSources $retainedProviderSources
+        Write-AvmLog 'transform: unit-test migration starting' -Level Info | Out-Null
         Invoke-AvmTerraformUnitTestMigration -Root $Context.Root -ModuleTargets $unitTestTargets `
             -Snapshots $unitSnapshots -Options $transformOptions -RetainedProviderSources $retainedProviderSources
+        Write-AvmLog 'transform: unit-test migration completed' -Level Info | Out-Null
         $inheritanceTargets = @($targets | ForEach-Object {
                 [pscustomobject]@{
                     Path     = $_.Path
@@ -1474,8 +1515,10 @@ function Invoke-AvmTerraformTransform {
                     Profiles = @('provider-inheritance')
                 }
             })
+        Write-AvmLog 'transform: provider-inheritance batch starting' -Level Info | Out-Null
         Invoke-AvmParallel -InputObject $inheritanceTargets -FunctionName 'Invoke-AvmMapotfTransformTarget' `
             -Argument $transformOptions -ThrottleLimit $ThrottleLimit
+        Write-AvmLog 'transform: provider-inheritance batch completed' -Level Info | Out-Null
         $contractRequirements = @{}
         $providerBindings = Get-AvmTerraformProviderContractBinding -Targets $unitTestTargets `
             -Snapshots $unitSnapshots -Options $transformOptions -Requirements $contractRequirements
@@ -1508,8 +1551,10 @@ function Invoke-AvmTerraformTransform {
         $contractTargets = @($targets | ForEach-Object {
                 [pscustomobject]@{ Path = $_.Path; Scope = $_.Scope; Profiles = @('provider-contract') }
             })
+        Write-AvmLog 'transform: provider-contract batch starting' -Level Info | Out-Null
         Invoke-AvmParallel -InputObject $contractTargets -FunctionName 'Invoke-AvmMapotfTransformTarget' `
             -Argument $transformOptions -ThrottleLimit $ThrottleLimit
+        Write-AvmLog 'transform: provider-contract batch completed' -Level Info | Out-Null
         if (@($retainedProviderSources.Values | ForEach-Object { $_ }).Count -gt 0) {
             Set-AvmProviderContractLintDirective -ProviderSources $retainedProviderSources -ProviderBindings $providerBindings `
                 -Options $transformOptions -OriginalRequirements $originalProviderRequirements -AllowPathFallback:$AllowPathFallback
@@ -1522,12 +1567,29 @@ function Invoke-AvmTerraformTransform {
         Write-AvmLog 'transform: mapotf scoped transforms completed' -Level Verbose | Out-Null
 
         foreach ($target in $targets) {
-            $clean = Invoke-AvmProcess `
-                -FilePath $tool.Path `
-                -ArgumentList @('clean-backup', '--tf-dir', $target.Path) `
-                -WorkingDirectory $target.Path `
-                -EnvVars $mapotfEnv `
-                -IgnoreExitCode
+            try {
+                $clean = Invoke-AvmProcess `
+                    -FilePath $tool.Path `
+                    -ArgumentList @('clean-backup', '--tf-dir', $target.Path) `
+                    -WorkingDirectory $target.Path `
+                    -EnvVars $mapotfEnv `
+                    -TimeoutSec $transformOptions.TransformTimeoutSec `
+                    -IgnoreExitCode
+            }
+            catch {
+                $timeout = if ($_.Exception -is [System.TimeoutException]) {
+                    $_.Exception
+                }
+                elseif ($_.Exception.InnerException -is [System.TimeoutException]) {
+                    $_.Exception.InnerException
+                }
+                else {
+                    $null
+                }
+                if ($null -eq $timeout) { throw }
+                throw [AvmConfigurationException]::new(
+                    "Cannot complete mapotf clean-backup for '$($target.Path)': timed out after $($transformOptions.TransformTimeoutSec) seconds.")
+            }
             if ($clean.ExitCode -ne 0) {
                 $message = Add-AvmProcessFailureDetail `
                     -Message ('mapotf clean-backup exited with code {0} for {1} target {2}.' -f $clean.ExitCode, $target.Scope, $target.Path) `

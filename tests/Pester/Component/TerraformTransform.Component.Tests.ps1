@@ -632,6 +632,32 @@ variable "location" {
         }
     }
 
+    It 'throws AvmConfigurationException when a scoped transform target times out' {
+        InModuleScope 'Avm.Authoring' {
+            $options = [pscustomobject]@{
+                ToolPath = '/fake/mapotf'
+                ProfileDirs = @{
+                    'module' = '/fake/module'
+                }
+                EnvVars = @{}
+                TransformTimeoutSec = 600
+            }
+            $target = [pscustomobject]@{
+                Path = $TestDrive
+                Scope = 'module'
+                Profiles = @('module')
+            }
+            Mock Invoke-AvmProcess { throw [System.TimeoutException]::new('timeout') }
+
+            { Invoke-AvmMapotfTransformTarget -Target $target -Options $options } |
+                Should -Throw '*timed out after 600 seconds*'
+
+            Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter {
+                $ArgumentList[0] -eq 'transform' -and $TimeoutSec -eq 600
+            }
+        }
+    }
+
     It 'removes competing terraform binaries from the child PATH without mutating the caller PATH' {
         $ctx = $script:context
         $entrypoint = if ([OperatingSystem]::IsWindows()) { 'terraform.exe' } else { 'terraform' }
@@ -1708,6 +1734,7 @@ run "telemetry" {
                         Source = 'cache'; Path = '/fake/mapotf'
                     }
                 }
+
                 Mock Resolve-AvmMapotfConfigDir { '/fake/configs' }
                 Mock Start-Sleep
                 Mock Invoke-AvmProcess { [pscustomobject]@{ ExitCode = 2; StdOut = ''; StdErr = 'boom' } }
