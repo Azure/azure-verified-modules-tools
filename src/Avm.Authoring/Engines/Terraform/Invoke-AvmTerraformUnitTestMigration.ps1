@@ -44,9 +44,17 @@ function Get-AvmTerraformUnitTestInspection {
 
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
-    $directories = @($ModuleTargets | ForEach-Object { $_.Path })
-    $ownerPrefix = $Scope.Owner.Path + [System.IO.Path]::DirectorySeparatorChar
-    $encoded = (ConvertTo-Json -InputObject $directories -Compress).Replace('${', '$${').Replace('%{', '%%{')
+    $pathComparison = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+    $pathComparer = if ($IsWindows) { [System.StringComparer]::OrdinalIgnoreCase } else { [System.StringComparer]::Ordinal }
+    $knownDirectories = [System.Collections.Generic.HashSet[string]]::new($pathComparer)
+    foreach ($directory in @($ModuleTargets | ForEach-Object { $_.Path })) {
+        if ([string]::IsNullOrWhiteSpace($directory)) { continue }
+        $null = $knownDirectories.Add(
+            [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($directory)))
+    }
+    $ownerDirectory = [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($Scope.Owner.Path))
+    $ownerPrefix = $ownerDirectory + [System.IO.Path]::DirectorySeparatorChar
+    $encoded = (ConvertTo-Json -InputObject @($knownDirectories) -Compress).Replace('${', '$${').Replace('%{', '%%{')
     $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
         'debug', '--tf-dir', $Scope.Owner.Path, '--test-file', $Scope.RelativePath,
         '--mptf-dir', $Options.ProfileDirs['unit-test-inspect'],
@@ -86,26 +94,30 @@ function Get-AvmTerraformUnitTestInspection {
         $isKnownLocalDirectory = $false
         $targetDirectory = $null
         if ($target -is [System.Collections.IDictionary] -and $target['dir'] -is [string]) {
-            $candidateDirectories = @($target.dir)
+            $candidateDirectories = [System.Collections.Generic.HashSet[string]]::new($pathComparer)
             if ([System.IO.Path]::IsPathRooted($target.dir)) {
+                $null = $candidateDirectories.Add(
+                    [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($target.dir)))
                 if (Test-Path -LiteralPath $target.dir -PathType Container) {
-                    $resolved = (Resolve-Path -LiteralPath $target.dir).ProviderPath
-                    if ($resolved -cnotin $candidateDirectories) { $candidateDirectories += $resolved }
+                    $resolved = [System.IO.Path]::TrimEndingDirectorySeparator((Resolve-Path -LiteralPath $target.dir).ProviderPath)
+                    $null = $candidateDirectories.Add($resolved)
                 }
             }
             else {
                 foreach ($baseDirectory in @($testFileDirectory, $Scope.Owner.Path)) {
-                    $candidatePath = Join-Path $baseDirectory $target.dir
+                    $candidatePath = [System.IO.Path]::GetFullPath((Join-Path $baseDirectory $target.dir))
+                    $null = $candidateDirectories.Add(
+                        [System.IO.Path]::TrimEndingDirectorySeparator($candidatePath))
                     if (Test-Path -LiteralPath $candidatePath -PathType Container) {
-                        $resolved = (Resolve-Path -LiteralPath $candidatePath).ProviderPath
-                        if ($resolved -cnotin $candidateDirectories) { $candidateDirectories += $resolved }
+                        $resolved = [System.IO.Path]::TrimEndingDirectorySeparator((Resolve-Path -LiteralPath $candidatePath).ProviderPath)
+                        $null = $candidateDirectories.Add($resolved)
                     }
                 }
             }
             $targetDirectory = $candidateDirectories | Where-Object { $inspection.modules.Contains($_) } | Select-Object -First 1
             if (-not $targetDirectory) {
                 $targetDirectory = $candidateDirectories | Where-Object {
-                    $_.StartsWith($ownerPrefix, [System.StringComparison]::Ordinal) -and
+                    $_.StartsWith($ownerPrefix, $pathComparison) -and
                     (Test-Path -LiteralPath $_ -PathType Container) -and
                     @(Get-ChildItem -LiteralPath $_ -File -Filter '*.tf' -ErrorAction SilentlyContinue).Count -gt 0
                 } | Select-Object -First 1
@@ -118,7 +130,7 @@ function Get-AvmTerraformUnitTestInspection {
                 $isKnownLocalDirectory = $true
             }
             else {
-                $isKnownLocalDirectory = @($candidateDirectories | Where-Object { $_ -cin $directories }).Count -gt 0
+                $isKnownLocalDirectory = @($candidateDirectories | Where-Object { $knownDirectories.Contains($_) }).Count -gt 0
             }
         }
         if ($target -isnot [System.Collections.IDictionary] -or
