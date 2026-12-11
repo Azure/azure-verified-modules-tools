@@ -275,6 +275,13 @@ function Invoke-AvmPolicySyncForRepository {
             "Repository policy sync destination '$orgAndRepoName' does not match the trusted migration record.")
     }
     $baseSha = Get-RepositoryBranchHead -Repository $orgAndRepoName -Branch $defaultBranch
+    if ($baseSha -cnotmatch '\A[0-9a-f]{40}\z') {
+        throw [System.IO.InvalidDataException]::new("Could not verify the default branch for '$orgAndRepoName'.")
+    }
+    if (Test-RepositoryTerraformPublicationPending -Repository $orgAndRepoName -DefaultSha $baseSha) {
+        Write-Warning "Deferring shared policy changes for '$orgAndRepoName' until its staged Terraform publication is promoted."
+        return @{ Status = 'DeferredPublication' }
+    }
     $policy = Get-AvmPublishingPolicy -Migration $migration
     Invoke-RepositoryFileSync -Repository $orgAndRepoName -DefaultBranch $defaultBranch `
         -PlanOnly:$planOnly -DirectCommit -ExpectedRepositoryId $migration.RepositoryId -ExpectedBaseSha $baseSha `
