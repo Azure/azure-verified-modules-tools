@@ -35,10 +35,12 @@ function Get-AvmVersion {
     }
 
     $hasHarnessRunId = -not [string]::IsNullOrWhiteSpace($env:AVM_TEST_RUN_ID)
-    $autoSkipSourceVersionLookup = -not $hasHarnessRunId -and
+    $autoSkipSourceVersionLookup = (
+        -not $hasHarnessRunId -and
         -not $SkipModuleVersionCheck -and
         $null -ne $module -and
         $module.Version -eq [version]'0.0.0'
+    )
     if ($autoSkipSourceVersionLookup) {
         Write-AvmLog 'module version check: skipping repository lookup for source-loaded Avm.Authoring (0.0.0).' -Level Verbose | Out-Null
     }
