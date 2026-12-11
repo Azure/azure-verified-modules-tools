@@ -378,4 +378,18 @@ Describe 'Terraform publisher activation boundary' {
         $verify | Should -Match 'Invoke-TerraformPublicationWorkflow.ps1 -Phase verify'
         $verify | Should -Not -Match 'secrets\.|AVM_APP_PRIVATE_KEY'
     }
+
+    It 'promotes only when verify succeeded: verify <Verify>' -ForEach @(
+        @{ Verify = 'success'; Promotes = $true }
+        @{ Verify = 'failure'; Promotes = $false }
+        @{ Verify = 'skipped'; Promotes = $false }
+        @{ Verify = 'cancelled'; Promotes = $false }
+    ) {
+        $condition = (ConvertFrom-Yaml $runtime).jobs.promote.if
+        $condition | Should -Not -Match 'always\(\)|failure\(\)|cancelled\(\)'
+        $evaluated = $condition -replace "needs\.deliver\.result", "'success'" -replace "needs\.verify\.result", "'$Verify'" `
+            -replace '==', '-eq' -replace '&&', '-and'
+        $evaluated | Should -Match "\A(?:'\w+' -eq '\w+'(?: -and )?)+\z"
+        [bool](& ([scriptblock]::Create($evaluated))) | Should -Be $Promotes
+    }
 }

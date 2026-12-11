@@ -1,51 +1,5 @@
 function Publish-AvmTerraformModule {
-    <#
-    .SYNOPSIS
-        Deliver one released Terraform module to its publishing repository.
-
-    .DESCRIPTION
-        Selects the next valid annotated tag on Azure/avm main and stages
-        the projected snapshot, immutable legacy tag, and GitHub Release.
-        Run under the repository-sync module lock. The workflow verifies the
-        Registry install and promotes the legacy default branch separately.
-
-    .PARAMETER Selection
-        A canonical Terraform module path or the exact full source tag.
-
-    .PARAMETER SourceRoot
-        A full Azure/avm checkout at the current main commit.
-
-    .PARAMETER ToolsRoot
-        The reviewed Tools checkout containing the central publishing files.
-
-    .PARAMETER RepositoryId
-        The verified GitHub database ID of the publishing repository.
-
-    .PARAMETER ModuleId
-        The canonical module name used to acquire the repository-sync lock.
-
-    .PARAMETER DefaultBranch
-        The verified default branch of the publishing repository.
-
-    .PARAMETER AppPrivateKey
-        The existing AVM GitHub App private key, supplied only by Tools.
-
-    .PARAMETER RulesetsVerified
-        Confirm that an operator verified the source and destination rulesets,
-        including the bypass lists hidden from the read-only workflow token.
-
-    .PARAMETER SkipModuleVersionCheck
-        Skip the PowerShell Gallery version check for a reviewed source build.
-
-    .OUTPUTS
-        PSCustomObject with the publication status and, on delivery, the
-        destination tag object, snapshot commit, tree and expected parent.
-
-    .EXAMPLE
-        PS> Publish-AvmTerraformModule -Selection 'tf/ptn/example-repo/0.1.4' -SourceRoot $source -ToolsRoot $tools -ModuleId avm-ptn-example-repo -RepositoryId 1015344414 -DefaultBranch main -AppPrivateKey $key -WhatIf
-    #>
-    [CmdletBinding(SupportsShouldProcess)]
-    [OutputType([pscustomobject])]
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $Selection,
         [Parameter(Mandatory)] [string] $SourceRoot,
@@ -108,9 +62,6 @@ function Publish-AvmTerraformModule {
             return [pscustomobject]@{ Status = 'NoWork' }
         }
         $tag = $next.Ref.Substring('refs/tags/'.Length)
-        if (-not $PSCmdlet.ShouldProcess($module.Repository, "Deliver $tag")) {
-            return [pscustomobject]@{ Status = 'Preview'; SourceTag = $tag }
-        }
         if (-not $RulesetsVerified) {
             throw [AvmConfigurationException]::new('Verify the publication ruleset bypass lists before authorizing delivery.')
         }
@@ -143,7 +94,6 @@ function Publish-AvmTerraformModule {
         } -PassThru
     }
     finally {
-        Remove-Item -LiteralPath $work.FullName -Recurse -Force -WhatIf:$false -Confirm:$false `
-            -ProgressAction SilentlyContinue -ErrorAction Continue
+        Remove-Item -LiteralPath $work.FullName -Recurse -Force -ProgressAction SilentlyContinue -ErrorAction Continue
     }
 }
