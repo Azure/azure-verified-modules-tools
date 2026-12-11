@@ -1044,8 +1044,14 @@ function Get-AvmTerraformUnitTestProviderSource {
                 else {
                     $null
                 }
-                if ($null -eq $timeout) { throw }
-                Write-AvmLog ("inspection cache: terraform get timed out for '{0}' (seeded modules: {1}); retrying with a fresh data directory." -f $Path, $seededModules) -Level Warning | Out-Null
+                $abruptTermination = $_.Exception.Message -match 'exit code -1073741510'
+                if ($null -eq $timeout -and -not $abruptTermination) { throw }
+                if ($abruptTermination) {
+                    Write-AvmLog ("inspection cache: terraform get exited abruptly for '{0}' (seeded modules: {1}); retrying with a fresh data directory." -f $Path, $seededModules) -Level Warning | Out-Null
+                }
+                else {
+                    Write-AvmLog ("inspection cache: terraform get timed out for '{0}' (seeded modules: {1}); retrying with a fresh data directory." -f $Path, $seededModules) -Level Warning | Out-Null
+                }
                 Write-AvmLog ("inspection cache: terraform get retry starting for '{0}'." -f $Path) -Level Verbose | Out-Null
                 Remove-Item -LiteralPath $environment.TF_DATA_DIR -Recurse -Force -ErrorAction Stop -ProgressAction SilentlyContinue
                 $null = New-Item -ItemType Directory -Path $environment.TF_DATA_DIR -Force -ErrorAction Stop

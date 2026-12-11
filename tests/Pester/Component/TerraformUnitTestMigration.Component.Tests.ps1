@@ -164,6 +164,35 @@ Providers required by state:
             }
         }
 
+        It 'falls back to terraform init when terraform get exits abruptly' {
+            $script:fixture.Options.EnvVars['AVM_TEST_INSPECTION_JSON'] = "Providers required by configuration:`n."
+            InModuleScope Avm.Authoring -Parameters @{ Fixture = $script:fixture } {
+                param($Fixture)
+                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+                    throw [System.Exception]::new('terraform get failed with exit code -1073741510')
+                } -ParameterFilter { $ArgumentList[0] -ceq 'get' }
+                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+                    [pscustomobject]@{ ExitCode = 0; StdOut = "Providers required by configuration:`n."; StdErr = '' }
+                } -ParameterFilter { $ArgumentList[0] -ceq 'providers' }
+                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+                    [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+                }
+                Mock Invoke-AvmTerraformInit -ModuleName Avm.Authoring {}
+                Mock Write-AvmLog -ModuleName Avm.Authoring
+                @(Get-AvmTerraformUnitTestProviderSource -Path $Fixture.Child `
+                        -ModuleTargets $Fixture.Targets -Options $Fixture.Options) | Should -HaveCount 0
+                Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter {
+                    $ArgumentList -join '|' -ceq 'get|-no-color' -and [bool]$RetryNetworkFailure
+                }
+                Should -Invoke Invoke-AvmTerraformInit -Exactly 1 -ParameterFilter {
+                    [bool]$PreserveDependencySelections -and $Label -ceq 'terraform init (unit-test provider dependencies retry)'
+                }
+                Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter {
+                    $Level -ceq 'Warning' -and $Message -like '*terraform get exited abruptly*seeded modules: 0*'
+                }
+            }
+        }
+
         It 'rejects a missing inspection scope before native work: <Shape>' -TestCases @(
             @{ Shape = 'absent' }
             @{ Shape = 'null'; Value = $null }
