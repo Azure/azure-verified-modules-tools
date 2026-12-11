@@ -985,7 +985,7 @@ function Get-AvmTerraformUnitTestProviderSource {
         $null = Get-AvmTerraformUnitTestInspection -Scope $scope -ModuleTargets $ModuleTargets -Options $Options
     }
     $environment = $Options.EnvVars.Clone()
-    foreach ($name in @('TF_DATA_DIR', 'TF_CLI_ARGS', 'TF_CLI_ARGS_init', 'TF_CLI_ARGS_get', 'TF_CLI_ARGS_providers')) {
+    foreach ($name in @('TF_DATA_DIR', 'TF_CLI_ARGS', 'TF_CLI_ARGS_init', 'TF_CLI_ARGS_get', 'TF_CLI_ARGS_providers', 'GIT_DIR')) {
         $environment[$name] = $null
     }
     $environment.TF_DATA_DIR = Join-Path $Options.InspectionRoot ([guid]::NewGuid().ToString('N'))

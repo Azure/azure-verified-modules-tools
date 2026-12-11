@@ -410,7 +410,7 @@ locals = {
         It 'isolates dependency inspection arguments without changing the caller environment' {
             Set-Content -LiteralPath (Join-Path $script:fixture.Child 'main.tf') -Encoding utf8NoBOM `
                 -Value 'module "backend" { source = "../backend" }'
-            foreach ($name in @('TF_DATA_DIR', 'TF_CLI_ARGS', 'TF_CLI_ARGS_init', 'TF_CLI_ARGS_get', 'TF_CLI_ARGS_providers')) {
+            foreach ($name in @('TF_DATA_DIR', 'TF_CLI_ARGS', 'TF_CLI_ARGS_init', 'TF_CLI_ARGS_get', 'TF_CLI_ARGS_providers', 'GIT_DIR')) {
                 $script:fixture.Options.EnvVars[$name] = 'authored'
             }
             $script:fixture.Options.EnvVars['AVM_TEST_INSPECTION_JSON'] = "Providers required by configuration:`n."
@@ -422,11 +422,13 @@ locals = {
                     $EnvVars.TF_DATA_DIR.StartsWith($Fixture.Options.InspectionRoot + [IO.Path]::DirectorySeparatorChar) -and
                     $null -eq $EnvVars.TF_CLI_ARGS -and
                     $null -eq $EnvVars.TF_CLI_ARGS_init -and $null -eq $EnvVars.TF_CLI_ARGS_get -and
-                    $null -eq $EnvVars.TF_CLI_ARGS_providers
+                    $null -eq $EnvVars.TF_CLI_ARGS_providers -and
+                    $null -eq $EnvVars.GIT_DIR
                 }
                 $Fixture.Options.EnvVars.TF_DATA_DIR | Should -BeExactly 'authored'
                 $Fixture.Options.EnvVars.TF_CLI_ARGS_init | Should -BeExactly 'authored'
                 $Fixture.Options.EnvVars.TF_CLI_ARGS_get | Should -BeExactly 'authored'
+                $Fixture.Options.EnvVars.GIT_DIR | Should -BeExactly 'authored'
             }
         }
 
