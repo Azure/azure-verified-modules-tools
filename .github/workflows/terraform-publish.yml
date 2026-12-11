@@ -1,0 +1,62 @@
+name: 'Repos: Terraform Publish'
+
+on:
+  workflow_dispatch:
+    inputs:
+      selection:
+        description: Canonical module path or full annotated release tag
+        required: true
+        type: string
+      rulesets-verified:
+        description: I verified the source and destination rulesets have no bypass on their publication safety rules
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    name: Select publishing repository
+    if: github.repository == 'Azure/azure-verified-modules-tools' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-latest
+    outputs:
+      module-id: ${{ steps.select.outputs.module-id }}
+      repository-id: ${{ steps.select.outputs.repository-id }}
+      default-branch: ${{ steps.select.outputs.default-branch }}
+      concurrency-group: ${{ steps.select.outputs.concurrency-group }}
+    steps:
+      - name: Checkout Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout Terraform monorepo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Azure/avm
+          ref: main
+          path: .avm-monorepo
+          persist-credentials: false
+      - name: Select publishing repository
+        id: select
+        shell: pwsh
+        env:
+          PUBLICATION_SELECTION: ${{ inputs.selection }}
+          AVM_PUBLICATION_READ_TOKEN: ${{ github.token }}
+        run: ./scripts/Invoke-TerraformPublicationWorkflow.ps1 -Phase select
+
+  publish:
+    name: Publish module (${{ needs.select.outputs.module-id }})
+    needs: select
+    concurrency:
+      group: ${{ needs.select.outputs.concurrency-group }}
+      cancel-in-progress: false
+      queue: max
+    uses: ./.github/workflows/terraform-module-runtime-publish.yml
+    with:
+      selection: ${{ inputs.selection }}
+      module-id: ${{ needs.select.outputs.module-id }}
+      repository-id: ${{ needs.select.outputs.repository-id }}
+      default-branch: ${{ needs.select.outputs.default-branch }}
+      rulesets-verified: ${{ inputs.rulesets-verified }}
