@@ -121,7 +121,7 @@ function Copy-AvmTerraformInspectionPackage {
 }
 
 function New-AvmTerraformInspectionPackageLink {
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess)]
     [OutputType([bool])]
     param(
         [Parameter(Mandatory)] [string] $Source,
@@ -132,6 +132,9 @@ function New-AvmTerraformInspectionPackageLink {
     $ErrorActionPreference = 'Stop'
     try {
         $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+        if (-not $PSCmdlet.ShouldProcess($Destination, "Create $linkType link to $Source")) {
+            return $true
+        }
         $null = New-Item -ItemType $linkType -Path $Destination -Target $Source -ErrorAction Stop
         return $true
     }
@@ -169,10 +172,10 @@ function Register-AvmTerraformInspectionModule {
             continue
         }
         $Cache[$key] = @{
-            Directory   = $directory
-            Fingerprint = $fingerprint
-            Source      = $key.Substring(0, $key.LastIndexOf('@'))
-            Version     = $record.Version
+            Directory           = $directory
+            Fingerprint         = $fingerprint
+            Source              = $key.Substring(0, $key.LastIndexOf('@'))
+            Version             = $record.Version
             ContainsVcsMetadata = $containsVcsMetadata
         }
     }

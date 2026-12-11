@@ -1000,7 +1000,8 @@ function Get-AvmTerraformUnitTestProviderSource {
                 }
                 if ($null -eq $timeout) { throw }
                 Write-AvmLog ("inspection cache: terraform get timed out for '{0}' (seeded modules: {1}); retrying with a fresh data directory." -f $Path, $seededModules) -Level Warning | Out-Null
-                Remove-Item -LiteralPath $environment.TF_DATA_DIR -Recurse -Force -ErrorAction Stop
+                Write-AvmLog ("inspection cache: terraform get retry starting for '{0}'." -f $Path) -Level Verbose | Out-Null
+                Remove-Item -LiteralPath $environment.TF_DATA_DIR -Recurse -Force -ErrorAction Stop -ProgressAction SilentlyContinue
                 $null = New-Item -ItemType Directory -Path $environment.TF_DATA_DIR -Force -ErrorAction Stop
                 if ($lockExists) {
                     $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
@@ -1015,6 +1016,7 @@ function Get-AvmTerraformUnitTestProviderSource {
                 $null = Invoke-AvmTerraformInit -TerraformPath $Options.TerraformPath -WorkingDirectory $Path `
                     -EnvVars $environment -BackendFalse -NoColor -PreserveDependencySelections `
                     -Label 'terraform init (unit-test provider dependencies retry)'
+                Write-AvmLog ("inspection cache: terraform get retry completed for '{0}'." -f $Path) -Level Verbose | Out-Null
             }
         }
         $result = Invoke-AvmProcess -FilePath $Options.TerraformPath `
