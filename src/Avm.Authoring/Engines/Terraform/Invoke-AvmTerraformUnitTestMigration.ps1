@@ -983,9 +983,7 @@ function Get-AvmTerraformUnitTestProviderSource {
                 EnvVars             = $environment
                 RetryNetworkFailure = $true
                 Label               = 'terraform get (unit-test provider dependencies)'
-            }
-            if ($seededModules -gt 0) {
-                $getArguments.TimeoutSec = 180
+                TimeoutSec          = 180
             }
             try {
                 $null = Invoke-AvmProcess @getArguments
@@ -1000,8 +998,8 @@ function Get-AvmTerraformUnitTestProviderSource {
                 else {
                     $null
                 }
-                if ($null -eq $timeout -or $seededModules -le 0) { throw }
-                Write-AvmLog ("inspection cache: terraform get timed out for '{0}' with seeded modules; retrying with a fresh data directory." -f $Path) -Level Warning | Out-Null
+                if ($null -eq $timeout) { throw }
+                Write-AvmLog ("inspection cache: terraform get timed out for '{0}' (seeded modules: {1}); retrying with a fresh data directory." -f $Path, $seededModules) -Level Warning | Out-Null
                 Remove-Item -LiteralPath $environment.TF_DATA_DIR -Recurse -Force -ErrorAction Stop
                 $null = New-Item -ItemType Directory -Path $environment.TF_DATA_DIR -Force -ErrorAction Stop
                 if ($lockExists) {
