@@ -1002,6 +1002,7 @@ function Get-AvmTerraformUnitTestProviderSource {
         throw [AvmConfigurationException]::new('InspectionModuleCache must be an invocation-owned hashtable.')
     }
     $seededModules = 0
+    $dependencyInitTimeoutSec = 300
     try {
         if ($null -ne $inspectionCache) {
             $seededModules = Initialize-AvmTerraformInspectionModule -Path $Path -DataDirectory $environment.TF_DATA_DIR `
@@ -1009,9 +1010,11 @@ function Get-AvmTerraformUnitTestProviderSource {
         }
         $providerDirectory = Join-Path -Path $Path -ChildPath '.terraform' -AdditionalChildPath 'providers'
         if ($lockExists -and -not (Test-Path -LiteralPath $providerDirectory -PathType Container)) {
+            Write-AvmLog ("inspection cache: terraform init starting for '{0}'." -f $Path) -Level Verbose | Out-Null
             $null = Invoke-AvmTerraformInit -TerraformPath $Options.TerraformPath -WorkingDirectory $Path `
-                -EnvVars $environment -BackendFalse -NoColor -PreserveDependencySelections `
+                -EnvVars $environment -BackendFalse -NoColor -PreserveDependencySelections -TimeoutSec $dependencyInitTimeoutSec `
                 -Label 'terraform init (unit-test provider dependencies)'
+            Write-AvmLog ("inspection cache: terraform init completed for '{0}'." -f $Path) -Level Verbose | Out-Null
         }
         else {
             if ($lockExists) {
@@ -1057,8 +1060,9 @@ function Get-AvmTerraformUnitTestProviderSource {
                     }
                 }
                 $null = Invoke-AvmTerraformInit -TerraformPath $Options.TerraformPath -WorkingDirectory $Path `
-                    -EnvVars $environment -BackendFalse -NoColor -PreserveDependencySelections `
+                    -EnvVars $environment -BackendFalse -NoColor -PreserveDependencySelections -TimeoutSec $dependencyInitTimeoutSec `
                     -Label 'terraform init (unit-test provider dependencies retry)'
+                Write-AvmLog ("inspection cache: terraform init retry completed for '{0}'." -f $Path) -Level Verbose | Out-Null
                 Write-AvmLog ("inspection cache: terraform get retry completed for '{0}'." -f $Path) -Level Verbose | Out-Null
             }
         }
