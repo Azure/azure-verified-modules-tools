@@ -898,6 +898,9 @@ function Save-AvmCatalogTerraformSnapshotSources {
 
     $modules = @(Get-AvmTerraformMonorepoModuleIndex -RepositoryRoot $MonorepoRoot -SkipModuleVersionCheck)
     $migratedRepositories = @($modules | ForEach-Object { $_.Repository })
+    $migratedRevisions = @(
+        Get-AvmCatalogTerraformRepositoryRevisions -Repository $migratedRepositories -GitHubToken $GitHubToken
+    )
     $repositories = @(
         Get-AvmCatalogTerraformRepositories -GitHubToken $GitHubToken -LegacyPath $LegacyPath -Configuration $Configuration |
             Where-Object { $_ -cnotin $migratedRepositories }
@@ -907,6 +910,7 @@ function Save-AvmCatalogTerraformSnapshotSources {
             @{ Repository = $repository; Destination = (Join-Path $Destination $repository.Substring('Azure/'.Length)) }
         })
     foreach ($source in $sources) { $source }
+    foreach ($revision in $migratedRevisions) { $revision }
     if ($modules.Count -gt 0) {
         Copy-AvmCatalogTerraformMonorepoSource -RepositoryRoot $MonorepoRoot `
             -Destination $Destination -Module $modules -Confirm:$false
@@ -964,6 +968,53 @@ function Get-AvmCatalogTerraformRepositories {
         }
     }
     return Get-AvmCatalogOrdinal -Values @($repositories.Keys)
+}
+
+function Get-AvmCatalogTerraformRepositoryRevisions {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyCollection()][string[]] $Repository, [securestring] $GitHubToken)
+
+    $repositories = @($Repository)
+    if ($repositories.Count -eq 0) {
+        return @()
+    }
+
+    $repositoryInfos = Invoke-AvmCatalogGraphQlBatch -Activity 'Terraform repository metadata and commits' -GitHubToken $GitHubToken -Selections @(foreach ($entry in $repositories) {
+            $separator = $entry.IndexOf('/')
+            $owner = $entry.Substring(0, $separator)
+            $name = $entry.Substring($separator + 1)
+            "repository(owner: $(ConvertTo-AvmCatalogGraphQlString $owner), name: $(ConvertTo-AvmCatalogGraphQlString $name)) " +
+            '{ nameWithOwner isPrivate isArchived defaultBranchRef { target { oid } } }'
+        })
+
+    $revisions = [System.Collections.Generic.List[object]]::new()
+    for ($index = 0; $index -lt $repositories.Count; $index++) {
+        $repository = $repositories[$index]
+        $repositoryInfo = $repositoryInfos[$index]
+        if ($null -eq $repositoryInfo) {
+            $revisions.Add([ordered]@{ repository = $repository; commit = $null; status = 'not-found'; archived = $null })
+            continue
+        }
+        if ([string]$repositoryInfo['nameWithOwner'] -cne $repository -or $repositoryInfo['isPrivate']) {
+            throw [System.IO.InvalidDataException]::new("Expected a public, unrenamed repository: $repository")
+        }
+        if ($repositoryInfo['isArchived'] -isnot [bool]) {
+            throw [System.IO.InvalidDataException]::new("GitHub did not return a valid archived flag for $repository. Collect a new snapshot.")
+        }
+        $archived = $repositoryInfo['isArchived']
+        $defaultBranchRef = $repositoryInfo['defaultBranchRef']
+        $headTarget = if ($null -ne $defaultBranchRef) { $defaultBranchRef['target'] } else { $null }
+        if ($null -eq $headTarget) {
+            $revisions.Add([ordered]@{ repository = $repository; commit = $null; status = 'empty'; archived = $archived })
+            continue
+        }
+        $commitSha = [string]$headTarget['oid']
+        if ($commitSha -cnotmatch '^[0-9a-f]{40}$') {
+            throw [System.IO.InvalidDataException]::new("Cannot resolve an immutable source commit for $repository.")
+        }
+        $revisions.Add([ordered]@{ repository = $repository; commit = $commitSha; status = 'collected'; archived = $archived })
+    }
+    return ,$revisions.ToArray()
 }
 
 function Get-AvmCatalogTerraformSourcePath {

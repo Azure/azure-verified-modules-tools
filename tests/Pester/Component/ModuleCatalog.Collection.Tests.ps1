@@ -593,16 +593,28 @@ Describe 'Component: Terraform catalog snapshot sources' -Tag Component {
                 [ordered]@{ repository = $entry.Repository; commit = 'a' * 40; status = 'collected' }
             }
         }
+        Mock Get-AvmCatalogTerraformRepositoryRevisions {
+            foreach ($repository in $Repository) {
+                [ordered]@{
+                    repository = $repository
+                    commit = 'c' * 40
+                    status = 'collected'
+                    archived = $false
+                }
+            }
+        }
         Mock Invoke-AvmCatalogProcess { [pscustomobject]@{ StdOut = 'b' * 40 } }
 
         $revisions = @(Save-AvmCatalogTerraformSnapshotSources -MonorepoRoot $root `
                 -Destination $destination -LegacyPath $TestDrive -Configuration @{} `
                 -GitHubToken (ConvertTo-SecureString 'fixture' -AsPlainText) -Git 'git')
 
-        $revisions | Should -HaveCount 2
+        $expectedCount = if ($Migrated) { 3 } else { 2 }
+        $revisions | Should -HaveCount $expectedCount
         $revisions.repository | Should -Contain 'Azure/terraform-azurerm-avm-ptn-example-repo'
         if ($Migrated) {
-            $revisions.repository | Should -Not -Contain $edge
+            $revisions.repository | Should -Contain $edge
+            @($revisions | Where-Object repository -CEQ $edge).archived | Should -BeFalse
             @($revisions | Where-Object repository -CEQ 'Azure/avm').commit | Should -BeExactly ('b' * 40)
             $projected = Join-Path $destination 'terraform-azurerm-avm-res-edge-site'
             Get-Content -LiteralPath (Join-Path $projected 'metadata.json') -Raw |
