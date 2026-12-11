@@ -80,16 +80,45 @@ function Get-AvmTerraformUnitTestInspection {
         throw [AvmConfigurationException]::new(
             "Cannot inspect Terraform unit test '$($Scope.File.FullName)': invalid global variables inspection.")
     }
+    $testFileDirectory = Split-Path -Parent $Scope.File.FullName
     foreach ($name in $inspection.test.run_modules.get_Keys()) {
         $target = $inspection.test.run_modules[$name]
         $isKnownLocalDirectory = $false
+        $targetDirectory = $null
         if ($target -is [System.Collections.IDictionary] -and $target['dir'] -is [string]) {
-            $isKnownLocalDirectory = ($target.dir -cin $directories)
-            if (-not $isKnownLocalDirectory -and
-                $target.dir.StartsWith($ownerPrefix, [System.StringComparison]::Ordinal) -and
-                (Test-Path -LiteralPath $target.dir -PathType Container) -and
-                @(Get-ChildItem -LiteralPath $target.dir -File -Filter '*.tf' -ErrorAction SilentlyContinue).Count -gt 0) {
+            $candidateDirectories = @($target.dir)
+            if ([System.IO.Path]::IsPathRooted($target.dir)) {
+                if (Test-Path -LiteralPath $target.dir -PathType Container) {
+                    $resolved = (Resolve-Path -LiteralPath $target.dir).ProviderPath
+                    if ($resolved -cnotin $candidateDirectories) { $candidateDirectories += $resolved }
+                }
+            }
+            else {
+                foreach ($baseDirectory in @($testFileDirectory, $Scope.Owner.Path)) {
+                    $candidatePath = Join-Path $baseDirectory $target.dir
+                    if (Test-Path -LiteralPath $candidatePath -PathType Container) {
+                        $resolved = (Resolve-Path -LiteralPath $candidatePath).ProviderPath
+                        if ($resolved -cnotin $candidateDirectories) { $candidateDirectories += $resolved }
+                    }
+                }
+            }
+            $targetDirectory = $candidateDirectories | Where-Object { $inspection.modules.Contains($_) } | Select-Object -First 1
+            if (-not $targetDirectory) {
+                $targetDirectory = $candidateDirectories | Where-Object {
+                        $_.StartsWith($ownerPrefix, [System.StringComparison]::Ordinal) -and
+                        (Test-Path -LiteralPath $_ -PathType Container) -and
+                        @(Get-ChildItem -LiteralPath $_ -File -Filter '*.tf' -ErrorAction SilentlyContinue).Count -gt 0
+                    } | Select-Object -First 1
+                if ($targetDirectory) {
+                    $inspection.modules[$targetDirectory] = @{ variables = @{} }
+                }
+            }
+            if ($targetDirectory) {
+                $target.dir = $targetDirectory
                 $isKnownLocalDirectory = $true
+            }
+            else {
+                $isKnownLocalDirectory = @($candidateDirectories | Where-Object { $_ -cin $directories }).Count -gt 0
             }
         }
         if ($target -isnot [System.Collections.IDictionary] -or
