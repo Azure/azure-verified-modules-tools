@@ -105,10 +105,10 @@ function Get-AvmTerraformUnitTestInspection {
             $targetDirectory = $candidateDirectories | Where-Object { $inspection.modules.Contains($_) } | Select-Object -First 1
             if (-not $targetDirectory) {
                 $targetDirectory = $candidateDirectories | Where-Object {
-                        $_.StartsWith($ownerPrefix, [System.StringComparison]::Ordinal) -and
-                        (Test-Path -LiteralPath $_ -PathType Container) -and
-                        @(Get-ChildItem -LiteralPath $_ -File -Filter '*.tf' -ErrorAction SilentlyContinue).Count -gt 0
-                    } | Select-Object -First 1
+                    $_.StartsWith($ownerPrefix, [System.StringComparison]::Ordinal) -and
+                    (Test-Path -LiteralPath $_ -PathType Container) -and
+                    @(Get-ChildItem -LiteralPath $_ -File -Filter '*.tf' -ErrorAction SilentlyContinue).Count -gt 0
+                } | Select-Object -First 1
                 if ($targetDirectory) {
                     $inspection.modules[$targetDirectory] = @{ variables = @{} }
                 }
