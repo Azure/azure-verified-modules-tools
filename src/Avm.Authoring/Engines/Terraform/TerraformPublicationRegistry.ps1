@@ -18,6 +18,7 @@ function Test-AvmTerraformPublicationRegistry {
         throw [AvmConfigurationException]::new('Registry verification requires an online, pinned Terraform publication.')
     }
 
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     $files = @(Get-AvmTerraformPublicationTree -Root $Root -Tree $Tree)
     if ($files.Count -eq 0) { throw [AvmConfigurationException]::new('Publication tree is empty.') }
     $terraform = (Resolve-AvmTool -Name terraform).Path
@@ -44,7 +45,6 @@ function Test-AvmTerraformPublicationRegistry {
         $caller = @{ module = @{ publication = @{ source = $source; version = $Version } } }
         [IO.File]::WriteAllText((Join-Path $work.FullName 'main.tf.json'), (ConvertTo-Json $caller -Depth 4 -Compress))
 
-        $clock = [Diagnostics.Stopwatch]::StartNew()
         $label = "Registry download for $RegistryAddress $Version"
         do {
             $remaining = $TimeoutSec - [int][Math]::Ceiling($clock.Elapsed.TotalSeconds)
@@ -102,6 +102,9 @@ function Test-AvmTerraformPublicationRegistry {
             $null = $expected.Remove($path)
         }
         if ($expected.Count) { throw [AvmConfigurationException]::new('Registry installation is missing publication files.') }
+        if ($clock.Elapsed.TotalSeconds -gt $TimeoutSec) {
+            throw [TimeoutException]::new("Registry verification for $RegistryAddress $Version exceeded the publication budget.")
+        }
     }
     finally { Remove-Item -LiteralPath $work.FullName -Recurse -Force -ProgressAction SilentlyContinue -ErrorAction Continue }
 }

@@ -18,6 +18,8 @@ Describe 'Terraform publication Registry install' {
         $script:content = '# fixture'
         $script:registryCommit = 'a' * 40
         $script:indexing = $false
+        $script:initDelay = 0
+        $env:GITHUB_TOKEN = $env:TF_TOKEN_app_terraform_io = 'fixture-secret'
         Mock Resolve-AvmTool -ModuleName Avm.Authoring { @{ Path = 'terraform-fixture' } }
         Mock Get-AvmTerraformPublicationTree -ModuleName Avm.Authoring {
             [pscustomobject]@{ Path = 'main.tf'; Object = $script:blob }
@@ -35,6 +37,14 @@ Describe 'Terraform publication Registry install' {
         }
         Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
             $ArgumentList | Should -Be @('init', '-backend=false', '-upgrade', '-input=false', '-no-color')
+            foreach ($name in 'GITHUB_TOKEN', 'TF_TOKEN_app_terraform_io') {
+                $EnvVars.ContainsKey($name) | Should -BeTrue
+                $EnvVars[$name] | Should -BeNullOrEmpty
+            }
+            $caller = Get-Content -LiteralPath (Join-Path $WorkingDirectory 'main.tf.json') -Raw | ConvertFrom-Json -AsHashtable
+            $caller.module.publication.source | Should -BeExactly 'registry.terraform.io/Azure/avm-ptn-example-repo/azurerm'
+            $caller.module.publication.version | Should -BeExactly '0.1.4'
+            Start-Sleep -Seconds $script:initDelay
             $dir = [IO.Directory]::CreateDirectory((Join-Path $WorkingDirectory '.terraform/modules/publication'))
             $null = [IO.Directory]::CreateDirectory((Join-Path $dir.FullName '.git'))
             [IO.File]::WriteAllText((Join-Path $dir.FullName 'main.tf'), $script:content)
@@ -43,6 +53,23 @@ Describe 'Terraform publication Registry install' {
 '@)
             @{ ExitCode = 0 }
         }
+    }
+
+    AfterEach { Remove-Item Env:GITHUB_TOKEN, Env:TF_TOKEN_app_terraform_io -ErrorAction SilentlyContinue }
+
+    It 'counts Terraform setup against the verification deadline' {
+        $script:request.TimeoutSec = 1
+        Mock Resolve-AvmTool -ModuleName Avm.Authoring { Start-Sleep -Seconds 2; @{ Path = 'terraform-fixture' } }
+        try { { Invoke-RegistryFixture } | Should -Throw '*publication budget*' }
+        finally { $script:request.TimeoutSec = 20 }
+        Should -Invoke Invoke-AvmWebRequest -ModuleName Avm.Authoring -Exactly 0
+    }
+
+    It 'fails when init and comparison overrun the verification deadline' {
+        $script:request.TimeoutSec = 2
+        $script:initDelay = 3
+        try { { Invoke-RegistryFixture } | Should -Throw '*exceeded the publication budget*' }
+        finally { $script:request.TimeoutSec = 20 }
     }
 
     It 'accepts an exact installation and ignores the downloader Git metadata' {
