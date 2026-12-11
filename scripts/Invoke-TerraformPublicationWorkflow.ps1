@@ -43,9 +43,12 @@ switch ($Phase) {
         }
         $key = ConvertTo-SecureString $env:AVM_APP_PRIVATE_KEY -AsPlainText
         Remove-Item Env:AVM_APP_PRIVATE_KEY
-        $result = Publish-AvmTerraformModule -Selection $env:PUBLICATION_SELECTION -ToolsRoot $root -SourceRoot $source `
-            -ModuleId $env:PUBLICATION_MODULE_ID -RepositoryId $env:PUBLICATION_REPOSITORY_ID -DefaultBranch $env:PUBLICATION_DEFAULT_BRANCH `
-            -AppPrivateKey $key -RulesetsVerified -SkipModuleVersionCheck -Confirm:$false
+        $result = & $authoring {
+            param($Key, $Tools, $Source)
+            Publish-AvmTerraformModule -Selection $env:PUBLICATION_SELECTION -ToolsRoot $Tools -SourceRoot $Source `
+                -ModuleId $env:PUBLICATION_MODULE_ID -RepositoryId $env:PUBLICATION_REPOSITORY_ID -DefaultBranch $env:PUBLICATION_DEFAULT_BRANCH `
+                -AppPrivateKey $Key -RulesetsVerified -SkipModuleVersionCheck
+        } $key $root $source
         Write-OutputValue 'status' $result.Status
         Write-OutputValue 'publication' (ConvertTo-Json -InputObject $result -Depth 4 -Compress)
         Write-Host "Terraform publication: $($result.Status)"

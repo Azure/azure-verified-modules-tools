@@ -78,6 +78,7 @@ jobs:
   promote:
     name: Promote default branch
     needs: [deliver, verify]
+    if: needs.deliver.result == 'success' && needs.verify.result == 'success'
     runs-on: ubuntu-latest
     environment: avm
     steps:
