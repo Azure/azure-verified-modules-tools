@@ -54,10 +54,7 @@ function Get-AvmTerraformInspectionPackageFingerprint {
     $pending.Push($directory)
     while ($pending.Count -gt 0) {
         foreach ($entry in Get-ChildItem -LiteralPath $pending.Pop() -Force) {
-            if ($entry.PSIsContainer -and $entry.Name -ieq '.git') {
-                Write-AvmLog "inspection cache: package entry '$($entry.FullName)' contains VCS metadata and is not reusable." -Level Verbose | Out-Null
-                return $null
-            }
+            if ($entry.Name -ieq '.git') { continue }
             if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
                 Write-AvmLog "inspection cache: linked package entry '$($entry.FullName)' is not reusable." -Level Verbose | Out-Null
                 return $null
@@ -82,6 +79,38 @@ function Get-AvmTerraformInspectionPackageFingerprint {
     return [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes))
 }
 
+function Copy-AvmTerraformInspectionPackage {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Source,
+        [Parameter(Mandatory)] [string] $Destination
+    )
+
+    Set-StrictMode -Version 3.0
+    $ErrorActionPreference = 'Stop'
+    $pending = [System.Collections.Generic.Queue[object]]::new()
+    $pending.Enqueue([pscustomobject]@{
+            Source      = [System.IO.Path]::GetFullPath($Source)
+            Destination = [System.IO.Path]::GetFullPath($Destination)
+        })
+    while ($pending.Count -gt 0) {
+        $scope = $pending.Dequeue()
+        $null = New-Item -ItemType Directory -Path $scope.Destination -Force
+        foreach ($entry in Get-ChildItem -LiteralPath $scope.Source -Force) {
+            if ($entry.Name -ieq '.git') { continue }
+            $target = Join-Path -Path $scope.Destination -ChildPath $entry.Name
+            if ($entry.PSIsContainer) {
+                $pending.Enqueue([pscustomobject]@{
+                        Source      = $entry.FullName
+                        Destination = $target
+                    })
+                continue
+            }
+            Copy-Item -LiteralPath $entry.FullName -Destination $target -ErrorAction Stop -Force -ProgressAction SilentlyContinue
+        }
+    }
+}
+
 function Register-AvmTerraformInspectionModule {
     [CmdletBinding()]
     param(
@@ -94,15 +123,19 @@ function Register-AvmTerraformInspectionModule {
 
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
+    $nonReusable = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($record in $Manifest.Modules) {
         $key = Get-AvmTerraformInspectionModuleKey -Source $record['Source'] -Version $record['Version']
-        if ($null -eq $key -or $Cache.ContainsKey($key) -or
+        if ($null -eq $key -or $Cache.ContainsKey($key) -or $nonReusable.Contains($key) -or
             $record.Key -cnotmatch '^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*$') { continue }
         $directory = [System.IO.Path]::GetFullPath($record.Dir, $WorkingDirectory)
         $expected = [System.IO.Path]::GetFullPath((Join-Path -Path $DataDirectory -ChildPath 'modules' -AdditionalChildPath $record.Key))
         if ([System.IO.Path]::GetRelativePath($expected, $directory) -cne '.') { continue }
         $fingerprint = Get-AvmTerraformInspectionPackageFingerprint -Path $directory -InspectionRoot $InspectionRoot
-        if ($null -eq $fingerprint) { continue }
+        if ($null -eq $fingerprint) {
+            $null = $nonReusable.Add($key)
+            continue
+        }
         $Cache[$key] = @{
             Directory   = $directory
             Fingerprint = $fingerprint
@@ -223,7 +256,7 @@ function Initialize-AvmTerraformInspectionModule {
     $modulesPath = Join-Path $DataDirectory 'modules'
     $null = New-Item -ItemType Directory -Path $modulesPath -Force
     foreach ($copy in $copies) {
-        Copy-Item -LiteralPath $copy.Source -Destination $copy.Destination -Recurse -ErrorAction Stop -ProgressAction SilentlyContinue
+        Copy-AvmTerraformInspectionPackage -Source $copy.Source -Destination $copy.Destination
     }
     $payload = ConvertTo-Json -InputObject @{ Modules = $records.ToArray() } -Depth 10 -Compress
     [System.IO.File]::WriteAllText((Join-Path $modulesPath 'modules.json'), $payload, [System.Text.UTF8Encoding]::new($false))
