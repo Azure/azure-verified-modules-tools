@@ -45,6 +45,7 @@ function Get-AvmTerraformUnitTestInspection {
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
     $directories = @($ModuleTargets | ForEach-Object { $_.Path })
+    $ownerPrefix = $Scope.Owner.Path + [System.IO.Path]::DirectorySeparatorChar
     $encoded = (ConvertTo-Json -InputObject $directories -Compress).Replace('${', '$${').Replace('%{', '%%{')
     $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
         'debug', '--tf-dir', $Scope.Owner.Path, '--test-file', $Scope.RelativePath,
@@ -81,9 +82,19 @@ function Get-AvmTerraformUnitTestInspection {
     }
     foreach ($name in $inspection.test.run_modules.get_Keys()) {
         $target = $inspection.test.run_modules[$name]
+        $isKnownLocalDirectory = $false
+        if ($target -is [System.Collections.IDictionary] -and $target['dir'] -is [string]) {
+            $isKnownLocalDirectory = ($target.dir -cin $directories)
+            if (-not $isKnownLocalDirectory -and
+                $target.dir.StartsWith($ownerPrefix, [System.StringComparison]::Ordinal) -and
+                (Test-Path -LiteralPath $target.dir -PathType Container) -and
+                @(Get-ChildItem -LiteralPath $target.dir -File -Filter '*.tf' -ErrorAction SilentlyContinue).Count -gt 0) {
+                $isKnownLocalDirectory = $true
+            }
+        }
         if ($target -isnot [System.Collections.IDictionary] -or
             $target['kind'] -cnotin @('root', 'local') -or
-            $target['dir'] -isnot [string] -or $target.dir -cnotin $directories -or
+            -not $isKnownLocalDirectory -or
             -not $inspection.modules.Contains($target.dir) -or
             $inspection.modules[$target.dir] -isnot [System.Collections.IDictionary] -or
             $inspection.modules[$target.dir]['variables'] -isnot [System.Collections.IDictionary] -or
@@ -160,6 +171,9 @@ function Get-AvmTerraformUnitTestSnapshot {
             }
             foreach ($name in $inspection.test.run_modules.get_Keys()) {
                 $targetPath = $inspection.test.run_modules[$name].dir
+                if (-not $requirements.ContainsKey($targetPath)) {
+                    $requirements[$targetPath] = Get-AvmTerraformUnitTestRequiredProvider -Path $targetPath -Options $Options
+                }
                 $instrumented = $targetPath -cin $utilityPaths -or
                 @($ModuleTargets | Where-Object { $_.Path -ceq $targetPath -and $_.Profiles -contains 'root' }).Count -gt 0
                 $unmockedNames = @($requirements[$targetPath].Keys | Where-Object { $_ -cnotin $mockedNames })

@@ -405,6 +405,17 @@ Describe 'Terraform unit-test migration' {
                 Should -Throw '*target must be a known local module*'
         }
 
+        It 'accepts a local fixture-backed run target under the owning module root' {
+            $fixtureTarget = Join-Path $script:fixture.Root 'tests' 'unit' 'fixtures' 'firewall-root'
+            $null = New-Item -ItemType Directory -Path $fixtureTarget -Force
+            Set-Content -LiteralPath (Join-Path $fixtureTarget 'main.tf') -Encoding utf8NoBOM -Value 'terraform {}'
+            $script:fixture.After.test.run_modules.child = @{ kind = 'local'; dir = $fixtureTarget }
+            $script:fixture.After.modules[$fixtureTarget] = @{ variables = @{} }
+
+            $inspection = Read-UnitMigrationInspection -Fixture $script:fixture
+            $inspection.test.run_modules.child.dir | Should -BeExactly $fixtureTarget
+        }
+
         It 'rejects an uninspected run' {
             $script:fixture.After.test.run_modules.Remove('child')
             { Read-UnitMigrationInspection -Fixture $script:fixture } |
@@ -476,6 +487,24 @@ Describe 'Terraform unit-test migration' {
                         -ModuleTargets $Fixture.Targets -Options $Fixture.Options)
                 $snapshots[0].ProviderSources.Count | Should -Be 2
                 Should -Invoke Get-AvmTerraformUnitTestProviderSource -Exactly 2
+            }
+        }
+
+        It 'creates a snapshot for a run target outside ModuleTargets' {
+            $fixtureTarget = Join-Path $script:fixture.Root 'tests' 'unit' 'fixtures' 'firewall-root'
+            $null = New-Item -ItemType Directory -Path $fixtureTarget -Force
+            Set-Content -LiteralPath (Join-Path $fixtureTarget 'main.tf') -Encoding utf8NoBOM -Value 'terraform {}'
+            $script:fixture.After.test.run_modules.child = @{ kind = 'local'; dir = $fixtureTarget }
+            $script:fixture.After.modules[$fixtureTarget] = @{ variables = @{} }
+            $script:fixture.Scope.Inspection = $script:fixture.After
+
+            InModuleScope Avm.Authoring -Parameters @{ Fixture = $script:fixture; FixtureTarget = $fixtureTarget } {
+                param($Fixture, $FixtureTarget)
+                Mock Get-AvmTerraformTestFileScope { $Fixture.Scope }
+                $snapshots = @(Get-AvmTerraformUnitTestSnapshot -Root $Fixture.Root `
+                        -ModuleTargets $Fixture.Targets -Options $Fixture.Options)
+                $snapshots.Count | Should -Be 1
+                $snapshots[0].Scope.File.Name | Should -BeExactly 'scopes.tftest.hcl'
             }
         }
 
