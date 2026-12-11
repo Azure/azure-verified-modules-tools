@@ -292,13 +292,28 @@ by an extra PR approval.
 The writer runs in `publish-approval`, with no required reviewers, as in
 Bicep. The workflow shows the proposal in the selector's summary and
 revalidates its digest before writing. A blank target uses the dispatched
-commit and fails if main has moved. The workflow creates only the annotated
-monorepo tag; the future publisher creates the publishing repository's
-GitHub Release from that annotation.
+commit and fails if main has moved. The workflow creates the annotated
+monorepo tag and its GitHub Release.
 
 Both release jobs require `Avm.Authoring` with `TerraformMonorepoRelease = 7`.
 Publish a compatible package before updating the Azure/avm caller pins;
 Avm.Authoring 1.8.0 is not compatible with the tag-only workflow.
+
+### Publish a released Terraform module
+
+On Tools `main`, run **Repos: Terraform Publish** for one publishing-only module
+path or exact tag. Unlike Bicep, Terraform needs this separate step because the
+Registry still reads the standalone repository. The publisher uses the existing
+AVM App and shares repo sync's lock. Before confirming **rulesets-verified**,
+check that no actor can bypass source tag immutability or the destination's
+tag immutability, staging update, and default history rules. GitHub hides
+bypass lists from the workflow's read-only token.
+
+The workflow stages the snapshot and writes the legacy tag and Release. It
+advances the default branch only after `terraform init` installs the exact
+version from the public Registry and verifies its content. If indexing times
+out, leave the existing tag and Release alone and retry the same dispatch.
+Escalate conflicting state or Registry issues to AVM engineering owners.
 
 ---
 
