@@ -448,6 +448,28 @@ Describe 'Terraform unit-test migration' {
             $inspection.modules[$fixtureTarget].variables | Should -BeOfType ([System.Collections.IDictionary])
         }
 
+        It 'accepts a repository-root fixture target when the owner is a submodule' {
+            $fixtureTarget = Join-Path $script:fixture.Root 'tests' 'fixtures' 'unknown-project-identities'
+            $null = New-Item -ItemType Directory -Path $fixtureTarget -Force
+            Set-Content -LiteralPath (Join-Path $fixtureTarget 'main.tf.json') -Encoding utf8NoBOM -Value '{}'
+            $script:fixture.Scope.Owner = $script:fixture.Targets[1]
+            $script:fixture.Scope.File = [pscustomobject]@{
+                Name = 'scopes.tftest.hcl'
+                FullName = Join-Path $script:fixture.Child 'tests' 'unit' 'scopes.tftest.hcl'
+            }
+            $script:fixture.Scope.RelativePath = 'tests/unit/scopes.tftest.hcl'
+            $script:fixture.After.test.run_modules.child = @{
+                kind = 'local'
+                dir = '../../../../tests/fixtures/unknown-project-identities'
+                source = '../../../../tests/fixtures/unknown-project-identities'
+            }
+            $null = $script:fixture.After.modules.Remove($script:fixture.Child)
+
+            $inspection = Read-UnitMigrationInspection -Fixture $script:fixture
+            $inspection.test.run_modules.child.dir | Should -BeExactly $fixtureTarget
+            $inspection.modules[$fixtureTarget].variables | Should -BeOfType ([System.Collections.IDictionary])
+        }
+
         It 'rejects an uninspected run' {
             $script:fixture.After.test.run_modules.Remove('child')
             { Read-UnitMigrationInspection -Fixture $script:fixture } |

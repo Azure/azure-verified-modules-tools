@@ -54,6 +54,17 @@ function Get-AvmTerraformUnitTestInspection {
     }
     $ownerDirectory = [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($Scope.Owner.Path))
     $ownerPrefix = $ownerDirectory + [System.IO.Path]::DirectorySeparatorChar
+    $isKnownLocalCandidate = {
+        param([string] $Candidate)
+        foreach ($knownDirectory in $knownDirectories) {
+            $knownPrefix = $knownDirectory + [System.IO.Path]::DirectorySeparatorChar
+            if ($Candidate.Equals($knownDirectory, $pathComparison) -or
+                $Candidate.StartsWith($knownPrefix, $pathComparison)) {
+                return $true
+            }
+        }
+        return $false
+    }
     $encoded = (ConvertTo-Json -InputObject @($knownDirectories) -Compress).Replace('${', '$${').Replace('%{', '%%{')
     $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
         'debug', '--tf-dir', $Scope.Owner.Path, '--test-file', $Scope.RelativePath,
@@ -117,7 +128,7 @@ function Get-AvmTerraformUnitTestInspection {
             $targetDirectory = $candidateDirectories | Where-Object { $inspection.modules.Contains($_) } | Select-Object -First 1
             if (-not $targetDirectory) {
                 $targetDirectory = $candidateDirectories | Where-Object {
-                    $_.StartsWith($ownerPrefix, $pathComparison) -and
+                    ((& $isKnownLocalCandidate $_) -or $_.StartsWith($ownerPrefix, $pathComparison)) -and
                     (Test-Path -LiteralPath $_ -PathType Container) -and
                     @(Get-ChildItem -LiteralPath $_ -File -ErrorAction SilentlyContinue | Where-Object {
                             $_.Name.EndsWith('.tf', [System.StringComparison]::OrdinalIgnoreCase) -or
@@ -133,7 +144,7 @@ function Get-AvmTerraformUnitTestInspection {
                 $isKnownLocalDirectory = $true
             }
             else {
-                $isKnownLocalDirectory = @($candidateDirectories | Where-Object { $knownDirectories.Contains($_) }).Count -gt 0
+                $isKnownLocalDirectory = @($candidateDirectories | Where-Object { & $isKnownLocalCandidate $_ }).Count -gt 0
             }
         }
         if ($target -isnot [System.Collections.IDictionary] -or
