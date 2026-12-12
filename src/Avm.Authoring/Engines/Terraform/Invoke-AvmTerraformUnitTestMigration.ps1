@@ -119,7 +119,10 @@ function Get-AvmTerraformUnitTestInspection {
                 $targetDirectory = $candidateDirectories | Where-Object {
                     $_.StartsWith($ownerPrefix, $pathComparison) -and
                     (Test-Path -LiteralPath $_ -PathType Container) -and
-                    @(Get-ChildItem -LiteralPath $_ -File -Filter '*.tf' -ErrorAction SilentlyContinue).Count -gt 0
+                    @(Get-ChildItem -LiteralPath $_ -File -ErrorAction SilentlyContinue | Where-Object {
+                            $_.Name.EndsWith('.tf', [System.StringComparison]::OrdinalIgnoreCase) -or
+                            $_.Name.EndsWith('.tf.json', [System.StringComparison]::OrdinalIgnoreCase)
+                        }).Count -gt 0
                 } | Select-Object -First 1
                 if ($targetDirectory) {
                     $inspection.modules[$targetDirectory] = @{ variables = @{} }

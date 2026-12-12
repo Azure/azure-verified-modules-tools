@@ -435,7 +435,7 @@ Describe 'Terraform unit-test migration' {
         It 'accepts a fixture-backed run target resolved from a parent-relative tests fixture path' {
             $fixtureTarget = Join-Path $script:fixture.Root 'tests' 'fixtures' 'unknown-project-identities'
             $null = New-Item -ItemType Directory -Path $fixtureTarget -Force
-            Set-Content -LiteralPath (Join-Path $fixtureTarget 'main.tf') -Encoding utf8NoBOM -Value 'terraform {}'
+            Set-Content -LiteralPath (Join-Path $fixtureTarget 'main.tf.json') -Encoding utf8NoBOM -Value '{}'
             $script:fixture.After.test.run_modules.child = @{
                 kind = 'local'
                 dir = '../../tests/fixtures/unknown-project-identities'
