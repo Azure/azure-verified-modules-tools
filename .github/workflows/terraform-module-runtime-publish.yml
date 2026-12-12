@@ -1,0 +1,127 @@
+name: 'Reusable: Terraform Module Runtime Publish'
+
+on:
+  workflow_call:
+    inputs:
+      selection:
+        required: true
+        type: string
+      module-id:
+        required: true
+        type: string
+      repository-id:
+        required: true
+        type: string
+      default-branch:
+        required: true
+        type: string
+      rulesets-verified:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  deliver:
+    name: Stage and publish release
+    if: github.workflow_ref == 'Azure/azure-verified-modules-tools/.github/workflows/terraform-publish.yml@refs/heads/main' && github.event_name == 'workflow_dispatch' && github.ref_protected && inputs.rulesets-verified
+    runs-on: ubuntu-latest
+    environment: avm
+    outputs:
+      status: ${{ steps.deliver.outputs.status }}
+      publication: ${{ steps.deliver.outputs.publication }}
+    steps:
+      - name: Checkout Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout Terraform monorepo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Azure/avm
+          ref: main
+          fetch-depth: 0
+          path: .avm-monorepo
+          persist-credentials: false
+      - name: Deliver publishing snapshot
+        id: deliver
+        shell: pwsh
+        env:
+          PUBLICATION_SELECTION: ${{ inputs.selection }}
+          PUBLICATION_MODULE_ID: ${{ inputs.module-id }}
+          PUBLICATION_REPOSITORY_ID: ${{ inputs.repository-id }}
+          PUBLICATION_DEFAULT_BRANCH: ${{ inputs.default-branch }}
+          PUBLICATION_RULESETS_VERIFIED: ${{ inputs.rulesets-verified }}
+          AVM_PUBLICATION_READ_TOKEN: ${{ github.token }}
+          AVM_APP_PRIVATE_KEY: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+        run: ./scripts/Invoke-TerraformPublicationWorkflow.ps1 -Phase deliver
+
+  verify:
+    name: Verify Registry install
+    needs: deliver
+    if: needs.deliver.outputs.status == 'AwaitingRegistry'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify exact Registry version and tree
+        shell: pwsh
+        env:
+          PUBLICATION_RESULT: ${{ needs.deliver.outputs.publication }}
+          PUBLICATION_REGISTRY_TIMEOUT: '900'
+        run: ./scripts/Invoke-TerraformPublicationWorkflow.ps1 -Phase verify
+
+  promote:
+    name: Promote default branch
+    needs: [deliver, verify]
+    if: needs.deliver.result == 'success' && needs.verify.result == 'success'
+    runs-on: ubuntu-latest
+    environment: avm
+    steps:
+      - name: Checkout Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Promote verified snapshot
+        shell: pwsh
+        env:
+          PUBLICATION_RESULT: ${{ needs.deliver.outputs.publication }}
+          AVM_PUBLICATION_READ_TOKEN: ${{ github.token }}
+          AVM_APP_PRIVATE_KEY: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+        run: ./scripts/Invoke-TerraformPublicationWorkflow.ps1 -Phase promote
+
+  report:
+    name: Report publication status
+    if: always()
+    needs: [deliver, verify, promote]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report publication status
+        shell: pwsh
+        env:
+          PUBLICATION_STATUS: ${{ needs.deliver.outputs.status }}
+          PUBLICATION_RESULT: ${{ needs.deliver.outputs.publication }}
+          DELIVERY_RESULT: ${{ needs.deliver.result }}
+          REGISTRY_RESULT: ${{ needs.verify.result }}
+          PROMOTION_RESULT: ${{ needs.promote.result }}
+        run: |
+          $status = if ($env:PROMOTION_RESULT -eq 'success') { 'Published and promoted' }
+          elseif ($env:DELIVERY_RESULT -eq 'success' -and $env:PUBLICATION_STATUS -in 'AlreadyPublished', 'Delivered', 'NoWork') { $env:PUBLICATION_STATUS }
+          elseif ($env:REGISTRY_RESULT -eq 'failure') { 'Registry verification failed; resolve the error and retry the same version' }
+          else { 'Publication did not complete' }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Terraform publication: **$status**."
+          if ($env:PUBLICATION_STATUS -eq 'AwaitingRegistry') {
+              $result = ConvertFrom-Json -AsHashtable $env:PUBLICATION_RESULT
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value @(
+                  '', "[Source tag](https://github.com/Azure/avm/tree/$($result.SourceTag))"
+                  "[Publishing Release](https://github.com/$($result.Repository)/releases/tag/$($result.Tag))"
+              )
+          }
+          if ($status -in 'Publication did not complete', 'Registry verification failed; resolve the error and retry the same version') {
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Escalate persistent failures to [AVM engineering owners](https://github.com/orgs/Azure/teams/azure-verified-modules-engineering-owners).'
+              throw [InvalidOperationException]::new($status)
+          }

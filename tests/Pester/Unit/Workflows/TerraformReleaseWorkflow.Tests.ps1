@@ -349,3 +349,48 @@ console.log(JSON.stringify(outputs));
     }
 
 }
+Describe 'Terraform publisher activation boundary' {
+    BeforeAll {
+        $root = Join-Path $PSScriptRoot '..' '..' '..' '..'
+        $workflow = Get-Content -LiteralPath (Join-Path $root '.github/workflows/terraform-publish.yml') -Raw
+        $runtime = Get-Content -LiteralPath (Join-Path $root '.github/workflows/terraform-module-runtime-publish.yml') -Raw
+        $repoSync = Get-Content -LiteralPath (Join-Path $root '.github/workflows/repository-management-sync.yml') -Raw
+        $publisher = Get-Content -LiteralPath (Join-Path $root 'scripts/Invoke-TerraformPublicationWorkflow.ps1') -Raw
+        $config = Get-Content -LiteralPath (Join-Path $root 'repository-management/repository-config/config.json') -Raw | ConvertFrom-Json -AsHashtable
+    }
+
+    It 'dispatches one module manually, under the same lock as repo sync' {
+        $workflow | Should -Match '(?m)^  workflow_dispatch:\r?$'
+        $workflow | Should -Not -Match '(?m)^  (schedule|push|repository_dispatch):'
+        $workflow | Should -Match 'group: \$\{\{ needs\.select\.outputs\.concurrency-group \}\}'
+        $workflow | Should -Match 'cancel-in-progress: false'
+        $config.terraformMonorepo.testEnvironmentModules.Contains('avm-ptn-example-repo') | Should -BeTrue
+        $repoSync | Should -Match "matrix\.monorepoTestIdentity && 'repository-sync-monorepo-test-identities'"
+        $publisher | Should -Match 'testEnvironmentModules\.Contains\(\$selection\.ModuleId\)'
+        $publisher | Should -Match "repository-sync-monorepo-test-identities"
+        $workflow | Should -Match '(?ms)^      rulesets-verified:.*?default: false'
+        $runtime | Should -Match 'github\.ref_protected && inputs\.rulesets-verified'
+    }
+
+    It 'requires verification success before issuing credentials for promotion' {
+        $runtime | Should -Match '(?m)^    needs: \[deliver, verify\]\r?$'
+        $verify = ($runtime -split '(?m)^  (?:verify|promote):\r?$', 3)[1]
+        $verify | Should -Match 'Invoke-TerraformPublicationWorkflow.ps1 -Phase verify'
+        $verify | Should -Not -Match 'secrets\.|AVM_APP_PRIVATE_KEY'
+        (ConvertFrom-Yaml $runtime).jobs.verify.'timeout-minutes' | Should -Be 15
+    }
+
+    It 'promotes only when verify succeeded: verify <Verify>' -ForEach @(
+        @{ Verify = 'success'; Promotes = $true }
+        @{ Verify = 'failure'; Promotes = $false }
+        @{ Verify = 'skipped'; Promotes = $false }
+        @{ Verify = 'cancelled'; Promotes = $false }
+    ) {
+        $condition = (ConvertFrom-Yaml $runtime).jobs.promote.if
+        $condition | Should -Not -Match 'always\(\)|failure\(\)|cancelled\(\)'
+        $evaluated = $condition -replace "needs\.deliver\.result", "'success'" -replace "needs\.verify\.result", "'$Verify'" `
+            -replace '==', '-eq' -replace '&&', '-and'
+        $evaluated | Should -Match "\A(?:'\w+' -eq '\w+'(?: -and )?)+\z"
+        [bool](& ([scriptblock]::Create($evaluated))) | Should -Be $Promotes
+    }
+}
