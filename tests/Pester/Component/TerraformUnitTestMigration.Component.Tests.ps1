@@ -100,6 +100,99 @@ Providers required by state:
             }
         }
 
+        It 'falls back to terraform init when cached terraform get times out' {
+            $script:fixture.Options | Add-Member -NotePropertyName InspectionModuleCache `
+                -NotePropertyValue ([hashtable]::new([StringComparer]::Ordinal)) -Force
+            $script:fixture.Options.EnvVars['AVM_TEST_INSPECTION_JSON'] = "Providers required by configuration:`n."
+            InModuleScope Avm.Authoring -Parameters @{ Fixture = $script:fixture } {
+                param($Fixture)
+                Mock Initialize-AvmTerraformInspectionModule -ModuleName Avm.Authoring { 1 }
+                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+                    throw [System.TimeoutException]::new('terraform get timed out')
+                } -ParameterFilter { $ArgumentList[0] -ceq 'get' }
+                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+                    [pscustomobject]@{ ExitCode = 0; StdOut = "Providers required by configuration:`n."; StdErr = '' }
+                } -ParameterFilter { $ArgumentList[0] -ceq 'providers' }
+                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+                    [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+                }
+                Mock Invoke-AvmTerraformInit -ModuleName Avm.Authoring {}
+                Mock Write-AvmLog -ModuleName Avm.Authoring
+                @(Get-AvmTerraformUnitTestProviderSource -Path $Fixture.Child `
+                        -ModuleTargets $Fixture.Targets -Options $Fixture.Options) | Should -HaveCount 0
+                Should -Invoke Initialize-AvmTerraformInspectionModule -Exactly 1
+                Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter {
+                    $ArgumentList -join '|' -ceq 'get|-no-color' -and [bool]$RetryNetworkFailure -and
+                    $TimeoutSec -eq 180
+                }
+                Should -Invoke Invoke-AvmTerraformInit -Exactly 1 -ParameterFilter {
+                    [bool]$PreserveDependencySelections -and $Label -ceq 'terraform init (unit-test provider dependencies retry)'
+                }
+                Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter {
+                    $Level -ceq 'Warning' -and $Message -like '*terraform get timed out*seeded modules*'
+                }
+            }
+        }
+
+        It 'falls back to terraform init when terraform get times out without seeded modules' {
+            $script:fixture.Options.EnvVars['AVM_TEST_INSPECTION_JSON'] = "Providers required by configuration:`n."
+            InModuleScope Avm.Authoring -Parameters @{ Fixture = $script:fixture } {
+                param($Fixture)
+                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+                    throw [System.TimeoutException]::new('terraform get timed out')
+                } -ParameterFilter { $ArgumentList[0] -ceq 'get' }
+                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+                    [pscustomobject]@{ ExitCode = 0; StdOut = "Providers required by configuration:`n."; StdErr = '' }
+                } -ParameterFilter { $ArgumentList[0] -ceq 'providers' }
+                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+                    [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+                }
+                Mock Invoke-AvmTerraformInit -ModuleName Avm.Authoring {}
+                Mock Write-AvmLog -ModuleName Avm.Authoring
+                @(Get-AvmTerraformUnitTestProviderSource -Path $Fixture.Child `
+                        -ModuleTargets $Fixture.Targets -Options $Fixture.Options) | Should -HaveCount 0
+                Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter {
+                    $ArgumentList -join '|' -ceq 'get|-no-color' -and [bool]$RetryNetworkFailure -and
+                    $TimeoutSec -eq 180
+                }
+                Should -Invoke Invoke-AvmTerraformInit -Exactly 1 -ParameterFilter {
+                    [bool]$PreserveDependencySelections -and $Label -ceq 'terraform init (unit-test provider dependencies retry)'
+                }
+                Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter {
+                    $Level -ceq 'Warning' -and $Message -like '*terraform get timed out*seeded modules: 0*'
+                }
+            }
+        }
+
+        It 'falls back to terraform init when terraform get exits abruptly' {
+            $script:fixture.Options.EnvVars['AVM_TEST_INSPECTION_JSON'] = "Providers required by configuration:`n."
+            InModuleScope Avm.Authoring -Parameters @{ Fixture = $script:fixture } {
+                param($Fixture)
+                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+                    throw [System.Exception]::new('terraform get failed with exit code -1073741510')
+                } -ParameterFilter { $ArgumentList[0] -ceq 'get' }
+                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+                    [pscustomobject]@{ ExitCode = 0; StdOut = "Providers required by configuration:`n."; StdErr = '' }
+                } -ParameterFilter { $ArgumentList[0] -ceq 'providers' }
+                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+                    [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+                }
+                Mock Invoke-AvmTerraformInit -ModuleName Avm.Authoring {}
+                Mock Write-AvmLog -ModuleName Avm.Authoring
+                @(Get-AvmTerraformUnitTestProviderSource -Path $Fixture.Child `
+                        -ModuleTargets $Fixture.Targets -Options $Fixture.Options) | Should -HaveCount 0
+                Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter {
+                    $ArgumentList -join '|' -ceq 'get|-no-color' -and [bool]$RetryNetworkFailure
+                }
+                Should -Invoke Invoke-AvmTerraformInit -Exactly 1 -ParameterFilter {
+                    [bool]$PreserveDependencySelections -and $Label -ceq 'terraform init (unit-test provider dependencies retry)'
+                }
+                Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter {
+                    $Level -ceq 'Warning' -and $Message -like '*terraform get exited abruptly*seeded modules: 0*'
+                }
+            }
+        }
+
         It 'rejects a missing inspection scope before native work: <Shape>' -TestCases @(
             @{ Shape = 'absent' }
             @{ Shape = 'null'; Value = $null }
@@ -317,7 +410,7 @@ locals = {
         It 'isolates dependency inspection arguments without changing the caller environment' {
             Set-Content -LiteralPath (Join-Path $script:fixture.Child 'main.tf') -Encoding utf8NoBOM `
                 -Value 'module "backend" { source = "../backend" }'
-            foreach ($name in @('TF_DATA_DIR', 'TF_CLI_ARGS', 'TF_CLI_ARGS_init', 'TF_CLI_ARGS_get', 'TF_CLI_ARGS_providers')) {
+            foreach ($name in @('TF_DATA_DIR', 'TF_CLI_ARGS', 'TF_CLI_ARGS_init', 'TF_CLI_ARGS_get', 'TF_CLI_ARGS_providers', 'GIT_DIR')) {
                 $script:fixture.Options.EnvVars[$name] = 'authored'
             }
             $script:fixture.Options.EnvVars['AVM_TEST_INSPECTION_JSON'] = "Providers required by configuration:`n."
@@ -329,11 +422,13 @@ locals = {
                     $EnvVars.TF_DATA_DIR.StartsWith($Fixture.Options.InspectionRoot + [IO.Path]::DirectorySeparatorChar) -and
                     $null -eq $EnvVars.TF_CLI_ARGS -and
                     $null -eq $EnvVars.TF_CLI_ARGS_init -and $null -eq $EnvVars.TF_CLI_ARGS_get -and
-                    $null -eq $EnvVars.TF_CLI_ARGS_providers
+                    $null -eq $EnvVars.TF_CLI_ARGS_providers -and
+                    $null -eq $EnvVars.GIT_DIR
                 }
                 $Fixture.Options.EnvVars.TF_DATA_DIR | Should -BeExactly 'authored'
                 $Fixture.Options.EnvVars.TF_CLI_ARGS_init | Should -BeExactly 'authored'
                 $Fixture.Options.EnvVars.TF_CLI_ARGS_get | Should -BeExactly 'authored'
+                $Fixture.Options.EnvVars.GIT_DIR | Should -BeExactly 'authored'
             }
         }
 

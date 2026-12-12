@@ -38,7 +38,9 @@ function Invoke-AvmTerraformInit {
 
         [switch] $PreserveDependencySelections,
 
-        [switch] $StreamOutput
+        [switch] $StreamOutput,
+
+        [int] $TimeoutSec = 0
     )
 
     Set-StrictMode -Version 3.0
@@ -71,6 +73,7 @@ function Invoke-AvmTerraformInit {
         StreamOutput        = $StreamOutput
         RetryNetworkFailure = $true
         IgnoreExitCode      = $IgnoreExitCode
+        TimeoutSec          = $TimeoutSec
     }
 
     $lock = $null

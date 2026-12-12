@@ -44,8 +44,17 @@ function Get-AvmTerraformUnitTestInspection {
 
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
-    $directories = @($ModuleTargets | ForEach-Object { $_.Path })
-    $encoded = (ConvertTo-Json -InputObject $directories -Compress).Replace('${', '$${').Replace('%{', '%%{')
+    $pathComparison = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+    $pathComparer = if ($IsWindows) { [System.StringComparer]::OrdinalIgnoreCase } else { [System.StringComparer]::Ordinal }
+    $knownDirectories = [System.Collections.Generic.HashSet[string]]::new($pathComparer)
+    foreach ($directory in @($ModuleTargets | ForEach-Object { $_.Path })) {
+        if ([string]::IsNullOrWhiteSpace($directory)) { continue }
+        $null = $knownDirectories.Add(
+            [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($directory)))
+    }
+    $ownerDirectory = [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($Scope.Owner.Path))
+    $ownerPrefix = $ownerDirectory + [System.IO.Path]::DirectorySeparatorChar
+    $encoded = (ConvertTo-Json -InputObject @($knownDirectories) -Compress).Replace('${', '$${').Replace('%{', '%%{')
     $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
         'debug', '--tf-dir', $Scope.Owner.Path, '--test-file', $Scope.RelativePath,
         '--mptf-dir', $Options.ProfileDirs['unit-test-inspect'],
@@ -79,11 +88,54 @@ function Get-AvmTerraformUnitTestInspection {
         throw [AvmConfigurationException]::new(
             "Cannot inspect Terraform unit test '$($Scope.File.FullName)': invalid global variables inspection.")
     }
+    $testFileDirectory = Split-Path -Parent $Scope.File.FullName
     foreach ($name in $inspection.test.run_modules.get_Keys()) {
         $target = $inspection.test.run_modules[$name]
+        $isKnownLocalDirectory = $false
+        $targetDirectory = $null
+        if ($target -is [System.Collections.IDictionary] -and $target['dir'] -is [string]) {
+            $candidateDirectories = [System.Collections.Generic.HashSet[string]]::new($pathComparer)
+            if ([System.IO.Path]::IsPathRooted($target.dir)) {
+                $null = $candidateDirectories.Add(
+                    [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($target.dir)))
+                if (Test-Path -LiteralPath $target.dir -PathType Container) {
+                    $resolved = [System.IO.Path]::TrimEndingDirectorySeparator((Resolve-Path -LiteralPath $target.dir).ProviderPath)
+                    $null = $candidateDirectories.Add($resolved)
+                }
+            }
+            else {
+                foreach ($baseDirectory in @($testFileDirectory, $Scope.Owner.Path)) {
+                    $candidatePath = [System.IO.Path]::GetFullPath((Join-Path $baseDirectory $target.dir))
+                    $null = $candidateDirectories.Add(
+                        [System.IO.Path]::TrimEndingDirectorySeparator($candidatePath))
+                    if (Test-Path -LiteralPath $candidatePath -PathType Container) {
+                        $resolved = [System.IO.Path]::TrimEndingDirectorySeparator((Resolve-Path -LiteralPath $candidatePath).ProviderPath)
+                        $null = $candidateDirectories.Add($resolved)
+                    }
+                }
+            }
+            $targetDirectory = $candidateDirectories | Where-Object { $inspection.modules.Contains($_) } | Select-Object -First 1
+            if (-not $targetDirectory) {
+                $targetDirectory = $candidateDirectories | Where-Object {
+                    $_.StartsWith($ownerPrefix, $pathComparison) -and
+                    (Test-Path -LiteralPath $_ -PathType Container) -and
+                    @(Get-ChildItem -LiteralPath $_ -File -Filter '*.tf' -ErrorAction SilentlyContinue).Count -gt 0
+                } | Select-Object -First 1
+                if ($targetDirectory) {
+                    $inspection.modules[$targetDirectory] = @{ variables = @{} }
+                }
+            }
+            if ($targetDirectory) {
+                $target.dir = $targetDirectory
+                $isKnownLocalDirectory = $true
+            }
+            else {
+                $isKnownLocalDirectory = @($candidateDirectories | Where-Object { $knownDirectories.Contains($_) }).Count -gt 0
+            }
+        }
         if ($target -isnot [System.Collections.IDictionary] -or
             $target['kind'] -cnotin @('root', 'local') -or
-            $target['dir'] -isnot [string] -or $target.dir -cnotin $directories -or
+            -not $isKnownLocalDirectory -or
             -not $inspection.modules.Contains($target.dir) -or
             $inspection.modules[$target.dir] -isnot [System.Collections.IDictionary] -or
             $inspection.modules[$target.dir]['variables'] -isnot [System.Collections.IDictionary] -or
@@ -160,6 +212,9 @@ function Get-AvmTerraformUnitTestSnapshot {
             }
             foreach ($name in $inspection.test.run_modules.get_Keys()) {
                 $targetPath = $inspection.test.run_modules[$name].dir
+                if (-not $requirements.ContainsKey($targetPath)) {
+                    $requirements[$targetPath] = Get-AvmTerraformUnitTestRequiredProvider -Path $targetPath -Options $Options
+                }
                 $instrumented = $targetPath -cin $utilityPaths -or
                 @($ModuleTargets | Where-Object { $_.Path -ceq $targetPath -and $_.Profiles -contains 'root' }).Count -gt 0
                 $unmockedNames = @($requirements[$targetPath].Keys | Where-Object { $_ -cnotin $mockedNames })
@@ -942,7 +997,7 @@ function Get-AvmTerraformUnitTestProviderSource {
         $null = Get-AvmTerraformUnitTestInspection -Scope $scope -ModuleTargets $ModuleTargets -Options $Options
     }
     $environment = $Options.EnvVars.Clone()
-    foreach ($name in @('TF_DATA_DIR', 'TF_CLI_ARGS', 'TF_CLI_ARGS_init', 'TF_CLI_ARGS_get', 'TF_CLI_ARGS_providers')) {
+    foreach ($name in @('TF_DATA_DIR', 'TF_CLI_ARGS', 'TF_CLI_ARGS_init', 'TF_CLI_ARGS_get', 'TF_CLI_ARGS_providers', 'GIT_DIR')) {
         $environment[$name] = $null
     }
     $environment.TF_DATA_DIR = Join-Path $Options.InspectionRoot ([guid]::NewGuid().ToString('N'))
@@ -958,16 +1013,20 @@ function Get-AvmTerraformUnitTestProviderSource {
     if ($null -ne $inspectionCache -and $inspectionCache.Value -isnot [hashtable]) {
         throw [AvmConfigurationException]::new('InspectionModuleCache must be an invocation-owned hashtable.')
     }
+    $seededModules = 0
+    $dependencyInitTimeoutSec = 300
     try {
         if ($null -ne $inspectionCache) {
-            $null = Initialize-AvmTerraformInspectionModule -Path $Path -DataDirectory $environment.TF_DATA_DIR `
+            $seededModules = Initialize-AvmTerraformInspectionModule -Path $Path -DataDirectory $environment.TF_DATA_DIR `
                 -ModuleTargets $ModuleTargets -Options $Options -Cache $inspectionCache.Value -Confirm:$false
         }
         $providerDirectory = Join-Path -Path $Path -ChildPath '.terraform' -AdditionalChildPath 'providers'
         if ($lockExists -and -not (Test-Path -LiteralPath $providerDirectory -PathType Container)) {
+            Write-AvmLog ("inspection cache: terraform init starting for '{0}'." -f $Path) -Level Verbose | Out-Null
             $null = Invoke-AvmTerraformInit -TerraformPath $Options.TerraformPath -WorkingDirectory $Path `
-                -EnvVars $environment -BackendFalse -NoColor -PreserveDependencySelections `
+                -EnvVars $environment -BackendFalse -NoColor -PreserveDependencySelections -TimeoutSec $dependencyInitTimeoutSec `
                 -Label 'terraform init (unit-test provider dependencies)'
+            Write-AvmLog ("inspection cache: terraform init completed for '{0}'." -f $Path) -Level Verbose | Out-Null
         }
         else {
             if ($lockExists) {
@@ -975,9 +1034,55 @@ function Get-AvmTerraformUnitTestProviderSource {
                 $null = New-Item -ItemType $linkType -Path (Join-Path $environment.TF_DATA_DIR 'providers') `
                     -Target $providerDirectory -ErrorAction Stop
             }
-            $null = Invoke-AvmProcess -FilePath $Options.TerraformPath -ArgumentList @('get', '-no-color') `
-                -WorkingDirectory $Path -EnvVars $environment -RetryNetworkFailure `
-                -Label 'terraform get (unit-test provider dependencies)'
+            $getArguments = @{
+                FilePath            = $Options.TerraformPath
+                ArgumentList        = @('get', '-no-color')
+                WorkingDirectory    = $Path
+                EnvVars             = $environment
+                RetryNetworkFailure = $true
+                Label               = 'terraform get (unit-test provider dependencies)'
+                TimeoutSec          = 180
+            }
+            try {
+                $null = Invoke-AvmProcess @getArguments
+            }
+            catch {
+                $timeout = if ($_.Exception -is [System.TimeoutException]) {
+                    $_.Exception
+                }
+                elseif ($_.Exception.InnerException -is [System.TimeoutException]) {
+                    $_.Exception.InnerException
+                }
+                else {
+                    $null
+                }
+                $abruptTermination = $_.Exception.Message -match 'exit code -1073741510'
+                if ($null -eq $timeout -and -not $abruptTermination) { throw }
+                if ($abruptTermination) {
+                    Write-AvmLog ("inspection cache: terraform get exited abruptly for '{0}' (seeded modules: {1}); retrying with a fresh data directory." -f $Path, $seededModules) -Level Warning | Out-Null
+                }
+                else {
+                    Write-AvmLog ("inspection cache: terraform get timed out for '{0}' (seeded modules: {1}); retrying with a fresh data directory." -f $Path, $seededModules) -Level Warning | Out-Null
+                }
+                Write-AvmLog ("inspection cache: terraform get retry starting for '{0}'." -f $Path) -Level Verbose | Out-Null
+                Remove-Item -LiteralPath $environment.TF_DATA_DIR -Recurse -Force -ErrorAction Stop -ProgressAction SilentlyContinue
+                $null = New-Item -ItemType Directory -Path $environment.TF_DATA_DIR -Force -ErrorAction Stop
+                if ($lockExists) {
+                    $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+                    try {
+                        $null = New-Item -ItemType $linkType -Path (Join-Path $environment.TF_DATA_DIR 'providers') `
+                            -Target $providerDirectory -ErrorAction Stop
+                    }
+                    catch {
+                        $null = New-Item -ItemType Directory -Path (Join-Path $environment.TF_DATA_DIR 'providers') -Force -ErrorAction Stop
+                    }
+                }
+                $null = Invoke-AvmTerraformInit -TerraformPath $Options.TerraformPath -WorkingDirectory $Path `
+                    -EnvVars $environment -BackendFalse -NoColor -PreserveDependencySelections -TimeoutSec $dependencyInitTimeoutSec `
+                    -Label 'terraform init (unit-test provider dependencies retry)'
+                Write-AvmLog ("inspection cache: terraform init retry completed for '{0}'." -f $Path) -Level Verbose | Out-Null
+                Write-AvmLog ("inspection cache: terraform get retry completed for '{0}'." -f $Path) -Level Verbose | Out-Null
+            }
         }
         $result = Invoke-AvmProcess -FilePath $Options.TerraformPath `
             -ArgumentList @('providers', '-no-color', '-test-directory=tests') `

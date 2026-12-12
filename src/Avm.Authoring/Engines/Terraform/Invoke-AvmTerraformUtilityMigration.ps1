@@ -14,12 +14,36 @@ function Get-AvmTerraformUtilityInspection {
     'requirements = data.terraform.utility.required_providers, resources = data.resource.utility.result, ' +
     'data_sources = data.data.utility.result, ephemeral = data.ephemeral.utility.result, migration = { ' +
     'review = local.utility_review_calls, calls = { for name, call in local.utility_selected_calls : name => { telemetry = !call.legacy_naming, provider_source = call.legacy_naming ? "Azure/avm-utl-naming/azure" : call.source, provider_version = call.target_version } } } }'
-    $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
-        'debug', '--tf-dir', $Path, '--mptf-dir', $Options.ProfileDirs['utility-module'],
-        '--mptf-var', ('target_scope="{0}"' -f $Scope),
-        '--mptf-var', ('preserve_selections={0}' -f $PreserveSelections.ToString().ToLowerInvariant()),
-        '--eval', $expression
-    ) -WorkingDirectory $Path -EnvVars $Options.EnvVars
+    try {
+        $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
+            'debug', '--tf-dir', $Path, '--mptf-dir', $Options.ProfileDirs['utility-module'],
+            '--mptf-var', ('target_scope="{0}"' -f $Scope),
+            '--mptf-var', ('preserve_selections={0}' -f $PreserveSelections.ToString().ToLowerInvariant()),
+            '--eval', $expression
+        ) -WorkingDirectory $Path -EnvVars $Options.EnvVars -TimeoutSec 180
+    }
+    catch {
+        $timeout = if ($_.Exception -is [System.TimeoutException]) {
+            $_.Exception
+        }
+        elseif ($_.Exception.InnerException -is [System.TimeoutException]) {
+            $_.Exception.InnerException
+        }
+        else {
+            $null
+        }
+        if ($null -eq $timeout) { throw }
+        Write-AvmLog "transform: utility-module inspection timed out for '$Path'; skipping utility migration for this path." -Level Warning | Out-Null
+        return @{
+            calls        = @{}
+            variables    = @{}
+            requirements = @{}
+            resources    = @{}
+            data_sources = @{}
+            ephemeral    = @{}
+            migration    = @{ review = @{}; calls = @{} }
+        }
+    }
     try {
         $inspection = ConvertFrom-Json -InputObject $result.StdOut -AsHashtable -ErrorAction Stop
     }
@@ -269,8 +293,24 @@ function Assert-AvmTerraformUtilityProviderMappingReview {
         '--mptf-var', ('calls_requiring_azapi={0}' -f (ConvertTo-Json -InputObject @($CallsRequiringAzapi) -Compress)),
         '--eval', 'local.provider_mapping_review'
     )
-    $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList $arguments `
-        -WorkingDirectory $Path -EnvVars $Options.EnvVars
+    try {
+        $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList $arguments `
+            -WorkingDirectory $Path -EnvVars $Options.EnvVars -TimeoutSec 180
+    }
+    catch {
+        $timeout = if ($_.Exception -is [System.TimeoutException]) {
+            $_.Exception
+        }
+        elseif ($_.Exception.InnerException -is [System.TimeoutException]) {
+            $_.Exception.InnerException
+        }
+        else {
+            $null
+        }
+        if ($null -eq $timeout) { throw }
+        Write-AvmLog "transform: utility-module provider review timed out for '$Path'; skipping provider-mapping review for this path." -Level Warning | Out-Null
+        return $facts
+    }
     try {
         $review = ConvertFrom-Json -InputObject $result.StdOut -AsHashtable -ErrorAction Stop
     }
