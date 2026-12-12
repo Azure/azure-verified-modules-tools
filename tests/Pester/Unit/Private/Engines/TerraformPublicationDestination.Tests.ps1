@@ -22,7 +22,7 @@ Describe 'Terraform publication App-only rulesets' {
 
     It 'rejects bypass actors other than exactly the AVM App: <Name>' -ForEach @(
         @{ Name = 'accepts the App alone'; Actors = @(@{ actor_type = 'Integration'; actor_id = 1049636; bypass_mode = 'always' }); Fails = $false }
-        @{ Name = 'hidden list'; Actors = $null; Fails = $true }
+        @{ Name = 'null list'; Actors = $null; Fails = $true }
         @{ Name = 'no bypass'; Actors = @(); Fails = $true }
         @{ Name = 'another App'; Actors = @(@{ actor_type = 'Integration'; actor_id = 1; bypass_mode = 'always' }); Fails = $true }
         @{ Name = 'App and a team'; Actors = @(
@@ -38,6 +38,20 @@ Describe 'Terraform publication App-only rulesets' {
             }
         }
         if ($Fails) { $assert | Should -Throw '*unexpected settings*' } else { $assert | Should -Not -Throw }
+    }
+
+    It 'fails closed when GitHub hides the bypass actors (App bypass: <AppBypass>)' -ForEach @(
+        @{ AppBypass = $true }
+        @{ AppBypass = $false }
+    ) {
+        $script:rule.Remove('bypass_actors')
+        {
+            & $script:module {
+                param($AppBypass)
+                Assert-AvmTerraformPublicationRuleset -Repository 'Azure/example' -Name 'Restrict release tag creation to AVM App' `
+                    -Token 'fixture-only' -AppBypass:$AppBypass -Target tag -Includes 'refs/tags/v[0-9]*.[0-9]*.[0-9]*' -Rules 'creation'
+            } $AppBypass
+        } | Should -Throw "Cannot read ruleset bypass actors for 'Restrict release tag creation to AVM App' in 'Azure/example'; check App permission."
     }
 
     It 'rejects an inactive App-only ruleset' {

@@ -101,6 +101,9 @@ function Assert-AvmTerraformPublicationRuleset {
         throw [AvmConfigurationException]::new("Repository '$Repository' lacks the '$Name' ruleset.")
     }
     $rule = Invoke-AvmTerraformPublicationApi -Endpoint "repos/$Repository/rulesets/$($match[0].id)" -Token $Token
+    if ($Token -and -not $rule.Contains('bypass_actors')) {
+        throw [AvmConfigurationException]::new("Cannot read ruleset bypass actors for '$Name' in '$Repository'; check App permission.")
+    }
     $bypass = $rule['bypass_actors']
     $appOnly = $bypass -is [array] -and $bypass.Count -eq 1 -and $bypass[0]['actor_type'] -ceq 'Integration' -and
     $bypass[0]['actor_id'] -eq 1049636 -and $bypass[0]['bypass_mode'] -ceq 'always'
