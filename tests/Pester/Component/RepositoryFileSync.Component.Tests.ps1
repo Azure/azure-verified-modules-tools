@@ -299,6 +299,7 @@ Describe 'First publishing-only policy projection' -Tag Component {
         $migration.RepositoryId = 1015344414
         $base = 'eff84fe32d733464cdcfeca0b15026bba44850cb'
         Mock Get-RepositoryBranchHead { 'eff84fe32d733464cdcfeca0b15026bba44850cb' }
+        Mock Test-RepositoryTerraformPublicationPending { $false }
         Mock Invoke-RepositoryFileSync { @{ Status = 'Planned' } }
 
         $result = Invoke-AvmPolicySyncForRepository -orgAndRepoName $repository `
@@ -310,6 +311,29 @@ Describe 'First publishing-only policy projection' -Tag Component {
             (($AllowedPaths | Sort-Object) -join ',') -ceq 'CODE_OF_CONDUCT.md,CONTRIBUTING.md,LICENSE,SECURITY.md,SUPPORT.md' -and
             (($GeneratedFiles.Keys | Sort-Object) -join ',') -ceq (($AllowedPaths | Sort-Object) -join ',')
         }
+    }
+
+    It 'respects staged publication history when applicable: <Name>' -ForEach @(
+        @{ Name = 'defers an undelivered snapshot'; Older = 'c'; Expected = 'DeferredPublication'; Writes = 0 }
+        @{ Name = 'allows a promoted snapshot'; Older = 'b'; Expected = 'Applied'; Writes = 1 }
+    ) {
+        $repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+        $migration = @{ Mode = 'publishing-only'; Repository = $repository; RepositoryId = 1015344414 }
+        $script:fixtureLineage = ('a' * 40) + "`n" + ($Older * 40)
+        Mock Get-RepositoryBranchHead { 'a' * 40 }
+        Mock Invoke-RepositoryGitHubApi {
+            @{ ref = 'refs/heads/avm-publisher/staging/v0.1.4'; object = @{ type = 'commit'; sha = 'b' * 40 } }
+        }
+        Mock Invoke-RepositoryGit { $script:fixtureLineage } -ParameterFilter { $Arguments[0] -eq 'rev-list' }
+        Mock Invoke-RepositoryGit {} -ParameterFilter { $Arguments[0] -in 'init', 'fetch' }
+        Mock Get-AvmPublishingPolicy { @{ GeneratedFiles = @{ LICENSE = '' }; PolicyBlobs = @{ LICENSE = '' } } }
+        Mock Invoke-RepositoryFileSync { @{ Status = 'Applied' } }
+
+        $result = Invoke-AvmPolicySyncForRepository -orgAndRepoName $repository `
+            -defaultBranch main -migration $migration -planOnly $false
+
+        $result.Status | Should -BeExactly $Expected
+        Should -Invoke Invoke-RepositoryFileSync -Exactly $Writes
     }
 }
 
