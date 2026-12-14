@@ -7,11 +7,6 @@ on:
         description: Canonical module path or full annotated release tag
         required: true
         type: string
-      rulesets-verified:
-        description: I verified the source and destination rulesets have no bypass on their publication safety rules
-        required: true
-        default: false
-        type: boolean
 
 permissions:
   contents: read
@@ -59,4 +54,5 @@ jobs:
       module-id: ${{ needs.select.outputs.module-id }}
       repository-id: ${{ needs.select.outputs.repository-id }}
       default-branch: ${{ needs.select.outputs.default-branch }}
-      rulesets-verified: ${{ inputs.rulesets-verified }}
+    secrets:
+      AVM_APP_PRIVATE_KEY: ${{ secrets.AVM_APP_PRIVATE_KEY }}

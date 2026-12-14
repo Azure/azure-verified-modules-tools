@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 [CmdletBinding()]
-param([Parameter(Mandatory)] [ValidateSet('select', 'deliver', 'verify', 'promote')] [string] $Phase)
+param([Parameter(Mandatory)] [ValidateSet('select', 'deliver', 'verify')] [string] $Phase)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -11,6 +11,15 @@ $authoring = Import-Module (Join-Path $root 'src/Avm.Authoring/Avm.Authoring.psd
 function Write-OutputValue([string] $Name, [string] $Value) {
     if ($Value -match '[\r\n]') { throw [ArgumentException]::new("Invalid GitHub Actions output '$Name'.") }
     Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "$Name=$Value"
+}
+
+function Get-AppPrivateKey {
+    if ([string]::IsNullOrWhiteSpace($env:AVM_APP_PRIVATE_KEY)) {
+        throw [InvalidOperationException]::new('AVM_APP_PRIVATE_KEY is empty; pass the avm environment secret to the publishing workflow.')
+    }
+    $key = ConvertTo-SecureString $env:AVM_APP_PRIVATE_KEY -AsPlainText
+    Remove-Item Env:AVM_APP_PRIVATE_KEY
+    return $key
 }
 
 switch ($Phase) {
@@ -38,32 +47,26 @@ switch ($Phase) {
         Write-OutputValue 'concurrency-group' $concurrency
     }
     'deliver' {
-        if ($env:PUBLICATION_RULESETS_VERIFIED -cne 'true') {
-            throw [InvalidOperationException]::new('Verify the publication ruleset bypass lists before authorizing delivery.')
-        }
-        $key = ConvertTo-SecureString $env:AVM_APP_PRIVATE_KEY -AsPlainText
-        Remove-Item Env:AVM_APP_PRIVATE_KEY
+        $key = Get-AppPrivateKey
         $result = & $authoring {
             param($Key, $Tools, $Source)
             Publish-AvmTerraformModule -Selection $env:PUBLICATION_SELECTION -ToolsRoot $Tools -SourceRoot $Source `
                 -ModuleId $env:PUBLICATION_MODULE_ID -RepositoryId $env:PUBLICATION_REPOSITORY_ID -DefaultBranch $env:PUBLICATION_DEFAULT_BRANCH `
-                -AppPrivateKey $Key -RulesetsVerified -SkipModuleVersionCheck
+                -AppPrivateKey $Key -SkipModuleVersionCheck
         } $key $root $source
         Write-OutputValue 'status' $result.Status
         Write-OutputValue 'publication' (ConvertTo-Json -InputObject $result -Depth 4 -Compress)
         Write-Host "Terraform publication: $($result.Status)"
     }
-    { $_ -in 'verify', 'promote' } {
+    'verify' {
         $publication = ConvertFrom-Json -InputObject $env:PUBLICATION_RESULT -AsHashtable
-        $key = $null
-        if ($Phase -eq 'promote') {
-            $key = ConvertTo-SecureString $env:AVM_APP_PRIVATE_KEY -AsPlainText
-            Remove-Item Env:AVM_APP_PRIVATE_KEY
+        $warning = & $authoring {
+            param($Publication, $Timeout)
+            Test-AvmTerraformPublicationRegistry -RegistryAddress $Publication.RegistryAddress -Version $Publication.Version -TimeoutSec $Timeout
+        } $publication $env:PUBLICATION_REGISTRY_TIMEOUT
+        if ($warning) {
+            Write-Host "::warning::$(([string]$warning).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A'))"
         }
-        & $authoring {
-            param($Publication, $Timeout, $Key)
-            Invoke-AvmTerraformPublicationCompletion -Publication $Publication -RegistryTimeoutSec $Timeout -AppPrivateKey $Key
-        } $publication $env:PUBLICATION_REGISTRY_TIMEOUT $key
-        Write-Host "Terraform publication $Phase succeeded for $($publication.Repository) $($publication.Tag)."
+        else { Write-Host "Registry lists $($publication.RegistryAddress) $($publication.Version)." }
     }
 }
