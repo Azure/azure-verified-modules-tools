@@ -459,6 +459,28 @@ Describe 'Terraform unit-test migration' {
             }
         }
 
+        It 'discovers fixtures with the legacy root target shape' {
+            $fixtureTarget = Join-Path $script:fixture.Root 'tests' 'fixtures' 'legacy'
+            $null = New-Item -ItemType Directory -Path $fixtureTarget -Force
+            Set-Content -LiteralPath (Join-Path $fixtureTarget 'main.tf') -Encoding utf8NoBOM -Value 'terraform {}'
+            $script:fixture.Targets = @(
+                [pscustomobject]@{ Path = $script:fixture.Root; Scope = 'root' }
+                [pscustomobject]@{ Path = $script:fixture.Child; Scope = 'module' }
+            )
+            $script:fixture.Scope.Owner = $script:fixture.Targets[0]
+            $script:fixture.After.test.run_modules.child = @{ kind = 'local'; dir = $fixtureTarget }
+            $script:fixture.After.modules[$fixtureTarget] = @{ variables = @{} }
+
+            Read-UnitMigrationInspection -Fixture $script:fixture
+            InModuleScope Avm.Authoring -Parameters @{ FixtureTarget = $fixtureTarget } {
+                param($FixtureTarget)
+                Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter {
+                    $allowed = ConvertFrom-Json (($ArgumentList[8] -replace '^allowed_module_directories=', ''))
+                    $allowed -ccontains $FixtureTarget
+                }
+            }
+        }
+
         It 'rejects a repository-local target outside tests fixtures' {
             $target = Join-Path $script:fixture.Root 'support' 'unknown'
             $null = New-Item -ItemType Directory -Path $target -Force

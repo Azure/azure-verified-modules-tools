@@ -65,6 +65,19 @@ function Test-AvmTerraformContainedDirectory {
     return $true
 }
 
+function Test-AvmTerraformRootModuleTarget {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [object] $Target
+    )
+
+    if ($null -ne $Target.PSObject.Properties['Profiles']) {
+        return $Target.Profiles -contains 'root'
+    }
+    return $null -ne $Target.PSObject.Properties['Scope'] -and $Target.Scope -ceq 'root'
+}
+
 function Test-AvmTerraformTestFixtureDirectory {
     [CmdletBinding()]
     [OutputType([bool])]
@@ -138,7 +151,7 @@ function Get-AvmTerraformUnitTestInspection {
             [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($directory)))
     }
     $fixtureRoots = @($ModuleTargets |
-            Where-Object { $_.Profiles -contains 'root' } |
+            Where-Object { Test-AvmTerraformRootModuleTarget -Target $_ } |
             ForEach-Object { $_.Path } |
             Sort-Object -Unique)
     foreach ($root in $fixtureRoots) {
@@ -1272,7 +1285,7 @@ function Get-AvmTerraformUnitTestPreservedProviderBinding {
     }
     $original = $Snapshot.Before.test
     $isTestFixture = @($ModuleTargets |
-            Where-Object { $_.Profiles -contains 'root' } |
+            Where-Object { Test-AvmTerraformRootModuleTarget -Target $_ } |
             Where-Object { Test-AvmTerraformTestFixtureDirectory -Root $_.Path -Path $path }).Count -gt 0
     $originalMapping = $null
     if ($original.runs[$RunName].mptf.attributes.Contains('providers')) {
@@ -2134,7 +2147,7 @@ function Invoke-AvmTerraformUnitTestMigration {
     $retainedPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($path in @($requiredProviders.Keys)) {
         $isTestFixture = @($ModuleTargets |
-                Where-Object { $_.Profiles -contains 'root' } |
+                Where-Object { Test-AvmTerraformRootModuleTarget -Target $_ } |
                 Where-Object { Test-AvmTerraformTestFixtureDirectory -Root $_.Path -Path $path }).Count -gt 0
         if ($requiredProviders[$path].Contains('modtm') -and $providerSources.ContainsKey($path) -and
             $providerSources[$path] -contains 'registry.terraform.io/azure/modtm' -and -not $isTestFixture) {
