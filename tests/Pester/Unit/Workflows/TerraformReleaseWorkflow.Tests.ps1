@@ -377,8 +377,7 @@ Describe 'Terraform publisher activation boundary' {
         $publish.concurrency.'cancel-in-progress' | Should -BeFalse
         $config.terraformMonorepo.testEnvironmentModules.Contains('avm-ptn-example-repo') | Should -BeTrue
         $repoSync | Should -Match "matrix\.monorepoTestIdentity && 'repository-sync-monorepo-test-identities'"
-        $publisher | Should -Match 'testEnvironmentModules\.Contains\(\$item\.ModuleId\)'
-        $publisher | Should -Match '"repository-sync-state-\$\(\$item\.ModuleId\)"'
+        $publisher | Should -Match ([regex]::Escape('} $work @($config.terraformMonorepo.testEnvironmentModules)'))
     }
 
     It 'checks the Registry for every publication without credentials, and warns when the step times out' {

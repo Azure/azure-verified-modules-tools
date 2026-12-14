@@ -31,18 +31,12 @@ switch ($Phase) {
                 Get-AvmTerraformPublicationWork -SourceRoot $Source -Selection $Selection -WindowDays $WindowDays
             } $source $env:PUBLICATION_SELECTION ([int]$env:PUBLICATION_WINDOW_DAYS))
         $config = Get-Content -LiteralPath (Join-Path $root 'repository-management/repository-config/config.json') -Raw | ConvertFrom-Json -AsHashtable
-        $matrix = @(foreach ($item in $work) {
-                [ordered]@{
-                    'module-id' = $item.ModuleId; selection = $item.Selection; 'repository-id' = $item.RepositoryId
-                    'default-branch' = $item.DefaultBranch
-                    'concurrency-group' = if ($config.terraformMonorepo.testEnvironmentModules.Contains($item.ModuleId)) {
-                        'repository-sync-monorepo-test-identities'
-                    }
-                    else { "repository-sync-state-$($item.ModuleId)" }
-                }
-            })
-        Write-OutputValue 'matrix' (ConvertTo-Json -InputObject $matrix -AsArray -Compress -Depth 3)
-        Write-Host "Terraform modules with publication work: $($matrix.Count)"
+        $matrix = & $authoring {
+            param($Work, $TestModules)
+            ConvertTo-AvmTerraformPublicationMatrix -Work $Work -TestEnvironmentModules $TestModules
+        } $work @($config.terraformMonorepo.testEnvironmentModules)
+        Write-OutputValue 'matrix' $matrix
+        Write-Host "Terraform modules with publication work: $($work.Count)"
     }
     'deliver' {
         $key = Get-AppPrivateKey
@@ -54,15 +48,12 @@ switch ($Phase) {
                     -ModuleId $env:PUBLICATION_MODULE_ID -RepositoryId $env:PUBLICATION_REPOSITORY_ID `
                     -DefaultBranch $env:PUBLICATION_DEFAULT_BRANCH -AppPrivateKey $Key
             } $key $root $source | ForEach-Object {
-                $results.Add([ordered]@{
-                        Status = $_.Status; Repository = $_.Repository; RegistryAddress = $_.RegistryAddress
-                        Version = $_.Version; Tag = $_.Tag; SourceTag = $_.SourceTag
-                    })
+                $results.Add($_)
                 Write-Host "Terraform publication $($_.Status): $($_.Repository) $($_.Tag)"
             }
         }
         finally {
-            Set-Content -LiteralPath $publications -Value (ConvertTo-Json -InputObject @($results) -AsArray -Compress -Depth 3)
+            Set-Content -LiteralPath $publications -Value (& $authoring { param($Results) ConvertTo-AvmTerraformPublicationRecord -Results $Results } $results.ToArray())
             if ($env:GITHUB_STEP_SUMMARY) {
                 Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value @($results | ForEach-Object {
                         "- $($_.Status): [$($_.Tag)](https://github.com/$($_.Repository)/releases/tag/$($_.Tag)) from [$($_.SourceTag)](https://github.com/Azure/avm/tree/$($_.SourceTag))"
@@ -72,15 +63,17 @@ switch ($Phase) {
     }
     'verify' {
         if (-not (Test-Path -LiteralPath $publications)) { return }
-        foreach ($publication in @(Get-Content -LiteralPath $publications -Raw | ConvertFrom-Json -AsHashtable)) {
+        $records = @(Get-Content -LiteralPath $publications -Raw | ConvertFrom-Json -AsHashtable)
+        foreach ($group in $records | Group-Object { $_.RegistryAddress }) {
+            $versions = @($group.Group | ForEach-Object { $_.Version })
             $warning = & $authoring {
-                param($Publication, $Timeout)
-                Test-AvmTerraformPublicationRegistry -RegistryAddress $Publication.RegistryAddress -Version $Publication.Version -TimeoutSec $Timeout
-            } $publication $env:PUBLICATION_REGISTRY_TIMEOUT
+                param($Address, $Versions, $Timeout)
+                Test-AvmTerraformPublicationRegistry -RegistryAddress $Address -Versions $Versions -TimeoutSec $Timeout
+            } $group.Name $versions $env:PUBLICATION_REGISTRY_TIMEOUT
             if ($warning) {
                 Write-Host "::warning::$(([string]$warning).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A'))"
             }
-            else { Write-Host "Registry lists $($publication.RegistryAddress) $($publication.Version)." }
+            else { Write-Host "Registry lists $($group.Name) $($versions -join ', ')." }
         }
     }
 }

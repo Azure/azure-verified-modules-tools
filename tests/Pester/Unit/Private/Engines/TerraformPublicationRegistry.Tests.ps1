@@ -2,10 +2,10 @@ BeforeAll {
     $root = Join-Path $PSScriptRoot '..' '..' '..' '..' '..'
     Import-Module (Join-Path $root 'src/Avm.Authoring/Avm.Authoring.psd1') -Force
 
-    function Invoke-RegistryFixture([int] $TimeoutSec = 20) {
-        InModuleScope Avm.Authoring -Parameters @{ TimeoutSec = $TimeoutSec } {
-            param($TimeoutSec)
-            Test-AvmTerraformPublicationRegistry -RegistryAddress 'Azure/avm-ptn-example-repo/azurerm' -Version '0.1.4' -TimeoutSec $TimeoutSec
+    function Invoke-RegistryFixture([int] $TimeoutSec = 20, [string[]] $Versions = @('0.1.4')) {
+        InModuleScope Avm.Authoring -Parameters @{ TimeoutSec = $TimeoutSec; Versions = $Versions } {
+            param($TimeoutSec, $Versions)
+            Test-AvmTerraformPublicationRegistry -RegistryAddress 'Azure/avm-ptn-example-repo/azurerm' -Versions $Versions -TimeoutSec $TimeoutSec
         }
     }
 }
@@ -36,6 +36,17 @@ Describe 'Terraform publication Registry listing' {
             '{"modules":[{"versions":[{"version":"0.1.4"}]}]}') | ForEach-Object { $script:responses.Enqueue($_) }
         Invoke-RegistryFixture | Should -BeNullOrEmpty
         Should -Invoke Invoke-AvmWebRequest -ModuleName Avm.Authoring -Exactly 5
+    }
+
+    It 'checks every version against each response and warns only for those still missing' {
+        @('{"modules":[{"versions":[{"version":"0.1.4"}]}]}', '{"modules":[{"versions":[{"version":"0.1.4"},{"version":"0.1.5"}]}]}') |
+            ForEach-Object { $script:responses.Enqueue($_) }
+        Invoke-RegistryFixture -Versions '0.1.4', '0.1.5' | Should -BeNullOrEmpty
+        Should -Invoke Invoke-AvmWebRequest -ModuleName Avm.Authoring -Exactly 2
+        Mock Start-Sleep -ModuleName Avm.Authoring { [Threading.Thread]::Sleep(1100) }
+        $script:responses.Enqueue('{"modules":[{"versions":[{"version":"0.1.4"}]}]}')
+        Invoke-RegistryFixture -TimeoutSec 2 -Versions '0.1.4', '0.1.5', '0.1.6' |
+            Should -Match '\ARegistry does not list Azure/avm-ptn-example-repo/azurerm 0\.1\.5, 0\.1\.6 yet: '
     }
 
     It 'warns when the version is not listed by the deadline' {

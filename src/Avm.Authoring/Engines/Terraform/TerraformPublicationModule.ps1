@@ -109,34 +109,77 @@ function Get-AvmTerraformPublicationWork {
         Get-AvmTerraformPublicationIdentity -Root $SourceRoot -Commit $main -ModulePath (Get-AvmTerraformPublicationModulePath -Selection $Selection)
     }
     else { Get-AvmTerraformMonorepoIndex -RepositoryRoot $SourceRoot }
+    $recent = @()
     if ($WindowDays -gt 0) {
         $since = [DateTimeOffset]::UtcNow.AddDays(-$WindowDays).ToUnixTimeSeconds()
-        $tags = (Invoke-AvmReleaseGit -Root $SourceRoot -Arguments @('for-each-ref', '--format=%(refname:lstrip=2) %(creatordate:unix)', 'refs/tags/tf/')).StdOut
-        $recent = @($tags -split '\r?\n' | Where-Object { $_ -cmatch '\A(?<path>tf/\S+)/[^/\s]+ (?<date>[0-9]+)\z' -and [long]$Matches.date -ge $since } |
-                ForEach-Object { ($_ -split ' ')[0] -replace '/[^/]+\z' })
-        $modules = @($modules | Where-Object { $recent -ccontains $_.ModulePath })
+        $tags = (Invoke-AvmReleaseGit -Root $SourceRoot -Arguments @('for-each-ref', '--format=%(refname) %(creatordate:unix)', 'refs/tags/tf/')).StdOut
+        $recent = @($tags -split '\r?\n' | Where-Object {
+                $_ -cmatch '\A(?<ref>refs/tags/tf/\S+/(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}) (?<date>[0-9]+)\z' -and [long]$Matches.date -ge $since
+            } | ForEach-Object { ($_ -split ' ')[0] })
+        $modules = @($modules | Where-Object { $path = "refs/tags/$($_.ModulePath)/"; $recent | Where-Object { $_.StartsWith($path, [StringComparison]::Ordinal) } })
     }
     foreach ($module in $modules) {
-        $repository = Invoke-AvmTerraformPublicationApi -Endpoint "repos/$($module.Repository)"
-        if ($repository['full_name'] -cne $module.Repository -or [string]$repository['id'] -cnotmatch '\A[1-9][0-9]*\z' -or
-            $repository['archived'] -ne $false -or $repository['disabled'] -ne $false -or $repository['private'] -ne $false) {
-            throw [InvalidOperationException]::new("The Terraform publishing repository '$($module.Repository)' could not be verified.")
-        }
-        $work = [IO.Directory]::CreateTempSubdirectory('avm-publish-plan-')
         try {
-            $plan = Get-AvmTerraformPublicationPlan -Root $SourceRoot -Main $main -Module $module -RepositoryId $repository['id'] `
-                -DefaultBranch $repository['default_branch'] -WorkRoot $work.FullName
-        }
-        finally { Remove-Item -LiteralPath $work.FullName -Recurse -Force -ProgressAction SilentlyContinue -ErrorAction Continue }
-        $requested = $plan.Rows | Where-Object { $_.Ref -ceq "refs/tags/$Selection" -and $_.Status -ceq 'Historical' }
-        if ($plan.Next -or $requested) {
-            [pscustomobject]@{
-                ModuleId = $module.ModuleId; Selection = if ($requested) { $Selection } else { $module.ModulePath }
-                RepositoryId = $repository['id']; DefaultBranch = $repository['default_branch']
+            $repository = Invoke-AvmTerraformPublicationApi -Endpoint "repos/$($module.Repository)"
+            if ($repository['full_name'] -cne $module.Repository -or [string]$repository['id'] -cnotmatch '\A[1-9][0-9]*\z' -or
+                $repository['archived'] -ne $false -or $repository['disabled'] -ne $false -or $repository['private'] -ne $false) {
+                throw [InvalidOperationException]::new("The Terraform publishing repository '$($module.Repository)' could not be verified.")
             }
+            $work = [IO.Directory]::CreateTempSubdirectory('avm-publish-plan-')
+            try {
+                $plan = Get-AvmTerraformPublicationPlan -Root $SourceRoot -Main $main -Module $module -RepositoryId $repository['id'] `
+                    -DefaultBranch $repository['default_branch'] -WorkRoot $work.FullName
+            }
+            finally { Remove-Item -LiteralPath $work.FullName -Recurse -Force -ProgressAction SilentlyContinue -ErrorAction Continue }
+        }
+        catch {
+            if ($Selection) { throw }
+            Write-AvmLog "Skipping $($module.ModuleId): $($_.Exception.Message)" -Level Warning
+            continue
+        }
+        $item = [pscustomobject]@{
+            ModuleId = $module.ModuleId; Selection = $module.ModulePath
+            RepositoryId = $repository['id']; DefaultBranch = $repository['default_branch']
+        }
+        if ($Selection -and $Selection -cne $module.ModulePath) {
+            $requested = $plan.Rows | Where-Object Ref -CEQ "refs/tags/$Selection"
+            if (-not $requested -or ($requested.Status -cne 'Historical' -and -not ($plan.Next -and $plan.Next.Ref -ceq $requested.Ref))) {
+                throw [AvmConfigurationException]::new("Requested tag '$Selection' is missing or is not the next pending Terraform publication.")
+            }
+            $item.Selection = $Selection
+            $item
+        }
+        elseif ($plan.Next -and ($WindowDays -le 0 -or ($plan.Rows | Where-Object { $_.Status -cne 'Historical' -and $recent -ccontains $_.Ref }))) {
+            $item
         }
         elseif ($plan.Blocked) { Write-AvmLog "$($module.ModuleId) is blocked at $($plan.Blocked.Ref): $($plan.Blocked.Reason)" -Level Warning }
     }
+}
+
+function ConvertTo-AvmTerraformPublicationMatrix {
+    param([object[]] $Work, [string[]] $TestEnvironmentModules)
+
+    ConvertTo-Json -Compress -InputObject @(foreach ($item in $Work) {
+            $group = if ($TestEnvironmentModules -ccontains $item.ModuleId) {
+                'repository-sync-monorepo-test-identities'
+            }
+            else { "repository-sync-state-$($item.ModuleId)" }
+            [ordered]@{
+                'module-id' = $item.ModuleId; selection = $item.Selection; 'repository-id' = $item.RepositoryId
+                'default-branch' = $item.DefaultBranch; 'concurrency-group' = $group
+            }
+        })
+}
+
+function ConvertTo-AvmTerraformPublicationRecord {
+    param([object[]] $Results)
+
+    ConvertTo-Json -Compress -InputObject @(foreach ($result in $Results) {
+            [ordered]@{
+                Status = $result.Status; Repository = $result.Repository; RegistryAddress = $result.RegistryAddress
+                Version = $result.Version; Tag = $result.Tag; SourceTag = $result.SourceTag
+            }
+        })
 }
 
 function Invoke-AvmTerraformPublicationQueue {
@@ -153,7 +196,6 @@ function Invoke-AvmTerraformPublicationQueue {
             throw [InvalidOperationException]::new("Terraform publication of '$modulePath' did not advance past $($result.Version).")
         }
         $result
-        if ($result.Status -ceq 'AlreadyPublished') { return }
-        $Selection = $modulePath
+        if ($Selection -cne $modulePath) { return }
     }
 }
