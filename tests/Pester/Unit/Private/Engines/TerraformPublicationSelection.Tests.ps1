@@ -106,8 +106,8 @@ Describe 'Terraform publication JSON arrays' {
             $json | Should -Match '\A\[(?!\[)'
             (ConvertFrom-Json $json -NoEnumerate).Count | Should -Be $Count
         }
-        @((ConvertFrom-Json $matrix).'concurrency-group') | Should -Be @(@('repository-sync-state-avm-ptn-m1', 'repository-sync-monorepo-test-identities') | Select-Object -First $Count)
-        @((ConvertFrom-Json $records).Version) | Should -Be @($items.Version)
+        @(ConvertFrom-Json $matrix | ForEach-Object { $_.'concurrency-group' }) | Should -Be @(@('repository-sync-state-avm-ptn-m1', 'repository-sync-monorepo-test-identities') | Select-Object -First $Count)
+        @(ConvertFrom-Json $records | ForEach-Object { $_.Version }) | Should -Be @($items | ForEach-Object { $_.Version })
     }
 }
 Describe 'Terraform publication queue' {
