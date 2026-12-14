@@ -81,26 +81,18 @@ function Get-AvmTerraformPublicationDestinationState {
         'origin', "${defaultRef}:$snapshotRef") -Remote
     $tip = (Invoke-AvmReleaseGit -Root $Root -Arguments @('rev-parse', $snapshotRef)).StdOut.Trim()
     $lineage = (Invoke-AvmReleaseGit -Root $Root -Arguments @('rev-list', '--first-parent', $tip)).StdOut -split '\r?\n'
-    $staging = (Invoke-AvmReleaseGit -Root $Root -Arguments @('ls-remote', '--refs', 'origin', 'refs/heads/avm-publisher/staging/*') -Remote).StdOut
-    $pending = @(foreach ($line in $staging -split '\r?\n' | Where-Object { $_ }) {
-            if ($line -cnotmatch '\A(?<commit>[0-9a-f]{40})\trefs/heads/avm-publisher/staging/(?<tag>v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})\z') {
-                throw [AvmConfigurationException]::new('Invalid staging ref in Terraform publication destination.')
-            }
-            if ($lineage -cnotcontains $Matches.commit) { $Matches.tag }
-        })
-    if ($pending.Count -gt 1) { throw [AvmConfigurationException]::new('Multiple undelivered Terraform publications are staged.') }
     $legacy = @{}
     $legacyRefs = Get-AvmReleaseRemoteTags -Root $Root -Pattern 'refs/tags/*' -IncludeObjectId
     foreach ($name in $legacyRefs.Keys) {
         $entry = $legacyRefs[$name]
         $legacy[$name] = $entry.Commit
         if ($name -cmatch '\Av(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}\z' -and
-            $entry.ObjectId -cne $entry.Commit -and $lineage -cnotcontains $entry.Commit -and $pending -cnotcontains $name) {
+            $entry.ObjectId -cne $entry.Commit -and $lineage -cnotcontains $entry.Commit) {
             $null = Invoke-AvmReleaseGit -Root $Root -Arguments @('fetch', '--no-tags', '--no-recurse-submodules', '--depth=1', 'origin',
                 "refs/tags/$name") -Remote
             $subject = (Invoke-AvmReleaseGit -Root $Root -Arguments @('show', '-s', '--format=%s', $entry.Commit)).StdOut.Trim()
             if ($subject -ceq "Publish $name") {
-                throw [AvmConfigurationException]::new("Publisher-owned tag '$name' is not staged or delivered.")
+                throw [AvmConfigurationException]::new("Publisher-owned tag '$name' is not on the default branch.")
             }
         }
     }
@@ -108,9 +100,9 @@ function Get-AvmTerraformPublicationDestinationState {
             $releases = Invoke-AvmTerraformPublicationApi -Endpoint "repos/$Repository/releases?per_page=100&page=$page"
             if ($releases -isnot [array]) { throw [AvmConfigurationException]::new("Invalid GitHub Release list for '$Repository'.") }
             foreach ($release in $releases) {
-                if ($release['draft'] -eq $false -and $release['tag_name'] -cnotin $pending) { $release['tag_name'] }
+                if ($release['draft'] -eq $false) { $release['tag_name'] }
             }
             if ($releases.Count -lt 100) { break }
         })
-    return [pscustomobject]@{ Parent = $tip; LegacyTags = $legacy; Published = $published; Pending = $pending }
+    return [pscustomobject]@{ Parent = $tip; LegacyTags = $legacy; Published = $published }
 }

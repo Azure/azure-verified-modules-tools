@@ -33,7 +33,7 @@ function Get-AvmTerraformPublicationPin {
     $sections = $raw -csplit "`n`n", 4
     if ($sections.Count -ne 4 -or $sections[1] -cne "Publish $Tag" -or
         $sections[0] -cnotmatch '\Atree (?<tree>[0-9a-f]{40})\nparent (?<parent>[0-9a-f]{40})\nauthor [^\n]+\ncommitter [^\n]+ (?<epoch>[0-9]+) \+0000\z') {
-        throw [AvmConfigurationException]::new("Conflicting branch, staging ref or tag for '$Tag': no pinned publication commit.")
+        throw [AvmConfigurationException]::new("Conflicting branch or tag for '$Tag': no pinned publication commit.")
     }
     return @{
         Commit     = $commit; Tree = $Matches.tree; Parent = $Matches.parent; Epoch = $Matches.epoch
@@ -74,13 +74,9 @@ function Publish-AvmTerraformPublication {
     $version = $Matches.version
     $tag = "v$version"
     $defaultRef = "refs/heads/$DefaultBranch"
-    $stagingRef = "refs/heads/avm-publisher/staging/$tag"
     $tagRef = "refs/tags/$tag"
     $aliasRef = "refs/tags/$version"
-    if ($defaultRef.StartsWith('refs/heads/avm-publisher/staging/', [StringComparison]::Ordinal)) {
-        throw [AvmConfigurationException]::new('The default branch must be outside the staging namespace.')
-    }
-    if (-not $PSCmdlet.ShouldProcess("$Repository ($RepositoryId)", "Stage and deliver $tag")) { return }
+    if (-not $PSCmdlet.ShouldProcess("$Repository ($RepositoryId)", "Publish $tag")) { return }
 
     $root = (Resolve-Path -LiteralPath $Projection.ObjectRepository).ProviderPath
     $git = Get-AvmApplicationPath -Name git
@@ -113,10 +109,10 @@ function Publish-AvmTerraformPublication {
         while ($true) {
             $refs = @{}
             $listing = Invoke-AvmTerraformPublicationGit @gitContext -AuthEnvironment $authEnv -Read `
-                -GitArgs @('ls-remote', '--refs', $remote, $defaultRef, $stagingRef, $tagRef, $aliasRef)
+                -GitArgs @('ls-remote', '--refs', $remote, $defaultRef, $tagRef, $aliasRef)
             foreach ($line in $listing -split '\r?\n' | Where-Object { $_ }) {
                 if ($line -cnotmatch '\A([0-9a-f]{40})\t(.+)\z' -or
-                    $Matches[2] -cnotin $defaultRef, $stagingRef, $tagRef, $aliasRef -or $refs.ContainsKey($Matches[2])) {
+                    $Matches[2] -cnotin $defaultRef, $tagRef, $aliasRef -or $refs.ContainsKey($Matches[2])) {
                     throw [AvmConfigurationException]::new('Unexpected refs in Terraform publication destination.')
                 }
                 $refs[$Matches[2]] = $Matches[1]
@@ -131,7 +127,8 @@ function Publish-AvmTerraformPublication {
                 if ((Invoke-AvmTerraformPublicationGit @gitContext -GitArgs @('rev-parse', 'FETCH_HEAD')).Trim() -cne $default) {
                     throw [AvmConfigurationException]::new('Default branch changed during Terraform publication.')
                 }
-                $pinRef = if ($refs[$stagingRef]) { $stagingRef } elseif ($refs[$tagRef]) { $tagRef }
+                $tip = (Invoke-AvmTerraformPublicationGit @gitContext -GitArgs @('show', '-s', '--format=%s', $default)).Trim()
+                $pinRef = if ($refs[$tagRef]) { $tagRef } elseif ($tip -ceq "Publish $tag") { $defaultRef }
                 $tree = $ValidatedTree
                 $parent = $ExpectedParent
                 $tools = $ToolsRevision
@@ -205,11 +202,10 @@ function Publish-AvmTerraformPublication {
                     }
                 }
             }
-            if ($refs[$defaultRef] -cne $default -or
-                ($refs[$stagingRef] -and $refs[$stagingRef] -cne $candidate) -or
-                ($refs[$tagRef] -and $refs[$tagRef] -cne $tagObject) -or
-                ($refs[$tagRef] -and -not $refs[$stagingRef] -and -not $delivered)) {
-                throw [AvmConfigurationException]::new("Conflicting branch, staging ref or tag for '$tag'.")
+            $delivered = $delivered -or $refs[$defaultRef] -ceq $candidate
+            if ($refs[$defaultRef] -cnotin $default, $candidate -or
+                ($refs[$tagRef] -and $refs[$tagRef] -cne $tagObject) -or ($refs[$tagRef] -and -not $delivered)) {
+                throw [AvmConfigurationException]::new("Conflicting branch or tag for '$tag'.")
             }
             $release = Get-AvmTerraformPublicationRelease -Endpoint $releaseEndpoint -Token $token -Tag $tag
             if ($release -and (-not $refs[$tagRef] -or $release['name'] -cne $tag -or
@@ -219,21 +215,20 @@ function Publish-AvmTerraformPublication {
                 throw [AvmConfigurationException]::new("Conflicting GitHub Release for '$tag'.")
             }
             $complete = $release -and -not $release['draft']
-            if ($delivered -and (-not $refs[$tagRef] -or -not $complete)) {
+            if ($delivered -and $refs[$defaultRef] -cne $candidate -and (-not $refs[$tagRef] -or -not $complete)) {
                 throw [AvmConfigurationException]::new("Delivered commit for '$tag' has a missing tag or complete Release.")
             }
             if ($complete) {
                 return [pscustomobject]@{
-                    Status            = if ($delivered) { 'Delivered' } else { 'AwaitingRegistry' }
-                    Tag               = $tag
-                    Commit            = $candidate
-                    TagObject         = $tagObject
-                    Tree              = $tree
-                    Parent            = $parent
-                    ReleaseBodySha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($releaseBody))).ToLowerInvariant()
+                    Status    = if ($refs[$defaultRef] -ceq $candidate) { 'Published' } else { 'Delivered' }
+                    Tag       = $tag
+                    Commit    = $candidate
+                    TagObject = $tagObject
+                    Tree      = $tree
+                    Parent    = $parent
                 }
             }
-            $next = if (-not $refs[$stagingRef]) { $stagingRef } elseif (-not $refs[$tagRef]) { $tagRef } else { 'Release' }
+            $next = if (-not $delivered) { $defaultRef } elseif (-not $refs[$tagRef]) { $tagRef } else { 'Release' }
             if ($attempted.ContainsKey($next)) {
                 throw [InvalidOperationException]::new("Terraform publication could not verify the write of '$next'.")
             }
@@ -254,10 +249,10 @@ function Publish-AvmTerraformPublication {
                 }
             }
             else {
-                $object = if ($next -ceq $stagingRef) { $candidate } else { $tagObject }
+                $object, $lease = if ($next -ceq $defaultRef) { $candidate, $default } else { $tagObject, '' }
                 try {
                     $null = Invoke-AvmTerraformPublicationGit @gitContext -AuthEnvironment $authEnv `
-                        -GitArgs @('push', "--force-with-lease=${next}:", $remote, "${object}:$next")
+                        -GitArgs @('push', "--force-with-lease=${next}:$lease", $remote, "${object}:$next")
                 }
                 catch [TimeoutException], [InvalidOperationException] {
                     Write-AvmLog "Write of '$next' was not confirmed: $($_.Exception.Message) Checking the remote ref without retrying." -Level Warning

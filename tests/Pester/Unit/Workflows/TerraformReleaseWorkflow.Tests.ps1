@@ -371,45 +371,31 @@ Describe 'Terraform publisher activation boundary' {
         $runtime | Should -Match 'github\.ref_protected'
     }
 
-    It 'requires verification success before issuing credentials for promotion' {
-        $runtime | Should -Match '(?m)^    needs: \[deliver, verify\]\r?$'
-        $verify = ($runtime -split '(?m)^  (?:verify|promote):\r?$', 3)[1]
-        $verify | Should -Match 'Invoke-TerraformPublicationWorkflow.ps1 -Phase verify'
-        $verify | Should -Not -Match 'secrets\.|AVM_APP_PRIVATE_KEY'
-        $verifyJob = (ConvertFrom-Yaml $runtime).jobs.verify
-        $verifyJob.'timeout-minutes' | Should -Be 7
-        $verifyJob.steps[-1].env.PUBLICATION_REGISTRY_TIMEOUT | Should -Be '300'
+    It 'checks the Registry only after publishing, without credentials and without failing the run' {
+        $jobs = (ConvertFrom-Yaml $runtime).jobs
+        @($jobs.Keys | Sort-Object) | Should -Be @('deliver', 'report', 'verify')
+        $jobs.verify.needs | Should -BeExactly 'deliver'
+        $jobs.verify.if | Should -BeExactly "needs.deliver.outputs.status == 'Published'"
+        $jobs.verify.'continue-on-error' | Should -BeTrue
+        $jobs.verify.'timeout-minutes' * 60 | Should -BeGreaterThan ([int]$jobs.verify.steps[-1].env.PUBLICATION_REGISTRY_TIMEOUT)
+        $jobs.verify.steps[-1].env.PUBLICATION_REGISTRY_TIMEOUT | Should -Be '300'
+        ($jobs.verify | ConvertTo-Json -Depth 6) | Should -Not -Match 'secrets\.|AVM_APP_PRIVATE_KEY'
     }
-
-    It 'promotes only when verify succeeded: verify <Verify>' -ForEach @(
-        @{ Verify = 'success'; Promotes = $true }
-        @{ Verify = 'failure'; Promotes = $false }
-        @{ Verify = 'skipped'; Promotes = $false }
-        @{ Verify = 'cancelled'; Promotes = $false }
-    ) {
-        $condition = (ConvertFrom-Yaml $runtime).jobs.promote.if
-        $condition | Should -Not -Match 'always\(\)|failure\(\)|cancelled\(\)'
-        $evaluated = $condition -replace "needs\.deliver\.result", "'success'" -replace "needs\.verify\.result", "'$Verify'" `
-            -replace '==', '-eq' -replace '&&', '-and'
-        $evaluated | Should -Match "\A(?:'\w+' -eq '\w+'(?: -and )?)+\z"
-        [bool](& ([scriptblock]::Create($evaluated))) | Should -Be $Promotes
-    }
-
-    It 'passes only the App key secret to the environment-scoped writer jobs' {
+    It 'passes only the App key secret to the environment-scoped writer job' {
         $callee = ConvertFrom-Yaml $runtime
         @($callee.on.workflow_call.secrets.Keys) | Should -Be @('AVM_APP_PRIVATE_KEY')
         $publish = (ConvertFrom-Yaml $workflow).jobs.publish
         $publish.secrets | Should -BeOfType [Collections.IDictionary]
         @($publish.secrets.Keys) | Should -Be @('AVM_APP_PRIVATE_KEY')
         $publish.secrets.AVM_APP_PRIVATE_KEY | Should -BeExactly '${{ secrets.AVM_APP_PRIVATE_KEY }}'
-        foreach ($job in 'deliver', 'promote') { $callee.jobs[$job].environment | Should -BeExactly 'avm' }
+        $callee.jobs.deliver.environment | Should -BeExactly 'avm'
     }
 
-    It 'fails <Phase> early when the App key is empty' -ForEach @(@{ Phase = 'deliver' }, @{ Phase = 'promote' }) {
+    It 'fails delivery early when the App key is empty' {
         $script = Join-Path $root 'scripts/Invoke-TerraformPublicationWorkflow.ps1'
         $output = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -Command @"
 `$env:AVM_APP_PRIVATE_KEY = ''; `$env:PUBLICATION_RESULT = '{}'
-& '$script' -Phase $Phase
+& '$script' -Phase deliver
 "@ 2>&1
         $LASTEXITCODE | Should -Not -Be 0
         ($output -join "`n") | Should -Match 'AVM_APP_PRIVATE_KEY is empty; pass the avm environment secret'

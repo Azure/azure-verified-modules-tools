@@ -307,12 +307,10 @@ Registry still reads the standalone repository. The publisher uses the existing
 AVM App and shares repo sync's lock. Repo sync owns the publishing repository's
 rulesets; the publisher does not check them.
 
-The workflow stages the snapshot and writes the legacy tag and Release. It
-advances the default branch only after `terraform init` installs the exact
-version from the public Registry and verifies its content. During the HCP
-Terraform outage, a Registry check that cannot finish within five minutes only
-warns; a content mismatch still fails. If verification fails, leave the existing
-tag and Release alone and retry the same dispatch.
+The workflow fast-forwards the default branch to the snapshot, then writes the
+legacy tag and Release. If it is interrupted, retry the same dispatch; it resumes
+from the remote state. It then checks for up to five minutes that the public
+Registry lists the version, and only warns if it does not.
 Escalate conflicting state or Registry issues to AVM engineering owners.
 
 ---
