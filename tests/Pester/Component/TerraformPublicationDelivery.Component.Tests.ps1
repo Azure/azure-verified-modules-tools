@@ -188,7 +188,32 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
         (Publish-Fixture).Status | Should -BeExactly 'Delivered'
         $script:state.Writes | Should -HaveCount 3
         $script:state.Releases = @()
-        { Publish-Fixture } | Should -Throw '*missing tag or complete Release*'
+        (Publish-Fixture).Status | Should -BeExactly 'Published'
+        $script:state.Writes[-1] | Should -BeExactly 'Release'
+        (Invoke-FixtureGit $script:state.Remote @('rev-parse', 'refs/heads/main')) | Should -BeExactly $later
+    }
+
+    It 'finishes a publication interrupted at <boundary> after a later policy commit, without moving main' -ForEach @(
+        @{ boundary = 'refs/heads/main' }
+        @{ boundary = 'refs/tags/v0.1.4' }
+        @{ boundary = 'Release' }
+    ) {
+        $script:state.Interrupt = $boundary
+        { Publish-Fixture } | Should -Throw '*Publication interrupted*'
+        $script:state.Interrupt = ''
+        $published = Invoke-FixtureGit $script:state.Remote @('rev-parse', 'refs/heads/main')
+        $policy = Invoke-FixtureGit $script:state.Remote @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+            'commit-tree', "$published^{tree}", '-p', $published, '-m', 'policy sync')
+        $null = Invoke-FixtureGit $script:state.Remote @('update-ref', 'refs/heads/main', $policy)
+        $script:request.ExpectedParent = $policy
+
+        $result = Publish-Fixture
+        $result.Commit | Should -BeExactly $published
+        (Invoke-FixtureGit $script:state.Remote @('rev-parse', 'refs/heads/main')) | Should -BeExactly $policy
+        (Invoke-FixtureGit $script:state.Remote @('rev-parse', 'refs/tags/v0.1.4^{commit}')) | Should -BeExactly $published
+        $script:state.Releases | Should -HaveCount 1
+        $script:state.Releases[0].target_commitish | Should -BeExactly $published
+        ($script:state.Writes -join ',') | Should -BeExactly 'refs/heads/main,refs/tags/v0.1.4,Release'
     }
 
     It 'recovers the pinned candidate and Release from a fresh Tools revision' {

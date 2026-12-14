@@ -21,14 +21,14 @@ function Invoke-AvmTerraformPublicationGit {
 
 function Get-AvmTerraformPublicationPin {
     param([hashtable] $GitContext, [hashtable] $AuthEnvironment, [string] $Remote,
-        [string] $Ref, [string] $Object, [string] $Tag)
+        [string] $Ref, [string] $Object, [string] $Tag, [string] $Commit)
 
     $null = Invoke-AvmTerraformPublicationGit @GitContext -AuthEnvironment $AuthEnvironment -Read `
         -GitArgs @('fetch', '--no-tags', '--no-recurse-submodules', $Remote, $Ref)
     if ((Invoke-AvmTerraformPublicationGit @GitContext -GitArgs @('rev-parse', 'FETCH_HEAD')).Trim() -cne $Object) {
         throw [AvmConfigurationException]::new("Publication ref '$Ref' changed during recovery.")
     }
-    $commit = (Invoke-AvmTerraformPublicationGit @GitContext -GitArgs @('rev-parse', "$Object^{commit}")).Trim()
+    $commit = if ($Commit) { $Commit } else { (Invoke-AvmTerraformPublicationGit @GitContext -GitArgs @('rev-parse', "$Object^{commit}")).Trim() }
     $raw = Invoke-AvmTerraformPublicationGit @GitContext -GitArgs @('cat-file', 'commit', $commit)
     $sections = $raw -csplit "`n`n", 4
     if ($sections.Count -ne 4 -or $sections[1] -cne "Publish $Tag" -or
@@ -127,8 +127,9 @@ function Publish-AvmTerraformPublication {
                 if ((Invoke-AvmTerraformPublicationGit @gitContext -GitArgs @('rev-parse', 'FETCH_HEAD')).Trim() -cne $default) {
                     throw [AvmConfigurationException]::new('Default branch changed during Terraform publication.')
                 }
-                $tip = (Invoke-AvmTerraformPublicationGit @gitContext -GitArgs @('show', '-s', '--format=%s', $default)).Trim()
-                $pinRef = if ($refs[$tagRef]) { $tagRef } elseif ($tip -ceq "Publish $tag") { $defaultRef }
+                $recent = Invoke-AvmTerraformPublicationGit @gitContext -GitArgs @('log', '--first-parent', '-n', '50', '--format=%H %s', $default)
+                $published = @($recent -split '\r?\n' | Where-Object { $_ -ceq "$($_.Split(' ')[0]) Publish $tag" }) | Select-Object -First 1
+                $pinRef = if ($refs[$tagRef]) { $tagRef } elseif ($published) { $defaultRef }
                 $tree = $ValidatedTree
                 $parent = $ExpectedParent
                 $tools = $ToolsRevision
@@ -140,7 +141,8 @@ function Publish-AvmTerraformPublication {
                 $trailers = @($Projection.Trailers | Sort-Object -Culture en-US -CaseSensitive -Unique)
                 if ($pinRef) {
                     $pin = Get-AvmTerraformPublicationPin -GitContext $gitContext -AuthEnvironment $authEnv `
-                        -Remote $remote -Ref $pinRef -Object $refs[$pinRef] -Tag $tag
+                        -Remote $remote -Ref $pinRef -Object $refs[$pinRef] -Tag $tag `
+                        -Commit $(if ($pinRef -ceq $defaultRef) { $published.Split(' ')[0] })
                     if ($pin.Provenance -isnot [Collections.IDictionary] -or
                         $pin.Provenance['policyBlobs'] -isnot [Collections.IDictionary] -or
                         $pin.Provenance['releaseLinks'] -isnot [array] -or
@@ -215,12 +217,9 @@ function Publish-AvmTerraformPublication {
                 throw [AvmConfigurationException]::new("Conflicting GitHub Release for '$tag'.")
             }
             $complete = $release -and -not $release['draft']
-            if ($delivered -and $refs[$defaultRef] -cne $candidate -and (-not $refs[$tagRef] -or -not $complete)) {
-                throw [AvmConfigurationException]::new("Delivered commit for '$tag' has a missing tag or complete Release.")
-            }
             if ($complete) {
                 return [pscustomobject]@{
-                    Status    = if ($refs[$defaultRef] -ceq $candidate) { 'Published' } else { 'Delivered' }
+                    Status    = if ($attempted.Count -or $refs[$defaultRef] -ceq $candidate) { 'Published' } else { 'Delivered' }
                     Tag       = $tag
                     Commit    = $candidate
                     TagObject = $tagObject

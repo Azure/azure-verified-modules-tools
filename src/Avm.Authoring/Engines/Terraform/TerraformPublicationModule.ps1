@@ -76,8 +76,7 @@ function Publish-AvmTerraformModule {
             -SourceTimestamp ([DateTimeOffset]::FromUnixTimeSeconds([long]$epoch)) -ValidatedTree $projection.Tree `
             -Projection $projection -PolicyPaths @($policy.PolicyBlobs.Keys) -PullRequests $pullRequests -AppPrivateKey $AppPrivateKey -Confirm:$false
         $result | Add-Member -NotePropertyMembers @{
-            Repository = $module.Repository; RepositoryId = $RepositoryId; DefaultBranch = $DefaultBranch
-            RegistryAddress = $module.RegistryAddress; Version = $next.Version; SourceTag = $tag
+            Repository = $module.Repository; RegistryAddress = $module.RegistryAddress; Version = $next.Version; SourceTag = $tag
         } -PassThru
     }
     finally {

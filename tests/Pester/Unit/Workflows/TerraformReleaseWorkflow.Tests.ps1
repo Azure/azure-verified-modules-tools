@@ -377,7 +377,7 @@ Describe 'Terraform publisher activation boundary' {
         $jobs.verify.needs | Should -BeExactly 'deliver'
         $jobs.verify.if | Should -BeExactly "needs.deliver.outputs.status == 'Published'"
         $jobs.verify.'continue-on-error' | Should -BeTrue
-        $jobs.verify.'timeout-minutes' * 60 | Should -BeGreaterThan ([int]$jobs.verify.steps[-1].env.PUBLICATION_REGISTRY_TIMEOUT)
+        $jobs.verify.Contains('timeout-minutes') | Should -BeFalse -Because 'a job timeout cancels instead of warning'
         $jobs.verify.steps[-1].env.PUBLICATION_REGISTRY_TIMEOUT | Should -Be '300'
         ($jobs.verify | ConvertTo-Json -Depth 6) | Should -Not -Match 'secrets\.|AVM_APP_PRIVATE_KEY'
     }
