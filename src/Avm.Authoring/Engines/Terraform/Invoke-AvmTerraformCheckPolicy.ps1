@@ -27,6 +27,9 @@ function Invoke-AvmTerraformPolicyExample {
         $envVars = ConvertFrom-AvmDotEnv -Path (Join-Path $Example.StagedPath '.env')
         $envVars = Get-AvmTerraformAuthenticationEnvironment -Environment $envVars
         $terraformEnv = Get-AvmTerraformPolicyEnvironment -StageRoot $Example.StageRoot -Environment $envVars
+        if (-not $terraformEnv.ContainsKey('TF_PLUGIN_CACHE_DIR')) {
+            $terraformEnv.TF_PLUGIN_CACHE_DIR = Get-AvmTerraformPluginCachePath
+        }
 
         $terraformLock = Lock-AvmTerraformPluginCache `
             -WorkingDirectory $Example.StagedPath `

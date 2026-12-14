@@ -250,6 +250,7 @@ Describe 'Invoke-AvmTerraformCheckPolicy' -Tag Component {
             }
             Mock Get-AvmFolder { $Cache }
             Mock Lock-AvmTerraformPluginCache {
+                $EnvVars.TF_PLUGIN_CACHE_DIR | Should -BeExactly (Join-Path $Cache 'terraform-plugin-cache')
                 $script:providerCacheLock = [System.IO.MemoryStream]::new()
                 $script:providerCacheLock
             }
@@ -314,6 +315,7 @@ Describe 'Invoke-AvmTerraformCheckPolicy' -Tag Component {
         foreach ($terraformCall in @($probe.Calls[1], $probe.Calls[2], $probe.Calls[3])) {
             $terraformCall.CacheLockHeld | Should -BeTrue
             $terraformCall.ModuleCacheSeeded | Should -BeTrue
+            $terraformCall.EnvVars.TF_PLUGIN_CACHE_DIR | Should -BeExactly (Join-Path $probe.Cache 'terraform-plugin-cache')
             $terraformCall.EnvVars.ARM_SKIP_PROVIDER_REGISTRATION | Should -Be 'true'
             $terraformCall.EnvVars.ARM_RESOURCE_PROVIDER_REGISTRATIONS | Should -Be 'legacy'
             $terraformCall.EnvVars.TF_DATA_DIR | Should -BeLike '*policy-stage*data'
