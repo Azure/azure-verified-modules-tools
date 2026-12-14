@@ -26,12 +26,12 @@ Describe 'Terraform publication work selection' {
             [pscustomobject]@{
                 StdOut = @(
                     "refs/tags/tf/ptn/fresh/0.1.5 $now", "refs/tags/tf/ptn/fresh/0.1.4 $old", "refs/tags/tf/ptn/stale/preview $now"
-                    "refs/tags/tf/ptn/stale/0.1.0 $old", "refs/tags/tf/ptn/done/0.2.0 $now"
+                    "refs/tags/tf/ptn/stale/0.1.0 $old", "refs/tags/tf/ptn/done/0.2.0 $now", "refs/tags/tf/ptn/rejected/0.2.0 $now"
                 ) -join "`n"
             }
         }
         Mock Get-AvmTerraformMonorepoIndex -ModuleName Avm.Authoring {
-            foreach ($name in 'fresh', 'stale', 'done', 'idle') {
+            foreach ($name in 'fresh', 'stale', 'done', 'rejected', 'idle') {
                 [pscustomobject]@{ ModuleId = "avm-ptn-$name"; ModulePath = "tf/ptn/$name"; Repository = "Azure/terraform-azurerm-avm-ptn-$name" }
             }
         }
@@ -48,6 +48,7 @@ Describe 'Terraform publication work selection' {
                     'avm-ptn-fresh' { & $row '0.1.3' 'Historical'; & $row '0.1.4' 'Pending'; & $row '0.1.5' 'Pending' }
                     'avm-ptn-stale' { & $row '0.1.0' 'Pending' }
                     'avm-ptn-done' { & $row '0.1.9' 'Pending'; & $row '0.2.0' 'Historical' }
+                    'avm-ptn-rejected' { & $row '0.1.0' 'Pending'; & $row '0.2.0' 'Rejected' }
                     default { & $row '0.1.0' 'Historical' }
                 })
             [pscustomobject]@{ Rows = $rows; Next = $rows | Where-Object Status -EQ 'Pending' | Select-Object -First 1; Blocked = $null }
@@ -56,12 +57,12 @@ Describe 'Terraform publication work selection' {
 
     It 'backfills every module and returns only those with pending versions' {
         $work = @(& $script:module { Get-AvmTerraformPublicationWork -SourceRoot $TestDrive -WindowDays 0 })
-        $work.ModuleId | Should -Be @('avm-ptn-fresh', 'avm-ptn-stale', 'avm-ptn-done')
-        $work.Selection | Should -Be @('tf/ptn/fresh', 'tf/ptn/stale', 'tf/ptn/done')
-        Should -Invoke Get-AvmTerraformPublicationPlan -ModuleName Avm.Authoring -Exactly 4
+        $work.ModuleId | Should -Be @('avm-ptn-fresh', 'avm-ptn-stale', 'avm-ptn-done', 'avm-ptn-rejected')
+        $work.Selection | Should -Be @('tf/ptn/fresh', 'tf/ptn/stale', 'tf/ptn/done', 'tf/ptn/rejected')
+        Should -Invoke Get-AvmTerraformPublicationPlan -ModuleName Avm.Authoring -Exactly 5
     }
 
-    It 'admits a module hourly only for a recent, unpublished canonical tag, publishing older versions first' {
+    It 'admits a module hourly only for a recent pending canonical tag, publishing older versions first' {
         $work = @(& $script:module { Get-AvmTerraformPublicationWork -SourceRoot $TestDrive -WindowDays 7 })
         $work.ModuleId | Should -Be @('avm-ptn-fresh')
         $work.Selection | Should -Be @('tf/ptn/fresh')
@@ -74,7 +75,7 @@ Describe 'Terraform publication work selection' {
         }
         Mock Write-AvmLog -ModuleName Avm.Authoring {}
         $work = @(& $script:module { Get-AvmTerraformPublicationWork -SourceRoot $TestDrive -WindowDays 0 })
-        $work.ModuleId | Should -Be @('avm-ptn-fresh', 'avm-ptn-done')
+        $work.ModuleId | Should -Be @('avm-ptn-fresh', 'avm-ptn-done', 'avm-ptn-rejected')
         Should -Invoke Write-AvmLog -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter { $Message -like '*avm-ptn-stale*fetch failed*' }
         { & $script:module { Get-AvmTerraformPublicationWork -SourceRoot $TestDrive -Selection 'tf/ptn/stale' } } | Should -Throw '*fetch failed*'
     }

@@ -34,7 +34,7 @@ switch ($Phase) {
         $matrix = & $authoring {
             param($Work, $TestModules)
             ConvertTo-AvmTerraformPublicationMatrix -Work $Work -TestEnvironmentModules $TestModules
-        } $work @($config.terraformMonorepo.testEnvironmentModules)
+        } $work @($config.terraformMonorepo.testEnvironmentModules.Keys)
         Write-OutputValue 'matrix' $matrix
         Write-Host "Terraform modules with publication work: $($work.Count)"
     }

@@ -358,6 +358,7 @@ Describe 'Terraform publisher activation boundary' {
         $repoSync = Get-Content -LiteralPath (Join-Path $root '.github/workflows/repository-management-sync.yml') -Raw
         $publisher = Get-Content -LiteralPath (Join-Path $root 'scripts/Invoke-TerraformPublicationWorkflow.ps1') -Raw
         $config = Get-Content -LiteralPath (Join-Path $root 'repository-management/repository-config/config.json') -Raw | ConvertFrom-Json -AsHashtable
+        $authoring = Import-Module (Join-Path $root 'src/Avm.Authoring/Avm.Authoring.psd1') -PassThru
     }
 
     It 'scans a 7-day tag window hourly, backfills daily and keeps an optional manual selection' {
@@ -377,7 +378,22 @@ Describe 'Terraform publisher activation boundary' {
         $publish.concurrency.'cancel-in-progress' | Should -BeFalse
         $config.terraformMonorepo.testEnvironmentModules.Contains('avm-ptn-example-repo') | Should -BeTrue
         $repoSync | Should -Match "matrix\.monorepoTestIdentity && 'repository-sync-monorepo-test-identities'"
-        $publisher | Should -Match ([regex]::Escape('} $work @($config.terraformMonorepo.testEnvironmentModules)'))
+    }
+
+    It 'computes the same lock as repo sync for <ModuleId>' -ForEach @(
+        @{ ModuleId = 'avm-ptn-example-repo' }
+        @{ ModuleId = 'avm-res-not-a-test-module' }
+    ) {
+        $testModules = $config['terraformMonorepo']['testEnvironmentModules']
+        $repoSyncGroup = if ($null -ne $testModules -and $testModules.Contains($ModuleId)) {
+            'repository-sync-monorepo-test-identities'
+        }
+        else { "repository-sync-state-$ModuleId" }
+        $publisher -cmatch '(?m)^\s+\} \$work (?<argument>.+)\r?$' | Should -BeTrue
+        $argument = & ([scriptblock]::Create('param($config) ' + $Matches.argument)) $config
+        $matrix = & $authoring { param($Id, $Modules) ConvertTo-AvmTerraformPublicationMatrix -Work @([pscustomobject]@{ ModuleId = $Id; Selection = 'tf/ptn/x'; RepositoryId = 1; DefaultBranch = 'main' }) -TestEnvironmentModules $Modules } $ModuleId $argument
+        (ConvertFrom-Json $matrix -NoEnumerate)[0].'concurrency-group' | Should -BeExactly $repoSyncGroup
+        $repoSync | Should -Match ([regex]::Escape("matrix.monorepoTestIdentity && 'repository-sync-monorepo-test-identities' || format('repository-sync-state-{0}', matrix.repoId)"))
     }
 
     It 'checks the Registry for every publication without credentials, and warns when the step times out' {

@@ -149,7 +149,7 @@ function Get-AvmTerraformPublicationWork {
             $item.Selection = $Selection
             $item
         }
-        elseif ($plan.Next -and ($WindowDays -le 0 -or ($plan.Rows | Where-Object { $_.Status -cne 'Historical' -and $recent -ccontains $_.Ref }))) {
+        elseif ($plan.Next -and ($WindowDays -le 0 -or ($plan.Rows | Where-Object { $_.Status -ceq 'Pending' -and $recent -ccontains $_.Ref }))) {
             $item
         }
         elseif ($plan.Blocked) { Write-AvmLog "$($module.ModuleId) is blocked at $($plan.Blocked.Ref): $($plan.Blocked.Reason)" -Level Warning }
