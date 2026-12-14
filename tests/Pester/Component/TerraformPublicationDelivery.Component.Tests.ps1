@@ -216,6 +216,32 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
         (Invoke-FixtureGit $script:state.Remote @('rev-parse', 'refs/heads/main')) | Should -BeExactly $delivery.Commit
     }
 
+    It 'warns on an incomplete Registry check but fails on a content mismatch: <Name>' -ForEach @(
+        @{ Name = 'timeout'; Failure = { [TimeoutException]::new('not indexed') }; Warns = $true }
+        @{ Name = 'Registry error'; Failure = { [InvalidOperationException]::new('HTTP 503') }; Warns = $true }
+        @{ Name = 'mismatch'; Failure = { [AvmConfigurationException]::new('differs from the publication tree') }; Warns = $false }
+    ) {
+        $delivery = Publish-Fixture
+        $publication = @{
+            Status = $delivery.Status; Tag = $delivery.Tag; Commit = $delivery.Commit; TagObject = $delivery.TagObject
+            Tree = $delivery.Tree; Parent = $delivery.Parent; ReleaseBodySha256 = $delivery.ReleaseBodySha256
+            Repository = $script:request.Repository; RepositoryId = $script:request.RepositoryId; DefaultBranch = 'main'
+            Version = '0.1.4'; SourceTag = $script:request.SourceTag; RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+        }
+        Mock Invoke-AvmProcess -ModuleName Avm.Authoring -ParameterFilter { $ArgumentList[0] -eq 'fetch' } {
+            $ArgumentList[$ArgumentList.IndexOf('https://github.com/Azure/terraform-azurerm-avm-ptn-example-repo.git')] = $script:state.Remote
+            & $script:process -FilePath $FilePath -WorkingDirectory $WorkingDirectory -ArgumentList $ArgumentList -EnvVars $EnvVars -IgnoreExitCode
+        }
+        $script:registryFailure = & $script:authoring $Failure
+        Mock Test-AvmTerraformPublicationRegistry -ModuleName Avm.Authoring { throw $script:registryFailure }
+        $verify = {
+            & $script:authoring { param($Publication) Invoke-AvmTerraformPublicationCompletion -Publication $Publication -RegistryTimeoutSec 300 } `
+                $publication
+        }
+        if ($Warns) { & $verify | Should -Match '\ARegistry verification did not complete for .*0\.1\.4: ' }
+        else { $verify | Should -Throw '*differs from the publication tree*' }
+    }
+
     It 'recognizes a delivered first-parent candidate after cleanup and later releases' {
         $result = Publish-Fixture
         $null = Invoke-FixtureGit $script:state.Remote @('update-ref', '-d', 'refs/heads/avm-publisher/staging/v0.1.4')

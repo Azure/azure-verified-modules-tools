@@ -49,9 +49,16 @@ function Invoke-AvmTerraformPublicationCompletion {
             throw [AvmConfigurationException]::new("The default branch in '$repository' moved away from the verified parent.")
         }
         if (-not $AppPrivateKey) {
-            Test-AvmTerraformPublicationRegistry -RegistryAddress $identity.RegistryAddress -Version $Publication.Version `
-                -Repository $repository -Commit $Publication.Commit `
-                -Root $directory.FullName -Tree $Publication.Tree -TimeoutSec $RegistryTimeoutSec
+            try {
+                Test-AvmTerraformPublicationRegistry -RegistryAddress $identity.RegistryAddress -Version $Publication.Version `
+                    -Repository $repository -Commit $Publication.Commit `
+                    -Root $directory.FullName -Tree $Publication.Tree -TimeoutSec $RegistryTimeoutSec
+            }
+            catch [AvmConfigurationException] { throw }
+            catch {
+                # shortcut: Registry check only warns during the HCP Terraform outage; restore failure when resolved
+                return "Registry verification did not complete for $($identity.RegistryAddress) $($Publication.Version): $($_.Exception.Message)"
+            }
             return
         }
         Assert-AvmTerraformPublishingOnly -Repository $repository -RepositoryId $id -DefaultBranch $branch -AppPrivateKey $AppPrivateKey

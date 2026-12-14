@@ -376,7 +376,9 @@ Describe 'Terraform publisher activation boundary' {
         $verify = ($runtime -split '(?m)^  (?:verify|promote):\r?$', 3)[1]
         $verify | Should -Match 'Invoke-TerraformPublicationWorkflow.ps1 -Phase verify'
         $verify | Should -Not -Match 'secrets\.|AVM_APP_PRIVATE_KEY'
-        (ConvertFrom-Yaml $runtime).jobs.verify.'timeout-minutes' | Should -Be 15
+        $verifyJob = (ConvertFrom-Yaml $runtime).jobs.verify
+        $verifyJob.'timeout-minutes' | Should -Be 7
+        $verifyJob.steps[-1].env.PUBLICATION_REGISTRY_TIMEOUT | Should -Be '300'
     }
 
     It 'promotes only when verify succeeded: verify <Verify>' -ForEach @(

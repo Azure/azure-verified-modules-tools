@@ -61,7 +61,7 @@ jobs:
     needs: deliver
     if: needs.deliver.outputs.status == 'AwaitingRegistry'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 7
     steps:
       - name: Checkout Tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,7 +71,7 @@ jobs:
         shell: pwsh
         env:
           PUBLICATION_RESULT: ${{ needs.deliver.outputs.publication }}
-          PUBLICATION_REGISTRY_TIMEOUT: '900'
+          PUBLICATION_REGISTRY_TIMEOUT: '300'
         run: ./scripts/Invoke-TerraformPublicationWorkflow.ps1 -Phase verify
 
   promote:

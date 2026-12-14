@@ -64,10 +64,13 @@ switch ($Phase) {
         if ($Phase -eq 'promote') {
             $key = Get-AppPrivateKey
         }
-        & $authoring {
+        $warning = & $authoring {
             param($Publication, $Timeout, $Key)
             Invoke-AvmTerraformPublicationCompletion -Publication $Publication -RegistryTimeoutSec $Timeout -AppPrivateKey $Key
         } $publication $env:PUBLICATION_REGISTRY_TIMEOUT $key
+        if ($warning) {
+            Write-Host "::warning::$(([string]$warning).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A'))"
+        }
         Write-Host "Terraform publication $Phase succeeded for $($publication.Repository) $($publication.Tag)."
     }
 }
