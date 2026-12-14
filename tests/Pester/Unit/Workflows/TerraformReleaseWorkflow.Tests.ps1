@@ -368,8 +368,7 @@ Describe 'Terraform publisher activation boundary' {
         $repoSync | Should -Match "matrix\.monorepoTestIdentity && 'repository-sync-monorepo-test-identities'"
         $publisher | Should -Match 'testEnvironmentModules\.Contains\(\$selection\.ModuleId\)'
         $publisher | Should -Match "repository-sync-monorepo-test-identities"
-        $workflow | Should -Match '(?ms)^      rulesets-verified:.*?default: false'
-        $runtime | Should -Match 'github\.ref_protected && inputs\.rulesets-verified'
+        $runtime | Should -Match 'github\.ref_protected'
     }
 
     It 'requires verification success before issuing credentials for promotion' {
@@ -407,7 +406,7 @@ Describe 'Terraform publisher activation boundary' {
     It 'fails <Phase> early when the App key is empty' -ForEach @(@{ Phase = 'deliver' }, @{ Phase = 'promote' }) {
         $script = Join-Path $root 'scripts/Invoke-TerraformPublicationWorkflow.ps1'
         $output = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -Command @"
-`$env:AVM_APP_PRIVATE_KEY = ''; `$env:PUBLICATION_RULESETS_VERIFIED = 'true'; `$env:PUBLICATION_RESULT = '{}'
+`$env:AVM_APP_PRIVATE_KEY = ''; `$env:PUBLICATION_RESULT = '{}'
 & '$script' -Phase $Phase
 "@ 2>&1
         $LASTEXITCODE | Should -Not -Be 0

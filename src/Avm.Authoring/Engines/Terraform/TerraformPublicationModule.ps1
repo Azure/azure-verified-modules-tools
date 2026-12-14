@@ -8,7 +8,6 @@ function Publish-AvmTerraformModule {
         [Parameter(Mandatory)] [ValidateRange(1, [long]::MaxValue)] [long] $RepositoryId,
         [Parameter(Mandatory)] [string] $DefaultBranch,
         [Parameter(Mandatory)] [securestring] $AppPrivateKey,
-        [switch] $RulesetsVerified,
         [switch] $SkipModuleVersionCheck
     )
 
@@ -22,12 +21,6 @@ function Publish-AvmTerraformModule {
     if ($remoteMain -cne "$main`trefs/heads/main") {
         throw [AvmConfigurationException]::new('Azure/avm main changed; use a fresh checkout and retry.')
     }
-    $sourceRules = Invoke-AvmTerraformPublicationApi -Endpoint 'repos/Azure/avm/rules/branches/main'
-    if ($sourceRules.type -cnotcontains 'non_fast_forward' -or $sourceRules.type -cnotcontains 'pull_request') {
-        throw [AvmConfigurationException]::new('Azure/avm main lacks required publication protections.')
-    }
-    Assert-AvmTerraformPublicationRuleset -Repository 'Azure/avm' -Name 'Terraform release tag immutability' `
-        -Target tag -Includes 'refs/tags/tf/**/*' -Rules @('update', 'deletion', 'non_fast_forward')
     $module = Get-AvmTerraformPublicationIdentity -Root $SourceRoot -Commit $main -ModulePath $path
     if ($module.ModuleId -cne $ModuleId) {
         throw [AvmConfigurationException]::new('The Terraform module identity changed after selecting the repository-sync lock.')
@@ -62,9 +55,6 @@ function Publish-AvmTerraformModule {
             return [pscustomobject]@{ Status = 'NoWork' }
         }
         $tag = $next.Ref.Substring('refs/tags/'.Length)
-        if (-not $RulesetsVerified) {
-            throw [AvmConfigurationException]::new('Verify the publication ruleset bypass lists before authorizing delivery.')
-        }
         Assert-AvmTerraformPublishingOnly -Repository $module.Repository -RepositoryId $RepositoryId `
             -DefaultBranch $DefaultBranch -AppPrivateKey $AppPrivateKey
         $tools = (Invoke-AvmReleaseGit -Root $ToolsRoot -Arguments @('rev-parse', 'HEAD')).StdOut.Trim()

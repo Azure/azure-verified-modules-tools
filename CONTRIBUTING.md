@@ -304,10 +304,8 @@ Avm.Authoring 1.8.0 is not compatible with the tag-only workflow.
 On Tools `main`, run **Repos: Terraform Publish** for one publishing-only module
 path or exact tag. Unlike Bicep, Terraform needs this separate step because the
 Registry still reads the standalone repository. The publisher uses the existing
-AVM App and shares repo sync's lock. Before confirming **rulesets-verified**,
-check that no actor can bypass source tag immutability or the destination's
-tag immutability, staging update, and default history rules. GitHub hides
-bypass lists from the workflow's read-only token.
+AVM App and shares repo sync's lock. Repo sync owns the publishing repository's
+rulesets; the publisher does not check them.
 
 The workflow stages the snapshot and writes the legacy tag and Release. It
 advances the default branch only after `terraform init` installs the exact

@@ -15,9 +15,6 @@ on:
       default-branch:
         required: true
         type: string
-      rulesets-verified:
-        required: true
-        type: boolean
     secrets:
       AVM_APP_PRIVATE_KEY:
         required: false
@@ -28,7 +25,7 @@ permissions:
 jobs:
   deliver:
     name: Stage and publish release
-    if: github.workflow_ref == 'Azure/azure-verified-modules-tools/.github/workflows/terraform-publish.yml@refs/heads/main' && github.event_name == 'workflow_dispatch' && github.ref_protected && inputs.rulesets-verified
+    if: github.workflow_ref == 'Azure/azure-verified-modules-tools/.github/workflows/terraform-publish.yml@refs/heads/main' && github.event_name == 'workflow_dispatch' && github.ref_protected
     runs-on: ubuntu-latest
     environment: avm
     outputs:
@@ -55,7 +52,6 @@ jobs:
           PUBLICATION_MODULE_ID: ${{ inputs.module-id }}
           PUBLICATION_REPOSITORY_ID: ${{ inputs.repository-id }}
           PUBLICATION_DEFAULT_BRANCH: ${{ inputs.default-branch }}
-          PUBLICATION_RULESETS_VERIFIED: ${{ inputs.rulesets-verified }}
           AVM_PUBLICATION_READ_TOKEN: ${{ github.token }}
           AVM_APP_PRIVATE_KEY: ${{ secrets.AVM_APP_PRIVATE_KEY }}
         run: ./scripts/Invoke-TerraformPublicationWorkflow.ps1 -Phase deliver

@@ -87,7 +87,7 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
                     $scope = ConvertFrom-Json $Body -AsHashtable
                     $scope.repository_ids | Should -HaveCount 1
                     $scope.repository_ids[0] | Should -Be 1234
-                    $expected = if ($script:state.ReadMigration) { 'actions_variables=read,administration=read' } else { 'contents=write' }
+                    $expected = if ($script:state.ReadMigration) { 'actions_variables=read' } else { 'contents=write' }
                     (($scope.permissions.GetEnumerator() | Sort-Object Key | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ',') |
                         Should -BeExactly $expected
                     $code = 201
@@ -157,7 +157,7 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
         ($script:state.Writes -join ',') | Should -BeExactly 'refs/heads/avm-publisher/staging/v0.1.4,refs/tags/v0.1.4,Release'
     }
 
-    It 'scopes the migration marker token to Actions Variables and Administration read on the exact repository' {
+    It 'scopes the migration marker token to Actions Variables read on the exact repository' {
         $script:state.ReadMigration = $true
         $token = & $script:authoring {
             param($request)
