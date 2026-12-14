@@ -11,6 +11,7 @@ BeforeAll {
 Describe 'Terraform publication Registry listing' {
     BeforeEach {
         $script:responses = [Collections.Generic.Queue[object]]::new()
+        & $script:module { param($Queue) $script:responses = $Queue } $script:responses
         Mock Start-Sleep -ModuleName Avm.Authoring {}
         Mock Write-AvmLog -ModuleName Avm.Authoring {}
         Mock Invoke-AvmWebRequest -ModuleName Avm.Authoring {
