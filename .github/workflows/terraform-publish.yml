@@ -60,3 +60,5 @@ jobs:
       repository-id: ${{ needs.select.outputs.repository-id }}
       default-branch: ${{ needs.select.outputs.default-branch }}
       rulesets-verified: ${{ inputs.rulesets-verified }}
+    secrets:
+      AVM_APP_PRIVATE_KEY: ${{ secrets.AVM_APP_PRIVATE_KEY }}

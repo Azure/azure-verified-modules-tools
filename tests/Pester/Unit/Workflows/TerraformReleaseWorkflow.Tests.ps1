@@ -393,4 +393,24 @@ Describe 'Terraform publisher activation boundary' {
         $evaluated | Should -Match "\A(?:'\w+' -eq '\w+'(?: -and )?)+\z"
         [bool](& ([scriptblock]::Create($evaluated))) | Should -Be $Promotes
     }
+
+    It 'passes only the App key secret to the environment-scoped writer jobs' {
+        $callee = ConvertFrom-Yaml $runtime
+        @($callee.on.workflow_call.secrets.Keys) | Should -Be @('AVM_APP_PRIVATE_KEY')
+        $publish = (ConvertFrom-Yaml $workflow).jobs.publish
+        $publish.secrets | Should -BeOfType [Collections.IDictionary]
+        @($publish.secrets.Keys) | Should -Be @('AVM_APP_PRIVATE_KEY')
+        $publish.secrets.AVM_APP_PRIVATE_KEY | Should -BeExactly '${{ secrets.AVM_APP_PRIVATE_KEY }}'
+        foreach ($job in 'deliver', 'promote') { $callee.jobs[$job].environment | Should -BeExactly 'avm' }
+    }
+
+    It 'fails <Phase> early when the App key is empty' -ForEach @(@{ Phase = 'deliver' }, @{ Phase = 'promote' }) {
+        $script = Join-Path $root 'scripts/Invoke-TerraformPublicationWorkflow.ps1'
+        $output = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -Command @"
+`$env:AVM_APP_PRIVATE_KEY = ''; `$env:PUBLICATION_RULESETS_VERIFIED = 'true'; `$env:PUBLICATION_RESULT = '{}'
+& '$script' -Phase $Phase
+"@ 2>&1
+        $LASTEXITCODE | Should -Not -Be 0
+        ($output -join "`n") | Should -Match 'AVM_APP_PRIVATE_KEY is empty; pass the avm environment secret'
+    }
 }

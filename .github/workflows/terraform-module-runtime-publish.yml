@@ -18,6 +18,9 @@ on:
       rulesets-verified:
         required: true
         type: boolean
+    secrets:
+      AVM_APP_PRIVATE_KEY:
+        required: false
 
 permissions:
   contents: read

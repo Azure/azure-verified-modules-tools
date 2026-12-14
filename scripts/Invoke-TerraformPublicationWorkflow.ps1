@@ -13,6 +13,15 @@ function Write-OutputValue([string] $Name, [string] $Value) {
     Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "$Name=$Value"
 }
 
+function Get-AppPrivateKey {
+    if ([string]::IsNullOrWhiteSpace($env:AVM_APP_PRIVATE_KEY)) {
+        throw [InvalidOperationException]::new('AVM_APP_PRIVATE_KEY is empty; pass the avm environment secret to the publishing workflow.')
+    }
+    $key = ConvertTo-SecureString $env:AVM_APP_PRIVATE_KEY -AsPlainText
+    Remove-Item Env:AVM_APP_PRIVATE_KEY
+    return $key
+}
+
 switch ($Phase) {
     'select' {
         $selection = & $authoring {
@@ -41,8 +50,7 @@ switch ($Phase) {
         if ($env:PUBLICATION_RULESETS_VERIFIED -cne 'true') {
             throw [InvalidOperationException]::new('Verify the publication ruleset bypass lists before authorizing delivery.')
         }
-        $key = ConvertTo-SecureString $env:AVM_APP_PRIVATE_KEY -AsPlainText
-        Remove-Item Env:AVM_APP_PRIVATE_KEY
+        $key = Get-AppPrivateKey
         $result = & $authoring {
             param($Key, $Tools, $Source)
             Publish-AvmTerraformModule -Selection $env:PUBLICATION_SELECTION -ToolsRoot $Tools -SourceRoot $Source `
@@ -57,8 +65,7 @@ switch ($Phase) {
         $publication = ConvertFrom-Json -InputObject $env:PUBLICATION_RESULT -AsHashtable
         $key = $null
         if ($Phase -eq 'promote') {
-            $key = ConvertTo-SecureString $env:AVM_APP_PRIVATE_KEY -AsPlainText
-            Remove-Item Env:AVM_APP_PRIVATE_KEY
+            $key = Get-AppPrivateKey
         }
         & $authoring {
             param($Publication, $Timeout, $Key)
