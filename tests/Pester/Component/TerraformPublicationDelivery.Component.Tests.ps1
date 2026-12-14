@@ -39,7 +39,7 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
         $tree = Invoke-FixtureGit $source @('write-tree')
         $script:state = @{
             Remote = $remote; Interrupt = ''; RepositoryId = 1234; GrantId = 1234; DefaultBranch = 'main'; DriftAtStage = $false
-            Releases = @(); UncertainPush = ''; InterruptWithDraft = $false; ReadMigration = $false
+            Releases = @(); UncertainPush = ''; InterruptWithDraft = $false; ReadMigration = $false; StaleReleaseReads = 0
             Writes = [Collections.Generic.List[string]]::new()
         }
         $script:request = @{
@@ -96,6 +96,10 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
                 }
                 "GET https://api.github.com/repos/$repo/releases?per_page=100&page=1" {
                     $Headers.Authorization | Should -BeExactly 'Bearer fixture-only'
+                    if ($script:state.Releases.Count -and $script:state.StaleReleaseReads -gt 0) {
+                        $script:state.StaleReleaseReads--
+                        return [pscustomobject]@{ StatusCode = 200; Content = '[]' }
+                    }
                     ,$script:state.Releases
                 }
                 "POST https://api.github.com/repos/$repo/releases" {
@@ -125,6 +129,31 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
     AfterEach {
         Get-ChildItem -LiteralPath $script:root -Force -Recurse -File |
             Where-Object IsReadOnly | ForEach-Object { $_.IsReadOnly = $false }
+    }
+
+    It 'waits for a lagging Release readback instead of failing or writing twice' {
+        $script:state.StaleReleaseReads = 3
+        Mock Start-Sleep -ModuleName Avm.Authoring {}
+        $result = Publish-Fixture
+        $result.Status | Should -BeExactly 'Published'
+        @($result.PSObject.Properties.Name) | Should -Not -Contain 'Parent'
+        Should -Invoke Start-Sleep -ModuleName Avm.Authoring -Exactly 3
+        ($script:state.Writes -join ',') | Should -BeExactly 'refs/heads/main,refs/tags/v0.1.4,Release'
+    }
+
+    It 'recovers an interrupted publication from deep in the default branch history' {
+        $script:state.Interrupt = 'refs/heads/main'
+        { Publish-Fixture } | Should -Throw '*Publication interrupted*'
+        $script:state.Interrupt = ''
+        $published = $tip = Invoke-FixtureGit $script:state.Remote @('rev-parse', 'refs/heads/main')
+        foreach ($index in 1..60) {
+            $tip = Invoke-FixtureGit $script:state.Remote @('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                'commit-tree', "$published^{tree}", '-p', $tip, '-m', "policy sync $index")
+        }
+        $null = Invoke-FixtureGit $script:state.Remote @('update-ref', 'refs/heads/main', $tip)
+        $script:request.ExpectedParent = $tip
+        (Publish-Fixture).Commit | Should -BeExactly $published
+        (Invoke-FixtureGit $script:state.Remote @('rev-parse', 'refs/heads/main')) | Should -BeExactly $tip
     }
 
     It 'resumes after interruption at <boundary> without replaying any write' -ForEach @(

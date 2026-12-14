@@ -1,12 +1,13 @@
 function Test-AvmTerraformPublicationRegistry {
-    param([string] $RegistryAddress, [string] $Version, [int] $TimeoutSec)
+    param([string] $RegistryAddress, [string[]] $Versions, [int] $TimeoutSec)
 
     $label = "Registry versions for $RegistryAddress"
+    $missing = [Collections.Generic.List[string]]::new([string[]]$Versions)
     try {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         do {
             $remaining = $TimeoutSec - [int][Math]::Ceiling($clock.Elapsed.TotalSeconds)
-            if ($remaining -le 0) { throw [TimeoutException]::new("$Version was not listed within $TimeoutSec seconds.") }
+            if ($remaining -le 0) { throw [TimeoutException]::new("not listed within $TimeoutSec seconds.") }
             $response = $null
             try {
                 $response = Invoke-AvmWebRequest -Uri "https://registry.terraform.io/v1/modules/$RegistryAddress/versions" `
@@ -18,7 +19,9 @@ function Test-AvmTerraformPublicationRegistry {
                 if ($modules -isnot [array] -or $modules.Count -ne 1 -or $modules[0]['versions'] -isnot [array]) {
                     throw [IO.InvalidDataException]::new("$label returned an unexpected response.")
                 }
-                if ($modules[0]['versions'] | Where-Object { $_['version'] -ceq $Version }) { return }
+                $listed = @($modules[0]['versions'] | ForEach-Object { $_['version'] })
+                $null = $missing.RemoveAll({ param($version) $listed -ccontains $version })
+                if ($missing.Count -eq 0) { return }
             }
             elseif ($response -and $response.StatusCode -ne 404 -and $response.StatusCode -lt 500) {
                 throw [InvalidOperationException]::new("$label returned HTTP $($response.StatusCode).")
@@ -27,5 +30,5 @@ function Test-AvmTerraformPublicationRegistry {
             if ($remaining -gt 0) { Start-Sleep -Seconds ([Math]::Min(15, $remaining)) }
         } while ($true)
     }
-    catch { return "Registry does not list $RegistryAddress $Version yet: $($_.Exception.Message)" }
+    catch { return "Registry does not list $RegistryAddress $($missing -join ', ') yet: $($_.Exception.Message)" }
 }

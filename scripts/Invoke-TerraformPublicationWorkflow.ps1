@@ -22,51 +22,58 @@ function Get-AppPrivateKey {
     return $key
 }
 
+$publications = Join-Path ($env:RUNNER_TEMP ?? [IO.Path]::GetTempPath()) 'terraform-publications.json'
+
 switch ($Phase) {
     'select' {
-        $selection = & $authoring {
-            param($Selection, $Source)
-            $path = Get-AvmTerraformPublicationModulePath -Selection $Selection
-            $head = (Invoke-AvmReleaseGit -Root $Source -Arguments @('rev-parse', 'HEAD')).StdOut.Trim()
-            $module = Get-AvmTerraformPublicationIdentity -Root $Source -Commit $head -ModulePath $path
-            $repository = Invoke-AvmTerraformPublicationApi -Endpoint "repos/$($module.Repository)"
-            if ($repository['full_name'] -cne $module.Repository -or [string]$repository['id'] -cnotmatch '\A[1-9][0-9]*\z' -or
-                $repository['archived'] -ne $false -or $repository['disabled'] -ne $false -or $repository['private'] -ne $false) {
-                throw [InvalidOperationException]::new('The Terraform publishing repository could not be verified.')
-            }
-            [pscustomobject]@{ ModuleId = $module.ModuleId; RepositoryId = $repository['id']; DefaultBranch = $repository['default_branch'] }
-        } $env:PUBLICATION_SELECTION $source
+        $work = @(& $authoring {
+                param($Source, $Selection, $WindowDays)
+                Get-AvmTerraformPublicationWork -SourceRoot $Source -Selection $Selection -WindowDays $WindowDays
+            } $source $env:PUBLICATION_SELECTION ([int]$env:PUBLICATION_WINDOW_DAYS))
         $config = Get-Content -LiteralPath (Join-Path $root 'repository-management/repository-config/config.json') -Raw | ConvertFrom-Json -AsHashtable
-        $concurrency = if ($config.terraformMonorepo.testEnvironmentModules.Contains($selection.ModuleId)) {
-            'repository-sync-monorepo-test-identities'
-        }
-        else { "repository-sync-state-$($selection.ModuleId)" }
-        Write-OutputValue 'module-id' $selection.ModuleId
-        Write-OutputValue 'repository-id' $selection.RepositoryId
-        Write-OutputValue 'default-branch' $selection.DefaultBranch
-        Write-OutputValue 'concurrency-group' $concurrency
+        $matrix = & $authoring {
+            param($Work, $TestModules)
+            ConvertTo-AvmTerraformPublicationMatrix -Work $Work -TestEnvironmentModules $TestModules
+        } $work @($config.terraformMonorepo.testEnvironmentModules.Keys)
+        Write-OutputValue 'matrix' $matrix
+        Write-Host "Terraform modules with publication work: $($work.Count)"
     }
     'deliver' {
         $key = Get-AppPrivateKey
-        $result = & $authoring {
-            param($Key, $Tools, $Source)
-            Publish-AvmTerraformModule -Selection $env:PUBLICATION_SELECTION -ToolsRoot $Tools -SourceRoot $Source `
-                -ModuleId $env:PUBLICATION_MODULE_ID -RepositoryId $env:PUBLICATION_REPOSITORY_ID -DefaultBranch $env:PUBLICATION_DEFAULT_BRANCH `
-                -AppPrivateKey $Key -SkipModuleVersionCheck
-        } $key $root $source
-        Write-OutputValue 'status' $result.Status
-        Write-OutputValue 'publication' (ConvertTo-Json -InputObject $result -Depth 4 -Compress)
-        Write-Host "Terraform publication: $($result.Status)"
+        $results = [Collections.Generic.List[object]]::new()
+        try {
+            & $authoring {
+                param($Key, $Tools, $Source)
+                Invoke-AvmTerraformPublicationQueue -Selection $env:PUBLICATION_SELECTION -ToolsRoot $Tools -SourceRoot $Source `
+                    -ModuleId $env:PUBLICATION_MODULE_ID -RepositoryId $env:PUBLICATION_REPOSITORY_ID `
+                    -DefaultBranch $env:PUBLICATION_DEFAULT_BRANCH -AppPrivateKey $Key
+            } $key $root $source | ForEach-Object {
+                $results.Add($_)
+                Write-Host "Terraform publication $($_.Status): $($_.Repository) $($_.Tag)"
+            }
+        }
+        finally {
+            Set-Content -LiteralPath $publications -Value (& $authoring { param($Results) ConvertTo-AvmTerraformPublicationRecord -Results $Results } $results.ToArray())
+            if ($env:GITHUB_STEP_SUMMARY) {
+                Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value @($results | ForEach-Object {
+                        "- $($_.Status): [$($_.Tag)](https://github.com/$($_.Repository)/releases/tag/$($_.Tag)) from [$($_.SourceTag)](https://github.com/Azure/avm/tree/$($_.SourceTag))"
+                    })
+            }
+        }
     }
     'verify' {
-        $publication = ConvertFrom-Json -InputObject $env:PUBLICATION_RESULT -AsHashtable
-        $warning = & $authoring {
-            param($Publication, $Timeout)
-            Test-AvmTerraformPublicationRegistry -RegistryAddress $Publication.RegistryAddress -Version $Publication.Version -TimeoutSec $Timeout
-        } $publication $env:PUBLICATION_REGISTRY_TIMEOUT
-        if ($warning) {
-            Write-Host "::warning::$(([string]$warning).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A'))"
+        if (-not (Test-Path -LiteralPath $publications)) { return }
+        $records = @(Get-Content -LiteralPath $publications -Raw | ConvertFrom-Json -AsHashtable)
+        foreach ($group in $records | Group-Object { $_.RegistryAddress }) {
+            $versions = @($group.Group | ForEach-Object { $_.Version })
+            $warning = & $authoring {
+                param($Address, $Versions, $Timeout)
+                Test-AvmTerraformPublicationRegistry -RegistryAddress $Address -Versions $Versions -TimeoutSec $Timeout
+            } $group.Name $versions $env:PUBLICATION_REGISTRY_TIMEOUT
+            if ($warning) {
+                Write-Host "::warning::$(([string]$warning).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A'))"
+            }
+            else { Write-Host "Registry lists $($group.Name) $($versions -join ', ')." }
         }
-        else { Write-Host "Registry lists $($publication.RegistryAddress) $($publication.Version)." }
     }
 }

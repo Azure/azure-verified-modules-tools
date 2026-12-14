@@ -106,6 +106,7 @@ function Publish-AvmTerraformPublication {
         }
         $candidate = $null
         $attempted = @{}
+        $readbacks = 0
         while ($true) {
             $refs = @{}
             $listing = Invoke-AvmTerraformPublicationGit @gitContext -AuthEnvironment $authEnv -Read `
@@ -127,7 +128,7 @@ function Publish-AvmTerraformPublication {
                 if ((Invoke-AvmTerraformPublicationGit @gitContext -GitArgs @('rev-parse', 'FETCH_HEAD')).Trim() -cne $default) {
                     throw [AvmConfigurationException]::new('Default branch changed during Terraform publication.')
                 }
-                $recent = Invoke-AvmTerraformPublicationGit @gitContext -GitArgs @('log', '--first-parent', '-n', '50', '--format=%H %s', $default)
+                $recent = Invoke-AvmTerraformPublicationGit @gitContext -GitArgs @('log', '--first-parent', '--format=%H %s', $default)
                 $published = @($recent -split '\r?\n' | Where-Object { $_ -ceq "$($_.Split(' ')[0]) Publish $tag" }) | Select-Object -First 1
                 $pinRef = if ($refs[$tagRef]) { $tagRef } elseif ($published) { $defaultRef }
                 $tree = $ValidatedTree
@@ -224,11 +225,11 @@ function Publish-AvmTerraformPublication {
                     Commit    = $candidate
                     TagObject = $tagObject
                     Tree      = $tree
-                    Parent    = $parent
                 }
             }
             $next = if (-not $delivered) { $defaultRef } elseif (-not $refs[$tagRef]) { $tagRef } else { 'Release' }
             if ($attempted.ContainsKey($next)) {
+                if ($next -ceq 'Release' -and $readbacks++ -lt 5) { Start-Sleep -Seconds 2; continue }
                 throw [InvalidOperationException]::new("Terraform publication could not verify the write of '$next'.")
             }
             $attempted[$next] = $true
