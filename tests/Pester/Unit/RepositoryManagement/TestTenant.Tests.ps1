@@ -47,12 +47,10 @@ Describe 'Central test tenant group resolution' {
             Should -BeExactly 'Report check status'
     }
 
-    It 'keeps the paused example in legacy mode while opting only it into monorepo federation' {
-        $settings = Resolve-RepositorySettings -repositoryConfig $script:config -repoId 'avm-ptn-example-repo'
-
-        $settings.Migration.Mode | Should -BeExactly 'legacy'
-        $settings.CreateMonorepoFederation | Should -BeTrue
-        (Resolve-RepositorySettings -repositoryConfig $script:config -repoId 'avm-res-storage-storageaccount').CreateMonorepoFederation |
+    It 'returns the example to fleet sync without the paused federation opt-in' {
+        Resolve-RepositorySyncPaused -Groups $script:config.repositoryGroups -RepoId 'avm-ptn-example-repo' |
+            Should -BeFalse
+        (Resolve-RepositorySettings -repositoryConfig $script:config -repoId 'avm-ptn-example-repo').CreateMonorepoFederation |
             Should -BeFalse
     }
 

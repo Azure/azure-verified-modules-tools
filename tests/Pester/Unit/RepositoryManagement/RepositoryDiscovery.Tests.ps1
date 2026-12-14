@@ -224,6 +224,8 @@ Describe "Repository discovery regex filtering" {
                 $env:GITHUB_RUN_ATTEMPT = $Attempt
                 $env:AVM_EXAMPLE_CUTOVER_SAFE_OPTIONS = $Safe
                 $env:REPOSITORIES = $Selection
+                $pausedConfig = '{"repositoryGroups":[{"name":"migration-paused","syncPaused":true,"repositories":["avm-ptn-example-repo"]}]}'
+                Mock Get-Content -MockWith ({ $pausedConfig }.GetNewClosure()) -ParameterFilter { $LiteralPath -like '*repository-config*config.json' }
                 $script:discoveryState.Installation = @{
                     repositories = @(
                         (New-TestRepository -Name 'terraform-azurerm-avm-ptn-example-repo' -Id 1015344414)
