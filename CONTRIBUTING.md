@@ -301,16 +301,18 @@ Avm.Authoring 1.8.0 is not compatible with the tag-only workflow.
 
 ### Publish a released Terraform module
 
-On Tools `main`, run **Repos: Terraform Publish** for one publishing-only module
-path or exact tag. Unlike Bicep, Terraform needs this separate step because the
-Registry still reads the standalone repository. The publisher uses the existing
-AVM App and shares repo sync's lock. Repo sync owns the publishing repository's
-rulesets; the publisher does not check them.
+**Repos: Terraform Publish** runs hourly for modules with `tf/` tags created in
+the last seven days and daily for every module in Azure/avm. Run it manually
+with a module path or tag, or blank for every module. Unlike Bicep, Terraform
+needs this step because the Registry still reads the standalone repository. The
+publisher uses the existing AVM App and shares repo sync's per-module lock. Repo
+sync owns the publishing repository's rulesets; the publisher does not check them.
 
-The workflow fast-forwards the default branch to the snapshot, then writes the
-legacy tag and Release. If it is interrupted, retry the same dispatch; it resumes
-from the remote state. It then checks for up to five minutes that the public
-Registry lists the version, and only warns if it does not.
+For each module, it publishes every pending version in order: it fast-forwards
+the default branch to the snapshot, then writes the legacy tag and Release. A
+failure stops that module only; the next run resumes from the remote state. It
+then checks for up to five minutes that the public Registry lists each version,
+and only warns if it does not.
 Escalate conflicting state or Registry issues to AVM engineering owners.
 
 ---

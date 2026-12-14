@@ -1,11 +1,14 @@
 name: 'Repos: Terraform Publish'
 
 on:
+  schedule:
+    - cron: '17 * * * *'
+    - cron: '43 2 * * *'
   workflow_dispatch:
     inputs:
       selection:
-        description: Canonical module path or full annotated release tag
-        required: true
+        description: Module path or release tag; leave blank to publish every module with pending versions
+        required: false
         type: string
 
 permissions:
@@ -13,14 +16,11 @@ permissions:
 
 jobs:
   select:
-    name: Select publishing repository
+    name: Select modules with pending versions
     if: github.repository == 'Azure/azure-verified-modules-tools' && github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-latest
     outputs:
-      module-id: ${{ steps.select.outputs.module-id }}
-      repository-id: ${{ steps.select.outputs.repository-id }}
-      default-branch: ${{ steps.select.outputs.default-branch }}
-      concurrency-group: ${{ steps.select.outputs.concurrency-group }}
+      matrix: ${{ steps.select.outputs.matrix }}
     steps:
       - name: Checkout Tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,28 +31,65 @@ jobs:
         with:
           repository: Azure/avm
           ref: main
+          fetch-depth: 0
           path: .avm-monorepo
           persist-credentials: false
-      - name: Select publishing repository
+      - name: Select modules with pending versions
         id: select
         shell: pwsh
         env:
           PUBLICATION_SELECTION: ${{ inputs.selection }}
+          PUBLICATION_WINDOW_DAYS: ${{ github.event.schedule == '17 * * * *' && '7' || '0' }}
           AVM_PUBLICATION_READ_TOKEN: ${{ github.token }}
         run: ./scripts/Invoke-TerraformPublicationWorkflow.ps1 -Phase select
 
   publish:
-    name: Publish module (${{ needs.select.outputs.module-id }})
+    name: Publish ${{ matrix.module-id }}
     needs: select
+    if: needs.select.outputs.matrix != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.matrix) }}
     concurrency:
-      group: ${{ needs.select.outputs.concurrency-group }}
+      group: ${{ matrix.concurrency-group }}
       cancel-in-progress: false
       queue: max
-    uses: ./.github/workflows/terraform-module-runtime-publish.yml
-    with:
-      selection: ${{ inputs.selection }}
-      module-id: ${{ needs.select.outputs.module-id }}
-      repository-id: ${{ needs.select.outputs.repository-id }}
-      default-branch: ${{ needs.select.outputs.default-branch }}
-    secrets:
-      AVM_APP_PRIVATE_KEY: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+    runs-on: ubuntu-latest
+    environment: avm
+    steps:
+      - name: Checkout Tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout Terraform monorepo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Azure/avm
+          ref: main
+          fetch-depth: 0
+          path: .avm-monorepo
+          persist-credentials: false
+      - name: Publish pending versions in order
+        shell: pwsh
+        env:
+          PUBLICATION_SELECTION: ${{ matrix.selection }}
+          PUBLICATION_MODULE_ID: ${{ matrix.module-id }}
+          PUBLICATION_REPOSITORY_ID: ${{ matrix.repository-id }}
+          PUBLICATION_DEFAULT_BRANCH: ${{ matrix.default-branch }}
+          AVM_PUBLICATION_READ_TOKEN: ${{ github.token }}
+          AVM_APP_PRIVATE_KEY: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+        run: ./scripts/Invoke-TerraformPublicationWorkflow.ps1 -Phase deliver
+      - name: Check the Registry lists each version
+        id: registry
+        if: always()
+        timeout-minutes: 7
+        continue-on-error: true
+        shell: pwsh
+        env:
+          PUBLICATION_REGISTRY_TIMEOUT: '300'
+        run: ./scripts/Invoke-TerraformPublicationWorkflow.ps1 -Phase verify
+      - name: Warn when the Registry check did not finish
+        if: always() && steps.registry.outcome != 'success' && steps.registry.outcome != 'skipped'
+        shell: pwsh
+        run: Write-Host '::warning::The Registry check did not finish; the published versions are unaffected.'

@@ -353,48 +353,50 @@ Describe 'Terraform publisher activation boundary' {
     BeforeAll {
         $root = Join-Path $PSScriptRoot '..' '..' '..' '..'
         $workflow = Get-Content -LiteralPath (Join-Path $root '.github/workflows/terraform-publish.yml') -Raw
-        $runtime = Get-Content -LiteralPath (Join-Path $root '.github/workflows/terraform-module-runtime-publish.yml') -Raw
+        $definition = ConvertFrom-Yaml $workflow
+        $publish = $definition.jobs.publish
         $repoSync = Get-Content -LiteralPath (Join-Path $root '.github/workflows/repository-management-sync.yml') -Raw
         $publisher = Get-Content -LiteralPath (Join-Path $root 'scripts/Invoke-TerraformPublicationWorkflow.ps1') -Raw
         $config = Get-Content -LiteralPath (Join-Path $root 'repository-management/repository-config/config.json') -Raw | ConvertFrom-Json -AsHashtable
     }
 
-    It 'dispatches one module manually, under the same lock as repo sync' {
-        $workflow | Should -Match '(?m)^  workflow_dispatch:\r?$'
-        $workflow | Should -Not -Match '(?m)^  (schedule|push|repository_dispatch):'
-        $workflow | Should -Match 'group: \$\{\{ needs\.select\.outputs\.concurrency-group \}\}'
-        $workflow | Should -Match 'cancel-in-progress: false'
-        $config.terraformMonorepo.testEnvironmentModules.Contains('avm-ptn-example-repo') | Should -BeTrue
-        $repoSync | Should -Match "matrix\.monorepoTestIdentity && 'repository-sync-monorepo-test-identities'"
-        $publisher | Should -Match 'testEnvironmentModules\.Contains\(\$selection\.ModuleId\)'
-        $publisher | Should -Match "repository-sync-monorepo-test-identities"
-        $runtime | Should -Match 'github\.ref_protected'
+    It 'scans a 7-day tag window hourly, backfills daily and keeps an optional manual selection' {
+        @($definition.on.schedule.cron) | Should -Be @('17 * * * *', '43 2 * * *')
+        $definition.on.workflow_dispatch.inputs.selection.required | Should -BeFalse
+        $workflow | Should -Not -Match '(?m)^  (push|repository_dispatch|workflow_call):'
+        $definition.jobs.select.steps[-1].env.PUBLICATION_WINDOW_DAYS |
+            Should -BeExactly "`${{ github.event.schedule == '17 * * * *' && '7' || '0' }}"
+        $definition.jobs.select.if | Should -Match 'github\.ref_protected'
     }
 
-    It 'checks the Registry only after publishing, without credentials and without failing the run' {
-        $jobs = (ConvertFrom-Yaml $runtime).jobs
-        @($jobs.Keys | Sort-Object) | Should -Be @('deliver', 'report', 'verify')
-        $jobs.verify.needs | Should -BeExactly 'deliver'
-        $jobs.verify.if | Should -BeExactly "needs.deliver.outputs.status == 'Published'"
-        $jobs.verify.'continue-on-error' | Should -BeTrue
-        $jobs.verify.Contains('timeout-minutes') | Should -BeFalse -Because 'a job timeout cancels instead of warning'
-        $jobs.verify.steps[-1].env.PUBLICATION_REGISTRY_TIMEOUT | Should -Be '300'
-        ($jobs.verify | ConvertTo-Json -Depth 6) | Should -Not -Match 'secrets\.|AVM_APP_PRIVATE_KEY'
+    It 'runs no publish jobs without work and isolates modules under the repo sync lock' {
+        $publish.if | Should -BeExactly "needs.select.outputs.matrix != '[]'"
+        $publish.strategy.'fail-fast' | Should -BeFalse
+        $publish.strategy.matrix.include | Should -BeExactly '${{ fromJSON(needs.select.outputs.matrix) }}'
+        $publish.concurrency.group | Should -BeExactly '${{ matrix.concurrency-group }}'
+        $publish.concurrency.'cancel-in-progress' | Should -BeFalse
+        $config.terraformMonorepo.testEnvironmentModules.Contains('avm-ptn-example-repo') | Should -BeTrue
+        $repoSync | Should -Match "matrix\.monorepoTestIdentity && 'repository-sync-monorepo-test-identities'"
+        $publisher | Should -Match 'testEnvironmentModules\.Contains\(\$item\.ModuleId\)'
+        $publisher | Should -Match '"repository-sync-state-\$\(\$item\.ModuleId\)"'
     }
-    It 'passes only the App key secret to the environment-scoped writer job' {
-        $callee = ConvertFrom-Yaml $runtime
-        @($callee.on.workflow_call.secrets.Keys) | Should -Be @('AVM_APP_PRIVATE_KEY')
-        $publish = (ConvertFrom-Yaml $workflow).jobs.publish
-        $publish.secrets | Should -BeOfType [Collections.IDictionary]
-        @($publish.secrets.Keys) | Should -Be @('AVM_APP_PRIVATE_KEY')
-        $publish.secrets.AVM_APP_PRIVATE_KEY | Should -BeExactly '${{ secrets.AVM_APP_PRIVATE_KEY }}'
-        $callee.jobs.deliver.environment | Should -BeExactly 'avm'
+
+    It 'checks the Registry for every publication without credentials, and warns when the step times out' {
+        $deliver, $registry, $warning = $publish.steps[2..4]
+        $deliver.env.AVM_APP_PRIVATE_KEY | Should -BeExactly '${{ secrets.AVM_APP_PRIVATE_KEY }}'
+        $publish.environment | Should -BeExactly 'avm'
+        $registry.if | Should -BeExactly 'always()'
+        $registry.'timeout-minutes' * 60 | Should -BeGreaterThan ([int]$registry.env.PUBLICATION_REGISTRY_TIMEOUT)
+        $registry.'continue-on-error' | Should -BeTrue
+        ($registry | ConvertTo-Json -Depth 4) | Should -Not -Match 'secrets\.|AVM_APP_PRIVATE_KEY|Status'
+        $warning.if | Should -BeExactly "always() && steps.registry.outcome != 'success' && steps.registry.outcome != 'skipped'"
+        $warning.run | Should -Match '\A\s*Write-Host ''::warning::'
     }
 
     It 'fails delivery early when the App key is empty' {
         $script = Join-Path $root 'scripts/Invoke-TerraformPublicationWorkflow.ps1'
         $output = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -Command @"
-`$env:AVM_APP_PRIVATE_KEY = ''; `$env:PUBLICATION_RESULT = '{}'
+`$env:AVM_APP_PRIVATE_KEY = ''
 & '$script' -Phase deliver
 "@ 2>&1
         $LASTEXITCODE | Should -Not -Be 0
