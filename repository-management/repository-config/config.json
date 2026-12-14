@@ -61,14 +61,6 @@
       ]
     },
     {
-      "name": "migration-paused",
-      "syncPaused": true,
-      "createMonorepoFederation": true,
-      "repositories": [
-        "avm-ptn-example-repo"
-      ]
-    },
-    {
       "name": "fabric",
       "repositories": [
         "avm-ptn-unified-data-platform"
