@@ -17,7 +17,7 @@ Describe 'Terraform publication Registry listing' {
         Mock Start-Sleep -ModuleName Avm.Authoring {}
         Mock Invoke-AvmWebRequest -ModuleName Avm.Authoring {
             $Uri | Should -BeExactly 'https://registry.terraform.io/v1/modules/Azure/avm-ptn-example-repo/azurerm/versions'
-            $Headers | Should -BeNullOrEmpty
+            $PesterBoundParameters.ContainsKey('Headers') | Should -BeFalse
             $next = if ($script:responses.Count) { $script:responses.Dequeue() } else { 503 }
             if ($next -eq 'network') { throw [Net.Http.HttpRequestException]::new('connection reset') }
             if ($next -is [int]) { return @{ StatusCode = $next } }
