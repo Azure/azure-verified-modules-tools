@@ -33,6 +33,105 @@ function Get-AvmTerraformTestFileScope {
     }
 }
 
+function Test-AvmTerraformContainedDirectory {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [string] $Root,
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $rootFull = [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($Root))
+    $pathFull = [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($Path))
+    $comparison = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+    $rootPrefix = $rootFull + [System.IO.Path]::DirectorySeparatorChar
+    if (-not $pathFull.StartsWith($rootPrefix, $comparison) -or
+        -not (Test-Path -LiteralPath $pathFull -PathType Container)) {
+        return $false
+    }
+    $rootItem = Get-Item -LiteralPath $rootFull -ErrorAction Stop
+    if (($rootItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        return $false
+    }
+    $relative = [System.IO.Path]::GetRelativePath($rootFull, $pathFull)
+    $current = $rootFull
+    foreach ($part in @($relative -split '[\\/]')) {
+        $current = Join-Path $current $part
+        $item = Get-Item -LiteralPath $current -ErrorAction Stop
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Test-AvmTerraformRootModuleTarget {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [object] $Target
+    )
+
+    if ($null -ne $Target.PSObject.Properties['Profiles']) {
+        return $Target.Profiles -contains 'root'
+    }
+    return $null -ne $Target.PSObject.Properties['Scope'] -and $Target.Scope -ceq 'root'
+}
+
+function Test-AvmTerraformTestFixtureDirectory {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [string] $Root,
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    if (-not (Test-AvmTerraformContainedDirectory -Root $Root -Path $Path)) {
+        return $false
+    }
+    $relative = [System.IO.Path]::GetRelativePath(
+        [System.IO.Path]::GetFullPath($Root),
+        [System.IO.Path]::GetFullPath($Path)).Replace('\', '/')
+    $parts = @($relative -split '/')
+    $fixtureIndex = [Array]::IndexOf($parts, 'fixtures')
+    return $parts[0] -ceq 'tests' -and $fixtureIndex -gt 0
+}
+
+function Get-AvmTerraformTestFixtureDirectory {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [string] $Root
+    )
+
+    $testsDirectory = Join-Path $Root 'tests'
+    if (-not (Test-Path -LiteralPath $testsDirectory -PathType Container) -or
+        -not (Test-AvmTerraformContainedDirectory -Root $Root -Path $testsDirectory)) {
+        return
+    }
+    $pending = [System.Collections.Generic.Queue[string]]::new()
+    $pending.Enqueue($testsDirectory)
+    while ($pending.Count -gt 0) {
+        $directory = $pending.Dequeue()
+        if (Test-AvmTerraformTestFixtureDirectory -Root $Root -Path $directory) {
+            $terraformFiles = @(
+                Get-ChildItem -LiteralPath $directory -File -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name.EndsWith('.tf', [System.StringComparison]::OrdinalIgnoreCase) -or
+                        $_.Name.EndsWith('.tf.json', [System.StringComparison]::OrdinalIgnoreCase) }
+            )
+            if ($terraformFiles.Count -gt 0) {
+                $directory
+            }
+        }
+        foreach ($child in @(Get-ChildItem -LiteralPath $directory -Directory -ErrorAction SilentlyContinue |
+                    Where-Object { -not $_.Name.StartsWith('.') -and $_.Name -cne 'node_modules' })) {
+            if (($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) {
+                $pending.Enqueue($child.FullName)
+            }
+        }
+    }
+}
+
 function Get-AvmTerraformUnitTestInspection {
     [CmdletBinding()]
     [OutputType([hashtable])]
@@ -44,7 +143,6 @@ function Get-AvmTerraformUnitTestInspection {
 
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
-    $pathComparison = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
     $pathComparer = if ($IsWindows) { [System.StringComparer]::OrdinalIgnoreCase } else { [System.StringComparer]::Ordinal }
     $knownDirectories = [System.Collections.Generic.HashSet[string]]::new($pathComparer)
     foreach ($directory in @($ModuleTargets | ForEach-Object { $_.Path })) {
@@ -52,8 +150,17 @@ function Get-AvmTerraformUnitTestInspection {
         $null = $knownDirectories.Add(
             [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($directory)))
     }
+    $fixtureRoots = @($ModuleTargets |
+            Where-Object { Test-AvmTerraformRootModuleTarget -Target $_ } |
+            ForEach-Object { $_.Path } |
+            Sort-Object -Unique)
+    foreach ($root in $fixtureRoots) {
+        foreach ($directory in @(Get-AvmTerraformTestFixtureDirectory -Root $root)) {
+            $null = $knownDirectories.Add(
+                [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($directory)))
+        }
+    }
     $ownerDirectory = [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($Scope.Owner.Path))
-    $ownerPrefix = $ownerDirectory + [System.IO.Path]::DirectorySeparatorChar
     $encoded = (ConvertTo-Json -InputObject @($knownDirectories) -Compress).Replace('${', '$${').Replace('%{', '%%{')
     $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
         'debug', '--tf-dir', $Scope.Owner.Path, '--test-file', $Scope.RelativePath,
@@ -117,7 +224,7 @@ function Get-AvmTerraformUnitTestInspection {
             $targetDirectory = $candidateDirectories | Where-Object { $inspection.modules.Contains($_) } | Select-Object -First 1
             if (-not $targetDirectory) {
                 $targetDirectory = $candidateDirectories | Where-Object {
-                    $_.StartsWith($ownerPrefix, $pathComparison) -and
+                    (Test-AvmTerraformContainedDirectory -Root $ownerDirectory -Path $_) -and
                     (Test-Path -LiteralPath $_ -PathType Container) -and
                     @(Get-ChildItem -LiteralPath $_ -File -Filter '*.tf' -ErrorAction SilentlyContinue).Count -gt 0
                 } | Select-Object -First 1
@@ -1162,6 +1269,7 @@ function Get-AvmTerraformUnitTestPreservedProviderBinding {
         [Parameter(Mandatory)] [object] $Snapshot,
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Test,
         [Parameter(Mandatory)] [string] $RunName,
+        [Parameter(Mandatory)] [object[]] $ModuleTargets,
         [Parameter(Mandatory)] [System.Collections.IDictionary] $RequiredProviders,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $ProviderSources
     )
@@ -1176,6 +1284,9 @@ function Get-AvmTerraformUnitTestPreservedProviderBinding {
         return $bindings
     }
     $original = $Snapshot.Before.test
+    $isTestFixture = @($ModuleTargets |
+            Where-Object { Test-AvmTerraformRootModuleTarget -Target $_ } |
+            Where-Object { Test-AvmTerraformTestFixtureDirectory -Root $_.Path -Path $path }).Count -gt 0
     $originalMapping = $null
     if ($original.runs[$RunName].mptf.attributes.Contains('providers')) {
         $originalMapping = ConvertFrom-AvmTerraformUnitTestProviderMapping `
@@ -1195,8 +1306,11 @@ function Get-AvmTerraformUnitTestPreservedProviderBinding {
         $source = $requirement['source']
         if ([string]::IsNullOrWhiteSpace($source)) { $source = "hashicorp/$name" }
         if (@($source -split '/').Count -eq 2) { $source = "registry.terraform.io/$source" }
-        if ($source -notin @('registry.terraform.io/azure/alz',
-                'registry.terraform.io/hashicorp/random', 'registry.terraform.io/hashicorp/time') -or
+        $allowedFixtureModtm = $isTestFixture -and $originalRequirements.Contains($name) -and
+        $source -ieq 'registry.terraform.io/azure/modtm'
+        if (($source -notin @('registry.terraform.io/azure/alz',
+                    'registry.terraform.io/hashicorp/random', 'registry.terraform.io/hashicorp/time') -and
+                -not $allowedFixtureModtm) -or
             $source -notin $Snapshot.ProviderSources[$path] -or $source -notin $ProviderSources) {
             continue
         }
@@ -1832,7 +1946,8 @@ function Invoke-AvmTerraformUnitTestMigration {
                     $names = @(Get-AvmTerraformUnitTestMockProviderName -ProviderNames $mockProviderNames `
                             -RequiredProviders $requiredProviders[$targetPath] -ProviderSources $providerSources[$targetPath])
                     $preservedBindings = Get-AvmTerraformUnitTestPreservedProviderBinding -Snapshot $snapshot `
-                        -Test $after.test -RunName $name -RequiredProviders $requiredProviders[$targetPath] `
+                        -Test $after.test -RunName $name -ModuleTargets $ModuleTargets `
+                        -RequiredProviders $requiredProviders[$targetPath] `
                         -ProviderSources $providerSources[$targetPath]
                     $preservedNames = @($preservedBindings.Keys | Where-Object { $null -ne $preservedBindings[$_] })
                     $preservedReferences = @($preservedNames | ForEach-Object { $preservedBindings[$_] })
@@ -2031,8 +2146,11 @@ function Invoke-AvmTerraformUnitTestMigration {
     $callerInspections = @{}
     $retainedPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($path in @($requiredProviders.Keys)) {
+        $isTestFixture = @($ModuleTargets |
+                Where-Object { Test-AvmTerraformRootModuleTarget -Target $_ } |
+                Where-Object { Test-AvmTerraformTestFixtureDirectory -Root $_.Path -Path $path }).Count -gt 0
         if ($requiredProviders[$path].Contains('modtm') -and $providerSources.ContainsKey($path) -and
-            $providerSources[$path] -contains 'registry.terraform.io/azure/modtm') {
+            $providerSources[$path] -contains 'registry.terraform.io/azure/modtm' -and -not $isTestFixture) {
             $null = $retainedPaths.Add($path)
         }
     }
