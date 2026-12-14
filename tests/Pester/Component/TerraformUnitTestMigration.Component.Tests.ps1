@@ -1180,6 +1180,54 @@ Context 'migration decisions' {
             }
         }
 
+        It 'preserves an unchanged explicit ModTM requirement in a repository test fixture' {
+            $fixtureTarget = Join-Path $script:fixture.Root 'tests' 'unit' 'fixtures' 'published'
+            $null = New-Item -ItemType Directory -Path $fixtureTarget -Force
+            Set-Content -LiteralPath (Join-Path $fixtureTarget 'main.tf') -Encoding utf8NoBOM -Value 'terraform {}'
+            foreach ($state in @($script:fixture.Before, $script:fixture.After)) {
+                $state.test.run_modules.child = @{ kind = 'local'; dir = $fixtureTarget }
+                $state.modules[$fixtureTarget] = @{ variables = @{ location = @{ required = $true } } }
+                $state.test.mock_providers.random = @{ mptf = @{ is_empty = $true } }
+            }
+            $script:fixture.Snapshots[0].Before = $script:fixture.Before
+            $script:fixture.Snapshots[0] | Add-Member -NotePropertyName ProviderRequirements -NotePropertyValue @{
+                $script:fixture.Root = @{
+                    azapi = @{ source = 'Azure/azapi'; version = '~> 2.12' }
+                    random = @{ source = 'hashicorp/random'; version = '~> 3.6' }
+                }
+                $fixtureTarget = @{
+                    azapi = @{ source = 'Azure/azapi'; version = '~> 2.12' }
+                    modtm = @{ source = 'Azure/modtm'; version = '~> 0.3' }
+                    random = @{ source = 'hashicorp/random'; version = '~> 3.6' }
+                }
+            }
+            $script:fixture.Snapshots[0] | Add-Member -NotePropertyName ProviderSources -NotePropertyValue @{
+                $script:fixture.Root = @(
+                    'registry.terraform.io/azure/azapi', 'registry.terraform.io/hashicorp/random'
+                )
+                $fixtureTarget = @(
+                    'registry.terraform.io/azure/azapi', 'registry.terraform.io/azure/modtm',
+                    'registry.terraform.io/hashicorp/random'
+                )
+            }
+            Mock Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring {
+                $script:fixture.Snapshots[0].ProviderRequirements[$Path]
+            }
+            Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
+                $script:fixture.Snapshots[0].ProviderSources[$Path]
+            }
+            Mock Test-AvmTerraformScopedRandomProviderInUse -ModuleName Avm.Authoring { $true }
+
+            Invoke-UnitMigrationFixture -Fixture $script:fixture
+            Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
+                $ArgumentList[0] -eq 'transform' -and
+                @($ArgumentList | Where-Object { $_ -like 'provider_mock_bindings=*' }).Count -eq 0
+            }
+            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
+                $UnitTestPlans[0].ProviderMockBindings.Count -eq 0 -and $UnitTestPlans[0].MockMigrationValidated
+            }
+        }
+
         It 'rejects an unsupported count rule before cleanup: <Response>' -TestCases @(
             @{ Response = 'false' }
             @{ Response = '{}' }

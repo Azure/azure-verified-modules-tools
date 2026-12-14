@@ -436,16 +436,41 @@ Describe 'Terraform unit-test migration' {
             $fixtureTarget = Join-Path $script:fixture.Root 'tests' 'fixtures' 'unknown-project-identities'
             $null = New-Item -ItemType Directory -Path $fixtureTarget -Force
             Set-Content -LiteralPath (Join-Path $fixtureTarget 'main.tf') -Encoding utf8NoBOM -Value 'terraform {}'
+            $script:fixture.Scope.File.FullName = Join-Path $script:fixture.Child 'tests' 'unit' 'identity_aliases.tftest.hcl'
+            $script:fixture.Scope.Owner = $script:fixture.Targets[1]
+            $script:fixture.Scope.RelativePath = 'tests/unit/identity_aliases.tftest.hcl'
             $script:fixture.After.test.run_modules.child = @{
                 kind = 'local'
                 dir = '../../tests/fixtures/unknown-project-identities'
                 source = '../../tests/fixtures/unknown-project-identities'
             }
             $null = $script:fixture.After.modules.Remove($script:fixture.Child)
+            $script:fixture.After.modules[$fixtureTarget] = @{ variables = @{} }
 
             $inspection = Read-UnitMigrationInspection -Fixture $script:fixture
             $inspection.test.run_modules.child.dir | Should -BeExactly $fixtureTarget
             $inspection.modules[$fixtureTarget].variables | Should -BeOfType ([System.Collections.IDictionary])
+            InModuleScope Avm.Authoring -Parameters @{ FixtureTarget = $fixtureTarget } {
+                param($FixtureTarget)
+                Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter {
+                    $allowed = ConvertFrom-Json (($ArgumentList[8] -replace '^allowed_module_directories=', ''))
+                    $ArgumentList[8] -like 'allowed_module_directories=*' -and $allowed -ccontains $FixtureTarget
+                }
+            }
+        }
+
+        It 'rejects a repository-local target outside tests fixtures' {
+            $target = Join-Path $script:fixture.Root 'support' 'unknown'
+            $null = New-Item -ItemType Directory -Path $target -Force
+            Set-Content -LiteralPath (Join-Path $target 'main.tf') -Encoding utf8NoBOM -Value 'terraform {}'
+            $script:fixture.Scope.File.FullName = Join-Path $script:fixture.Child 'tests' 'unit' 'outside_fixture.tftest.hcl'
+            $script:fixture.Scope.Owner = $script:fixture.Targets[1]
+            $script:fixture.Scope.RelativePath = 'tests/unit/outside_fixture.tftest.hcl'
+            $script:fixture.After.test.run_modules.child = @{ kind = 'local'; dir = $target }
+            $null = $script:fixture.After.modules.Remove($script:fixture.Child)
+
+            { Read-UnitMigrationInspection -Fixture $script:fixture } |
+                Should -Throw '*target must be a known local module*'
         }
 
         It 'rejects an uninspected run' {
