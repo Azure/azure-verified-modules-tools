@@ -1,19 +1,20 @@
 BeforeAll {
     $root = Join-Path $PSScriptRoot '..' '..' '..' '..' '..'
-    $script:module = Import-Module (Join-Path $root 'src/Avm.Authoring/Avm.Authoring.psd1') -Force -PassThru
+    Import-Module (Join-Path $root 'src/Avm.Authoring/Avm.Authoring.psd1') -Force
 
     function Invoke-RegistryFixture([int] $TimeoutSec = 20) {
-        & $script:module { param($TimeoutSec) Test-AvmTerraformPublicationRegistry -RegistryAddress 'Azure/avm-ptn-example-repo/azurerm' `
-                -Version '0.1.4' -TimeoutSec $TimeoutSec } $TimeoutSec
+        InModuleScope Avm.Authoring -Parameters @{ TimeoutSec = $TimeoutSec } {
+            param($TimeoutSec)
+            Test-AvmTerraformPublicationRegistry -RegistryAddress 'Azure/avm-ptn-example-repo/azurerm' -Version '0.1.4' -TimeoutSec $TimeoutSec
+        }
     }
 }
 
 Describe 'Terraform publication Registry listing' {
     BeforeEach {
         $script:responses = [Collections.Generic.Queue[object]]::new()
-        & $script:module { param($Queue) $script:responses = $Queue } $script:responses
+        InModuleScope Avm.Authoring -Parameters @{ Queue = $script:responses } { param($Queue) $script:responses = $Queue }
         Mock Start-Sleep -ModuleName Avm.Authoring {}
-        Mock Write-AvmLog -ModuleName Avm.Authoring {}
         Mock Invoke-AvmWebRequest -ModuleName Avm.Authoring {
             $Uri | Should -BeExactly 'https://registry.terraform.io/v1/modules/Azure/avm-ptn-example-repo/azurerm/versions'
             $Headers | Should -BeNullOrEmpty
