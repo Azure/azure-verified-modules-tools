@@ -63,7 +63,9 @@ the `Repos: Terraform Publish` registry publisher, and the
 `Authoring: Release` workflow that publishes to PowerShell Gallery. Main-branch
 completions trigger checks; the daily sweep is a fallback. Pull-request runs
 are excluded. Three consecutive completed failures open an incident;
-cancelled and skipped runs neither count nor reset the streak.
+cancelled and skipped runs neither count nor reset the streak. For
+`Repos: Terraform Publish`, only full backfill runs count and one failure
+opens an incident, so hourly no-work runs cannot mask a failing backfill.
 
 Each workflow has one open `[Failed pipeline]` issue in this repository.
 New incidents and reminders at least 24 hours apart mention
