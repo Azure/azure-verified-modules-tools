@@ -126,9 +126,9 @@ module "child" {
         }
         Test-Path -LiteralPath (Join-Path $destination 'modules' 'child' 'main.tf') | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $destination '.github' 'workflows' 'ci.yml') | Should -BeFalse
-        $readme = Get-Content -LiteralPath (Join-Path $destination 'README.md') -Raw
-        ([regex]::Matches($readme, 'avm-monorepo-development-location')).Count | Should -Be 1
-        $readme | Should -Match '# Example'
+        $sourceBlob = & git -C $script:source rev-parse 'HEAD:tf/ptn/example-repo/README.md'
+        $publishedBlob = & git -C $script:source hash-object --no-filters (Join-Path $destination 'README.md')
+        $publishedBlob | Should -BeExactly $sourceBlob
     }
 
     It 'rejects a matching but non-policy README blob without overwriting the destination' {
@@ -160,8 +160,7 @@ module "child" {
         [IO.File]::WriteAllBytes($binary, [byte[]]@(0, 255, 13, 10, 128))
         [IO.File]::WriteAllText((Join-Path $script:module 'NOTICE'), 'module-owned notice')
         [IO.File]::WriteAllText((Join-Path $script:module '.gitattributes'), 'asset.bin text eol=lf')
-        [IO.File]::WriteAllText((Join-Path $script:module 'README.md'),
-            "<!-- avm-monorepo-development-location -->`n# Example usage`n")
+        [IO.File]::WriteAllText((Join-Path $script:module 'README.md'), "# Example usage`n")
         & git -C $script:source add --all
         $blob = & git -C $script:source hash-object --no-filters $binary
         & git -C $script:source hash-object -w --no-filters $binary | Out-Null
@@ -209,7 +208,7 @@ module "child" {
         (& git -C $projection.ObjectRepository show "$($projection.Tree):NOTICE") |
             Should -BeExactly 'module-owned notice'
         [IO.File]::ReadAllText((Join-Path $projection.Destination 'README.md')) |
-            Should -BeExactly "<!-- avm-monorepo-development-location -->`n# Example usage`n"
+            Should -BeExactly "# Example usage`n"
 
         foreach ($change in @(
                 @('--cacheinfo', "100644,$blob,asset.bin"),
