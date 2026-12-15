@@ -55,10 +55,10 @@ Describe 'Repository sync candidate workflow' {
 
     It 'publishes Azure/avm test variables once per protected-main apply from verified module identities' {
         $script:worker | Should -Not -Match 'AVM_MONOREPO_VARIABLE_TOKEN|monorepo-variable-token'
-        $script:worker | Should -Match ([regex]::Escape("SYNC_RECORD_MONOREPO_IDENTITY: ${{ github.ref == 'refs/heads/main' && !inputs.plan_only && !inputs.allow_example_repository_branch_apply && matrix.monorepoTestIdentity }}"))
+        $script:worker | Should -Match ([regex]::Escape('SYNC_RECORD_MONOREPO_IDENTITY: ${{ github.ref == ''refs/heads/main'' && !inputs.plan_only && !inputs.allow_example_repository_branch_apply && matrix.monorepoTestIdentity }}'))
         $publisher = [regex]::Match($script:workflow, '(?ms)^  publish-monorepo-variables:\r?\n.*\z').Value
         $publisher | Should -Match '(?m)^    needs: \[generate-matrix, sync-repository\]\r?$'
-        $publisher | Should -Match ([regex]::Escape("if: always() && needs.generate-matrix.result == 'success' && github.ref == 'refs/heads/main' && !inputs.plan_only && !inputs.allow_example_repository_branch_apply"))
+        $publisher | Should -Match ([regex]::Escape('if: always() && needs.generate-matrix.result == ''success'' && github.ref == ''refs/heads/main'' && !inputs.plan_only && !inputs.allow_example_repository_branch_apply'))
         $publisher | Should -Match 'pattern: monorepo-identity-\*'
         $publisher | Should -Match 'Publish-RepositoryMonorepoTestConfiguration -ModulePaths \$config\.terraformMonorepo\.testEnvironmentModules'
     }
