@@ -227,7 +227,7 @@ function Get-AvmCatalogSources {
                     throw [System.IO.InvalidDataException]::new("Invalid Terraform monorepo path evidence: $monorepoMarker")
                 }
                 $identity.SourceRepository = 'Azure/avm'
-                $identity.SourceModulePath = $sourceModulePath
+                $identity.SourceModulePath = if ($scope.Path -eq '.') { $sourceModulePath } else { $scope.Path }
                 $identity.RepoURL = "https://github.com/Azure/avm/tree/main/$sourceModulePath"
             }
             $sources.Add($identity)
@@ -440,10 +440,10 @@ function Get-AvmCatalogInventory {
         }
         $sourcesByAlias[$alias] = $source
     }
-    $sourcesByMonorepoPath = @{}
+    $sourcesByMonorepoUrl = @{}
     foreach ($source in $sources) {
         if ($source.Ecosystem -ceq 'terraform' -and $source.SourceRepository -ceq 'Azure/avm') {
-            $sourcesByMonorepoPath[$source.SourceModulePath] = $source
+            $sourcesByMonorepoUrl[$source.RepoURL] = $source
         }
     }
     $tables = [ordered]@{}
@@ -481,8 +481,8 @@ function Get-AvmCatalogInventory {
                 if ($sourcesByKey.ContainsKey($identity.Key)) {
                     $identity = $sourcesByKey[$identity.Key]
                 }
-                elseif ($identity.Repository -ceq 'Azure/avm' -and $sourcesByMonorepoPath.ContainsKey($identity.ModulePath)) {
-                    $identity = $sourcesByMonorepoPath[$identity.ModulePath]
+                elseif ($identity.Repository -ceq 'Azure/avm' -and $sourcesByMonorepoUrl.ContainsKey($identity.RepoURL)) {
+                    $identity = $sourcesByMonorepoUrl[$identity.RepoURL]
                 }
                 elseif ($identity.Ecosystem -ceq 'terraform') {
                     $aliasPath = if ($identity.Repository -ceq 'Azure/avm') { '.' } else { $identity.ModulePath }

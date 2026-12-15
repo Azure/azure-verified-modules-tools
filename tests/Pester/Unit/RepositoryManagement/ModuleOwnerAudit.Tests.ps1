@@ -71,8 +71,8 @@ Describe 'Get-AvmRootModule' {
                 moduleStatus = 'Available'; repoURL = ''; moduleDisplayName = $Name } }
         $index = @{ modules = @{ k = @{ terraform = @(
                         (& $entry 'avm-ptn-one' 'tf/ptn/one' $null)
-                        (& $entry 'avm-ptn-one//modules/a' 'tf/ptn/one/modules/a' '.')
-                        (& $entry 'avm-ptn-one//modules/b' 'tf/ptn/one/modules/b' '.')
+                        (& $entry 'avm-ptn-one//modules/a' 'modules/a' '.')
+                        (& $entry 'avm-ptn-one//modules/b' 'modules/b' '.')
                         (& $entry 'avm-ptn-two' 'tf/ptn/two' $null)
                     ) } } }
         $roots = (Get-AvmRootModule -Index $index).Roots

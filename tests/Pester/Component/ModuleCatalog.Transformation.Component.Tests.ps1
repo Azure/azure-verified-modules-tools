@@ -69,9 +69,10 @@ Describe 'Component: module catalog transformations' -Tag Component {
         $record.parentModule | Should -BeNullOrEmpty
         $record.familyModule | Should -BeExactly '.'
         $helperRecord = @($bundle.Catalog.modules.Values | ForEach-Object { $_.terraform } | Where-Object {
-                $_.modulePath -ceq 'tf/ptn/example-repo/modules/helper' })
+                $_.repoURL -ceq 'https://github.com/Azure/avm/tree/main/tf/ptn/example-repo/modules/helper' })
         $helperRecord | Should -HaveCount 1
         $helperRecord[0].repository | Should -BeExactly 'Azure/avm'
+        $helperRecord[0].modulePath | Should -BeExactly 'modules/helper'
         $helperRecord[0].repoURL | Should -BeExactly 'https://github.com/Azure/avm/tree/main/tf/ptn/example-repo/modules/helper'
         $helperRecord[0].parentModule | Should -BeExactly '.'
         $helperRecord[0].familyModule | Should -BeExactly '.'

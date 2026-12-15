@@ -158,8 +158,7 @@ function ConvertTo-AvmModuleKind {
 function Get-AvmModuleFamilyKey {
     param ([Parameter(Mandatory)] [object] $Module)
     if ($Module.ecosystem -ne 'terraform') { return "bicep|$($Module.repository)|$($Module.familyModule)" }
-    $root = [string]$Module.modulePath -replace '(^|/)modules/[^/]+$', ''
-    return "terraform|$($Module.repository)|$(if ($root) { $root } else { '.' })"
+    return "terraform|$($Module.repository)|$(([string]$Module.moduleName -split '//')[0])"
 }
 
 function Get-AvmRootModule {    <#
