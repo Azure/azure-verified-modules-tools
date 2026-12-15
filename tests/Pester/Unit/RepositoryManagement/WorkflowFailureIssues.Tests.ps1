@@ -119,6 +119,20 @@ Describe 'Get-AvmWorkflowFailureRunHistory' {
         Should -Invoke Invoke-RepositoryGitHub -Times 2 -Exactly
     }
 
+    It 'counts only matching backfill runs so hourly successes do not reset the publisher streak' {
+        Mock Invoke-RepositoryGitHub {
+            @(
+                [pscustomobject]@{ conclusion = 'success'; event = 'schedule'; display_title = 'Repos: Terraform Publish' }
+                [pscustomobject]@{ conclusion = 'failure'; event = 'schedule'; display_title = 'Repos: Terraform Publish (backfill)' }
+                [pscustomobject]@{ conclusion = 'success'; event = 'schedule'; display_title = 'Repos: Terraform Publish (backfill)' }
+            )
+        }
+        $history = @(Get-AvmWorkflowFailureRunHistory -Repository 'Azure/azure-verified-modules-tools' -WorkflowId 1 `
+                -Count 1 -DisplayTitle 'Repos: Terraform Publish (backfill)')
+        $history | Should -HaveCount 1
+        $history[0].conclusion | Should -Be 'failure'
+    }
+
     It 'does not count pull-request runs toward the maintenance failure streak' {
         Mock Invoke-RepositoryGitHub {
             @(
@@ -642,6 +656,19 @@ Describe 'Invoke-AvmWorkflowFailureIssues diagnostics' {
         Should -Invoke Invoke-RepositoryGitHub -Times $ExpectedWrites -Exactly
     }
 
+    It 'alerts on the first failed Terraform publish backfill' {
+        Mock Get-AvmWorkflowFailureWorkflows { @([pscustomobject]@{ id = 12; name = 'Repos: Terraform Publish' }) }
+        Mock Get-AvmWorkflowFailureOpenIssues { @() }
+        Mock Get-AvmWorkflowFailureRunHistory {
+            @([pscustomobject]@{ name = 'Repos: Terraform Publish'; conclusion = 'failure'; html_url = 'https://github.com/Azure/azure-verified-modules-tools/actions/runs/1' })
+        } -ParameterFilter { $Count -eq 1 -and $DisplayTitle -ceq 'Repos: Terraform Publish (backfill)' }
+        Mock Invoke-RepositoryGitHub { 'https://github.com/Azure/azure-verified-modules-tools/issues/99' }
+        Invoke-AvmWorkflowFailureIssues -Repository 'Azure/azure-verified-modules-tools' `
+            -WorkflowName @('Repos: Terraform Publish') -PlatformTeam 'Azure/azure-verified-modules-engineering-owners' -FailureThreshold 3
+        Should -Invoke Get-AvmWorkflowFailureRunHistory -Times 1 -Exactly
+        Should -Invoke Invoke-RepositoryGitHub -Times 1 -Exactly
+    }
+
     It 'emits a per-item progress marker for every workflow before it is processed' {
         Mock Get-AvmWorkflowFailureWorkflows { @($script:workflow1) }
         Mock Get-AvmWorkflowFailureOpenIssues { @() }
@@ -716,15 +743,20 @@ Describe 'Workflow failure issue management workflow safety' {
             $script:alertTriggers = [regex]::Match($script:alertWorkflow, '(?ms)^on:\n(.*?)(?=^\S)').Groups[1].Value
         }
 
-        It 'monitors all nine workflows, including the release and the old monitor but not itself' {
+        It 'monitors all ten workflows, including the release, Terraform publisher and the old monitor but not itself' {
             $json = [regex]::Match($script:alertWorkflow, '(?ms)MONITORED_WORKFLOWS: >-\n(.*?)\n        run:').Groups[1].Value
             $names = @($json | ConvertFrom-Json)
-            $names | Should -HaveCount 9
+            $names | Should -HaveCount 10
             $names | Should -Contain 'Repos: Workflow Failures'
-            $releaseWorkflow = Get-Content -Raw (Join-Path $root '.github' 'workflows' 'release.yml')
-            $releaseName = [regex]::Match($releaseWorkflow, "(?m)^name: '([^']+)'\r?$").Groups[1].Value
-            $releaseName | Should -Not -BeNullOrEmpty
-            $names | Should -Contain $releaseName
+            foreach ($file in @('release.yml', 'terraform-publish.yml')) {
+                $workflow = Get-Content -Raw (Join-Path $root '.github' 'workflows' $file)
+                $workflowName = [regex]::Match($workflow, "(?m)^name: '([^']+)'\r?$").Groups[1].Value
+                $workflowName | Should -Not -BeNullOrEmpty
+                $names | Should -Contain $workflowName
+            }
+            Get-Content -Raw (Join-Path $root '.github' 'workflows' 'terraform-publish.yml') |
+                Should -Match ([regex]::Escape("github.event.schedule == '43 2 * * *'") + '.*' +
+                    [regex]::Escape("'Repos: Terraform Publish (backfill)'"))
             foreach ($name in $names) {
                 $script:alertTriggers | Should -Match ([regex]::Escape("- '$name'"))
             }

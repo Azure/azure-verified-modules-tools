@@ -24,6 +24,10 @@ $script:AvmWorkflowFailureIgnoredWorkflowNames = @(
     '.Platform - Semantic PR Check'
     'Semantic PR Check'
 )
+# Hourly no-work runs would reset the streak, so only full backfill runs count and one failure alerts.
+$script:AvmWorkflowFailureBackfillRunNames = @{
+    'Repos: Terraform Publish' = 'Repos: Terraform Publish (backfill)'
+}
 $script:AvmWorkflowFailureAvmLabel = 'Type: AVM :a: :v: :m:'
 $script:AvmWorkflowFailureBugLabel = 'Type: Bug :bug:'
 $script:AvmWorkflowFailureDuplicateLabel = 'Type: Duplicate :palms_up_together:'
@@ -118,7 +122,8 @@ function Get-AvmWorkflowFailureRunHistory {
         [Parameter(Mandatory)][string] $Repository,
         [Parameter(Mandatory)][string] $WorkflowId,
         [string] $Branch = 'main',
-        [ValidateRange(1, 100)][int] $Count = 3
+        [ValidateRange(1, 100)][int] $Count = 3,
+        [string] $DisplayTitle
     )
 
     $history = [System.Collections.Generic.List[object]]::new()
@@ -129,6 +134,7 @@ function Get-AvmWorkflowFailureRunHistory {
             ))
         foreach ($run in $runs) {
             if ($run.event -in @('pull_request', 'pull_request_target')) { continue }
+            if ($DisplayTitle -and $run.display_title -cne $DisplayTitle) { continue }
             if ($run.conclusion -ceq 'success' -or (Test-AvmWorkflowFailureConclusion -Conclusion $run.conclusion)) {
                 $history.Add($run)
                 if ($run.conclusion -ceq 'success' -or $history.Count -ge $Count) {
@@ -656,13 +662,15 @@ function Invoke-AvmWorkflowFailureIssues {
         try {
             $failureCount = 1
             $latestRun = $null
-            if ($FailureThreshold -gt 1) {
+            $backfillRunName = $script:AvmWorkflowFailureBackfillRunNames[$workflow.name]
+            $threshold = if ($backfillRunName) { 1 } else { $FailureThreshold }
+            if ($threshold -gt 1 -or $backfillRunName) {
                 $history = @(Get-AvmWorkflowFailureRunHistory -Repository $Repository -WorkflowId $workflow.id `
-                        -Branch $Branch -Count $FailureThreshold)
+                        -Branch $Branch -Count $threshold -DisplayTitle $backfillRunName)
                 if ($history.Count -gt 0) {
                     $latestRun = $history[0]
                     $failureCount = @($history | Where-Object { Test-AvmWorkflowFailureConclusion -Conclusion $_.conclusion }).Count
-                    Write-Host "Workflow [$($workflow.name)]: $failureCount/$FailureThreshold consecutive failure(s)."
+                    Write-Host "Workflow [$($workflow.name)]: $failureCount/$threshold consecutive failure(s)."
                 }
             }
             else {
@@ -686,7 +694,7 @@ function Invoke-AvmWorkflowFailureIssues {
 
             $outcome = Set-AvmWorkflowFailureIssueForRun -WorkflowRun $latestRun -Repository $Repository `
                 -ExistingIssues $existingIssues -Owners $owners -IsModule $isModule -PlatformTeam $PlatformTeam `
-                -PlatformMembers $platformMembers -FailureThresholdMet:($failureCount -ge $FailureThreshold) `
+                -PlatformMembers $platformMembers -FailureThresholdMet:($failureCount -ge $threshold) `
                 -ReminderIntervalHours $ReminderIntervalHours -WhatIf:$WhatIfPreference
             $outcomes.Add($outcome)
         }

@@ -1,4 +1,5 @@
 name: 'Repos: Terraform Publish'
+run-name: "${{ (github.event.schedule == '43 2 * * *' || (github.event_name == 'workflow_dispatch' && inputs.selection == '')) && 'Repos: Terraform Publish (backfill)' || 'Repos: Terraform Publish' }}"
 
 on:
   schedule:
