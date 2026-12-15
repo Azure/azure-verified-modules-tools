@@ -51,6 +51,7 @@ jobs:
           repositories: |
             Azure-Verified-Modules
             bicep-registry-modules
+            avm
           permission-issues: write
 
       - name: Reconcile standard labels
