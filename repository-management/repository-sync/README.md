@@ -446,18 +446,19 @@ Repository sync, catalog cutover, and publication still use protected `main`.
 Run the following as a bounded, approved agent batch for selected repositories.
 Do not turn it into an always-running migration framework.
 
-1. Isolate the selected repository without disabling fleet sync. For the example
-   canary, the `migration-paused` group sets `syncPaused: true` to keep it
+1. Isolate the selected repository without disabling fleet sync. Add it to a
+   group with `syncPaused: true`, such as `migration-paused`, to keep it
    out of fleet matrices. Let its in-flight jobs finish and account for reruns from old
    workflow revisions before freezing. Snapshot repository settings, rulesets,
    Actions, environments, variables, default branch, HEAD, and tags.
-1. Set `createMonorepoFederation: true` on the paused group. The paused-dispatch
-   exception is canary-only: from Tools `main`, use a fresh `workflow_dispatch`
-   with `repositories=avm-ptn-example-repo`, `use_workflow_authoring_source=false`,
+1. Set `createMonorepoFederation: true` on the paused group. Scheduled and
+   unfiltered runs skip paused repositories. To bootstrap one, from Tools `main`,
+   use a fresh `workflow_dispatch` with exactly one `repositories=<module-id>`,
+   `use_workflow_authoring_source=false`,
    `sync_project_items=false`, `include_closed_project_items=false`,
-   `force_file_update=false`, and `allow_example_repository_branch_apply=false`.
-   Use `plan_only=true` for preview and `plan_only=false` for apply. For this
-   canary, require one in-place update to
+   `force_file_update=false`, and `allow_repository_branch_apply=false`.
+   Use `plan_only=true` for preview and `plan_only=false` for apply. For the
+   example canary, the plan was one in-place update to
    `module.bami[0].azapi_resource.federated_credentials["monorepo-tf-avm-ptn-example-repo"]`:
    only the subject changes from `environment:tf-avm-ptn-example-repo` to
    `environment:avm-validation`. The Azure name, state address, and standalone
@@ -587,7 +588,7 @@ Do not turn it into an always-running migration framework.
    Publishing-only
    sync preserves temporary repository rulesets; retry any policy commit
    blocked by the freeze only after its approved removal. After handoff,
-   remove the example from `migration-paused` to return it to fleet sync.
+   remove the module from its paused group to return it to fleet sync.
 
 Before metadata lands on `main`, leave the flag and credential in place by
 default, including between import attempts. The credential trusts only the

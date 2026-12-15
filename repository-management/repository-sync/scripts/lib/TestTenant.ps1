@@ -9,7 +9,7 @@ function Assert-AvmBamiRepositorySyncRunContext {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [bool] $PlanOnly,
-        [bool] $AllowExampleRepositoryBranchApply = $false,
+        [bool] $AllowRepositoryBranchApply = $false,
         [string] $RepoId,
         [object] $ResolvedRepository
     )
@@ -17,28 +17,26 @@ function Assert-AvmBamiRepositorySyncRunContext {
     $manualBranchPreview = $PlanOnly -and
         $env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch' -and
         $env:GITHUB_REF -cmatch '^refs/heads/[^\r\n]+$'
-    $exampleRepositoryBranchApply = -not $PlanOnly -and $AllowExampleRepositoryBranchApply
+    $repositoryBranchApply = -not $PlanOnly -and $AllowRepositoryBranchApply
     if ($env:GITHUB_ACTIONS -cne 'true' -or
         $env:GITHUB_REPOSITORY -cne 'Azure/azure-verified-modules-tools') {
         throw [System.InvalidOperationException]::new(
             'BAMI repository sync requires trusted Azure/azure-verified-modules-tools main in GitHub Actions, except for explicitly permitted manual branch runs.')
     }
-    if ($exampleRepositoryBranchApply) {
+    if ($repositoryBranchApply) {
         if ($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
             $env:GITHUB_REF -cnotmatch '^refs/heads/[^/\r\n][^\r\n]*$' -or
             $env:GITHUB_REF -ceq 'refs/heads/main' -or
-            $RepoId -cne 'avm-ptn-example-repo' -or
-            $null -eq $ResolvedRepository -or
-            $ResolvedRepository.full_name -cne 'Azure/terraform-azurerm-avm-ptn-example-repo' -or
+            -not (Test-AvmCanonicalTerraformRepository -Repository ([string]$ResolvedRepository.full_name) -ModuleId $RepoId) -or
             $ResolvedRepository.fork -ne $false -or
             $ResolvedRepository.owner.login -cne 'Azure' -or
             [string]$ResolvedRepository.owner.id -cnotmatch '^[1-9][0-9]*$') {
             throw [System.InvalidOperationException]::new(
-                'The branch-apply opt-in requires one resolved Azure avm-ptn-example-repo target from a non-main manual tools workflow.')
+                'The branch-apply opt-in requires one resolved canonical Azure module repository from a non-main manual tools workflow.')
         }
         return
     }
-    if ($AllowExampleRepositoryBranchApply -or
+    if ($AllowRepositoryBranchApply -or
         ($env:GITHUB_REF -cne 'refs/heads/main' -and -not $manualBranchPreview)) {
         throw [System.InvalidOperationException]::new(
             'BAMI repository sync requires trusted Azure/azure-verified-modules-tools main in GitHub Actions, except for manual plan-only branch previews.')
@@ -1119,7 +1117,7 @@ function Resolve-AvmRepositorySyncContext {
         [Parameter(Mandatory)] [string] $Repository,
         [Parameter(Mandatory)] [string] $RepositorySyncRepositoryId,
         [bool] $PlanOnly = $false,
-        [bool] $AllowExampleRepositoryBranchApply = $false
+        [bool] $AllowRepositoryBranchApply = $false
     )
 
     Set-StrictMode -Version 3.0
@@ -1129,7 +1127,7 @@ function Resolve-AvmRepositorySyncContext {
         throw [System.ArgumentException]::new('Repository sync requires the selected canonical Azure AVM repository.')
     }
     $null = Get-AvmTestIdentityName -Repository $Repository
-    if (-not $AllowExampleRepositoryBranchApply) {
+    if (-not $AllowRepositoryBranchApply) {
         Assert-AvmBamiRepositorySyncRunContext -PlanOnly $PlanOnly
     }
     $toolsContext = Resolve-AvmRepositorySyncFederationContext -RepositoryId $RepositorySyncRepositoryId
@@ -1139,7 +1137,7 @@ function Resolve-AvmRepositorySyncContext {
         throw [System.InvalidOperationException]::new('GitHub returned an unexpected repository identity.')
     }
     Assert-AvmBamiRepositorySyncRunContext -PlanOnly $PlanOnly `
-        -AllowExampleRepositoryBranchApply $AllowExampleRepositoryBranchApply -RepoId $RepoId -ResolvedRepository $repo
+        -AllowRepositoryBranchApply $AllowRepositoryBranchApply -RepoId $RepoId -ResolvedRepository $repo
     if ($Repository -imatch 'windows|w5s') {
         $installed = @(Get-RepositoryInstalledRepositories)
         if (@($installed | Where-Object { $_.full_name -ceq $Repository }).Count -ne 1) {

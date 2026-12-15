@@ -31,7 +31,7 @@
 # rather than failing the run.
 
 param(
-    [string]$repoUrl = "https://github.com/Azure/terraform-azurerm-avm-ptn-example-repo",
+    [Parameter(Mandatory)][string]$repoUrl,
     [string]$projectUrl = "",
     [string]$projectOwner = "Azure",
     [int]$projectNumber = 1011,

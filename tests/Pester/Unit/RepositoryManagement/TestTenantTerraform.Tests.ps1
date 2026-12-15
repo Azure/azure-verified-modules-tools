@@ -82,10 +82,14 @@ Describe 'BAMI repository-sync run context' {
         }
     }
 
-    It 'allows only the resolved example repository for the manual branch apply opt-in' {
+    It 'allows the resolved selected repository for the manual branch apply opt-in: <RepoId>' -ForEach @(
+        @{ RepoId = 'avm-ptn-example-repo'; Repository = $null }
+        @{ RepoId = 'avm-res-storage-storageaccount'; Repository = [pscustomobject]@{ full_name = 'Azure/terraform-azurerm-avm-res-storage-storageaccount'; fork = $false; owner = [pscustomobject]@{ login = 'Azure'; id = 6844498 } } }
+    ) {
+        $resolvedRepository = if ($null -eq $Repository) { $script:repository } else { $Repository }
         {
-            Assert-AvmBamiRepositorySyncRunContext -PlanOnly $false -AllowExampleRepositoryBranchApply $true `
-                -RepoId 'avm-ptn-example-repo' -ResolvedRepository $script:repository
+            Assert-AvmBamiRepositorySyncRunContext -PlanOnly $false -AllowRepositoryBranchApply $true `
+                -RepoId $RepoId -ResolvedRepository $resolvedRepository
         } | Should -Not -Throw
     }
 
@@ -97,13 +101,13 @@ Describe 'BAMI repository-sync run context' {
         { Assert-AvmBamiRepositorySyncRunContext -PlanOnly $false } | Should -Not -Throw
     }
 
-    It 'rejects non-manual, main, preview, or misbound example branch apply opt-ins: <Case>' -ForEach @(
+    It 'rejects non-manual, main, preview, or misbound branch apply opt-ins: <Case>' -ForEach @(
         @{ Case = 'scheduled event'; Event = 'schedule'; Ref = 'refs/heads/fix/example-repository-apply'; PlanOnly = $false; RepoId = 'avm-ptn-example-repo'; Repository = $null }
         @{ Case = 'repository dispatch'; Event = 'repository_dispatch'; Ref = 'refs/heads/fix/example-repository-apply'; PlanOnly = $false; RepoId = 'avm-ptn-example-repo'; Repository = $null }
         @{ Case = 'main branch'; Event = 'workflow_dispatch'; Ref = 'refs/heads/main'; PlanOnly = $false; RepoId = 'avm-ptn-example-repo'; Repository = $null }
         @{ Case = 'plan-only execution'; Event = 'workflow_dispatch'; Ref = 'refs/heads/fix/example-repository-apply'; PlanOnly = $true; RepoId = 'avm-ptn-example-repo'; Repository = $null }
         @{ Case = 'all repository selection'; Event = 'workflow_dispatch'; Ref = 'refs/heads/fix/example-repository-apply'; PlanOnly = $false; RepoId = 'All'; Repository = $null }
-        @{ Case = 'other module'; Event = 'workflow_dispatch'; Ref = 'refs/heads/fix/example-repository-apply'; PlanOnly = $false; RepoId = 'avm-res-storage-storage-account'; Repository = $null }
+        @{ Case = 'mismatched module'; Event = 'workflow_dispatch'; Ref = 'refs/heads/fix/example-repository-apply'; PlanOnly = $false; RepoId = 'avm-res-storage-storage-account'; Repository = $null }
         @{ Case = 'other repository'; Event = 'workflow_dispatch'; Ref = 'refs/heads/fix/example-repository-apply'; PlanOnly = $false; RepoId = 'avm-ptn-example-repo'; Repository = [pscustomobject]@{ full_name = 'Azure/terraform-azurerm-avm-res-storage-storage-account'; fork = $false; owner = [pscustomobject]@{ login = 'Azure'; id = 6844498 } } }
     ) {
         param($Event, $Ref, $PlanOnly, $RepoId, $Repository)
@@ -112,7 +116,7 @@ Describe 'BAMI repository-sync run context' {
         $resolvedRepository = if ($null -eq $Repository) { $script:repository } else { $Repository }
 
         {
-            Assert-AvmBamiRepositorySyncRunContext -PlanOnly $PlanOnly -AllowExampleRepositoryBranchApply $true `
+            Assert-AvmBamiRepositorySyncRunContext -PlanOnly $PlanOnly -AllowRepositoryBranchApply $true `
                 -RepoId $RepoId -ResolvedRepository $resolvedRepository
         } | Should -Throw
     }
@@ -1379,10 +1383,10 @@ Describe 'Terraform effective contract and state wiring' {
         $source = Get-Content -Raw (Join-Path $script:root 'repository-management' 'repository-sync' 'scripts' 'Invoke-RepositorySync.ps1')
         $source | Should -Not -Match 'bamiTestTenantSyncEnabled|PendingTestTenantActivation|stateLayout|state_layout|unified-v1'
         $source | Should -Match 'Resolve-AvmRepositorySyncContext -RepoId \$repoId -Repository \$orgAndRepoName'
-        $source | Should -Match '-AllowExampleRepositoryBranchApply \$allowExampleRepositoryBranchApply'
+        $source | Should -Match '-AllowRepositoryBranchApply \$allowRepositoryBranchApply'
         $source | Should -Match '\$useGalleryAuthoringModule = \('
-        $source | Should -Match '\$repoId -ceq ''avm-ptn-example-repo'''
-        $source | Should -Match 'Repository\.full_name -ceq ''Azure/terraform-azurerm-avm-ptn-example-repo'''
+        $source | Should -Match 'Test-AvmCanonicalTerraformRepository -Repository \(\[string\]\$repositorySyncContext\.Repository\.full_name\) -ModuleId \$repoId'
+        $source | Should -Not -Match 'avm-ptn-example-repo'
         $source | Should -Match '-useGalleryAuthoringModule:\$useGalleryAuthoringModule'
         $source.IndexOf('Resolve-AvmRepositorySyncContext') | Should -BeLessThan $source.IndexOf('Clear-TerraformWorkspace')
         $source.IndexOf('Resolve-RepositoryTestTenantSettings') | Should -BeGreaterThan 0
@@ -1400,8 +1404,8 @@ Describe 'Terraform effective contract and state wiring' {
         $workflow | Should -Not -Match 'Write-Output "Token:'
         $helper = Get-Content -Raw (Join-Path $script:root 'repository-management' 'repository-sync' 'scripts' 'lib' 'TestTenant.ps1')
         $helper | Should -Match 'Assert-AvmBamiRepositorySyncRunContext -PlanOnly \$PlanOnly'
-        $helper | Should -Match '\$RepoId -cne ''avm-ptn-example-repo'''
-        $helper | Should -Match 'ResolvedRepository\.full_name -cne ''Azure/terraform-azurerm-avm-ptn-example-repo'''
+        $helper | Should -Match 'Test-AvmCanonicalTerraformRepository -Repository \(\[string\]\$ResolvedRepository\.full_name\) -ModuleId \$RepoId'
+        $helper | Should -Not -Match 'avm-ptn-example-repo'
         $helper | Should -Match '\$env:GITHUB_ACTIONS -cne ''true'''
         $helper | Should -Match '\$env:GITHUB_REPOSITORY -cne ''Azure/azure-verified-modules-tools'''
         $helper | Should -Match '\$env:GITHUB_EVENT_NAME -ceq ''workflow_dispatch'''
