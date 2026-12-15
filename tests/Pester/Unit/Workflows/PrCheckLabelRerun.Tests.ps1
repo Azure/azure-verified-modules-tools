@@ -72,6 +72,10 @@ const github = {
     issues: { listLabelsOnIssue: labelsEndpoint },
     actions: {
       getWorkflowRun: async options => {
+        if (options.run_id !== fixture.observerRunId) {
+          calls.push({ kind: 'run', options });
+          return { data: clone(fixture.rerunReadback) };
+        }
         calls.push({ kind: 'observer', options });
         if (fixture.apiErrorStage === 'observer') throw new Error('observer unavailable');
         return { data: clone(fixture.observer) };
@@ -80,7 +84,7 @@ const github = {
       listWorkflowRuns: runsEndpoint,
       reRunWorkflow: async options => {
         calls.push({ kind: 'rerun', options });
-        if (fixture.apiErrorStage === 'rerun') throw new Error('rerun denied');
+        if (fixture.apiErrorStage === 'rerun') throw new Error('Unexpected end of JSON input');
         return { data: {} };
       }
     }
@@ -158,6 +162,8 @@ new AsyncFunction('github', 'core', 'context', script)(
         }
         $run = [pscustomobject]@{
             id = 100
+            run_attempt = 1
+            html_url = 'https://github.com/Azure/example-module/actions/runs/100'
             event = 'pull_request'
             path = '.github/workflows/pr-check.yml'
             head_sha = $pullRequest.head.sha
@@ -578,13 +584,27 @@ Describe 'PR-check label rerun action' {
         @{ Case = 'jobs API error'; Change = { $fixture.apiErrorStage = 'jobs' }; Error = '.*Failed to list jobs.*jobs unavailable.*' }
         @{ Case = 'label API error'; Change = { $fixture.apiErrorStage = 'labels' }; Error = '.*Failed to read current labels.*labels unavailable.*' }
         @{ Case = 'run API error'; Change = { $fixture.apiErrorStage = 'runs' }; Error = '.*Failed to list PR-check runs.*runs unavailable.*' }
-        @{ Case = 'rerun API error'; Change = { $fixture.apiErrorStage = 'rerun' }; Error = '.*Failed to rerun PR-check run.*rerun denied.*' }
+        @{
+            Case = 'rerun API error without a new attempt'
+            Change = { $fixture.apiErrorStage = 'rerun'; $fixture.rerunReadback = $fixture.runs[0] }
+            Error = '.*Failed to rerun PR-check run 100: Unexpected end of JSON input.*did not start a new attempt.*re-run it manually: https://github.com/Azure/example-module/actions/runs/100.*gh run rerun 100 -R Azure/example-module.*'
+        }
     ) {
         $fixture = New-PrCheckRerunFixture
         & $Change
         $result = Invoke-PrCheckRerunScript -Fixture $fixture
         $result.ExitCode | Should -Not -Be 0
         $result.StdErr | Should -Match $Error
+    }
+
+    It 'accepts a rerun error when GitHub started a new attempt' {
+        $fixture = New-PrCheckRerunFixture
+        $fixture.apiErrorStage = 'rerun'
+        $fixture.rerunReadback = $fixture.runs[0] | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+        $fixture.rerunReadback.run_attempt = $fixture.runs[0].run_attempt + 1
+        $result = Invoke-PrCheckRerunScript -Fixture $fixture
+        $result.ExitCode | Should -Be 0
+        ($result.StdOut | ConvertFrom-Json).outputs.outcome | Should -BeExactly 'rerun-requested'
     }
 
     It 'ignores runs with a different <Case>' -ForEach @(

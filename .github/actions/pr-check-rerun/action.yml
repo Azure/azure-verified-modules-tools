@@ -400,10 +400,24 @@ runs:
               continue;
             }
 
-            await request(
-              `Failed to rerun PR-check run ${latestRun.id}`,
-              () => github.rest.actions.reRunWorkflow({ owner, repo, run_id: Number(latestRun.id) })
-            );
+            try {
+              await github.rest.actions.reRunWorkflow({ owner, repo, run_id: Number(latestRun.id) });
+            } catch (error) {
+              // An empty error body surfaces as a JSON parse error, so confirm the outcome from the run itself.
+              const { data: after } = await request(
+                `Failed to read PR-check run ${latestRun.id} after a rerun error`,
+                () => github.rest.actions.getWorkflowRun({ owner, repo, run_id: Number(latestRun.id) })
+              );
+              if (!(Number(after.run_attempt) > Number(latestRun.run_attempt))) {
+                const status = error?.status ? ` (HTTP ${error.status})` : '';
+                throw new Error(
+                  `Failed to rerun PR-check run ${latestRun.id}${status}: ${error instanceof Error ? error.message : String(error)}. ` +
+                  `GitHub did not start a new attempt. Ask a maintainer to re-run it manually: ${latestRun.html_url} ` +
+                  `or 'gh run rerun ${latestRun.id} -R ${owner}/${repo}'.`
+                );
+              }
+              core.info(`The rerun request reported an error, but PR-check run ${latestRun.id} started attempt ${after.run_attempt}.`);
+            }
             core.info(`Requested a rerun of PR-check run ${latestRun.id} for pull request #${pullRequestNumber}.`);
             finish('rerun-requested', String(latestRun.id));
             return;
