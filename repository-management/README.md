@@ -58,7 +58,8 @@ GitHub's 100-character limit.
 
 ## Workflow failure alerts
 
-`Repos: Maintenance Alerts` monitors Tools maintenance workflows and the
+`Repos: Maintenance Alerts` monitors Tools maintenance workflows, including
+the `Repos: Terraform Publish` registry publisher, and the
 `Authoring: Release` workflow that publishes to PowerShell Gallery. Main-branch
 completions trigger checks; the daily sweep is a fallback. Pull-request runs
 are excluded. Three consecutive completed failures open an incident;
