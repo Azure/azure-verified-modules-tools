@@ -73,9 +73,8 @@ allowlist under `repository-sync/publishing-files/`: `LICENSE`, `SECURITY.md`,
 `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `SUPPORT.md`. These centrally
 managed files are added when missing and overwritten when their contents differ.
 Publishing-only sync reduces existing team write, maintain, and admin grants
-to triage without raising read grants. Even the AVM App cannot rewrite a
-publisher staging ref, rewind or delete the default branch, or change an
-existing tag.
+to triage without raising read grants. Even the AVM App cannot rewind or
+delete the default branch, or change an existing tag.
 
 Terraform publication preparation overlays the same reviewed policy files and
 verifies the projected Git tree before Terraform initialization. Validation
@@ -710,8 +709,7 @@ Actions provides serialization: each repository job's concurrency group is
 `repository-sync-state-${{ matrix.repoId }}`, with `cancel-in-progress: false`.
 Repositories in `terraformMonorepo.testEnvironmentModules` instead use
 `repository-sync-monorepo-test-identities`. The manual Terraform publisher
-uses the same group; policy updates defer while a staged snapshot is not on
-the publishing repository's default-branch first-parent history.
+uses the same group.
 The key is independent of branch and repository naming prefix. The existing
 workflow-wide `repository-sync` concurrency group is retained. No custom
 run/job polling or additional Actions token is required.
