@@ -1,5 +1,6 @@
 ---
 name: 'Repos: Terraform Sync'
+run-name: "Repos: Terraform Sync (${{ github.event_name == 'workflow_dispatch' && inputs.plan_only && 'plan' || 'apply' }}: ${{ github.event_name == 'workflow_dispatch' && inputs.repositories || 'All' }})"
 
 on:
   repository_dispatch:
@@ -498,14 +499,16 @@ jobs:
   publish-monorepo-variables:
     name: Publish monorepo test variables
     needs: [generate-matrix, sync-repository]
-    if: always() && needs.generate-matrix.result == 'success' && github.ref == 'refs/heads/main' && !inputs.plan_only && !inputs.allow_example_repository_branch_apply && contains(needs.generate-matrix.outputs.matrix, '"monorepoTestIdentity":true')
+    if: always() && needs.generate-matrix.result == 'success' && github.ref == 'refs/heads/main' && github.ref_protected && !inputs.plan_only && !inputs.allow_example_repository_branch_apply && contains(needs.generate-matrix.outputs.matrix, '"monorepoTestIdentity":true')
     permissions:
+      actions: read
       contents: read
     runs-on: ubuntu-latest
     environment: avm
     concurrency:
       group: repository-sync-monorepo-variables
       cancel-in-progress: false
+      queue: max
     defaults:
       run:
         working-directory: ./repository-management/repository-sync
@@ -520,6 +523,9 @@ jobs:
         with:
           pattern: monorepo-identity-*
           path: ${{ runner.temp }}/monorepo-identities
+
+      - name: Install Avm.Authoring
+        uses: Azure/azure-verified-modules-tools/.github/actions/install-avm-authoring@d44d0021b58a51e9630f3ce22008736507b57f81 # v0.0.0
 
       - name: Create monorepo variable token
         id: monorepo-variable-token
@@ -537,12 +543,22 @@ jobs:
         shell: pwsh
         env:
           AVM_MONOREPO_VARIABLE_TOKEN: ${{ steps.monorepo-variable-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           IDENTITY_DIRECTORY: ${{ runner.temp }}/monorepo-identities
+          SYNC_MATRIX: ${{ needs.generate-matrix.outputs.matrix }}
         run: |
           $ErrorActionPreference = 'Stop'
+          Import-Module Avm.Authoring -ErrorAction Stop
           . ./scripts/lib/RetryHelpers.ps1
           . ./scripts/lib/MonorepoIdentity.ps1
           $config = Get-Content -LiteralPath ../repository-config/config.json -Raw | ConvertFrom-Json -AsHashtable
+          $runModules = @(ConvertFrom-Json -InputObject $env:SYNC_MATRIX | Where-Object monorepoTestIdentity | ForEach-Object repoId)
+          $newer = Test-RepositoryMonorepoPublicationSuperseded -RunId $env:GITHUB_RUN_ID -RunModuleIds $runModules
+          if ($newer) {
+            Write-Output "::notice::Skipping Azure/avm test variables; newer sync run $newer will publish them."
+            return
+          }
           $files = @(Get-ChildItem -LiteralPath $env:IDENTITY_DIRECTORY -Recurse -File -Filter monorepo-identity.json -ErrorAction SilentlyContinue |
             ForEach-Object FullName)
-          Publish-RepositoryMonorepoTestConfiguration -ModulePaths $config.terraformMonorepo.testEnvironmentModules -IdentityFiles $files
+          Publish-RepositoryMonorepoTestConfiguration -ModulePaths $config.terraformMonorepo.testEnvironmentModules `
+            -RunModuleIds $runModules -IdentityFiles $files

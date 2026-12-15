@@ -27,6 +27,8 @@ Describe 'Terraform monorepo test variable publication' {
             TEST_CLIENT_IDS       = '{"tf/ptn/example-repo":"00000000-0000-4000-8000-000000000021","tf/res/network/vnet":"00000000-0000-4000-8000-000000000022"}'
         }
         $script:hiddenWrite = ''
+        $script:writes = [System.Collections.Generic.List[string]]::new()
+        $script:all = @('avm-ptn-example-repo', 'avm-res-network-vnet')
         Mock Invoke-RepositorySyncProcess {
             if ('GET' -in $Arguments) {
                 $name = ($Arguments[-1] -split '/')[-1]
@@ -36,6 +38,7 @@ Describe 'Terraform monorepo test variable publication' {
                 return @{ ExitCode = 0; StdOut = (@{ name = $name; value = $script:variables[$name] } | ConvertTo-Json -Compress) }
             }
             $request = Get-Content -LiteralPath $Arguments[-1] -Raw | ConvertFrom-Json -AsHashtable
+            $script:writes.Add($request.name)
             if ($request.name -cne $script:hiddenWrite) { $script:variables[$request.name] = $request.value }
             return @{ ExitCode = 0 }
         }
@@ -51,23 +54,40 @@ Describe 'Terraform monorepo test variable publication' {
             New-IdentityFile 'tf/res/network/vnet' $script:vnetId
             New-IdentityFile 'tf/ptn/example-repo' $script:exampleId
         )
-        Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -IdentityFiles $files
+        Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -RunModuleIds $script:all -IdentityFiles $files
         $script:variables.ARM_TENANT_ID | Should -BeExactly $script:newTenant
         $script:variables.TEST_SUBSCRIPTION_IDS | Should -BeExactly $script:pool
         $script:variables.TEST_CLIENT_IDS |
             Should -BeExactly ('{"tf/ptn/example-repo":"' + $script:exampleId + '","tf/res/network/vnet":"' + $script:vnetId + '"}')
+        $script:writes | Should -Be @('TEST_CLIENT_IDS', 'ARM_TENANT_ID')
         Should -Invoke Invoke-RepositorySyncProcess -Times 2 -Exactly -ParameterFilter {
             'PATCH' -in $Arguments -and $EnvVars.GH_TOKEN -ceq 'scoped-app-token'
         }
-        Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -IdentityFiles $files
+        Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -RunModuleIds $script:all -IdentityFiles $files
         Should -Invoke Invoke-RepositorySyncProcess -Times 2 -Exactly -ParameterFilter { 'PATCH' -in $Arguments }
     }
 
-    It 'publishes nothing when a configured module was not verified in the run' {
-        { Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths `
+    It 'publishes nothing when a module in this run was not verified' {
+        { Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -RunModuleIds $script:all `
                 -IdentityFiles @(New-IdentityFile 'tf/ptn/example-repo' $script:exampleId) } |
             Should -Throw '*did not verify tf/res/network/vnet*'
         Should -Invoke Invoke-RepositorySyncProcess -Times 0 -Exactly
+    }
+
+    It 'replaces only the selected module entry in a partial run' {
+        $script:variables.ARM_TENANT_ID = $script:newTenant
+        Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -RunModuleIds @('avm-ptn-example-repo') `
+            -IdentityFiles @(New-IdentityFile 'tf/ptn/example-repo' $script:exampleId)
+        $script:variables.TEST_CLIENT_IDS |
+            Should -BeExactly ('{"tf/ptn/example-repo":"' + $script:exampleId + '","tf/res/network/vnet":"00000000-0000-4000-8000-000000000022"}')
+        $script:writes | Should -Be @('TEST_CLIENT_IDS')
+    }
+
+    It 'requires a full run to change the tenant' {
+        { Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -RunModuleIds @('avm-ptn-example-repo') `
+                -IdentityFiles @(New-IdentityFile 'tf/ptn/example-repo' $script:exampleId) } |
+            Should -Throw '*run a full sync*'
+        $script:writes | Should -HaveCount 0
     }
 
     It 'publishes nothing when verified modules disagree on the tenant' {
@@ -75,7 +95,7 @@ Describe 'Terraform monorepo test variable publication' {
             New-IdentityFile 'tf/ptn/example-repo' $script:exampleId
             New-IdentityFile 'tf/res/network/vnet' $script:vnetId $script:oldTenant
         )
-        { Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -IdentityFiles $files } |
+        { Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -RunModuleIds $script:all -IdentityFiles $files } |
             Should -Throw '*disagree*'
         Should -Invoke Invoke-RepositorySyncProcess -Times 0 -Exactly
     }
@@ -85,7 +105,7 @@ Describe 'Terraform monorepo test variable publication' {
             New-IdentityFile 'tf/ptn/example-repo' $script:exampleId
             New-IdentityFile 'tf/res/network/vnet' $script:vnetId
         )
-        Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -IdentityFiles $files -WhatIf
+        Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -RunModuleIds $script:all -IdentityFiles $files -WhatIf
         Should -Invoke Invoke-RepositorySyncProcess -Times 0 -Exactly
     }
 
@@ -97,11 +117,44 @@ Describe 'Terraform monorepo test variable publication' {
             New-IdentityFile 'tf/ptn/example-repo' $script:exampleId
             New-IdentityFile 'tf/res/network/vnet' $script:vnetId
         )
-        { Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -IdentityFiles $files } |
+        { Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -RunModuleIds $script:all -IdentityFiles $files } |
             Should -Throw '*TEST_CLIENT_IDS*readback did not confirm*'
         Should -Invoke Invoke-RepositorySyncProcess -Times 1 -Exactly -ParameterFilter {
             'POST' -in $Arguments -and 'repos/Azure/avm/actions/variables' -in $Arguments
         }
+    }
+}
+
+Describe 'Terraform monorepo publication supersession' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot '..' '..' '..' '..' 'repository-management' 'repository-sync' 'scripts' 'lib' 'RetryHelpers.ps1')
+        . (Join-Path $PSScriptRoot '..' '..' '..' '..' 'repository-management' 'repository-sync' 'scripts' 'lib' 'MonorepoIdentity.ps1')
+    }
+
+    BeforeEach {
+        $script:runs = @()
+        Mock Invoke-RepositorySyncProcess {
+            if ($Arguments[-1] -like '*/actions/runs/10') {
+                return @{ ExitCode = 0; StdOut = '{"id":10,"workflow_id":7,"run_started_at":"2026-12-15T08:00:00Z"}' }
+            }
+            @{ ExitCode = 0; StdOut = (@{ workflow_runs = @($script:runs) } | ConvertTo-Json -Depth 5 -Compress) }
+        }
+    }
+
+    It 'skips when a newer apply covering this run''s modules has started: <Title>' -ForEach @(
+        @{ Title = 'Repos: Terraform Sync (apply: All)'; Started = '2026-12-15T09:00:00Z'; Conclusion = $null; Expected = $true }
+        @{ Title = 'Repos: Terraform Sync (apply: avm-ptn-example-repo)'; Started = '2026-12-15T09:00:00Z'; Conclusion = $null; Expected = $true }
+        @{ Title = 'Repos: Terraform Sync (apply: avm-res-network-vnet)'; Started = '2026-12-15T09:00:00Z'; Conclusion = $null; Expected = $false }
+        @{ Title = 'Repos: Terraform Sync (plan: All)'; Started = '2026-12-15T09:00:00Z'; Conclusion = $null; Expected = $false }
+        @{ Title = 'Repos: Terraform Sync (apply: All)'; Started = '2026-12-15T07:00:00Z'; Conclusion = $null; Expected = $false }
+        @{ Title = 'Repos: Terraform Sync (apply: All)'; Started = '2026-12-15T09:00:00Z'; Conclusion = 'cancelled'; Expected = $false }
+    ) {
+        $script:runs = @(
+            @{ id = 10; display_title = 'Repos: Terraform Sync (apply: All)'; run_started_at = '2026-12-15T08:00:00Z'; conclusion = $null; html_url = 'self' }
+            @{ id = 11; display_title = $Title; run_started_at = $Started; conclusion = $Conclusion; html_url = 'newer' }
+        )
+        $newer = Test-RepositoryMonorepoPublicationSuperseded -RunId 10 -RunModuleIds @('avm-ptn-example-repo')
+        [bool]$newer | Should -Be $Expected
     }
 }
 

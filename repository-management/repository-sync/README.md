@@ -463,11 +463,13 @@ Do not turn it into an always-running migration framework.
    only the subject changes from `environment:tf-avm-ptn-example-repo` to
    `environment:avm-validation`. The Azure name, state address, and standalone
    trust must not change. After every module job in a protected-main apply, one
-   run-level job publishes the complete repo-level `ARM_TENANT_ID`,
-   `TEST_SUBSCRIPTION_IDS`, and `TEST_CLIENT_IDS` map in `Azure/avm` from the
-   identities the module jobs verified. If any configured test module was not
-   verified in that run, it publishes nothing, fails, and keeps the previous
-   values. It verifies each write by reading it back. Preview writes none of these.
+   run-level job publishes `TEST_CLIENT_IDS`, `TEST_SUBSCRIPTION_IDS`, then
+   `ARM_TENANT_ID` in `Azure/avm` from the identities the module jobs verified,
+   and reads all three back. A partial run replaces only its modules' map
+   entries; a tenant or pool change requires a run covering every configured
+   test module. If a test module in the run was not verified, it publishes
+   nothing and fails. It skips publication when a newer apply covering the same
+   modules has started. Preview writes none of these.
    Dependabot-triggered runs read these variables; only Actions secrets are
    withheld from them, so `Azure/avm` needs no Dependabot secret mirrors.
    The AVM App must be installed on `Azure/avm` with Variables write access.

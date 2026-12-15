@@ -58,8 +58,11 @@ Describe 'Repository sync candidate workflow' {
         $script:worker | Should -Match ([regex]::Escape('SYNC_RECORD_MONOREPO_IDENTITY: ${{ github.ref == ''refs/heads/main'' && !inputs.plan_only && !inputs.allow_example_repository_branch_apply && matrix.monorepoTestIdentity }}'))
         $publisher = [regex]::Match($script:workflow, '(?ms)^  publish-monorepo-variables:\r?\n.*\z').Value
         $publisher | Should -Match '(?m)^    needs: \[generate-matrix, sync-repository\]\r?$'
-        $publisher | Should -Match ([regex]::Escape('if: always() && needs.generate-matrix.result == ''success'' && github.ref == ''refs/heads/main'' && !inputs.plan_only && !inputs.allow_example_repository_branch_apply'))
+        $publisher | Should -Match ([regex]::Escape('if: always() && needs.generate-matrix.result == ''success'' && github.ref == ''refs/heads/main'' && github.ref_protected && !inputs.plan_only && !inputs.allow_example_repository_branch_apply'))
         $publisher | Should -Match 'pattern: monorepo-identity-\*'
+        $publisher | Should -Match '(?m)^          Import-Module Avm\.Authoring -ErrorAction Stop\r?$'
+        $publisher | Should -Match 'Test-RepositoryMonorepoPublicationSuperseded -RunId \$env:GITHUB_RUN_ID'
+        $script:workflow | Should -Match '(?m)^run-name: .*inputs\.plan_only && ''plan'' \|\| ''apply''.*inputs\.repositories \|\| ''All'''
         $publisher | Should -Match 'Publish-RepositoryMonorepoTestConfiguration -ModulePaths \$config\.terraformMonorepo\.testEnvironmentModules'
     }
 
