@@ -112,8 +112,6 @@ function New-AvmCatalogIdentity {
         FamilyModule = $ModulePath
         SourceRepository = $Repository
         SourceModulePath = $ModulePath
-        SourceParentModule = $null
-        SourceFamilyModule = $ModulePath
         Directory    = $null
         Metadata     = $null
         Deprecated   = $false
@@ -170,8 +168,6 @@ function Get-AvmCatalogSources {
             if ($bicepByPath.ContainsKey($ancestor)) {
                 $identity.ParentModule = $ancestor
                 $identity.FamilyModule = $bicepByPath[$ancestor].FamilyModule
-                $identity.SourceParentModule = $identity.ParentModule
-                $identity.SourceFamilyModule = $identity.FamilyModule
                 $identity.Deprecated = $identity.Deprecated -or $bicepByPath[$ancestor].Deprecated
                 break
             }
@@ -221,8 +217,6 @@ function Get-AvmCatalogSources {
             if ($scope.Path -ne '.') {
                 $identity.ParentModule = '.'
                 $identity.FamilyModule = '.'
-                $identity.SourceParentModule = $identity.ParentModule
-                $identity.SourceFamilyModule = $identity.FamilyModule
             }
             $monorepoMarker = Join-Path $scope.Directory '.avm-monorepo-path'
             if (Test-Path -LiteralPath $monorepoMarker -PathType Leaf) {
@@ -232,11 +226,8 @@ function Get-AvmCatalogSources {
                 if ($text -cne $sourceModulePath + "`n" -or $sourceModulePath -cnotmatch $pathPattern) {
                     throw [System.IO.InvalidDataException]::new("Invalid Terraform monorepo path evidence: $monorepoMarker")
                 }
-                $sourceFamilyModule = $sourceModulePath -replace '/modules/[a-z0-9_-]+$', ''
                 $identity.SourceRepository = 'Azure/avm'
                 $identity.SourceModulePath = $sourceModulePath
-                $identity.SourceFamilyModule = $sourceFamilyModule
-                $identity.SourceParentModule = if ($scope.Path -eq '.') { $null } else { $sourceFamilyModule }
                 $identity.RepoURL = "https://github.com/Azure/avm/tree/main/$sourceModulePath"
             }
             $sources.Add($identity)
@@ -369,7 +360,7 @@ function Get-AvmCatalogLegacyIdentity {
             Ecosystem = 'terraform'; Repository = 'Azure/avm'; RepositoryId = $moduleName
             ModulePath = $modulePath; ModuleName = $moduleName
             ModuleType = @{ res = 'resource'; ptn = 'pattern'; utl = 'utility' }[$kind]
-            Provider = $null; RepoURL = [string]$Row.RepoURL
+            Provider = $null; RepoURL = [string]$Row.RepoURL; Directory = $null; Metadata = $null
         }
     }
     $match = [regex]::Match([string]$Row.RepoURL, '^https://github\.com/(?<repository>Azure/terraform-(azurerm|azapi|azure)-avm-(res|ptn|utl)-[a-z0-9-]+)(/tree/[^/]+/(?<path>modules/[a-z0-9_-]+))?/?$')
@@ -403,8 +394,8 @@ function New-AvmCatalogRecord {
         modulePath              = $Identity.SourceModulePath
         repository              = $Identity.SourceRepository
         repoURL                 = $Identity.RepoURL
-        parentModule            = $Identity.SourceParentModule
-        familyModule            = $Identity.SourceFamilyModule
+        parentModule            = $Identity.ParentModule
+        familyModule            = $Identity.FamilyModule
         provider                = $Identity.Provider
         canonicalType           = $canonical
         providerNamespace       = if ($armResource) { $canonical.Substring(0, $split) } else { $null }
@@ -449,6 +440,12 @@ function Get-AvmCatalogInventory {
         }
         $sourcesByAlias[$alias] = $source
     }
+    $sourcesByMonorepoPath = @{}
+    foreach ($source in $sources) {
+        if ($source.Ecosystem -ceq 'terraform' -and $source.SourceRepository -ceq 'Azure/avm') {
+            $sourcesByMonorepoPath[$source.SourceModulePath] = $source
+        }
+    }
     $tables = [ordered]@{}
     $existingRows = @{}
     $itemsByKey = @{}
@@ -483,6 +480,9 @@ function Get-AvmCatalogInventory {
                 }
                 if ($sourcesByKey.ContainsKey($identity.Key)) {
                     $identity = $sourcesByKey[$identity.Key]
+                }
+                elseif ($identity.Repository -ceq 'Azure/avm' -and $sourcesByMonorepoPath.ContainsKey($identity.ModulePath)) {
+                    $identity = $sourcesByMonorepoPath[$identity.ModulePath]
                 }
                 elseif ($identity.Ecosystem -ceq 'terraform') {
                     $aliasPath = if ($identity.Repository -ceq 'Azure/avm') { '.' } else { $identity.ModulePath }

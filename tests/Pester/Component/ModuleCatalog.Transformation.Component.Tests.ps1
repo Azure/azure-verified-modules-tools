@@ -23,6 +23,19 @@ Describe 'Component: module catalog transformations' -Tag Component {
             (Join-Path $migrated.Directory '.avm-monorepo-path'),
             "tf/ptn/example-repo`n",
             [System.Text.UTF8Encoding]::new($false))
+        $helper = Add-CatalogModule -Fixture $fixture -Ecosystem terraform -Repository $repository `
+            -ModulePath 'modules/helper' -Canonical 'helper' -Child -Adopt
+        [System.IO.File]::WriteAllText(
+            (Join-Path $helper.Directory '.avm-monorepo-path'),
+            "tf/ptn/example-repo/modules/helper`n",
+            [System.Text.UTF8Encoding]::new($false))
+        $azapiRepository = 'Azure/terraform-azapi-avm-ptn-example-repo'
+        $azapi = Add-CatalogModule -Fixture $fixture -Ecosystem terraform -Repository $azapiRepository `
+            -ModulePath '.' -Canonical 'example-repo' -Adopt
+        $azapiMetadata = Read-AvmCatalogJson -Path (Join-Path $azapi.Directory 'metadata.json')
+        $azapiMetadata.moduleId = 'avm-ptn-example-repo'
+        $azapiMetadata.repository = $azapiRepository
+        Save-CatalogJson -Path (Join-Path $azapi.Directory 'metadata.json') -Data $azapiMetadata
 
         $file = 'TerraformPatternModules.csv'
         $migratedRow = [ordered]@{}
@@ -32,27 +45,42 @@ Describe 'Component: module catalog transformations' -Tag Component {
         $migratedRow.ModuleName = 'avm-ptn-example-repo'
         $migratedRow.RepoURL = "https://github.com/$repository"
         $migratedRow.PublicRegistryReference = 'https://registry.terraform.io/modules/Azure/avm-ptn-example-repo'
+        $azapiRow = [ordered]@{}
+        foreach ($entry in $migratedRow.GetEnumerator()) {
+            $azapiRow[$entry.Key] = $entry.Value
+        }
+        $azapiRow.RepoURL = "https://github.com/$azapiRepository"
         [System.IO.File]::WriteAllText(
             (Join-Path $fixture.Legacy $file),
-            (ConvertTo-AvmCatalogCsv -Headers $fixture.Headers[$file] -Rows @($fixture.Original[$file], $migratedRow)),
+            (ConvertTo-AvmCatalogCsv -Headers $fixture.Headers[$file] -Rows @($fixture.Original[$file], $migratedRow, $azapiRow)),
             [System.Text.UTF8Encoding]::new($false))
 
         $bundle = Get-CatalogFixtureBundle -Fixture $fixture
         $records = $bundle.Catalog.modules['example-repo'].terraform
-        $records | Should -HaveCount 1
-        $record = $records[0]
+        $records | Should -HaveCount 2
+        $record = @($records | Where-Object provider -EQ 'azurerm')[0]
+        $azapiRecord = @($records | Where-Object provider -EQ 'azapi')[0]
+        $azapiRecord.repository | Should -BeExactly $azapiRepository
+        $azapiRecord.modulePath | Should -BeExactly '.'
         $record.moduleName | Should -BeExactly 'avm-ptn-example-repo'
         $record.repository | Should -BeExactly 'Azure/avm'
         $record.repoURL | Should -BeExactly 'https://github.com/Azure/avm/tree/main/tf/ptn/example-repo'
         $record.modulePath | Should -BeExactly 'tf/ptn/example-repo'
         $record.parentModule | Should -BeNullOrEmpty
-        $record.familyModule | Should -BeExactly 'tf/ptn/example-repo'
+        $record.familyModule | Should -BeExactly '.'
+        $helperRecord = @($bundle.Catalog.modules.Values | ForEach-Object { $_.terraform } | Where-Object {
+                $_.modulePath -ceq 'tf/ptn/example-repo/modules/helper' })
+        $helperRecord | Should -HaveCount 1
+        $helperRecord[0].repository | Should -BeExactly 'Azure/avm'
+        $helperRecord[0].repoURL | Should -BeExactly 'https://github.com/Azure/avm/tree/main/tf/ptn/example-repo/modules/helper'
+        $helperRecord[0].parentModule | Should -BeExactly '.'
+        $helperRecord[0].familyModule | Should -BeExactly '.'
         $record.publicRegistryReference |
             Should -BeExactly 'https://registry.terraform.io/modules/Azure/avm-ptn-example-repo'
         $record.provider | Should -BeExactly 'azurerm'
 
         $rows = @($bundle.Files["docs/$file"] | ConvertFrom-Csv)
-        $migratedCsv = @($rows | Where-Object ModuleName -EQ 'avm-ptn-example-repo')[0]
+        $migratedCsv = @($rows | Where-Object RepoURL -Like 'https://github.com/Azure/avm/*')[0]
         $migratedCsv.RepoURL |
             Should -BeExactly 'https://github.com/Azure/avm/tree/main/tf/ptn/example-repo'
         $migratedCsv.PublicRegistryReference |

@@ -209,20 +209,10 @@
               }
             },
             "else": {
-              "if": { "properties": { "repository": { "const": "Azure/avm" } } },
-              "then": {
-                "properties": {
-                  "modulePath": { "pattern": "^tf/(res/[a-z0-9-]+/[a-z0-9-]+|(ptn|utl)/[a-z0-9-]+)(/modules/[a-z0-9_-]+)+$" },
-                  "parentModule": { "type": "string", "minLength": 1 },
-                  "familyModule": { "type": "string", "minLength": 1 }
-                }
-              },
-              "else": {
-                "properties": {
-                  "modulePath": { "pattern": "^modules/[a-z0-9_-]+$" },
-                  "parentModule": { "const": "." },
-                  "familyModule": { "const": "." }
-                }
+              "properties": {
+                "modulePath": { "pattern": "^(modules/[a-z0-9_-]+|tf/(res/[a-z0-9-]+/[a-z0-9-]+|(ptn|utl)/[a-z0-9-]+)/modules/[a-z0-9_-]+)$" },
+                "parentModule": { "const": "." },
+                "familyModule": { "const": "." }
               }
             }
           },

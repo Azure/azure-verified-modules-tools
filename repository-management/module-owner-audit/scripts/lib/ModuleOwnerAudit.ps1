@@ -155,8 +155,14 @@ function ConvertTo-AvmModuleKind {
     return 'resource'
 }
 
-function Get-AvmRootModule {
-    <#
+function Get-AvmModuleFamilyKey {
+    param ([Parameter(Mandatory)] [object] $Module)
+    if ($Module.ecosystem -ne 'terraform') { return "bicep|$($Module.repository)|$($Module.familyModule)" }
+    $root = [string]$Module.modulePath -replace '(^|/)modules/[^/]+$', ''
+    return "terraform|$($Module.repository)|$(if ($root) { $root } else { '.' })"
+}
+
+function Get-AvmRootModule {    <#
     .SYNOPSIS
     Flatten the module index into root module objects (all statuses), plus a child-to-root lookup.
     #>
@@ -171,14 +177,14 @@ function Get-AvmRootModule {
     $children = [System.Collections.Generic.List[object]]::new()
     foreach ($e in $entries) {
         if ($e.parentModule) {
-            $key = if ($e.ecosystem -eq 'terraform') { "terraform|$($e.repository)" } else { "bicep|$($e.repository)|$($e.familyModule)" }
+            $key = Get-AvmModuleFamilyKey -Module $e
             $childCount[$key] = 1 + [int]$childCount[$key]
             $children.Add($e)
         }
     }
     $roots = foreach ($e in $entries | Where-Object { -not $_.parentModule }) {
         $isTf = $e.ecosystem -eq 'terraform'
-        $key = if ($isTf) { "terraform|$($e.repository)" } else { "bicep|$($e.repository)|$($e.familyModule)" }
+        $key = Get-AvmModuleFamilyKey -Module $e
         [pscustomobject]@{
             Ecosystem        = $e.ecosystem
             ModuleType       = ConvertTo-AvmModuleKind -ModuleType $e.moduleType -Name $e.moduleName
@@ -188,7 +194,7 @@ function Get-AvmRootModule {
             FamilyModule     = $e.familyModule
             Repository       = $e.repository
             RepoURL          = $e.repoURL
-            MetadataPath     = if ($isTf) { 'metadata.json' } else { "$($e.modulePath)/metadata.json" }
+            MetadataPath     = if ($e.modulePath -eq '.') { 'metadata.json' } else { "$($e.modulePath)/metadata.json" }
             DisplayName      = $e.moduleDisplayName
             Owners           = @($e.owners | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ Handle = $_.handle; Type = $_.type; DisplayName = $_.displayName } })
             ChildModuleCount = [int]$childCount[$key]
