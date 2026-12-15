@@ -46,7 +46,8 @@ these capabilities move to Proxima.
 [`labels/avm-standard-github-labels.json`](labels/avm-standard-github-labels.json)
 is the source for AVM standard label names, descriptions, and colors. Terraform
 repository sync reads it locally; the `Repos: Label Sync` workflow reconciles
-the AVM and Bicep repositories daily and when the catalog changes. The workflow
+the AVM, Bicep, and Terraform monorepo (`Azure/avm`) repositories daily and
+when the catalog changes. The workflow
 only creates or updates standard labels, retaining repository-specific labels.
 Manual runs default to a write-free plan.
 

@@ -21,6 +21,6 @@ if ($Apply -and -not $WhatIfPreference -and
 
 $null = Import-Module -Name (Join-Path $toolsRoot 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -PassThru -ErrorAction Stop
 $gh = (Get-Command -Name gh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-$repositories = @('Azure/Azure-Verified-Modules', 'Azure/bicep-registry-modules')
+$repositories = @('Azure/Azure-Verified-Modules', 'Azure/bicep-registry-modules', 'Azure/avm')
 Invoke-AvmStandardGitHubLabelSync -Labels $labels -GitHubPath $gh -Repositories $repositories `
     -Apply:$Apply -WhatIf:$WhatIfPreference -Confirm:$false

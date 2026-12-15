@@ -385,6 +385,9 @@ Describe 'Local Terraform label source' {
         $workflow | Should -Match "github.repository == 'Azure/azure-verified-modules-tools'"
         $workflow | Should -Match 'permission-issues: write'
         $workflow | Should -Match 'permission-pull-requests: write'
+        $workflow | Should -Match '(?m)^            avm\r?$'
+        Get-Content -Raw (Join-Path $root 'repository-management' 'labels' 'scripts' 'Sync-AvmStandardGitHubLabels.ps1') |
+            Should -Match "'Azure/avm'"
         $workflow | Should -Match 'plan_only:'
         $workflow | Should -Match 'default: true'
         $workflow | Should -Match 'persist-credentials: false'
