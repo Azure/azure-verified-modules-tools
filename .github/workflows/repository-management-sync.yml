@@ -1,5 +1,6 @@
 ---
 name: 'Repos: Terraform Sync'
+run-name: "Repos: Terraform Sync (${{ github.event_name == 'workflow_dispatch' && inputs.plan_only && 'plan' || 'apply' }}: ${{ github.event_name == 'workflow_dispatch' && inputs.repositories || 'All' }})"
 
 on:
   repository_dispatch:
@@ -175,19 +176,6 @@ jobs:
           subscription-id: ${{ steps.state-backend.outputs.subscription-id }}
           client-id: ${{ steps.state-backend.outputs.client-id }}
 
-      - name: Create monorepo variable token
-        if: github.ref == 'refs/heads/main' && !inputs.plan_only && !inputs.allow_example_repository_branch_apply && matrix.monorepoTestIdentity
-        id: monorepo-variable-token
-        env:
-          # The pinned parser supports this permission, but its input manifest omits it.
-          INPUT_PERMISSION-ACTIONS-VARIABLES: write
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
-          owner: Azure
-          repositories: avm
-
       - name: Run Terraform, reconcile repository settings and prepare file updates
         run: |
           $ErrorActionPreference = 'Stop'
@@ -264,7 +252,7 @@ jobs:
             -bamiSettings $bamiSettings `
             -candidateOutputDirectory $candidateDirectory `
             -authoringModulePath $authoringModulePath `
-            -publishMonorepoIdentity:($env:SYNC_PUBLISH_MONOREPO_IDENTITY -eq 'true') `
+            -monorepoIdentityPath $(if ($env:SYNC_RECORD_MONOREPO_IDENTITY -eq 'true') { Join-Path $env:RUNNER_TEMP 'monorepo-identity.json' } else { '' }) `
             -forceFileUpdate:$forceFileUpdate
 
         shell: pwsh
@@ -274,8 +262,7 @@ jobs:
           SYNC_ALLOW_EXAMPLE_APPLY: ${{ inputs.allow_example_repository_branch_apply }}
           SYNC_FORCE_FILE_UPDATE: ${{ inputs.force_file_update }}
           SYNC_REPO_NAME: ${{ matrix.repoName }}
-          SYNC_PUBLISH_MONOREPO_IDENTITY: ${{ steps.monorepo-variable-token.outcome == 'success' }}
-          AVM_MONOREPO_VARIABLE_TOKEN: ${{ steps.monorepo-variable-token.outputs.token }}
+          SYNC_RECORD_MONOREPO_IDENTITY: ${{ github.ref == 'refs/heads/main' && !inputs.plan_only && !inputs.allow_example_repository_branch_apply && matrix.monorepoTestIdentity }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           AVM_APP_BOT_LOGIN: ${{ vars.AVM_APP_BOT_LOGIN }}
           AVM_APP_BOT_USER_ID: ${{ vars.AVM_APP_BOT_USER_ID }}
@@ -302,6 +289,14 @@ jobs:
           REPO_META_DATA_JSON: ${{ toJson(matrix.repoMetaData) }}
           REPO_ID: ${{ matrix.repoId }}
           REPO_URL: ${{ matrix.repoUrl }}
+
+      - name: Upload verified monorepo identity
+        if: always() && matrix.monorepoTestIdentity
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: monorepo-identity-${{ matrix.repoName }}
+          path: ${{ runner.temp }}/monorepo-identity.json
+          if-no-files-found: ignore
 
       - name: Upload prepared candidate
         if: success()
@@ -500,3 +495,70 @@ jobs:
         run: |
           ./scripts/Invoke-RepositoryCandidate.ps1 -Mode Publish -Repository $env:SYNC_REPOSITORY `
             -CandidateDirectory $env:CANDIDATE_DIRECTORY -ReceiptDirectory $env:RECEIPT_DIRECTORY
+
+  publish-monorepo-variables:
+    name: Publish monorepo test variables
+    needs: [generate-matrix, sync-repository]
+    if: always() && needs.generate-matrix.result == 'success' && github.ref == 'refs/heads/main' && github.ref_protected && !inputs.plan_only && !inputs.allow_example_repository_branch_apply && contains(needs.generate-matrix.outputs.matrix, '"monorepoTestIdentity":true')
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    environment: avm
+    concurrency:
+      group: repository-sync-monorepo-variables
+      cancel-in-progress: false
+      queue: max
+    defaults:
+      run:
+        working-directory: ./repository-management/repository-sync
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download verified monorepo identities
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: monorepo-identity-*
+          path: ${{ runner.temp }}/monorepo-identities
+
+      - name: Install Avm.Authoring
+        uses: Azure/azure-verified-modules-tools/.github/actions/install-avm-authoring@d44d0021b58a51e9630f3ce22008736507b57f81 # v0.0.0
+
+      - name: Create monorepo variable token
+        id: monorepo-variable-token
+        env:
+          # The pinned parser supports this permission, but its input manifest omits it.
+          INPUT_PERMISSION-ACTIONS-VARIABLES: write
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+          owner: Azure
+          repositories: avm
+
+      - name: Publish the complete Azure/avm test variable set
+        shell: pwsh
+        env:
+          AVM_MONOREPO_VARIABLE_TOKEN: ${{ steps.monorepo-variable-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          IDENTITY_DIRECTORY: ${{ runner.temp }}/monorepo-identities
+          SYNC_MATRIX: ${{ needs.generate-matrix.outputs.matrix }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module Avm.Authoring -ErrorAction Stop
+          . ./scripts/lib/RetryHelpers.ps1
+          . ./scripts/lib/MonorepoIdentity.ps1
+          $config = Get-Content -LiteralPath ../repository-config/config.json -Raw | ConvertFrom-Json -AsHashtable
+          $runModules = @(ConvertFrom-Json -InputObject $env:SYNC_MATRIX | Where-Object monorepoTestIdentity | ForEach-Object repoId)
+          $newer = Test-RepositoryMonorepoPublicationSuperseded -RunId $env:GITHUB_RUN_ID -RunModuleIds $runModules
+          if ($newer) {
+            Write-Output "::notice::Skipping Azure/avm test variables; newer sync run $newer will publish them."
+            return
+          }
+          $files = @(Get-ChildItem -LiteralPath $env:IDENTITY_DIRECTORY -Recurse -File -Filter monorepo-identity.json -ErrorAction SilentlyContinue |
+            ForEach-Object FullName)
+          Publish-RepositoryMonorepoTestConfiguration -ModulePaths $config.terraformMonorepo.testEnvironmentModules `
+            -RunModuleIds $runModules -IdentityFiles $files

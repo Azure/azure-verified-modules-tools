@@ -11,7 +11,7 @@ BeforeAll {
 Describe 'Repository sync unified driver' -Tag Component {
     BeforeEach {
         $script:previousEnvironment = @{}
-        foreach ($name in @('GITHUB_ACTIONS', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID', 'GITHUB_REF', 'GITHUB_EVENT_NAME', 'AVM_REPOSITORY_SYNC_STATE_LAYOUT', 'AVM_MONOREPO_VARIABLE_TOKEN', 'AVM_OFFLINE')) {
+        foreach ($name in @('GITHUB_ACTIONS', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID', 'GITHUB_REF', 'GITHUB_EVENT_NAME', 'AVM_REPOSITORY_SYNC_STATE_LAYOUT')) {
             $script:previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
         }
         [Environment]::SetEnvironmentVariable('AVM_REPOSITORY_SYNC_STATE_LAYOUT', [NullString]::Value, 'Process')
@@ -75,7 +75,6 @@ Describe 'Repository sync unified driver' -Tag Component {
                 owner = [pscustomobject]@{ login = 'Azure'; id = 6844498 }
             }
             AzureLocalAdapterValue = $null
-            PublishedVariables     = @{}
         }
         $script:fixture.CandidatePlan.planned_values.outputs.test_settings = @{
             value = ConvertTo-AvmBamiConsumerSettings `
@@ -477,45 +476,35 @@ Describe 'Repository sync unified driver' -Tag Component {
         }
     }
 
-    It 'publishes the verified shared test settings and module client ID on a trusted apply' {
+    It 'records the verified test identity for run-level publication on a trusted apply' {
         $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
-        $env:AVM_MONOREPO_VARIABLE_TOKEN = 'fixture-token'
-        $env:AVM_OFFLINE = '0'
         $script:arguments.planOnly = $false
-        $script:arguments.publishMonorepoIdentity = $true
+        $script:arguments.monorepoIdentityPath = Join-Path $TestDrive 'monorepo-identity.json'
         $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
         $script:config.terraformMonorepo.testEnvironmentModules = @{ 'avm-ptn-example-repo' = 'tf/ptn/example-repo' }
         $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
-        $fixture = $script:fixture
-        Mock Invoke-RepositorySyncProcess ({
-            param($Arguments)
-            if ('GET' -in $Arguments -and $Arguments[-1] -like 'repos/Azure/avm/actions/variables/*') {
-                $name = ($Arguments[-1] -split '/')[-1]
-                if (-not $fixture.PublishedVariables.ContainsKey($name)) { return @{ ExitCode = 1; StdErr = 'HTTP 404' } }
-                return @{ ExitCode = 0; StdOut = $fixture.PublishedVariables[$name] }
-            }
-            if ('POST' -in $Arguments -and 'repos/Azure/avm/actions/variables' -in $Arguments) {
-                $json = Get-Content -LiteralPath $Arguments[-1] -Raw
-                $fixture.PublishedVariables[(ConvertFrom-Json -InputObject $json).name] = $json
-                return @{ ExitCode = 0 }
-            }
-            throw 'Unexpected GitHub request in isolated publication test.'
-        }.GetNewClosure())
+        Mock Invoke-RepositorySyncProcess { throw 'Module jobs must not write Azure/avm variables.' } -ParameterFilter {
+            $Arguments -like 'repos/Azure/avm/actions/variables*'
+        }
 
         $null = & $script:driver @script:arguments
 
         Should -Invoke Invoke-TerraformPlanAndApply -Exactly 1 -ParameterFilter { -not $planOnly }
-        Should -Invoke Invoke-RepositorySyncProcess -Exactly 3 -ParameterFilter { 'POST' -in $Arguments }
-        $variable = ConvertFrom-Json -InputObject $fixture.PublishedVariables.TEST_CLIENT_IDS -AsHashtable
-        $clients = ConvertFrom-Json -InputObject $variable.value -AsHashtable
-        $clients.Count | Should -Be 1
-        $clients['tf/ptn/example-repo'] | Should -BeExactly '10000000-0000-4000-8000-000000000006'
-        (ConvertFrom-Json -InputObject $fixture.PublishedVariables.ARM_TENANT_ID).value |
-            Should -BeExactly $script:arguments.bamiSettings.TEST_BAMI_TENANT_ID
-        $pool = (ConvertFrom-Json -InputObject $fixture.PublishedVariables.TEST_SUBSCRIPTION_IDS).value | ConvertFrom-Json
-        $planPool = $fixture.CandidatePlan.planned_values.outputs.test_settings.value.test_subscription_ids
+        $identity = Get-Content -LiteralPath $script:arguments.monorepoIdentityPath -Raw | ConvertFrom-Json -AsHashtable
+        $identity.modulePath | Should -BeExactly 'tf/ptn/example-repo'
+        $identity.clientId | Should -BeExactly '10000000-0000-4000-8000-000000000006'
+        $identity.tenantId | Should -BeExactly $script:arguments.bamiSettings.TEST_BAMI_TENANT_ID
+        $pool = $identity.subscriptionIds | ConvertFrom-Json
+        $planPool = $script:fixture.CandidatePlan.planned_values.outputs.test_settings.value.test_subscription_ids
         $pool.id | Should -Be $planPool.id
         $pool.name | Should -Be $planPool.name
+    }
+
+    It 'refuses to record a monorepo identity from a plan' {
+        $script:arguments.planOnly = $true
+        $script:arguments.monorepoIdentityPath = Join-Path $TestDrive 'plan-identity.json'
+        { & $script:driver @script:arguments } | Should -Throw '*requires a normal repository sync apply*'
+        Test-Path -LiteralPath $script:arguments.monorepoIdentityPath | Should -BeFalse
     }
 
     It 'derives publishing-only behavior from matching monorepo metadata' {

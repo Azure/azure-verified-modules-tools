@@ -252,7 +252,7 @@ Describe 'State identity wiring' {
         $jobs = [regex]::Match($workflow, '(?ms)^jobs:\r?\n(?<jobs>.*)$')
         $jobs.Success | Should -BeTrue
         @([regex]::Matches($jobs.Groups['jobs'].Value, '(?m)^  ([a-z][a-z0-9-]+):\r?$') |
-            ForEach-Object { $_.Groups[1].Value }) | Should -Be @('generate-matrix', 'sync-repository')
+            ForEach-Object { $_.Groups[1].Value }) | Should -Be @('generate-matrix', 'sync-repository', 'publish-monorepo-variables')
         $worker = [regex]::Match($jobs.Value, '(?ms)^  sync-repository:\r?\n(?<header>.*?)^    steps:')
         $worker.Success | Should -BeTrue
         $dependencies = [regex]::Matches($worker.Groups['header'].Value, '(?m)^    needs: (.+)\r?$')
@@ -379,7 +379,8 @@ Describe 'State identity wiring' {
             '.github/workflows/repository-management-sync.yml'
         )) -Raw
         $workflow | Should -Not -Match '(?m)^concurrency:'
-        ([regex]::Matches($workflow, '(?m)^\s*concurrency:')).Count | Should -Be 1
+        ([regex]::Matches($workflow, '(?m)^\s*concurrency:')).Count | Should -Be 2
+        $workflow | Should -Match '(?m)^      group: repository-sync-monorepo-variables\r?$'
         $worker = [regex]::Match($workflow, '(?ms)^  sync-repository:.*?(?=^  [a-z][a-z0-9-]+:|\z)').Value
         $concurrency = [regex]::Match($worker, '(?ms)^    concurrency:\r?\n(?<settings>.*?)(?=^    \S|\z)')
         $concurrency.Success | Should -BeTrue
