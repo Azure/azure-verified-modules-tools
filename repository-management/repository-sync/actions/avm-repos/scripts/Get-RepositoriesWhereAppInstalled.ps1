@@ -5,7 +5,8 @@ param(
   [array]$repoFilter = @(),
   [array]$validProviders = @("azure", "azurerm", "azapi"),
   [string]$outputDirectory = ".",
-  [switch]$exampleCutoverDispatch,
+  [switch]$pausedModuleDispatch,
+  [switch]$requireSingleRepository,
   [string]$repoConfigFilePath = (Join-Path $PSScriptRoot '..' '..' '..' '..' 'repository-config' 'config.json')
 )
 
@@ -32,8 +33,8 @@ $groups = @($repositoryConfig['repositoryGroups'])
 $testModules = if ($repositoryConfig['terraformMonorepo']) {
   $repositoryConfig['terraformMonorepo']['testEnvironmentModules']
 }
-$pausedExampleDispatch = $exampleCutoverDispatch -and
-  (Resolve-RepositorySyncPaused -Groups $groups -RepoId 'avm-ptn-example-repo')
+$pausedDispatch = $pausedModuleDispatch -and $repoFilter.Count -eq 1 -and
+  (Resolve-RepositorySyncPaused -Groups $groups -RepoId $repoFilter[0])
 
 $issues = [System.Collections.Generic.List[object]]::new()
 
@@ -57,12 +58,11 @@ foreach ($installedRepository in $installedRepositories | Sort-Object -Property 
   {
     continue
   }
-  if ($pausedExampleDispatch -and ($installedRepository.id -ne 1015344414 -or
-      $installedRepository.full_name -cne 'Azure/terraform-azurerm-avm-ptn-example-repo'))
+  if ($pausedDispatch -and $moduleName -cne $repoFilter[0])
   {
     continue
   }
-  if (-not $pausedExampleDispatch -and (Resolve-RepositorySyncPaused -Groups $groups -RepoId $moduleName))
+  if (-not $pausedDispatch -and (Resolve-RepositorySyncPaused -Groups $groups -RepoId $moduleName))
   {
     Write-Host "Skipping $($installedRepository.full_name) because repository sync is paused."
     continue
@@ -107,9 +107,9 @@ foreach ($installedRepository in $installedRepositories | Sort-Object -Property 
   })
 }
 
-if ($pausedExampleDispatch -and $repos.Count -ne 1)
+if (($pausedDispatch -or $requireSingleRepository) -and $repos.Count -ne 1)
 {
-  throw [System.InvalidOperationException]::new('Example cutover requires exactly one verified repository in the matrix.')
+  throw [System.InvalidOperationException]::new('This dispatch requires exactly one verified repository in the matrix.')
 }
 
 if ($issues.Count -gt 0)

@@ -14,8 +14,8 @@ on:
         description: 'Whether to only plan the changes'
         default: true
         type: boolean
-      allow_example_repository_branch_apply:
-        description: 'Allow one non-main apply only for avm-ptn-example-repo. This always uses this workflow source.'
+      allow_repository_branch_apply:
+        description: 'Allow one non-main apply for exactly one selected repository. This always uses this workflow source.'
         default: false
         type: boolean
       use_workflow_authoring_source:
@@ -58,9 +58,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Authorize example repository branch apply
-        if: github.event_name == 'workflow_dispatch' && inputs.allow_example_repository_branch_apply
+      - name: Authorize repository branch apply
+        if: github.event_name == 'workflow_dispatch' && inputs.allow_repository_branch_apply
         shell: pwsh
+        env:
+          REPOSITORIES: ${{ inputs.repositories }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_REPOSITORY -cne 'Azure/azure-verified-modules-tools' -or
@@ -68,21 +70,22 @@ jobs:
               $env:GITHUB_REF -notmatch '^refs/heads/[^/\r\n][^\r\n]*$' -or
               $env:GITHUB_REF -ceq 'refs/heads/main' -or
               "${{ inputs.plan_only }}".ToLowerInvariant() -ne 'false' -or
-              "${{ inputs.repositories }}" -cne 'avm-ptn-example-repo') {
+              $env:REPOSITORIES -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$') {
             throw [System.InvalidOperationException]::new(
-              'The branch-apply opt-in is limited to one manual avm-ptn-example-repo apply from a non-main tools branch.')
+              'The branch-apply opt-in is limited to one manual single-repository apply from a non-main tools branch.')
           }
 
       - name: Generate matrix
         uses: ./repository-management/repository-sync/actions/avm-repos
         id: matrix
         env:
-          AVM_EXAMPLE_CUTOVER_SAFE_OPTIONS: >-
-            ${{ !inputs.allow_example_repository_branch_apply &&
+          AVM_PAUSED_DISPATCH_SAFE_OPTIONS: >-
+            ${{ !inputs.allow_repository_branch_apply &&
                 !inputs.use_workflow_authoring_source &&
                 !inputs.force_file_update &&
                 !inputs.sync_project_items &&
                 !inputs.include_closed_project_items }}
+          AVM_REQUIRE_SINGLE_REPOSITORY: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_repository_branch_apply }}
         with:
           repositories: ${{ case(github.event_name == 'workflow_dispatch', inputs.repositories, 'All') }}
           clientId: ${{ vars.AVM_APP_CLIENT_ID }}
@@ -111,7 +114,7 @@ jobs:
         working-directory: ./repository-management/repository-sync
     env:
       PROJECT_URL: 'https://github.com/orgs/Azure/projects/1011'
-      USE_WORKFLOW_AUTHORING_SOURCE: ${{ github.event_name == 'workflow_dispatch' && (inputs.allow_example_repository_branch_apply || (inputs.plan_only && inputs.use_workflow_authoring_source)) }}
+      USE_WORKFLOW_AUTHORING_SOURCE: ${{ github.event_name == 'workflow_dispatch' && (inputs.allow_repository_branch_apply || (inputs.plan_only && inputs.use_workflow_authoring_source)) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -134,7 +137,7 @@ jobs:
           terraform_wrapper: false
 
       - name: Install Avm.Authoring
-        if: env.USE_WORKFLOW_AUTHORING_SOURCE != 'true' || (github.event_name == 'workflow_dispatch' && inputs.allow_example_repository_branch_apply)
+        if: env.USE_WORKFLOW_AUTHORING_SOURCE != 'true' || (github.event_name == 'workflow_dispatch' && inputs.allow_repository_branch_apply)
         uses: Azure/azure-verified-modules-tools/.github/actions/install-avm-authoring@d44d0021b58a51e9630f3ce22008736507b57f81 # v0.0.0
       - name: Create GitHub App token
         id: app-token
@@ -182,12 +185,12 @@ jobs:
           $triggerType = $env:SYNC_EVENT
 
           $planOnly = $false
-          $allowExampleRepositoryBranchApply = $false
+          $allowRepositoryBranchApply = $false
           $forceFileUpdate = $false
 
           if($triggerType -eq "workflow_dispatch") {
             $planOnly = $env:SYNC_PLAN_ONLY -eq 'true'
-            $allowExampleRepositoryBranchApply = $env:SYNC_ALLOW_EXAMPLE_APPLY -eq 'true'
+            $allowRepositoryBranchApply = $env:SYNC_ALLOW_BRANCH_APPLY -eq 'true'
             $forceFileUpdate = $env:SYNC_FORCE_FILE_UPDATE -eq 'true'
           }
           $authoringModulePath = ''
@@ -207,7 +210,7 @@ jobs:
           $candidateDirectory = Join-Path $env:RUNNER_TEMP 'avm-sync-candidates' $env:SYNC_REPO_NAME
 
           Write-Output "Plan Only: $planOnly"
-          Write-Output "Example repository branch apply: $allowExampleRepositoryBranchApply"
+          Write-Output "Repository branch apply: $allowRepositoryBranchApply"
           Write-Output "Force File Update: $forceFileUpdate"
           Write-Output "Avm.Authoring source: $(if ($authoringModulePath) { 'workflow checkout' } else { 'PowerShell Gallery' })"
 
@@ -236,7 +239,7 @@ jobs:
           Write-Host "Running repo sync"
           ./scripts/Invoke-RepositorySync.ps1 `
             -planOnly $planOnly `
-            -allowExampleRepositoryBranchApply $allowExampleRepositoryBranchApply `
+            -allowRepositoryBranchApply $allowRepositoryBranchApply `
             -stateStorageAccountName $env:ARM_BACKEND_STORAGE_ACCOUNT_NAME `
             -stateContainerName $env:ARM_BACKEND_STORAGE_CONTAINER_NAME `
             -stateTenantId $env:ARM_BACKEND_TENANT_ID `
@@ -259,10 +262,10 @@ jobs:
         env:
           SYNC_EVENT: ${{ github.event_name }}
           SYNC_PLAN_ONLY: ${{ inputs.plan_only }}
-          SYNC_ALLOW_EXAMPLE_APPLY: ${{ inputs.allow_example_repository_branch_apply }}
+          SYNC_ALLOW_BRANCH_APPLY: ${{ inputs.allow_repository_branch_apply }}
           SYNC_FORCE_FILE_UPDATE: ${{ inputs.force_file_update }}
           SYNC_REPO_NAME: ${{ matrix.repoName }}
-          SYNC_RECORD_MONOREPO_IDENTITY: ${{ github.ref == 'refs/heads/main' && !inputs.plan_only && !inputs.allow_example_repository_branch_apply && matrix.monorepoTestIdentity }}
+          SYNC_RECORD_MONOREPO_IDENTITY: ${{ github.ref == 'refs/heads/main' && !inputs.plan_only && !inputs.allow_repository_branch_apply && matrix.monorepoTestIdentity }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           AVM_APP_BOT_LOGIN: ${{ vars.AVM_APP_BOT_LOGIN }}
           AVM_APP_BOT_USER_ID: ${{ vars.AVM_APP_BOT_USER_ID }}
@@ -499,7 +502,7 @@ jobs:
   publish-monorepo-variables:
     name: Publish monorepo test variables
     needs: [generate-matrix, sync-repository]
-    if: always() && needs.generate-matrix.result == 'success' && github.ref == 'refs/heads/main' && github.ref_protected && !inputs.plan_only && !inputs.allow_example_repository_branch_apply && contains(needs.generate-matrix.outputs.matrix, '"monorepoTestIdentity":true')
+    if: always() && needs.generate-matrix.result == 'success' && github.ref == 'refs/heads/main' && github.ref_protected && !inputs.plan_only && !inputs.allow_repository_branch_apply && contains(needs.generate-matrix.outputs.matrix, '"monorepoTestIdentity":true')
     permissions:
       actions: read
       contents: read

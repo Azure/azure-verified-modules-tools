@@ -13,9 +13,9 @@ param(
     [string]$stateSubscriptionId = "",
     [string]$stateClientId = "",
     [bool]$planOnly = $false,
-    [bool]$allowExampleRepositoryBranchApply = $false,
-    [string]$repoId = "avm-ptn-example-repo",
-    [string]$repoUrl = "https://github.com/Azure/terraform-azurerm-avm-ptn-example-repo",
+    [bool]$allowRepositoryBranchApply = $false,
+    [Parameter(Mandatory)][string]$repoId,
+    [Parameter(Mandatory)][string]$repoUrl,
     [string]$outputDirectory = ".",
     [string]$repoConfigFilePath = "../repository-config/config.json",
     [object]$repoMetaData = $null,
@@ -154,7 +154,7 @@ $discovery = Invoke-RepositorySyncLogGroup -Name 'GitHub repository and team dis
     $context = if ($repositoryCreationModeEnabled) { $null } else {
         Resolve-AvmRepositorySyncContext -RepoId $repoId -Repository $orgAndRepoName `
             -RepositorySyncRepositoryId $repositorySyncRepositoryId -PlanOnly $planOnly `
-            -AllowExampleRepositoryBranchApply $allowExampleRepositoryBranchApply
+            -AllowRepositoryBranchApply $allowRepositoryBranchApply
     }
     $tree = if ($repositoryCreationModeEnabled) { $null } else {
         Get-RepositoryDefaultBranchTree -orgAndRepoName $orgAndRepoName
@@ -182,7 +182,7 @@ if ($monorepoModuleId) {
 }
 $publishIdentity = $false
 if ($monorepoIdentityPath) {
-    if ($planOnly -or $allowExampleRepositoryBranchApply -or $repositoryCreationModeEnabled) {
+    if ($planOnly -or $allowRepositoryBranchApply -or $repositoryCreationModeEnabled) {
         throw [System.InvalidOperationException]::new('Monorepo identity publication requires a normal repository sync apply on Tools main.')
     }
     Assert-AvmBamiRepositorySyncRunContext -PlanOnly:$false
@@ -412,13 +412,12 @@ if (!$repositoryCreationModeEnabled) {
     else {
         $useGalleryAuthoringModule = (
             -not $planOnly -and
-            $allowExampleRepositoryBranchApply -and
-            $repoId -ceq 'avm-ptn-example-repo' -and
-            $repositorySyncContext.Repository.full_name -ceq 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            $allowRepositoryBranchApply -and
+            (Test-AvmCanonicalTerraformRepository -Repository ([string]$repositorySyncContext.Repository.full_name) -ModuleId $repoId)
         )
-        if ($allowExampleRepositoryBranchApply -and -not $planOnly -and -not $useGalleryAuthoringModule) {
+        if ($allowRepositoryBranchApply -and -not $planOnly -and -not $useGalleryAuthoringModule) {
             throw [System.InvalidOperationException]::new(
-                'The branch-apply opt-in may use Gallery candidate checks only for the resolved example repository.')
+                'The branch-apply opt-in may use Gallery candidate checks only for the resolved module repository.')
         }
         $candidateAuthoringModulePath = if ($useGalleryAuthoringModule) { '' } else { $authoringModulePath }
         $preCommitResult = Invoke-RepositorySyncLogGroup -Name 'Managed files and authoring checks' -Action {
