@@ -624,7 +624,11 @@ Describe 'Component: Terraform catalog snapshot sources' -Tag Component {
             Get-Content -LiteralPath (Join-Path $projected 'metadata.json') -Raw |
                 Should -BeExactly (Get-Content -LiteralPath (Join-Path $moduleRoot 'metadata.json') -Raw)
             Join-Path $projected '.avm-source-present' | Should -Exist
+            Get-Content -LiteralPath (Join-Path $projected '.avm-monorepo-path') -Raw |
+                Should -BeExactly "tf/res/edge/site`n"
             Join-Path $projected 'modules' 'child' '.avm-source-present' | Should -Exist
+            Get-Content -LiteralPath (Join-Path $projected 'modules' 'child' '.avm-monorepo-path') -Raw |
+                Should -BeExactly "tf/res/edge/site/modules/child`n"
         }
         else {
             Should -Invoke Get-AvmCatalogTerraformRepositoryRevisions -Times 0 -Exactly

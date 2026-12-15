@@ -10,6 +10,74 @@ AfterAll {
 }
 
 Describe 'Component: module catalog transformations' -Tag Component {
+    It 'uses the Terraform monorepo only for migrated public source fields' {
+        $fixture = New-CatalogFixture -AdoptAll
+        $repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+        $migrated = Add-CatalogModule -Fixture $fixture -Ecosystem terraform -Repository $repository `
+            -ModulePath '.' -Canonical 'example-repo' -Adopt
+        $metadata = Read-AvmCatalogJson -Path (Join-Path $migrated.Directory 'metadata.json')
+        $metadata.moduleId = 'avm-ptn-example-repo'
+        $metadata.repository = $repository
+        Save-CatalogJson -Path (Join-Path $migrated.Directory 'metadata.json') -Data $metadata
+        [System.IO.File]::WriteAllText(
+            (Join-Path $migrated.Directory '.avm-monorepo-path'),
+            "tf/ptn/example-repo`n",
+            [System.Text.UTF8Encoding]::new($false))
+
+        $file = 'TerraformPatternModules.csv'
+        $migratedRow = [ordered]@{}
+        foreach ($entry in $fixture.Original[$file].GetEnumerator()) {
+            $migratedRow[$entry.Key] = $entry.Value
+        }
+        $migratedRow.ModuleName = 'avm-ptn-example-repo'
+        $migratedRow.RepoURL = "https://github.com/$repository"
+        $migratedRow.PublicRegistryReference = 'https://registry.terraform.io/modules/Azure/avm-ptn-example-repo'
+        [System.IO.File]::WriteAllText(
+            (Join-Path $fixture.Legacy $file),
+            (ConvertTo-AvmCatalogCsv -Headers $fixture.Headers[$file] -Rows @($fixture.Original[$file], $migratedRow)),
+            [System.Text.UTF8Encoding]::new($false))
+
+        $bundle = Get-CatalogFixtureBundle -Fixture $fixture
+        $records = $bundle.Catalog.modules['example-repo'].terraform
+        $records | Should -HaveCount 1
+        $record = $records[0]
+        $record.moduleName | Should -BeExactly 'avm-ptn-example-repo'
+        $record.repository | Should -BeExactly 'Azure/avm'
+        $record.repoURL | Should -BeExactly 'https://github.com/Azure/avm/tree/main/tf/ptn/example-repo'
+        $record.modulePath | Should -BeExactly 'tf/ptn/example-repo'
+        $record.parentModule | Should -BeNullOrEmpty
+        $record.familyModule | Should -BeExactly 'tf/ptn/example-repo'
+        $record.publicRegistryReference |
+            Should -BeExactly 'https://registry.terraform.io/modules/Azure/avm-ptn-example-repo'
+        $record.provider | Should -BeExactly 'azurerm'
+
+        $rows = @($bundle.Files["docs/$file"] | ConvertFrom-Csv)
+        $migratedCsv = @($rows | Where-Object ModuleName -EQ 'avm-ptn-example-repo')[0]
+        $migratedCsv.RepoURL |
+            Should -BeExactly 'https://github.com/Azure/avm/tree/main/tf/ptn/example-repo'
+        $migratedCsv.PublicRegistryReference |
+            Should -BeExactly 'https://registry.terraform.io/modules/Azure/avm-ptn-example-repo'
+
+        $unmigrated = @($fixture.Modules | Where-Object {
+                $_.Ecosystem -eq 'terraform' -and $_.ModuleType -eq 'pattern' -and $_.Repository -ne $repository
+            })[0]
+        $unmigratedRecord = $bundle.Catalog.modules['lz/sub-vending'].terraform[0]
+        $unmigratedRecord.repository | Should -BeExactly $unmigrated.Repository
+        $unmigratedRecord.repoURL | Should -BeExactly "https://github.com/$($unmigrated.Repository)"
+        $unmigratedRecord.modulePath | Should -BeExactly '.'
+        $unmigratedRecord.publicRegistryReference | Should -BeExactly $unmigrated.Identity.Reference
+        $unmigratedCsv = @($rows | Where-Object ModuleName -EQ $unmigrated.Identity.ModuleName)[0]
+        $unmigratedCsv.RepoURL | Should -BeExactly "https://github.com/$($unmigrated.Repository)"
+        $unmigratedCsv.PublicRegistryReference | Should -BeExactly $unmigrated.Identity.Reference
+
+        [System.IO.File]::WriteAllText((Join-Path $fixture.Legacy $file), $bundle.Files["docs/$file"],
+            [System.Text.UTF8Encoding]::new($false))
+        $rerun = Get-CatalogFixtureBundle -Fixture $fixture
+        $rerun.Files["docs/$file"] | Should -BeExactly $bundle.Files["docs/$file"]
+        ($rerun.Catalog.modules['example-repo'].terraform | ConvertTo-Json -Depth 10) |
+            Should -BeExactly ($records | ConvertTo-Json -Depth 10)
+    }
+
     It 'uses Bicep metadata descriptions without enforcing main.bicep literal parity' {
         $fixture = New-CatalogFixture -AdoptAll
         $module = @($fixture.Modules | Where-Object {

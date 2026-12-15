@@ -181,7 +181,7 @@
           "if": { "properties": { "ecosystem": { "const": "terraform" } } },
           "then": {
             "properties": {
-              "repository": { "pattern": "^Azure/terraform-(azurerm|azapi|azure)-avm-(res|ptn|utl)-[a-z0-9-]+$" }
+              "repository": { "pattern": "^(Azure/avm|Azure/terraform-(azurerm|azapi|azure)-avm-(res|ptn|utl)-[a-z0-9-]+)$" }
             }
           }
         },
@@ -209,10 +209,20 @@
               }
             },
             "else": {
-              "properties": {
-                "modulePath": { "pattern": "^modules/[a-z0-9_-]+$" },
-                "parentModule": { "const": "." },
-                "familyModule": { "const": "." }
+              "if": { "properties": { "repository": { "const": "Azure/avm" } } },
+              "then": {
+                "properties": {
+                  "modulePath": { "pattern": "^tf/(res/[a-z0-9-]+/[a-z0-9-]+|(ptn|utl)/[a-z0-9-]+)(/modules/[a-z0-9_-]+)+$" },
+                  "parentModule": { "type": "string", "minLength": 1 },
+                  "familyModule": { "type": "string", "minLength": 1 }
+                }
+              },
+              "else": {
+                "properties": {
+                  "modulePath": { "pattern": "^modules/[a-z0-9_-]+$" },
+                  "parentModule": { "const": "." },
+                  "familyModule": { "const": "." }
+                }
               }
             }
           },
