@@ -50,6 +50,18 @@ function Get-AvmCatalogKey {
     return '{0}:{1}:{2}' -f $Ecosystem, $Repository.ToLowerInvariant(), $ModulePath
 }
 
+function Get-AvmCatalogRecordKey {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][object] $Record)
+
+    $path = [string]$Record.modulePath
+    if ($Record.ecosystem -ceq 'terraform' -and $Record.repository -ceq 'Azure/avm') {
+        # Migrated child records keep a relative modulePath; the full monorepo path is in repoURL.
+        $path = [string]$Record.repoURL -creplace '^https://github\.com/Azure/avm/tree/main/', ''
+    }
+    return Get-AvmCatalogKey -Ecosystem $Record.ecosystem -Repository $Record.repository -ModulePath $path
+}
+
 function Get-AvmCatalogOrdinal {
     [CmdletBinding()]
     param([AllowEmptyCollection()][string[]] $Values)
@@ -797,7 +809,7 @@ function New-AvmCatalogBundle {
     foreach ($canonical in @($modules.Keys)) {
         foreach ($ecosystem in @('bicep', 'terraform')) {
             $modules[$canonical][$ecosystem] = @($modules[$canonical][$ecosystem] | Where-Object {
-                    -not $excludedKeys.Contains((Get-AvmCatalogKey -Ecosystem $_.ecosystem -Repository $_.repository -ModulePath $_.modulePath))
+                    -not $excludedKeys.Contains((Get-AvmCatalogRecordKey -Record $_))
                 })
         }
         if ($modules[$canonical].bicep.Count -eq 0 -and $modules[$canonical].terraform.Count -eq 0) {

@@ -79,15 +79,18 @@ function Get-AvmCatalogExcludedModuleKey {
             throw [System.IO.InvalidDataException]::new('Only validated deprecated, unpublished modules may be excluded from the catalog.')
         }
         $identity = if ($module.ecosystem -ceq 'terraform' -and $module.repository -ceq 'Azure/avm') {
-            $path = [string]$module.modulePath
             $moduleName = [string]$module.moduleName
-            if ($path -cnotmatch '^tf/(res/[a-z0-9-]+/[a-z0-9-]+|(ptn|utl)/[a-z0-9-]+)(/modules/[a-z0-9_-]+)?$' -or
-                $moduleName -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$' -or
-                $module.repoURL -cne "https://github.com/Azure/avm/tree/main/$path") {
+            $source = [regex]::Match([string]$module.repoURL,
+                '^https://github\.com/Azure/avm/tree/main/(?<path>tf/(res/[a-z0-9-]+/[a-z0-9-]+|(ptn|utl)/[a-z0-9-]+)(?<child>/modules/[a-z0-9_-]+)?)$')
+            $path = $source.Groups['path'].Value
+            $child = $source.Groups['child'].Value.TrimStart('/')
+            $expectedPath = if ($child) { $child } else { $path }
+            $namePattern = '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*' + $(if ($child) { [regex]::Escape("//$child") } else { '' }) + '$'
+            if (-not $source.Success -or [string]$module.modulePath -cne $expectedPath -or $moduleName -cnotmatch $namePattern) {
                 throw [System.IO.InvalidDataException]::new("Excluded module has invalid monorepo source identity: $moduleName")
             }
             [pscustomobject]@{
-                Key = Get-AvmCatalogKey -Ecosystem terraform -Repository Azure/avm -ModulePath $path
+                Key = Get-AvmCatalogRecordKey -Record $module
                 ModuleName = $moduleName; ModuleType = @{ res = 'resource'; ptn = 'pattern'; utl = 'utility' }[(($path -split '/')[1])]
                 RepoURL = $module.repoURL; Provider = $module.provider
             }

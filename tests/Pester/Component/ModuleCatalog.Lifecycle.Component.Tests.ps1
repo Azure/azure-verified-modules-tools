@@ -303,6 +303,32 @@ Describe 'Component: module catalog lifecycle and flat owners' -Tag Component {
             $bundle.Catalog.modules['Microsoft.Storage/storageAccounts'].terraform[0].moduleStatus | Should -BeExactly 'Available'
         }
 
+        It 'excludes deprecated unpublished migrated children keyed by their full monorepo path' {
+            $fixture = New-CatalogFixture -AdoptAll
+            $unpublished = foreach ($name in @('alpha', 'beta')) {
+                $repository = "Azure/terraform-azurerm-avm-ptn-$name"
+                $root = Add-CatalogModule -Fixture $fixture -Ecosystem terraform -Repository $repository `
+                    -ModulePath '.' -Canonical $name -Adopt
+                $child = Add-CatalogModule -Fixture $fixture -Ecosystem terraform -Repository $repository `
+                    -ModulePath 'modules/helper' -Canonical 'helper' -Child -Adopt
+                foreach ($scope in @(@($root, "tf/ptn/$name"), @($child, "tf/ptn/$name/modules/helper"))) {
+                    [System.IO.File]::WriteAllText((Join-Path $scope[0].Directory '.avm-monorepo-path'), "$($scope[1])`n",
+                        [System.Text.UTF8Encoding]::new($false))
+                }
+                $fixture.Archived[$repository] = $true
+                $child.Identity.Key
+            }
+            $bundle = Get-CatalogFixtureBundle -Fixture $fixture -Unpublished @($unpublished)
+            $excluded = @($bundle.Report.excludedModules | Where-Object repository -CEQ 'Azure/avm')
+            $excluded | Should -HaveCount 2
+            $excluded.modulePath | Should -Be @('modules/helper', 'modules/helper')
+            $keys = Get-AvmCatalogExcludedModuleKey -Modules $excluded -Configuration (Read-AvmCatalogConfiguration)
+            @($keys) | Sort-Object | Should -Be @(
+                'terraform:azure/avm:tf/ptn/alpha/modules/helper', 'terraform:azure/avm:tf/ptn/beta/modules/helper')
+            @($bundle.Catalog.modules.Values.terraform | Where-Object repository -CEQ 'Azure/avm').modulePath |
+                Sort-Object | Should -Be @('tf/ptn/alpha', 'tf/ptn/beta')
+        }
+
         It 'preserves an archived Terraform published <Published> while excluding its unpublished family members' -TestCases @(
             @{ Published = 'root' }
             @{ Published = 'child' }
