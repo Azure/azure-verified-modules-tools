@@ -90,7 +90,8 @@ function Test-RepositoryMonorepoPublicationSuperseded {
     foreach ($run in (ConvertFrom-AvmStrictJson -Json $response.StdOut)['workflow_runs']) {
         # run-name records '<apply|plan>: <repositories>' because the runs API omits dispatch inputs.
         $title = [regex]::Match([string]$run['display_title'], '\((apply|plan): ([^)]*)\)\z')
-        if ($run['id'] -eq $RunId -or $run['conclusion'] -cin @('cancelled', 'skipped') -or
+        # Only a newer run that is still running or succeeded will publish (or has published).
+        if ($run['id'] -eq $RunId -or ($run['status'] -ceq 'completed' -and $run['conclusion'] -cne 'success') -or
             [datetimeoffset]$run['run_started_at'] -le $started -or -not $title.Success -or $title.Groups[1].Value -cne 'apply') { continue }
         $selected = @($title.Groups[2].Value -split ',' | ForEach-Object Trim)
         if ($selected -ccontains 'All' -or @($RunModuleIds | Where-Object { $_ -cnotin $selected }).Count -eq 0) {
@@ -137,6 +138,10 @@ function Publish-RepositoryMonorepoTestConfiguration {
     if (-not $full) {
         $existing = Get-RepositoryMonorepoVariable -Name 'TEST_CLIENT_IDS'
         if ($null -ne $existing) { $clients = Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $existing -Terraform }
+        $absent = @($ModulePaths.Values | Where-Object { $_ -cnotin $required -and -not $clients.Contains($_) } | Sort-Object -CaseSensitive)
+        if ($absent.Count -gt 0) {
+            throw [InvalidOperationException]::new("TEST_CLIENT_IDS has no entry for $($absent -join ', '); run a full sync of every configured test module. Nothing was published.")
+        }
         if ((Get-RepositoryMonorepoVariable -Name 'ARM_TENANT_ID') -cne $tenants[0] -or
             (Get-RepositoryMonorepoVariable -Name 'TEST_SUBSCRIPTION_IDS') -cne $pools[0]) {
             throw [InvalidOperationException]::new('The test tenant or subscription pool changed; run a full sync of every configured test module to publish it. Nothing was published.')

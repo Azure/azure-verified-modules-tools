@@ -83,6 +83,19 @@ Describe 'Terraform monorepo test variable publication' {
         $script:writes | Should -Be @('TEST_CLIENT_IDS')
     }
 
+    It 'requires a full run when the published map lacks an unselected module' {
+        $script:variables.ARM_TENANT_ID = $script:newTenant
+        $script:variables.TEST_CLIENT_IDS = '{"tf/ptn/example-repo":"00000000-0000-4000-8000-000000000021"}'
+        { Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -RunModuleIds @('avm-ptn-example-repo') `
+                -IdentityFiles @(New-IdentityFile 'tf/ptn/example-repo' $script:exampleId) } |
+            Should -Throw '*no entry for tf/res/network/vnet*full sync*'
+        $script:variables.Remove('TEST_CLIENT_IDS')
+        { Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -RunModuleIds @('avm-ptn-example-repo') `
+                -IdentityFiles @(New-IdentityFile 'tf/ptn/example-repo' $script:exampleId) } |
+            Should -Throw '*no entry for tf/res/network/vnet*'
+        $script:writes | Should -HaveCount 0
+    }
+
     It 'requires a full run to change the tenant' {
         { Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -RunModuleIds @('avm-ptn-example-repo') `
                 -IdentityFiles @(New-IdentityFile 'tf/ptn/example-repo' $script:exampleId) } |
@@ -148,10 +161,13 @@ Describe 'Terraform monorepo publication supersession' {
         @{ Title = 'Repos: Terraform Sync (plan: All)'; Started = '2026-12-15T09:00:00Z'; Conclusion = $null; Expected = $false }
         @{ Title = 'Repos: Terraform Sync (apply: All)'; Started = '2026-12-15T07:00:00Z'; Conclusion = $null; Expected = $false }
         @{ Title = 'Repos: Terraform Sync (apply: All)'; Started = '2026-12-15T09:00:00Z'; Conclusion = 'cancelled'; Expected = $false }
+        @{ Title = 'Repos: Terraform Sync (apply: All)'; Started = '2026-12-15T09:00:00Z'; Conclusion = 'failure'; Expected = $false }
+        @{ Title = 'Repos: Terraform Sync (apply: All)'; Started = '2026-12-15T09:00:00Z'; Conclusion = 'success'; Expected = $true }
     ) {
         $script:runs = @(
             @{ id = 10; display_title = 'Repos: Terraform Sync (apply: All)'; run_started_at = '2026-12-15T08:00:00Z'; conclusion = $null; html_url = 'self' }
-            @{ id = 11; display_title = $Title; run_started_at = $Started; conclusion = $Conclusion; html_url = 'newer' }
+            @{ id = 11; display_title = $Title; run_started_at = $Started; conclusion = $Conclusion; html_url = 'newer'
+                status = if ($Conclusion) { 'completed' } else { 'in_progress' } }
         )
         $newer = Test-RepositoryMonorepoPublicationSuperseded -RunId 10 -RunModuleIds @('avm-ptn-example-repo')
         [bool]$newer | Should -Be $Expected
