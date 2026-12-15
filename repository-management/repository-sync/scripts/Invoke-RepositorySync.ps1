@@ -35,7 +35,7 @@ param(
     [AllowEmptyString()] [string]$azureLocalEntraGroups = $env:AVM_AZURE_LOCAL_ENTRA_GROUPS,
     [string]$candidateOutputDirectory = "",
     [string]$authoringModulePath = "",
-    [switch]$publishMonorepoIdentity,
+    [string]$monorepoIdentityPath = "",
     [string]$repositorySyncRepositoryId = $env:GITHUB_REPOSITORY_ID
 )
 
@@ -181,7 +181,7 @@ if ($monorepoModuleId) {
     }
 }
 $publishIdentity = $false
-if ($publishMonorepoIdentity) {
+if ($monorepoIdentityPath) {
     if ($planOnly -or $allowExampleRepositoryBranchApply -or $repositoryCreationModeEnabled) {
         throw [System.InvalidOperationException]::new('Monorepo identity publication requires a normal repository sync apply on Tools main.')
     }
@@ -356,8 +356,13 @@ if ($publishIdentity -or (-not $repositoryCreationModeEnabled -and $candidateOut
         throw [System.InvalidOperationException]::new('Candidate test settings do not match the verified repository identity and configured test subscriptions.')
     }
     if ($publishIdentity) {
-        . (Join-Path $libDir 'MonorepoIdentity.ps1')
-        Publish-RepositoryMonorepoTestConfiguration -ModulePath $monorepoModulePath -TestSettings $validatedSettings
+        $identity = [ordered]@{
+            modulePath      = $monorepoModulePath
+            tenantId        = $validatedSettings.tenantId
+            clientId        = $validatedSettings.clientId
+            subscriptionIds = ConvertTo-Json -InputObject $validatedSettings.subscriptions -Compress
+        }
+        ConvertTo-Json -InputObject $identity -Compress | Set-Content -LiteralPath $monorepoIdentityPath -Encoding utf8NoBOM
     }
 }
 

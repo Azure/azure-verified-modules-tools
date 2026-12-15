@@ -462,10 +462,14 @@ Do not turn it into an always-running migration framework.
    `module.bami[0].azapi_resource.federated_credentials["monorepo-tf-avm-ptn-example-repo"]`:
    only the subject changes from `environment:tf-avm-ptn-example-repo` to
    `environment:avm-validation`. The Azure name, state address, and standalone
-   trust must not change. Apply sync publishes repo-level `ARM_TENANT_ID` and
-   `TEST_SUBSCRIPTION_IDS` in `Azure/avm` from the same verified BAMI settings
-   used for standalone repositories, then upserts `TEST_CLIENT_IDS["tf/ptn/example-repo"]`.
-   Sync verifies each write by reading it back. Preview writes none of these.
+   trust must not change. After every module job in a protected-main apply, one
+   run-level job publishes the complete repo-level `ARM_TENANT_ID`,
+   `TEST_SUBSCRIPTION_IDS`, and `TEST_CLIENT_IDS` map in `Azure/avm` from the
+   identities the module jobs verified. If any configured test module was not
+   verified in that run, it publishes nothing, fails, and keeps the previous
+   values. It verifies each write by reading it back. Preview writes none of these.
+   Dependabot-triggered runs read these variables; only Actions secrets are
+   withheld from them, so `Azure/avm` needs no Dependabot secret mirrors.
    The AVM App must be installed on `Azure/avm` with Variables write access.
    Create the shared `avm-validation` environment once if missing; do not set the
    variables manually. Subsequent eligible sync applies carry tenant and pool refreshes.
@@ -475,9 +479,7 @@ Do not turn it into an always-running migration framework.
    `Azure/avm` callers to the reviewed Tools revision before opening the import
    PR. Do not import state or set the publishing-only marker. After cutover,
    the same Terraform credential and map entry remain valid after unpausing.
-   Keep migration applies single-module until a readback failure stops all
-   subsequent `TEST_CLIENT_IDS` writes in the batch. If readback times out,
-   stop and inspect the map before retrying; do not proceed to another module.
+   If readback times out, stop and inspect the variables before retrying.
 1. Apply the temporary branch and tag freeze. It must prevent create, update,
    and delete for ordinary identities without adding a broad bypass. Before
    using the intended rule JSON, verify in the live repository API that the
@@ -516,8 +518,8 @@ Do not turn it into an always-running migration framework.
    OIDC claims, and module map entry. A failed check stops the batch before merge.
 1. Submit and merge the import only with approval. Repository sync then derives
    publishing-only from the merged metadata, writes the persistent migration
-   marker, and synchronizes policy state and the module's `TEST_CLIENT_IDS`
-   entry without editing monorepo environments or OIDC settings.
+   marker, synchronizes policy state, and republishes the `TEST_CLIENT_IDS`
+   map without editing monorepo environments or OIDC settings.
    Confirm the existing FIC plans as a no-op.
 1. After the approved historical tags are pushed and verified, copy their
    Release notes to `Azure/avm` with separate approval. Use the reviewed

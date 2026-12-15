@@ -1,13 +1,18 @@
-Describe 'Terraform monorepo test identity publication' {
+Describe 'Terraform monorepo test variable publication' {
     BeforeAll {
         . (Join-Path $PSScriptRoot '..' '..' '..' '..' 'repository-management' 'repository-sync' 'scripts' 'lib' 'RetryHelpers.ps1')
         . (Join-Path $PSScriptRoot '..' '..' '..' '..' 'repository-management' 'repository-sync' 'scripts' 'lib' 'MonorepoIdentity.ps1')
-        $script:exampleId = '00000000-0000-4000-8000-000000000001'
-        $script:otherId = '00000000-0000-4000-8000-000000000002'
-        $script:settings = @{
-            clientId      = $script:exampleId
-            tenantId      = '00000000-0000-4000-8000-000000000003'
-            subscriptions = @([ordered]@{ id = '00000000-0000-4000-8000-000000000004'; name = 'General test' })
+        $script:modulePaths = @{ 'avm-ptn-example-repo' = 'tf/ptn/example-repo'; 'avm-res-network-vnet' = 'tf/res/network/vnet' }
+        $script:oldTenant = '00000000-0000-4000-8000-000000000001'
+        $script:newTenant = '00000000-0000-4000-8000-000000000002'
+        $script:pool = '[{"id":"00000000-0000-4000-8000-000000000003","name":"General test"}]'
+        $script:exampleId = '00000000-0000-4000-8000-000000000011'
+        $script:vnetId = '00000000-0000-4000-8000-000000000012'
+        function New-IdentityFile([string] $Path, [string] $ClientId, [string] $Tenant = $script:newTenant) {
+            $file = Join-Path $TestDrive "$($Path.Replace('/', '-')).json"
+            [ordered]@{ modulePath = $Path; tenantId = $Tenant; clientId = $ClientId; subscriptionIds = $script:pool } |
+                ConvertTo-Json -Compress | Set-Content -LiteralPath $file -Encoding utf8NoBOM
+            $file
         }
     }
 
@@ -17,12 +22,11 @@ Describe 'Terraform monorepo test identity publication' {
         $env:AVM_MONOREPO_VARIABLE_TOKEN = 'scoped-app-token'
         $env:AVM_OFFLINE = '0'
         $script:variables = @{
-            ARM_TENANT_ID         = $script:settings.tenantId
-            TEST_SUBSCRIPTION_IDS = ConvertTo-Json -InputObject $script:settings.subscriptions -Compress
-            TEST_CLIENT_IDS       = '{"tf/res/network/vnet":"' + $script:otherId + '"}'
+            ARM_TENANT_ID         = $script:oldTenant
+            TEST_SUBSCRIPTION_IDS = $script:pool
+            TEST_CLIENT_IDS       = '{"tf/ptn/example-repo":"00000000-0000-4000-8000-000000000021","tf/res/network/vnet":"00000000-0000-4000-8000-000000000022"}'
         }
         $script:hiddenWrite = ''
-        $script:request = $null
         Mock Invoke-RepositorySyncProcess {
             if ('GET' -in $Arguments) {
                 $name = ($Arguments[-1] -split '/')[-1]
@@ -31,8 +35,8 @@ Describe 'Terraform monorepo test identity publication' {
                 }
                 return @{ ExitCode = 0; StdOut = (@{ name = $name; value = $script:variables[$name] } | ConvertTo-Json -Compress) }
             }
-            $script:request = Get-Content -LiteralPath $Arguments[-1] -Raw | ConvertFrom-Json -AsHashtable
-            if ($script:request.name -cne $script:hiddenWrite) { $script:variables[$script:request.name] = $script:request.value }
+            $request = Get-Content -LiteralPath $Arguments[-1] -Raw | ConvertFrom-Json -AsHashtable
+            if ($request.name -cne $script:hiddenWrite) { $script:variables[$request.name] = $request.value }
             return @{ ExitCode = 0 }
         }
     }
@@ -42,72 +46,74 @@ Describe 'Terraform monorepo test identity publication' {
         $env:AVM_OFFLINE = $script:previousOffline
     }
 
-    It 'patches the scoped variable while preserving existing entries' {
-        Publish-RepositoryMonorepoTestConfiguration -ModulePath 'tf/ptn/example-repo' -TestSettings $script:settings
-        $script:request.name | Should -BeExactly 'TEST_CLIENT_IDS'
-        $mapping = $script:request.value | ConvertFrom-Json -AsHashtable
-        $mapping['tf/res/network/vnet'] | Should -BeExactly $script:otherId
-        $mapping['tf/ptn/example-repo'] | Should -BeExactly $script:exampleId
-        Should -Invoke Invoke-RepositorySyncProcess -Times 1 -Exactly -ParameterFilter {
-            'PATCH' -in $Arguments -and 'repos/Azure/avm/actions/variables/TEST_CLIENT_IDS' -in $Arguments -and
-                $EnvVars.GH_TOKEN -ceq 'scoped-app-token'
+    It 'publishes the tenant change and the full map from every verified module together' {
+        $files = @(
+            New-IdentityFile 'tf/res/network/vnet' $script:vnetId
+            New-IdentityFile 'tf/ptn/example-repo' $script:exampleId
+        )
+        Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -IdentityFiles $files
+        $script:variables.ARM_TENANT_ID | Should -BeExactly $script:newTenant
+        $script:variables.TEST_SUBSCRIPTION_IDS | Should -BeExactly $script:pool
+        $script:variables.TEST_CLIENT_IDS |
+            Should -BeExactly ('{"tf/ptn/example-repo":"' + $script:exampleId + '","tf/res/network/vnet":"' + $script:vnetId + '"}')
+        Should -Invoke Invoke-RepositorySyncProcess -Times 2 -Exactly -ParameterFilter {
+            'PATCH' -in $Arguments -and $EnvVars.GH_TOKEN -ceq 'scoped-app-token'
         }
-        Publish-RepositoryMonorepoTestConfiguration -ModulePath 'tf/ptn/example-repo' -TestSettings $script:settings
-        Should -Invoke Invoke-RepositorySyncProcess -Times 1 -Exactly -ParameterFilter { 'PATCH' -in $Arguments }
-        Should -Invoke Invoke-RepositorySyncProcess -Times 3 -Exactly -ParameterFilter {
-            'GET' -in $Arguments -and 'repos/Azure/avm/actions/variables/TEST_CLIENT_IDS' -in $Arguments
-        }
+        Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -IdentityFiles $files
+        Should -Invoke Invoke-RepositorySyncProcess -Times 2 -Exactly -ParameterFilter { 'PATCH' -in $Arguments }
     }
 
-    It 'never overwrites a malformed published map' {
-        $script:variables.TEST_CLIENT_IDS = '{"tf/ptn/example-repo":"not-a-guid"}'
-        { Publish-RepositoryMonorepoTestConfiguration -ModulePath 'tf/ptn/example-repo' -TestSettings $script:settings } |
-            Should -Throw '*nonempty client GUIDs*'
-        Should -Invoke Invoke-RepositorySyncProcess -Times 0 -Exactly -ParameterFilter { 'PATCH' -in $Arguments }
+    It 'publishes nothing when a configured module was not verified in the run' {
+        { Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths `
+                -IdentityFiles @(New-IdentityFile 'tf/ptn/example-repo' $script:exampleId) } |
+            Should -Throw '*did not verify tf/res/network/vnet*'
+        Should -Invoke Invoke-RepositorySyncProcess -Times 0 -Exactly
     }
 
-    It 'creates the first entry only when the variable is absent' {
+    It 'publishes nothing when verified modules disagree on the tenant' {
+        $files = @(
+            New-IdentityFile 'tf/ptn/example-repo' $script:exampleId
+            New-IdentityFile 'tf/res/network/vnet' $script:vnetId $script:oldTenant
+        )
+        { Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -IdentityFiles $files } |
+            Should -Throw '*disagree*'
+        Should -Invoke Invoke-RepositorySyncProcess -Times 0 -Exactly
+    }
+
+    It 'writes nothing in preview' {
+        $files = @(
+            New-IdentityFile 'tf/ptn/example-repo' $script:exampleId
+            New-IdentityFile 'tf/res/network/vnet' $script:vnetId
+        )
+        Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -IdentityFiles $files -WhatIf
+        Should -Invoke Invoke-RepositorySyncProcess -Times 0 -Exactly
+    }
+
+    It 'creates an absent variable and reports an acknowledged write that never becomes visible' {
         $script:variables.Remove('TEST_CLIENT_IDS')
-        Publish-RepositoryMonorepoTestConfiguration -ModulePath 'tf/ptn/example-repo' -TestSettings $script:settings
-        ($script:request.value | ConvertFrom-Json -AsHashtable)['tf/ptn/example-repo'] |
-            Should -BeExactly $script:exampleId
+        $script:hiddenWrite = 'TEST_CLIENT_IDS'
+        Mock Start-Sleep {}
+        $files = @(
+            New-IdentityFile 'tf/ptn/example-repo' $script:exampleId
+            New-IdentityFile 'tf/res/network/vnet' $script:vnetId
+        )
+        { Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -IdentityFiles $files } |
+            Should -Throw '*TEST_CLIENT_IDS*readback did not confirm*'
         Should -Invoke Invoke-RepositorySyncProcess -Times 1 -Exactly -ParameterFilter {
             'POST' -in $Arguments -and 'repos/Azure/avm/actions/variables' -in $Arguments
         }
     }
+}
 
-    It 'reports an acknowledged write that never becomes visible without writing again' {
-        $script:hiddenWrite = 'TEST_CLIENT_IDS'
-        Mock Start-Sleep {}
-        { Publish-RepositoryMonorepoTestConfiguration -ModulePath 'tf/ptn/example-repo' -TestSettings $script:settings } |
-            Should -Throw '*readback did not confirm*'
-        Should -Invoke Invoke-RepositorySyncProcess -Times 1 -Exactly -ParameterFilter { 'PATCH' -in $Arguments }
-        Should -Invoke Invoke-RepositorySyncProcess -Times 5 -Exactly -ParameterFilter {
-            'GET' -in $Arguments -and 'repos/Azure/avm/actions/variables/TEST_CLIENT_IDS' -in $Arguments
-        }
-    }
-
-    It 'refreshes both shared variables even when the module map is unchanged' {
-        $script:variables.ARM_TENANT_ID = $script:otherId
-        $script:variables.TEST_SUBSCRIPTION_IDS = '[]'
-        $script:variables.TEST_CLIENT_IDS = '{"tf/ptn/example-repo":"' + $script:exampleId + '"}'
-        Publish-RepositoryMonorepoTestConfiguration -ModulePath 'tf/ptn/example-repo' -TestSettings $script:settings
-        $script:variables.ARM_TENANT_ID | Should -BeExactly $script:settings.tenantId
-        $pool = ConvertFrom-Json -InputObject $script:variables.TEST_SUBSCRIPTION_IDS -NoEnumerate
-        $pool | Should -HaveCount 1
-        $pool[0].id | Should -BeExactly $script:settings.subscriptions[0].id
-        Should -Invoke Invoke-RepositorySyncProcess -Times 2 -Exactly -ParameterFilter { 'PATCH' -in $Arguments }
-        Should -Invoke Invoke-RepositorySyncProcess -Times 5 -Exactly -ParameterFilter { 'GET' -in $Arguments }
-    }
-
-    It 'does not publish the module map when a shared variable cannot be confirmed' {
-        $script:variables.TEST_SUBSCRIPTION_IDS = '[]'
-        $script:hiddenWrite = 'TEST_SUBSCRIPTION_IDS'
-        Mock Start-Sleep {}
-        { Publish-RepositoryMonorepoTestConfiguration -ModulePath 'tf/ptn/example-repo' -TestSettings $script:settings } |
-            Should -Throw '*TEST_SUBSCRIPTION_IDS*readback did not confirm*'
-        Should -Invoke Invoke-RepositorySyncProcess -Times 0 -Exactly -ParameterFilter {
-            'repos/Azure/avm/actions/variables/TEST_CLIENT_IDS' -in $Arguments
+Describe 'Terraform monorepo test variable consumers' {
+    It 'reads the published set only through vars, which Dependabot-triggered runs receive' {
+        $workflows = Join-Path $PSScriptRoot '..' '..' '..' '..' '.github' 'workflows'
+        foreach ($name in 'terraform-monorepo-module.yml', 'terraform-monorepo-e2e.yml') {
+            $text = Get-Content -LiteralPath (Join-Path $workflows $name) -Raw
+            $text | Should -Not -Match 'secrets\.(ARM_TENANT_ID|TEST_SUBSCRIPTION_IDS|TEST_CLIENT_IDS)\b' -Because $name
+            foreach ($variable in 'ARM_TENANT_ID', 'TEST_SUBSCRIPTION_IDS', 'TEST_CLIENT_IDS') {
+                $text | Should -Match "vars\.$variable\b" -Because "$name reads $variable"
+            }
         }
     }
 }
