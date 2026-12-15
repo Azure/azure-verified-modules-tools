@@ -6,6 +6,7 @@ param(
   [array]$validProviders = @("azure", "azurerm", "azapi"),
   [string]$outputDirectory = ".",
   [switch]$pausedModuleDispatch,
+  [switch]$requireSingleRepository,
   [string]$repoConfigFilePath = (Join-Path $PSScriptRoot '..' '..' '..' '..' 'repository-config' 'config.json')
 )
 
@@ -106,9 +107,9 @@ foreach ($installedRepository in $installedRepositories | Sort-Object -Property 
   })
 }
 
-if ($pausedDispatch -and $repos.Count -ne 1)
+if (($pausedDispatch -or $requireSingleRepository) -and $repos.Count -ne 1)
 {
-  throw [System.InvalidOperationException]::new('A paused module dispatch requires exactly one verified repository in the matrix.')
+  throw [System.InvalidOperationException]::new('This dispatch requires exactly one verified repository in the matrix.')
 }
 
 if ($issues.Count -gt 0)

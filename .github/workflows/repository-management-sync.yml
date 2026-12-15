@@ -85,6 +85,7 @@ jobs:
                 !inputs.force_file_update &&
                 !inputs.sync_project_items &&
                 !inputs.include_closed_project_items }}
+          AVM_REQUIRE_SINGLE_REPOSITORY: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_repository_branch_apply }}
         with:
           repositories: ${{ case(github.event_name == 'workflow_dispatch', inputs.repositories, 'All') }}
           clientId: ${{ vars.AVM_APP_CLIENT_ID }}

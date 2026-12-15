@@ -67,6 +67,7 @@ runs:
           $selected = @(& (Join-Path $env:AVM_REPOS_ACTION_PATH 'scripts' 'Get-RepositoriesWhereAppInstalled.ps1') `
             -repoFilter $repositories `
             -pausedModuleDispatch:$pausedModuleDispatch `
+            -requireSingleRepository:($env:AVM_REQUIRE_SINGLE_REPOSITORY -eq 'true') `
             -outputDirectory $env:OUTPUT_DIRECTORY)
           Write-Information (ConvertTo-Json -InputObject $selected -Depth 10) -InformationAction Continue
           $selected

@@ -142,7 +142,8 @@ Describe "Repository discovery regex filtering" {
         BeforeEach {
             $script:matrixEnvironment = @{}
             foreach ($key in @('AVM_REPOS_ACTION_PATH', 'OUTPUT_DIRECTORY', 'GITHUB_OUTPUT', 'REPOSITORIES', 'GITHUB_ACTIONS',
-                    'GITHUB_REPOSITORY', 'GITHUB_EVENT_NAME', 'GITHUB_REF', 'GITHUB_RUN_ATTEMPT', 'AVM_PAUSED_DISPATCH_SAFE_OPTIONS')) {
+                    'GITHUB_REPOSITORY', 'GITHUB_EVENT_NAME', 'GITHUB_REF', 'GITHUB_RUN_ATTEMPT', 'AVM_PAUSED_DISPATCH_SAFE_OPTIONS',
+                    'AVM_REQUIRE_SINGLE_REPOSITORY')) {
                 $script:matrixEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
             }
             $env:AVM_REPOS_ACTION_PATH = $script:actionDirectory
@@ -243,6 +244,33 @@ Describe "Repository discovery regex filtering" {
                 $rows | Should -HaveCount $Expected.Count
                 if ($Expected.Count -gt 0) { $rows.repoId | Should -BeExactly $Expected }
             }
+
+        It 'rejects a single-repository dispatch that resolves to two provider repositories: <Label>' -ForEach @(
+            @{ Label = 'branch apply'; Paused = $false }
+            @{ Label = 'paused bootstrap'; Paused = $true }
+        ) {
+            $env:GITHUB_REPOSITORY = 'Azure/azure-verified-modules-tools'
+            $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
+            $env:GITHUB_REF = 'refs/heads/main'
+            $env:GITHUB_RUN_ATTEMPT = '1'
+            $env:AVM_PAUSED_DISPATCH_SAFE_OPTIONS = ([string]$Paused).ToLowerInvariant()
+            $env:AVM_REQUIRE_SINGLE_REPOSITORY = ([string](-not $Paused)).ToLowerInvariant()
+            $env:REPOSITORIES = 'avm-res-normal'
+            $groups = if ($Paused) { '[{"name":"migration-paused","syncPaused":true,"repositories":["avm-res-normal"]}]' } else { '[]' }
+            $config = "{`"repositoryGroups`":$groups}"
+            Mock Get-Content -MockWith ({ $config }.GetNewClosure()) -ParameterFilter { $LiteralPath -like '*repository-config*config.json' }
+            $script:discoveryState.Metadata['Azure/terraform-azapi-avm-res-normal'] = New-DiscoveryMetadata | ConvertTo-Json -Depth 10
+            $script:discoveryState.Installation = @{
+                repositories = @(
+                    (New-TestRepository -Name 'terraform-azurerm-avm-res-normal' -Id 987)
+                    (New-TestRepository -Name 'terraform-azapi-avm-res-normal' -Id 988)
+                )
+                total_count = 2
+            }
+            { & $script:matrixCode 6>$null } | Should -Throw '*exactly one verified repository*'
+            @(Get-Content -LiteralPath $env:GITHUB_OUTPUT -ErrorAction SilentlyContinue | Where-Object { $_ -clike 'matrix=*' }) |
+                Should -HaveCount 0
+        }
 
         It 'returns the example to fleet discovery when the pause group is <Label>' -ForEach @(
             @{ Label = 'removed'; Groups = '[]' }

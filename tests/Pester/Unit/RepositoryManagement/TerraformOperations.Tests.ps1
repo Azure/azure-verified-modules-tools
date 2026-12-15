@@ -278,6 +278,7 @@ Describe 'State identity wiring' {
         $branchApply.Value | Should -Match '(?m)^        default: false\r?$'
         $branchApply.Value | Should -Match '(?m)^        type: boolean\r?$'
         $workflow | Should -Match 'Authorize repository branch apply'
+        $workflow | Should -Match ([regex]::Escape("AVM_REQUIRE_SINGLE_REPOSITORY: `${{ github.event_name == 'workflow_dispatch' && inputs.allow_repository_branch_apply }}"))
         $workflow | Should -Match ([regex]::Escape('$env:REPOSITORIES -cnotmatch ''^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$'''))
         $workflow | Should -Match 'inputs\.allow_repository_branch_apply \|\|'
         $workflow | Should -Match '-allowRepositoryBranchApply \$allowRepositoryBranchApply'
