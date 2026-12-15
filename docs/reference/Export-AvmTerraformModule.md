@@ -12,9 +12,8 @@ Resolves the exact tf/.../metadata.json module identity, copies only that
 module tree from an exact Git tree manifest, rejects unsupported links,
 Git LFS, submodules,
 development-only workflow content, and relative Terraform sources outside
-the module root, then adds an idempotent development-location banner to
-README.md. Shared publishing-repository policy files are owned by the
-caller.
+the module root. Shared publishing-repository policy files are owned by
+the caller.
 
 ## Syntax
 

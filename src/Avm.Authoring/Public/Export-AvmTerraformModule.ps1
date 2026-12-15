@@ -8,9 +8,8 @@ function Export-AvmTerraformModule {
         module tree from an exact Git tree manifest, rejects unsupported links,
         Git LFS, submodules,
         development-only workflow content, and relative Terraform sources outside
-        the module root, then adds an idempotent development-location banner to
-        README.md. Shared publishing-repository policy files are owned by the
-        caller.
+        the module root. Shared publishing-repository policy files are owned by
+        the caller.
 
     .PARAMETER Root
         Azure/avm checkout root at the selected release tag.
@@ -298,20 +297,5 @@ function Write-AvmTerraformExport {
         -not (Test-Path -LiteralPath $readmePath -PathType Leaf)) {
         throw [AvmConfigurationException]::new(
             "Terraform module '$ModulePath' requires README.md for publishing.")
-    }
-    $marker = '<!-- avm-monorepo-development-location -->'
-    $readme = [IO.File]::ReadAllText(
-        $readmePath, [Text.UTF8Encoding]::new($false, $true))
-    if (-not $readme.Contains($marker, [StringComparison]::Ordinal)) {
-        $banner = @(
-            $marker
-            '> [!IMPORTANT]'
-            "> Develop this module in [Azure/avm/$ModulePath](https://github.com/Azure/avm/tree/main/$ModulePath)."
-            '> This repository is the Terraform Registry publishing endpoint.'
-            ''
-        ) -join "`n"
-        $bytes = [Text.Encoding]::UTF8.GetBytes($banner + $readme)
-        [IO.File]::WriteAllBytes($readmePath, $bytes)
-        $expected['README.md'].Object = Get-AvmGitBlobSha -Bytes $bytes
     }
 }

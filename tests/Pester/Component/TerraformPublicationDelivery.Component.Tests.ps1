@@ -245,14 +245,20 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
         ($script:state.Writes -join ',') | Should -BeExactly 'refs/heads/main,refs/tags/v0.1.4,Release'
     }
 
-    It 'recovers the pinned candidate and Release from a fresh Tools revision' {
+    It 'recovers an old banner-bearing candidate and Release from a fresh Tools revision' {
+        [IO.File]::WriteAllText((Join-Path $script:request.Projection.ObjectRepository 'README.md'),
+            "<!-- avm-monorepo-development-location -->`n# Example`n")
+        $null = Invoke-FixtureGit $script:request.Projection.ObjectRepository @('add', 'README.md')
+        $script:request.Projection.Tree = $script:request.ValidatedTree =
+            Invoke-FixtureGit $script:request.Projection.ObjectRepository @('write-tree')
         $script:state.Interrupt = 'refs/heads/main'
         { Publish-Fixture } | Should -Throw '*Publication interrupted*'
         $stage = Invoke-FixtureGit $script:state.Remote @('rev-parse', 'refs/heads/main')
         $fresh = (New-Item -ItemType Directory -Path (Join-Path $script:root 'fresh-projection')).FullName
         $null = Invoke-FixtureGit $fresh @('init', '--quiet')
         [IO.File]::WriteAllText((Join-Path $fresh 'LICENSE'), "Updated policy`n")
-        $null = Invoke-FixtureGit $fresh @('add', 'LICENSE')
+        [IO.File]::WriteAllText((Join-Path $fresh 'README.md'), "# Example`n")
+        $null = Invoke-FixtureGit $fresh @('add', 'LICENSE', 'README.md')
         $script:request.Projection.ObjectRepository = $fresh
         $script:request.Projection.Tree = $script:request.ValidatedTree = Invoke-FixtureGit $fresh @('write-tree')
         $script:request.ToolsRevision = 'e' * 40
@@ -261,6 +267,8 @@ Describe 'Terraform standalone publication delivery' -Tag Component {
         $result = Publish-Fixture
         $result.Commit | Should -BeExactly $stage
         $result.Tree | Should -Not -Be $script:request.ValidatedTree
+        (Invoke-FixtureGit $script:state.Remote @('show', "${stage}:README.md")) |
+            Should -BeExactly "<!-- avm-monorepo-development-location -->`n# Example"
         $script:state.Releases[0].body | Should -Match '/pull/42'
         $script:state.Releases[0].body | Should -Not -Match '/pull/90'
         (Publish-Fixture).Status | Should -BeExactly 'Published'
