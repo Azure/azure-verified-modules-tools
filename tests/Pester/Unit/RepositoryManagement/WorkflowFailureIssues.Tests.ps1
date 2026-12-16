@@ -656,6 +656,24 @@ Describe 'Invoke-AvmWorkflowFailureIssues diagnostics' {
         Should -Invoke Invoke-RepositoryGitHub -Times $ExpectedWrites -Exactly
     }
 
+    It 'titles a new issue by workflow name so later sweeps find it when the run has a custom run-name' {
+        Mock Get-AvmWorkflowFailureWorkflows { @([pscustomobject]@{ id = 13; name = 'Repos: Terraform Sync' }) }
+        Mock Get-AvmWorkflowFailureOpenIssues { @() }
+        Mock Get-AvmWorkflowFailureLatestRun {
+            [pscustomobject]@{
+                name = 'Repos: Terraform Sync (apply: All)'; conclusion = 'failure'
+                html_url = 'https://github.com/Azure/azure-verified-modules-tools/actions/runs/1'
+            }
+        }
+        Mock Invoke-RepositoryGitHub { 'https://github.com/Azure/azure-verified-modules-tools/issues/99' }
+        Invoke-AvmWorkflowFailureIssues -Repository 'Azure/azure-verified-modules-tools' `
+            -WorkflowName @('Repos: Terraform Sync') -PlatformTeam 'Azure/azure-verified-modules-engineering-owners'
+        Should -Invoke Invoke-RepositoryGitHub -Times 1 -Exactly -ParameterFilter {
+            $Arguments[1] -eq 'create' -and
+            $Arguments[[array]::IndexOf($Arguments, '--title') + 1] -ceq '[Failed pipeline] Repos: Terraform Sync'
+        }
+    }
+
     It 'alerts on the first failed Terraform publish backfill' {
         Mock Get-AvmWorkflowFailureWorkflows { @([pscustomobject]@{ id = 12; name = 'Repos: Terraform Publish' }) }
         Mock Get-AvmWorkflowFailureOpenIssues { @() }

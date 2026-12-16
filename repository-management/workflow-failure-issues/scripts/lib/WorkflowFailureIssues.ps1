@@ -286,10 +286,11 @@ function Resolve-AvmWorkflowFailureRouting {
         [string] $PlatformTeam,
         [AllowEmptyCollection()] [string[]] $PlatformMembers = @(),
         [bool] $FailureThresholdMet = $true,
-        [bool] $MaintenanceReminderDue = $true
+        [bool] $MaintenanceReminderDue = $true,
+        [string] $WorkflowName = $WorkflowRun.name
     )
 
-    $issueTitle = "$script:AvmWorkflowFailureIssueTitlePrefix $($WorkflowRun.name)"
+    $issueTitle = "$script:AvmWorkflowFailureIssueTitlePrefix $WorkflowName"
     $runUrl = [string]$WorkflowRun.html_url
 
     # Every branch below returns the same fully-keyed shape (defaulting unused keys to $null/@())
@@ -335,7 +336,7 @@ function Resolve-AvmWorkflowFailureRouting {
     if (-not $IsModule -and $PlatformTeam) {
         $handles = @($PlatformTeam) + @($PlatformMembers)
         $mentions = ($handles | ForEach-Object { "@$_" }) -join ', '
-        $failedRunText += "`n`n$mentions, the ``$($WorkflowRun.name)`` workflow has failed. Please investigate the linked run.`n`n$script:AvmMaintenanceMemberMentionMarker"
+        $failedRunText += "`n`n$mentions, the ``$WorkflowName`` workflow has failed. Please investigate the linked run.`n`n$script:AvmMaintenanceMemberMentionMarker"
         $result.NotifiedHandles = $handles
     }
 
@@ -348,10 +349,10 @@ function Resolve-AvmWorkflowFailureRouting {
             $taggingComment = $script:AvmWorkflowFailurePlatformTaggingComment
         }
         elseif ($isOrphaned) {
-            $taggingComment = "> [!IMPORTANT]`n> This module is currently orphaned (has no owner), therefore expect a higher response time.`n> @Azure/azure-verified-modules-tooling-contributors, the workflow for the ``$($WorkflowRun.name)`` module has failed. Please investigate the failed workflow run."
+            $taggingComment = "> [!IMPORTANT]`n> This module is currently orphaned (has no owner), therefore expect a higher response time.`n> @Azure/azure-verified-modules-tooling-contributors, the workflow for the ``$WorkflowName`` module has failed. Please investigate the failed workflow run."
         }
         else {
-            $taggingComment = "> [!IMPORTANT]`n> $mentions, the workflow for the ``$($WorkflowRun.name)`` module has failed. Please investigate the failed workflow run. If you are not able to do so, please inform the AVM core team to take over."
+            $taggingComment = "> [!IMPORTANT]`n> $mentions, the workflow for the ``$WorkflowName`` module has failed. Please investigate the failed workflow run. If you are not able to do so, please inform the AVM core team to take over."
         }
 
         $result.CreateIssueTitle = $issueTitle
@@ -412,10 +413,10 @@ function Set-AvmWorkflowFailureIssueForRun {
         [string] $PlatformTeam,
         [AllowEmptyCollection()] [string[]] $PlatformMembers = @(),
         [bool] $FailureThresholdMet = $true,
-        [ValidateRange(1, 8760)] [int] $ReminderIntervalHours = 24
+        [ValidateRange(1, 8760)] [int] $ReminderIntervalHours = 24,
+        [string] $WorkflowName = $WorkflowRun.name
     )
 
-    $workflowName = [string]$WorkflowRun.name
     $runUrl = [string]$WorkflowRun.html_url
     $outcome = [ordered]@{
         Workflow           = $workflowName
@@ -451,7 +452,7 @@ function Set-AvmWorkflowFailureIssueForRun {
     $routing = Resolve-AvmWorkflowFailureRouting -WorkflowRun $WorkflowRun -ExistingIssues $ExistingIssues `
         -Owners $Owners -IsModule $IsModule -ExistingCommentBodiesToday $existingCommentBodiesToday `
         -PlatformTeam $PlatformTeam -PlatformMembers $PlatformMembers -FailureThresholdMet $FailureThresholdMet `
-        -MaintenanceReminderDue $maintenanceReminderDue
+        -MaintenanceReminderDue $maintenanceReminderDue -WorkflowName $workflowName
     if ($routing.BelowThreshold) {
         $outcome.Status = 'BelowThreshold'
         return $outcome
@@ -692,7 +693,7 @@ function Invoke-AvmWorkflowFailureIssues {
                 $owners = @(Get-AvmModuleOwners -TopLevelModulePath $topLevelModulePath -CatalogIndex $catalogIndex -Repository $Repository -Ref $DefaultRef)
             }
 
-            $outcome = Set-AvmWorkflowFailureIssueForRun -WorkflowRun $latestRun -Repository $Repository `
+            $outcome = Set-AvmWorkflowFailureIssueForRun -WorkflowRun $latestRun -WorkflowName $workflow.name -Repository $Repository `
                 -ExistingIssues $existingIssues -Owners $owners -IsModule $isModule -PlatformTeam $PlatformTeam `
                 -PlatformMembers $platformMembers -FailureThresholdMet:($failureCount -ge $threshold) `
                 -ReminderIntervalHours $ReminderIntervalHours -WhatIf:$WhatIfPreference
