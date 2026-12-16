@@ -6,7 +6,8 @@
     "defaultBranch": "main",
     "requiredCheck": "Report check status",
     "testEnvironmentModules": {
-      "avm-ptn-example-repo": "tf/ptn/example-repo"
+      "avm-ptn-example-repo": "tf/ptn/example-repo",
+      "avm-utl-network-ip-addresses": "tf/utl/network/ip-addresses"
     }
   },
   "repositoryGroups": [
@@ -67,6 +68,14 @@
       ],
       "entraGroups": [
         "avm-test-entra-fabric-admins"
+      ]
+    },
+    {
+      "name": "migration-paused",
+      "syncPaused": true,
+      "createMonorepoFederation": true,
+      "repositories": [
+        "avm-utl-network-ip-addresses"
       ]
     },
     {
