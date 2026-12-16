@@ -33,8 +33,8 @@ skill, which covers the inputs to ask for and the Open Source Portal steps.
 the independent state identity, deployment, migration, and rollback.
 
 [Module owner audit](module-owner-audit/README.md) is an operator tool. It
-checks that root module owners are still active Microsoft FTEs (members of the
-`Azure` organization), reconciles orphaned module issues, and can open
+checks root module owners against `Azure` organization membership (an audit
+signal, not proof of FTE status), reports orphaned modules, and can open
 metadata pull requests that remove inactive owners.
 
 The current snapshot came from the legacy Terraform governance repository at commit
