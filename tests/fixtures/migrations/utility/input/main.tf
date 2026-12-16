@@ -18,9 +18,6 @@ locals {
 module "shared_interfaces" {
   source  = "Azure/avm-utl-interfaces/azure"
   version = "0.7.0"
-  providers = {
-    modtm = modtm # Preserve this owner comment while retiring only its unused binding.
-  }
 
   enable_telemetry = var.enable_telemetry
 }

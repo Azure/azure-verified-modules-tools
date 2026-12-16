@@ -260,17 +260,10 @@ run "legacy_naming" {
                 -ConfigurationDirectories $context.ConfigurationDirectories
             $null = Invoke-TerraformAcceptanceGit -Root $context.Root -Arguments @('add', '--force', 'examples/default/.terraform.lock.hcl')
             $null = Invoke-TerraformAcceptanceGit -Root $context.Root -Arguments @('commit', '--quiet', '-m', 'test: locked legacy example selections')
-            $providerMaps = @(
-                "  providers = {`n    azapi  = azapi`n    modtm  = modtm`n    random = random`n  }`n"
-                "  providers = {`n    random = random`n  }`n"
-            )
             $expectedConfiguration = @{}
             $expectedRoot = Join-Path $TestDrive 'preserved-configuration'
             foreach ($name in @('main.tf', 'examples/default/main.tf', 'terraform.tf', 'examples/default/terraform.tf')) {
                 $content = [IO.File]::ReadAllText((Join-Path $context.Root $name))
-                if ($name.EndsWith('main.tf', [StringComparison]::Ordinal)) {
-                    foreach ($mapping in $providerMaps) { $content = $content.Replace($mapping, '') }
-                }
                 $path = Join-Path $expectedRoot $name
                 $null = New-Item -ItemType Directory -Path (Split-Path -Path $path -Parent) -Force
                 [IO.File]::WriteAllText($path, $content, [Text.UTF8Encoding]::new($false))
@@ -294,11 +287,8 @@ run "legacy_naming" {
                 }
                 foreach ($name in $expectedConfiguration.Keys) {
                     $content = [IO.File]::ReadAllText((Join-Path $context.Root $name))
-                    if ($name.EndsWith('terraform.tf', [StringComparison]::Ordinal)) {
-                        $content = $content.Replace("    # tflint-ignore: terraform_unused_required_providers`n", '')
-                    }
                     $content | Should -BeExactly $expectedConfiguration[$name] `
-                        -Because "$name may change only for default-map removal and the retained ModTM source annotation"
+                        -Because "$name must preserve provider bindings and historical requirements"
                 }
                 if ($iteration -eq 1) {
                     $null = Invoke-TerraformAcceptanceGit -Root $context.Root -Arguments @('add', '--all')
@@ -320,7 +310,7 @@ run "legacy_naming" {
             Assert-TerraformAcceptanceFiles -Context $context -Expected $stable
             $unitTargets = @(
                 [pscustomobject]@{ Path = $context.Root; Scope = 'root'; Profiles = @('module', 'common') }
-                [pscustomobject]@{ Path = $exampleRoot; Scope = 'example'; Profiles = @('example', 'provider-cleanup', 'common') }
+                [pscustomobject]@{ Path = $exampleRoot; Scope = 'example'; Profiles = @('example', 'common') }
             )
             $unitResult = Invoke-UtilityProcess -Root $context.Root -Arguments @('test', '-no-color', '-test-directory=tests/unit') `
                 -ModuleTargets $unitTargets
@@ -408,7 +398,7 @@ run "modern" {
         $result.StdOut | Should -Match 'Success! 1 passed'
     }
 
-    It 'uses native provider-map operations without rebuilding authored bindings' {
+    It 'migrates utility inputs without rebuilding authored bindings' {
         Set-Content -LiteralPath $script:main -Encoding utf8NoBOM -Value @'
 terraform {
   required_providers {
@@ -425,7 +415,7 @@ terraform {
 
 module "regions" {
   source           = "Azure/avm-utl-regions/azurerm"
-  version          = "0.13.0"
+  version          = "0.12.0"
   location         = "eastus"
   enable_telemetry = false
   providers = {
@@ -436,27 +426,19 @@ module "regions" {
   }
 }
 '@
-        InModuleScope Avm.Authoring -Parameters @{ Root = $script:root; Options = $script:options } {
-            param($Root, $Options)
-            $arguments = @(
-                'transform', '--tf-dir', $Root, '--mptf-dir', $Options.ProfileDirs['utility-module'],
-                '--mptf-var', 'provider_source_facts={"regions":["registry.terraform.io/azure/azapi"]}',
-                '--mptf-var', 'calls_requiring_azapi=["regions"]',
-                '--mptf-var', 'provider_facts_complete=true'
-            )
-            $null = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList $arguments `
-                -WorkingDirectory $Root -EnvVars $Options.EnvVars
-            $first = [IO.File]::ReadAllBytes((Join-Path $Root 'main.tf'))
-            $null = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList $arguments `
-                -WorkingDirectory $Root -EnvVars $Options.EnvVars
-            [IO.File]::ReadAllBytes((Join-Path $Root 'main.tf')) | Should -Be $first
-        }
+        $before = [IO.File]::ReadAllText($script:main)
+        $binding = [regex]::Match($before, '(?ms)^  providers = \{.*?^  \}').Value
+        $inspection = Invoke-UtilityMigration -Root $script:root
+        $inspection.calls.regions.version | Should -BeExactly '0.13.0'
+        $first = [IO.File]::ReadAllBytes($script:main)
+        $null = Invoke-UtilityMigration -Root $script:root
+        [IO.File]::ReadAllBytes($script:main) | Should -Be $first
         $content = [IO.File]::ReadAllText($script:main)
         $content | Should -Match '# preserve this binding'
         $content | Should -Match '"azapi.owner"\s*=\s*azapi.owner'
         $content | Should -Match 'random\s*=\s*random.owner'
-        $content | Should -Match 'azapi\s*=\s*azapi'
-        $content | Should -Not -Match '(?m)^\s*modtm\s*='
+        $content | Should -Match '(?m)^\s*modtm\s*=\s*modtm$'
+        [regex]::Match($content, '(?ms)^  providers = \{.*?^  \}').Value | Should -BeExactly $binding
     }
 
     It 'transforms colliding local module and test-run labels without losing provider contracts' {

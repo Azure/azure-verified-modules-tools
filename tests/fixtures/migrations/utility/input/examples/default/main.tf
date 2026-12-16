@@ -1,9 +1,6 @@
 module "region_lookup" {
   source  = "Azure/avm-utl-regions/azurerm"
   version = "0.9.2"
-  providers = {
-    modtm = modtm
-  }
 
   enable_telemetry = false
   is_recommended   = true
@@ -21,7 +18,6 @@ module "test" {
   source = "../../"
   providers = {
     azapi = azapi.owner
-    modtm = modtm
   }
 
   location                 = "westus3"

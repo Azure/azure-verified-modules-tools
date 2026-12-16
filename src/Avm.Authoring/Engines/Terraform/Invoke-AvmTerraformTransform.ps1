@@ -22,8 +22,8 @@ function Resolve-AvmMapotfConfigDir {
 
     .PARAMETER Profile
         Config profile to resolve: common, module, root, module-call, variable-order, example,
-        utility-module, provider-cleanup, provider-restore, provider-inheritance, provider-contract, location-inspect, unit-test-inspect,
-        unit-test, or an optional test override.
+        utility-module, provider-contract, location-inspect, unit-test-inspect, unit-test,
+        or an optional test override.
 
     .PARAMETER Optional
         Return $null instead of throwing when the profile does not exist.
@@ -38,7 +38,7 @@ function Resolve-AvmMapotfConfigDir {
         [string] $Root,
 
         [Parameter(Mandatory)]
-        [ValidateSet('common', 'module', 'root', 'module-call', 'variable-order', 'example', 'utility-module', 'provider-cleanup', 'provider-restore', 'provider-inheritance', 'provider-contract', 'test', 'location-inspect', 'unit-test-inspect', 'unit-test')]
+        [ValidateSet('common', 'module', 'root', 'module-call', 'variable-order', 'example', 'utility-module', 'provider-contract', 'test', 'location-inspect', 'unit-test-inspect', 'unit-test')]
         [string] $ProfileName,
 
         [switch] $Optional
@@ -270,7 +270,7 @@ function Get-AvmTerraformTransformTarget {
             $targets.Add([pscustomobject]@{
                     Path     = $example.FullName
                     Scope    = 'example'
-                    Profiles = @('example', 'provider-cleanup', 'common')
+                    Profiles = @('example', 'common')
                 })
         }
     }
@@ -303,7 +303,7 @@ function Get-AvmTerraformTransformTarget {
                 $targets.Add([pscustomobject]@{
                         Path     = $testRoot
                         Scope    = 'test'
-                        Profiles = @('module-call', 'variable-order', 'provider-cleanup', 'test')
+                        Profiles = @('module-call', 'variable-order', 'test')
                     })
             }
         }
@@ -470,162 +470,6 @@ function Test-AvmTerraformScopedRandomProviderInUse {
         -TargetPaths $TargetPaths -Cache $Cache -Provider random -ProviderSources $ProviderSources
 }
 
-function Remove-AvmLegacyTelemetryTestMock {
-    [CmdletBinding(SupportsShouldProcess)]
-    param(
-        [Parameter(Mandatory)]
-        [string] $Root,
-
-        [Parameter(Mandatory)]
-        [object[]] $ModuleTargets,
-
-        [object[]] $UnitTestPlans = @(),
-
-        [string[]] $UtilityTelemetryPaths = @()
-    )
-
-    Set-StrictMode -Version 3.0
-    $ErrorActionPreference = 'Stop'
-    $utilityPaths = $UtilityTelemetryPaths
-
-    $changes = [System.Collections.Generic.List[object]]::new()
-    $emptyMock = '(?m)^[ \t]*mock_provider[ \t]+"modtm"[ \t]*\{[ \t\r\n]*\}[ \t]*(?:\r?\n)?'
-    $customMock = '(?m)^[ \t]*mock_provider[ \t]+"modtm"[ \t]*\{'
-    $azapiMock = '(?m)^[ \t]*mock_provider[ \t]+"azapi"[ \t]*\{'
-    $emptyAzapiMock = '(?m)^[ \t]*mock_provider[ \t]+"azapi"[ \t]*\{[ \t\r\n]*\}[ \t]*(?:\r?\n)?'
-    $legacyReference = '(?<![A-Za-z0-9_])modtm_telemetry\.telemetry(?![A-Za-z0-9_])'
-    $legacyIdentifierReference = '(?<![A-Za-z0-9_-])random_uuid(?:\s|/\*[\s\S]*?\*/|//[^\r\n]*|#[^\r\n]*)*\.' +
-    '(?:\s|/\*[\s\S]*?\*/|//[^\r\n]*|#[^\r\n]*)*telemetry(?![A-Za-z0-9_-])'
-    $emptyRandomMock = '(?m)^[ \t]*mock_provider[ \t]+"random"[ \t]*\{[ \t\r\n]*\}[ \t]*(?:\r?\n)?'
-    $randomMock = '(?m)^[ \t]*mock_provider[ \t]+"random"[ \t]*\{'
-    $randomUse = @{}
-    $modtmUse = @{}
-
-    foreach ($scope in Get-AvmTerraformTestFileScope -Root $Root -ModuleTargets $ModuleTargets) {
-        $file = $scope.File
-        $owner = $scope.Owner
-        $unitPlan = $UnitTestPlans | Where-Object { $_.Path -ceq $file.FullName } | Select-Object -First 1
-        $validatedMocks = $null -ne $unitPlan -and
-        $null -ne $unitPlan.PSObject.Properties['MockMigrationValidated'] -and
-        $unitPlan.MockMigrationValidated -eq $true
-        $retiredProviderReferences = if ($validatedMocks) { $unitPlan.RetiredProviderReferences } else { @{ modtm = 0; random = 0 } }
-        $instrumentedTargets = @($ModuleTargets |
-                Where-Object { $null -ne $unitPlan -and $_.Path -cin $unitPlan.TargetPaths -and $_.Profiles -contains 'root' })
-        $ownTelemetry = $owner.Profiles -contains 'root' -or $instrumentedTargets.Count -gt 0
-        $utilityTelemetry = $null -ne $unitPlan -and @($unitPlan.TargetPaths | Where-Object { $_ -cin $utilityPaths }).Count -gt 0
-        if (-not $ownTelemetry -and -not $utilityTelemetry) {
-            continue
-        }
-
-        $original = [System.IO.File]::ReadAllText($file.FullName)
-        $identifierReferences = [regex]::Matches($original, $legacyIdentifierReference,
-            [System.Text.RegularExpressions.RegexOptions]::CultureInvariant, [TimeSpan]::FromSeconds(1)).Count
-        $validatedIdentifierReferences = if ($validatedMocks -and
-            $null -ne $unitPlan.PSObject.Properties['TelemetryCountMigration']) {
-            $unitPlan.TelemetryCountMigration.ReferenceCount
-        }
-        else { 0 }
-        if ($ownTelemetry -and $identifierReferences -ne $validatedIdentifierReferences) {
-            throw [AvmConfigurationException]::new(
-                "Test file '$($file.FullName)' still references retired random_uuid.telemetry; only complete zero-or-one count assertions, optionally prefixed by a ModTM or AzAPI telemetry-count assertion joined with &&, on instrumented unit-test targets can be migrated automatically. Review other references manually.")
-        }
-        $isUnitTest = $scope.IsUnitTest
-        $retiredMock = [regex]::Match($original, $emptyMock)
-        $withoutModtmMocks = [regex]::Replace($original, $emptyMock, '')
-        if ([regex]::IsMatch($withoutModtmMocks, $customMock) -and
-            -not ($validatedMocks -and $null -ne $unitPlan.PSObject.Properties['RetainModtmMock'] -and $unitPlan.RetainModtmMock)) {
-            throw [AvmConfigurationException]::new(
-                "Test file '$($file.FullName)' contains a non-empty modtm mock; remove or rewrite it manually before telemetry migration.")
-        }
-        $retainModtm = if ($null -ne $unitPlan -and $null -ne $unitPlan.PSObject.Properties['RetainModtmMock']) {
-            $unitPlan.RetainModtmMock
-        }
-        else {
-            $targetPaths = @()
-            if ($null -ne $unitPlan) { $targetPaths = @($unitPlan.TargetPaths) }
-            Test-AvmTerraformScopedProviderInUse -Scope $scope -ModuleTargets $ModuleTargets `
-                -TargetPaths $targetPaths -Cache $modtmUse -Provider modtm
-        }
-        $updated = if ($retainModtm) { $original } else { $withoutModtmMocks }
-        $retainedModtmReferences = if ($validatedMocks -and
-            $null -ne $unitPlan.PSObject.Properties['RetainedProviderReferences']) {
-            $unitPlan.RetainedProviderReferences.modtm
-        }
-        else { 0 }
-        $emptyAzapi = [regex]::Match($updated, $emptyAzapiMock)
-        $hasAzapiMock = [regex]::IsMatch($updated, $azapiMock)
-        $needsAzapiMock = ($retiredMock.Success -and -not $hasAzapiMock) -or
-        ($validatedMocks -and $unitPlan.AddDefaultAzapiMock)
-        if ($isUnitTest -and ($retiredMock.Success -or $emptyAzapi.Success -or $validatedMocks)) {
-            $modtmReferences = Get-AvmTerraformRetiredTestProviderReferenceCount -Text $updated -Provider modtm
-            if ($updated -match '(?m)^[ \t]*provider[ \t]+"azapi"[ \t]*\{' -or
-                ($null -eq $unitPlan -and $updated -match '(?m)^[ \t]*module[ \t]*\{') -or
-                $modtmReferences -ne ($retiredProviderReferences.modtm + $retainedModtmReferences) -or
-                (-not $validatedMocks -and $hasAzapiMock -and $updated -match '\balias[ \t]*=')) {
-                throw [AvmConfigurationException]::new(
-                    "Cannot automatically migrate telemetry mocks in '$($file.FullName)': an authored provider, alias, provider mapping, or delegated test module needs review.")
-            }
-        }
-        if ($isUnitTest -and ($needsAzapiMock -or $emptyAzapi.Success)) {
-            $lineEnding = if ($original.Contains("`r`n")) { "`r`n" } else { "`n" }
-            $replacementMock = @'
-mock_provider "azapi" {
-  mock_data "azapi_client_config" {
-    defaults = {
-      subscription_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000"
-    }
-  }
-}
-'@
-            $replacementMock = ($replacementMock.Replace("`r`n", "`n").TrimEnd() + "`n").Replace("`n", $lineEnding)
-            if ($emptyAzapi.Success) {
-                $updated = $updated.Remove($emptyAzapi.Index, $emptyAzapi.Length).Insert($emptyAzapi.Index, $replacementMock)
-            }
-            else {
-                $index = if ($retiredMock.Success) { $retiredMock.Index } else { 0 }
-                $updated = $updated.Insert($index, $replacementMock)
-            }
-        }
-        if ($ownTelemetry) {
-            $updated = [regex]::Replace($updated, $legacyReference, 'azapi_resource.telemetry')
-        }
-        if ($isUnitTest -and [regex]::IsMatch($updated, $randomMock)) {
-            $targetPaths = @()
-            if ($null -ne $unitPlan) {
-                $targetPaths = @($unitPlan.TargetPaths)
-            }
-            $randomInUse = if ($validatedMocks -and $null -ne $unitPlan.PSObject.Properties['RetainRandomMock']) {
-                $unitPlan.RetainRandomMock
-            }
-            else {
-                Test-AvmTerraformScopedRandomProviderInUse -Scope $scope `
-                    -ModuleTargets $ModuleTargets -TargetPaths $targetPaths -Cache $randomUse
-            }
-            if (-not $randomInUse) {
-                $withoutEmptyMocks = [regex]::Replace($updated, $emptyRandomMock, '')
-                $randomReferences = Get-AvmTerraformRetiredTestProviderReferenceCount -Text $withoutEmptyMocks -Provider random
-                if ([regex]::IsMatch($withoutEmptyMocks, $randomMock) -or
-                    $randomReferences -ne $retiredProviderReferences.random -or
-                    ($null -eq $unitPlan -and $withoutEmptyMocks -match '(?m)^[ \t]*module[ \t]*\{')) {
-                    throw [AvmConfigurationException]::new(
-                        "Test file '$($file.FullName)' still uses a random mock or resource after the telemetry-only random provider was removed; review it manually.")
-                }
-                $updated = $withoutEmptyMocks
-            }
-        }
-        if ($updated -cne $original) {
-            $changes.Add([pscustomobject]@{ Path = $file.FullName; Content = $updated })
-        }
-    }
-
-    $encoding = [System.Text.UTF8Encoding]::new($false)
-    foreach ($change in $changes) {
-        if ($PSCmdlet.ShouldProcess($change.Path, 'migrate retired telemetry test mocks and references')) {
-            [System.IO.File]::WriteAllText($change.Path, $change.Content, $encoding)
-        }
-    }
-}
-
 function Get-AvmTerraformLocationInspection {
     [CmdletBinding()]
     [OutputType([hashtable])]
@@ -664,52 +508,6 @@ function Get-AvmTerraformLocationInspection {
         throw [AvmConfigurationException]::new("Cannot inspect the location input in '$Path': missing native source metadata.")
     }
     return $declaration
-}
-
-function Remove-AvmTelemetryLocationLintDirective {
-    [CmdletBinding(SupportsShouldProcess)]
-    param(
-        [Parameter(Mandatory)][object[]] $Targets,
-        [Parameter(Mandatory)][object] $Options
-    )
-
-    Set-StrictMode -Version 3.0
-    $ErrorActionPreference = 'Stop'
-
-    $directive = '# tflint-ignore: terraform_unused_declarations'
-    foreach ($target in $Targets) {
-        $path = Join-Path $target.Path 'variables.tf'
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
-        $content = [IO.File]::ReadAllText($path)
-        if ($content -cnotmatch ('(?m)^' + [regex]::Escape($directive) + '\r?\nvariable "location" \{')) { continue }
-        $declaration = Get-AvmTerraformLocationInspection -Path $target.Path -Options $Options
-        if ($null -eq $declaration -or
-            $declaration['type'] -cne 'string' -or
-            -not $declaration.Contains('default') -or $null -ne $declaration['default'] -or
-            $declaration['description'] -cne "The Azure region for this module's resources or telemetry deployment." -or
-            $declaration.mptf.range['file_name'] -cne 'variables.tf') {
-            continue
-        }
-        $guarded = @($declaration['validation'] | Where-Object {
-                $_ -is [Collections.IDictionary] -and
-                ($_['condition'] -creplace '\s', '') -ceq '!var.enable_telemetry||var.location!=null'
-            }).Count -gt 0
-        if (-not $guarded) { continue }
-        $lines = @($content -split '\r?\n')
-        $startLine = $declaration.mptf.range['start_line']
-        if (($startLine -isnot [int] -and $startLine -isnot [long]) -or
-            $startLine -lt 1 -or $startLine -gt $lines.Count -or
-            $lines[$startLine - 1] -cne 'variable "location" {') {
-            throw [AvmConfigurationException]::new("Cannot remove the retired location lint directive in '$path': invalid native source range.")
-        }
-        if ($startLine -lt 2 -or $lines[$startLine - 2] -cne $directive) { continue }
-        $offsets = [regex]::Matches($content, '(?m)^')
-        $start = $offsets[$startLine - 2].Index
-        $length = $offsets[$startLine - 1].Index - $start
-        if ($PSCmdlet.ShouldProcess($path, 'remove the retired unused-location exemption from the generated telemetry-only input')) {
-            [IO.File]::WriteAllText($path, $content.Remove($start, $length), [Text.UTF8Encoding]::new($false))
-        }
-    }
 }
 
 function Set-AvmRequiredLocationLintDirective {
@@ -985,80 +783,6 @@ function Set-AvmProviderContractLintDirective {
     }
 }
 
-function Remove-AvmTelemetryTagLintDirective {
-    [CmdletBinding(SupportsShouldProcess)]
-    param([Parameter(Mandatory)][object[]] $Targets)
-
-    Set-StrictMode -Version 3.0
-    $ErrorActionPreference = 'Stop'
-
-    $directive = '# tflint-ignore: avm_azapi_resource_tags_required'
-    $encoding = [System.Text.UTF8Encoding]::new($false)
-    foreach ($target in $Targets | Where-Object { $_.Profiles -contains 'root' }) {
-        $path = Join-Path $target.Path 'main.telemetry.tf'
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
-
-        $original = [System.IO.File]::ReadAllText($path)
-        $resources = [regex]::Matches(
-            $original,
-            '(?ms)^resource[ \t]+"azapi_resource"[ \t]+"telemetry"[ \t]*\{(?<body>.*?)^\}')
-        if ($resources.Count -ne 1) { continue }
-
-        $body = $resources[0].Groups['body']
-        if (
-            $body.Value -cnotmatch '(?m)^  type\s*=\s*"Microsoft.Resources/deployments@2025-04-01"\s*$' -or
-            $body.Value -cmatch '(?m)^  tags\s*='
-        ) {
-            continue
-        }
-
-        $offset = $resources[0].Index
-        $directiveMatch = [regex]::Match(
-            $original.Substring(0, $offset),
-            '(?m)^' + [regex]::Escape($directive) + '(?<lineEnding>\r?\n)\z')
-        if (-not $directiveMatch.Success) { continue }
-
-        $content = $original.Remove($directiveMatch.Index, $directiveMatch.Length)
-        if ($PSCmdlet.ShouldProcess($path, 'remove the legacy generated telemetry TFLint directive')) {
-            [System.IO.File]::WriteAllText($path, $content, $encoding)
-        }
-    }
-}
-
-function Get-AvmRemainingModtmIssue {
-    [CmdletBinding()]
-    [OutputType([pscustomobject[]])]
-    param(
-        [Parameter(Mandatory)]
-        [string] $Root,
-
-        [Parameter(Mandatory)]
-        [object[]] $Targets
-    )
-
-    Set-StrictMode -Version 3.0
-    $issues = [System.Collections.Generic.List[object]]::new()
-    foreach ($target in $Targets | Where-Object { $_.Profiles -contains 'root' -or $_.Scope -in @('test', 'example') }) {
-        foreach ($file in Get-ChildItem -LiteralPath $target.Path -Filter '*.tf' -File) {
-            $lineNumber = 0
-            foreach ($line in [System.IO.File]::ReadAllLines($file.FullName)) {
-                $lineNumber++
-                if ($line -cmatch '^\s*(resource|data)\s+"modtm_[^"]+"\s+"[^"]+"') {
-                    $issues.Add([pscustomobject][ordered]@{
-                            File     = [System.IO.Path]::GetRelativePath($Root, $file.FullName)
-                            Line     = $lineNumber
-                            Column   = 1
-                            Severity = 'error'
-                            Code     = 'avm.tf.modtm-remains'
-                            Message  = 'An author-owned modtm block remains after telemetry migration; migrate it before removing the modtm provider.'
-                        })
-                }
-            }
-        }
-    }
-    return $issues.ToArray()
-}
-
 function Invoke-AvmMapotfTransformTarget {
     [CmdletBinding()]
     param(
@@ -1093,12 +817,6 @@ function Invoke-AvmMapotfTransformTarget {
     }
     $transformArguments.Add('--tf-dir')
     $transformArguments.Add($Target.Path)
-    if ($Target.Profiles -contains 'root' -or $Target.Profiles -contains 'provider-cleanup') {
-        $providerFacts = Get-AvmTerraformUtilityProviderConfigurationFact -Path $Target.Path
-        $retainedConfigurations = @(@($providerFacts.Configurations) + @($providerFacts.Aliases) | Sort-Object -Unique)
-        $transformArguments.Add('--mptf-var')
-        $transformArguments.Add('retained_provider_configurations=' + (ConvertTo-Json -InputObject $retainedConfigurations -Compress))
-    }
     if ($Target.Profiles -contains 'provider-contract') {
         $variables = @{
             provider_contract_cleanup               = $true
@@ -1186,32 +904,18 @@ function Invoke-AvmTerraformTransform {
         After those snapshots, the utility-module profile upgrades older exact
         Regions and Interfaces pins and migrates legacy naming calls in
         modern mode. Set AVM_TF_UTILITY_MIGRATION=preserve to keep exact utility
-        sources, versions, inputs and migration-related provider bindings.
+        sources, versions and inputs.
         The default is migrate; other nonempty values are configuration errors.
         Exact-pin validation and all other transforms remain enabled.
-        A fresh dependency inspection reconciles obsolete
-        ModTM bindings and requirements in affected local callers before test
-        migration, without rewriting downloaded sources or trusting stale
-        initialization data.
-        Examples run example, provider-cleanup, common after the module calls
+        Examples run example, common after the module calls
         have settled. Standalone test-module directories run module-call,
-        variable-order, provider-cleanup and an optional consumer test profile,
+        variable-order and an optional consumer test profile,
         deepest first.
         Their module calls receive only missing required locations; authored
         locations, optional defaults and telemetry opt-outs remain unchanged.
-        Empty modtm test mocks are retired only when selected targets no
-        longer require their provider. Unchanged dependencies retain the
-        mock, its proven source requirement and same-provider module bindings,
-        including known local callers and example wrappers, without restoring
-        unrelated unused requirements. Proven same-provider aliases and local
-        literal source client defaults retain their authored values.
-        A separate final provider-inheritance pass removes wholly same-name
-        default module-call provider maps across every discovered scope.
-        Alias/remap maps remain intact, including their default entries.
-        Telemetry references and empty random mocks in direct unit tests
-        with no remaining random provider usage are migrated. Custom mocks
-        that cannot be removed safely fail with an actionable error. The
-        final call removes '*.tf.mptfbackup' files.
+        Proven same-provider aliases and local literal source client defaults
+        retain their authored values.
+        The final call removes '*.tf.mptfbackup' files.
 
         Several of the vendored configs (e.g. order_resource_attrs) read
         provider schemas, so mapotf shells out to 'terraform init' +
@@ -1307,21 +1011,18 @@ function Invoke-AvmTerraformTransform {
 
     $tool = Resolve-AvmTool -Name 'mapotf' -ModuleRoot $Context.Root -AllowPathFallback:$AllowPathFallback
     $profileDirs = @{
-        common                 = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'common'
-        module                 = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'module'
-        root                   = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'root'
-        'module-call'          = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'module-call'
-        'variable-order'       = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'variable-order'
-        example                = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'example'
-        'provider-cleanup'     = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'provider-cleanup'
-        'provider-inheritance' = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'provider-inheritance'
-        'provider-contract'    = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'provider-contract'
-        'utility-module'       = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'utility-module'
-        'provider-restore'     = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'provider-restore'
-        'location-inspect'     = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'location-inspect'
-        'unit-test-inspect'    = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'unit-test-inspect'
-        'unit-test'            = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'unit-test'
-        test                   = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'test' -Optional
+        common              = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'common'
+        module              = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'module'
+        root                = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'root'
+        'module-call'       = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'module-call'
+        'variable-order'    = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'variable-order'
+        example             = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'example'
+        'provider-contract' = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'provider-contract'
+        'utility-module'    = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'utility-module'
+        'location-inspect'  = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'location-inspect'
+        'unit-test-inspect' = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'unit-test-inspect'
+        'unit-test'         = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'unit-test'
+        test                = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'test' -Optional
     }
     Write-AvmLog 'transform: collecting scoped targets' -Level Info | Out-Null
     $targets = @(Get-AvmTerraformTransformTarget -Root $Context.Root)
@@ -1369,7 +1070,6 @@ function Invoke-AvmTerraformTransform {
     # drift is still computed from the post-transform tree, but the tree is left
     # byte-identical even if mapotf throws part-way through.
     $snapshot = $null
-    $legacyIssues = @()
     if ($CheckDrift) {
         Write-AvmLog ("transform: check-drift mode; snapshotting {0} file(s)" -f $beforeFiles.Count) -Level Verbose | Out-Null
         $snapshot = Get-AvmFileSnapshot -Path @(
@@ -1405,16 +1105,14 @@ function Invoke-AvmTerraformTransform {
             -ErrorAction Stop
 
         $transformOptions = [pscustomobject]@{
-            Root                   = $Context.Root
-            ToolPath               = $tool.Path
-            TerraformPath          = $terraform.Path
-            ProfileDirs            = $profileDirs
-            EnvVars                = $mapotfEnv
-            InspectionRoot         = $inspectionRoot
-            UtilityTelemetryPaths  = @()
-            UtilityProviderSources = @{}
-            InspectionModuleCache  = [hashtable]::new([StringComparer]::Ordinal)
-            TransformTimeoutSec    = 600
+            Root                  = $Context.Root
+            ToolPath              = $tool.Path
+            TerraformPath         = $terraform.Path
+            ProfileDirs           = $profileDirs
+            EnvVars               = $mapotfEnv
+            InspectionRoot        = $inspectionRoot
+            InspectionModuleCache = [hashtable]::new([StringComparer]::Ordinal)
+            TransformTimeoutSec   = 600
         }
         $moduleTargets = @($targets | Where-Object { $_.Scope -in @('root', 'module') })
         $testTargets = @($targets | Where-Object { $_.Scope -eq 'test' })
@@ -1424,19 +1122,8 @@ function Invoke-AvmTerraformTransform {
         $utilityPlans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $unitTestTargets -Options $transformOptions `
                 -PreserveSelections:($utilityMigrationMode -ceq 'preserve'))
         Write-AvmLog 'transform: utility migration plan completed' -Level Info | Out-Null
-        $transformOptions.UtilityTelemetryPaths = @($utilityPlans | Where-Object Telemetry | ForEach-Object { $_.Target.Path })
         $originalProviderRequirements = @{}
         foreach ($target in $unitTestTargets) { $originalProviderRequirements[$target.Path] = @{} }
-        foreach ($scope in $utilityPlans) {
-            $contracts = @{}
-            foreach ($name in $scope.Before.requirements.Keys) {
-                $contracts[$name] = @{
-                    source  = [string]$scope.Before.requirements[$name]['source']
-                    version = [string]$scope.Before.requirements[$name]['version']
-                }
-            }
-            $originalProviderRequirements[$scope.Target.Path] = $contracts
-        }
         $transformOptions | Add-Member -NotePropertyName ProviderContractOriginalRequirements -NotePropertyValue $originalProviderRequirements
         $newLocationTargets = @(
             foreach ($target in $moduleTargets | Where-Object { $_.Profiles -notcontains 'root' }) {
@@ -1502,23 +1189,10 @@ function Invoke-AvmTerraformTransform {
             Write-AvmLog 'transform: test depth batches completed' -Level Info | Out-Null
         }
         $retainedProviderSources = @{}
-        Invoke-AvmTerraformUtilityProviderCleanup -Plans $utilityPlans -ModuleTargets $unitTestTargets -Options $transformOptions `
-            -RetainedProviderSources $retainedProviderSources
         Write-AvmLog 'transform: unit-test migration starting' -Level Info | Out-Null
         Invoke-AvmTerraformUnitTestMigration -Root $Context.Root -ModuleTargets $unitTestTargets `
-            -Snapshots $unitSnapshots -Options $transformOptions -RetainedProviderSources $retainedProviderSources
+            -Snapshots $unitSnapshots -Options $transformOptions
         Write-AvmLog 'transform: unit-test migration completed' -Level Info | Out-Null
-        $inheritanceTargets = @($targets | ForEach-Object {
-                [pscustomobject]@{
-                    Path     = $_.Path
-                    Scope    = $_.Scope
-                    Profiles = @('provider-inheritance')
-                }
-            })
-        Write-AvmLog 'transform: provider-inheritance batch starting' -Level Info | Out-Null
-        Invoke-AvmParallel -InputObject $inheritanceTargets -FunctionName 'Invoke-AvmMapotfTransformTarget' `
-            -Argument $transformOptions -ThrottleLimit $ThrottleLimit
-        Write-AvmLog 'transform: provider-inheritance batch completed' -Level Info | Out-Null
         $contractRequirements = @{}
         $providerBindings = Get-AvmTerraformProviderContractBinding -Targets $unitTestTargets `
             -Snapshots $unitSnapshots -Options $transformOptions -Requirements $contractRequirements
@@ -1559,8 +1233,6 @@ function Invoke-AvmTerraformTransform {
             Set-AvmProviderContractLintDirective -ProviderSources $retainedProviderSources -ProviderBindings $providerBindings `
                 -Options $transformOptions -OriginalRequirements $originalProviderRequirements -AllowPathFallback:$AllowPathFallback
         }
-        Remove-AvmTelemetryTagLintDirective -Targets $moduleTargets
-        Remove-AvmTelemetryLocationLintDirective -Targets $moduleTargets -Options $transformOptions
         if ($newLocationTargets.Count -gt 0) {
             Set-AvmRequiredLocationLintDirective -Targets $newLocationTargets -Options $transformOptions
         }
@@ -1620,7 +1292,6 @@ function Invoke-AvmTerraformTransform {
                 $changed.Add([System.IO.Path]::GetRelativePath($Context.Root, $key))
             }
         }
-        $legacyIssues = @(Get-AvmRemainingModtmIssue -Root $Context.Root -Targets @($moduleTargets + $exampleTargets + $testTargets))
     }
     finally {
         try {
@@ -1639,10 +1310,6 @@ function Invoke-AvmTerraformTransform {
 
     $status = 'pass'
     $issues = New-Object System.Collections.Generic.List[object]
-    foreach ($legacyIssue in $legacyIssues) {
-        $status = 'fail'
-        $issues.Add($legacyIssue)
-    }
     if ($CheckDrift -and $changed.Count -gt 0) {
         $status = 'fail'
         foreach ($rel in $changed) {

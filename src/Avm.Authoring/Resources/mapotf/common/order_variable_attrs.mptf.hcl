@@ -18,7 +18,7 @@ transform "reorder_attributes" "var_attrs" {
 transform "remove_block_element" "drop_nullable_true" {
   for_each = {
     for name, variable in local.variables_for_attr_order : name => variable
-    if try(variable.nullable, null) == true
+    if name != "enable_telemetry" && try(variable.nullable, null) == true
   }
   target_block_address = "variable.${each.key}"
   paths                = ["nullable"]

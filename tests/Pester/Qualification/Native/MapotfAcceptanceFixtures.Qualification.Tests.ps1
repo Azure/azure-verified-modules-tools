@@ -13,21 +13,21 @@ Describe 'Qualification: packaged Terraform acceptance fixture stability' -Tag Q
     AfterAll { Remove-Module Avm.Authoring -Force }
 
     It 'preserves reviewed <Scenario> bytes and all four mocked runs without a cloud policy plan' -ForEach @(
-        @{ Scenario = 'canonical'; Legacy = $false }
-        @{ Scenario = 'legacy migration'; Legacy = $true }
+        @{ Scenario = 'canonical'; UtilityMigration = $false }
+        @{ Scenario = 'utility migration'; UtilityMigration = $true }
     ) {
         $name = 'terraform-azure-avm-res-mock'
         $parameters = @{
             Source = Join-Path $script:repoRoot 'tests' 'fixtures' 'modules' $name
             Name = $name
-            InitializeLock = -not $Legacy
+            InitializeLock = -not $UtilityMigration
         }
         $migration = Join-Path $script:repoRoot 'tests' 'fixtures' 'migrations' 'utility'
-        if ($Legacy) { $parameters.Overlay = Join-Path $migration 'input' }
+        if ($UtilityMigration) { $parameters.Overlay = Join-Path $migration 'input' }
         $context = New-TerraformAcceptanceContext @parameters
         try {
             $expected = $context.Authored.Clone()
-            if ($Legacy) {
+            if ($UtilityMigration) {
                 $golden = Get-TerraformAcceptanceFiles -Root (Join-Path $migration 'expected')
                 $golden.Count | Should -BeGreaterThan 0
                 foreach ($path in $golden.Keys) { $expected[$path] = $golden[$path] }

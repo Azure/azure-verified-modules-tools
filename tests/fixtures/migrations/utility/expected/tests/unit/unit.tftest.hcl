@@ -6,9 +6,7 @@ mock_provider "azapi" {
     }
   }
 }
-
 mock_provider "random" {}
-
 mock_provider "terraform" {}
 
 variables {
@@ -19,8 +17,7 @@ run "apply" {
   command = apply
 
   providers = {
-    azapi = azapi
-
+    azapi     = azapi
     random    = random
     terraform = terraform
   }
@@ -54,8 +51,7 @@ run "current_interface" {
   command = plan
 
   providers = {
-    azapi = azapi
-
+    azapi     = azapi
     random    = random
     terraform = terraform
   }
@@ -74,8 +70,7 @@ run "safe_defaults" {
   command = plan
 
   providers = {
-    azapi = azapi
-
+    azapi     = azapi
     random    = random
     terraform = terraform
   }
@@ -90,8 +85,7 @@ run "telemetry_disabled" {
   command = plan
 
   providers = {
-    azapi = azapi
-
+    azapi     = azapi
     random    = random
     terraform = terraform
   }

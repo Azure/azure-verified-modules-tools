@@ -14,7 +14,7 @@ Describe 'Acceptance: packaged utility migration' -Tag Integration -ForEach (@(
 
     AfterAll { Remove-Module Avm.Authoring -Force }
 
-    It 'produces reviewed legacy upgrades once, then keeps all bytes on the second public pre-commit and pr-check' {
+    It 'produces reviewed utility upgrades once, then keeps all bytes on the second public pre-commit and pr-check' {
         $migration = Join-Path $script:repoRoot 'tests' 'fixtures' 'migrations' 'utility'
         $context = New-TerraformAcceptanceContext `
             -Source (Join-Path $script:repoRoot 'tests' 'fixtures' 'modules' $Fixture) `

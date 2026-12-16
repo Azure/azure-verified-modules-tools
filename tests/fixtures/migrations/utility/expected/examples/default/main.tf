@@ -19,7 +19,6 @@ module "test" {
   source = "../../"
   providers = {
     azapi = azapi.owner
-
   }
 
   location                 = "westus3"

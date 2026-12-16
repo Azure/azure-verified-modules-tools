@@ -45,11 +45,7 @@ function global:New-UtilityMigrationInspection {
         }
         $legacy = $source -ceq 'azure/naming/azurerm'
         if (-not $PreserveSelections -and ($legacy -or $version -le $targetVersions[$source])) {
-            $calls[$name] = @{
-                telemetry        = -not $legacy
-                provider_source  = if ($legacy) { 'Azure/avm-utl-naming/azure' } else { $call.source }
-                provider_version = $targetVersions[$source].ToString()
-            }
+            $calls[$name] = @{}
         }
     }
     $result.migration = @{ review = $review; calls = $calls }
@@ -76,8 +72,6 @@ Describe 'Terraform utility migration planning' {
             }
             Mock Get-ChildItem { @() }
             Mock Invoke-AvmTerraformUtilityNativeMigration {}
-            Mock Get-AvmTerraformUtilityProviderSource { @() }
-            Mock Assert-AvmTerraformUtilityProviderMappingReview { @{ Configurations = @(); Aliases = @() } }
         }
     }
 
@@ -113,41 +107,6 @@ Describe 'Terraform utility migration planning' {
         }
     }
 
-    It 'inspects retained ModTM contracts without enabling utility upgrades: <Preserve>' -ForEach @(
-        @{ Preserve = $true; Version = '0.12.0' }
-        @{ Preserve = $false; Version = '99.0.0' }
-    ) {
-        InModuleScope Avm.Authoring -Parameters @{ Preserve = $Preserve; Version = $Version } {
-            param($Preserve, $Version)
-            $script:utilityInspection.requirements.modtm = @{ source = 'Azure/modtm'; version = '~> 0.3' }
-            $script:utilityInspection.calls.original = @{
-                source = 'Azure/avm-utl-regions/azurerm'; version = $Version
-                providers = '{ modtm = modtm, azapi = azapi.original }'
-            }
-            $before = $script:utilityInspection | ConvertTo-Json -Depth 10
-            $plans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $script:utilityTargets `
-                    -Options $script:utilityOptions -PreserveSelections:$Preserve)
-            $plans | Should -HaveCount 1
-            $plans[0].Affected | Should -BeTrue
-            $plans[0].Telemetry | Should -BeFalse
-            $plans[0].Calls.Count | Should -Be 0
-            Invoke-AvmTerraformUtilityMigration -Plans $plans -Options $script:utilityOptions
-            Should -Invoke Invoke-AvmTerraformUtilityNativeMigration -Exactly 1 -ParameterFilter {
-                -not $ApplyUtilityMigration
-            }
-            Should -Invoke Get-AvmTerraformUtilityProviderSource -Exactly 0
-            ($script:utilityInspection | ConvertTo-Json -Depth 10) | Should -BeExactly $before
-        }
-    }
-
-    It 'does not select leaf provider requirements for dependency inspection' {
-        InModuleScope Avm.Authoring {
-            $script:utilityInspection.requirements.modtm = @{ source = 'Azure/modtm'; version = '~> 0.3' }
-            @(Get-AvmTerraformUtilityMigrationPlan -Targets $script:utilityTargets `
-                    -Options $script:utilityOptions) | Should -HaveCount 0
-        }
-    }
-
     It 'plans literal exact pins without guessing: <Version>' -TestCases @(
         @{ Version = '0.1.0'; Upgrade = $true; ExpectedCount = 1 }
         @{ Version = '= 0.12.0'; Upgrade = $true; ExpectedCount = 1 }
@@ -161,7 +120,7 @@ Describe 'Terraform utility migration planning' {
             $plans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $script:utilityTargets -Options $script:utilityOptions)
             $plans | Should -HaveCount $ExpectedCount
             if ($ExpectedCount) {
-                $plans[0].Calls.renamed.Telemetry | Should -BeTrue
+                $plans[0].Calls.Contains('renamed') | Should -BeTrue
                 $plans[0].Before.calls.renamed.source | Should -BeExactly 'registry.terraform.io/Azure/avm-utl-regions/azurerm'
             }
         }
@@ -238,7 +197,7 @@ Describe 'Terraform utility migration planning' {
             $script:utilityInspection.calls.modern = @{ source = 'Azure/avm-utl-naming/azure'; version = $Version; legacy_mode = $Mode }
             $plans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $script:utilityTargets -Options $script:utilityOptions)
             $plans[0].Calls.Count | Should -Be 1
-            $plans[0].Calls.old.Telemetry | Should -BeFalse
+            $plans[0].Calls.Contains('old') | Should -BeTrue
             Mock Invoke-AvmTerraformUtilityNativeMigration { $Scope | Should -BeExactly 'root' }
             Invoke-AvmTerraformUtilityMigration -Plans $plans -Options $script:utilityOptions
             Should -Invoke Invoke-AvmTerraformUtilityNativeMigration -Exactly 1
@@ -295,7 +254,7 @@ Describe 'Terraform utility migration planning' {
             $plans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $script:utilityTargets -Options $script:utilityOptions)
             $plans | Should -HaveCount $Expected
             if ($Expected) {
-                $plans[0].Calls.contracts.Telemetry | Should -BeTrue
+                $plans[0].Calls.Contains('contracts') | Should -BeTrue
             }
         }
     }
@@ -314,86 +273,6 @@ Describe 'Terraform utility migration planning' {
             Mock Invoke-AvmTerraformUtilityNativeMigration { $Scope | Should -BeExactly $Scope }
             Invoke-AvmTerraformUtilityMigration -Plans $plans -Options $script:utilityOptions
             Should -Invoke Invoke-AvmTerraformUtilityNativeMigration -Exactly 1
-        }
-    }
-
-    It 'does not declare or explicitly bind a child-only AzAPI dependency: <Declared>' -ForEach @(
-        @{ Declared = $false }
-        @{ Declared = $true }
-    ) {
-        InModuleScope Avm.Authoring -Parameters @{ Declared = $Declared } {
-            param($Declared)
-            $script:utilityTargets[0].Scope = 'example'
-            $script:utilityTargets[0].Profiles = @('example', 'provider-cleanup', 'common')
-            $script:utilityInspection.calls.regions = @{ source = 'Azure/avm-utl-regions/azurerm'; version = '0.12.0' }
-            if ($Declared) {
-                $script:utilityInspection.requirements.azapi = @{ source = 'Azure/azapi'; version = '~> 2.4' }
-            }
-            $plans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $script:utilityTargets -Options $script:utilityOptions)
-            Invoke-AvmTerraformUtilityMigration -Plans $plans -Options $script:utilityOptions
-            if ($Declared) {
-                $script:utilityInspection.requirements.azapi.version | Should -BeExactly '~> 2.4'
-            }
-        }
-    }
-
-    It 'completes an existing explicit utility map without replacing its bindings: <Declared>' -ForEach @(
-        @{ Declared = $false }
-        @{ Declared = $true }
-    ) {
-        InModuleScope Avm.Authoring -Parameters @{ Declared = $Declared } {
-            param($Declared)
-            $script:utilityTargets[0].Scope = 'example'
-            $script:utilityTargets[0].Profiles = @('example')
-            $script:utilityInspection.calls.interfaces = @{
-                source = 'Azure/avm-utl-interfaces/azure'; version = '0.8.0'
-                providers = '{ random = random.original /* keep random */ }'
-            }
-            if ($Declared) {
-                $script:utilityInspection.requirements.azapi = @{ source = 'Azure/azapi'; version = '~> 2.4' }
-            }
-            $plans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $script:utilityTargets -Options $script:utilityOptions)
-            Invoke-AvmTerraformUtilityMigration -Plans $plans -Options $script:utilityOptions
-            Should -Invoke Invoke-AvmTerraformUtilityNativeMigration -Exactly 1
-        }
-    }
-
-    It 'preserves an authored utility alias when its parent requirement already exists' {
-        InModuleScope Avm.Authoring {
-            $script:utilityTargets[0].Scope = 'example'
-            $script:utilityTargets[0].Profiles = @('example')
-            $script:utilityInspection.calls.regions = @{
-                source = 'Azure/avm-utl-regions/azurerm'; version = '0.12.0'
-                providers = '{ azapi = azapi.management /* keep subscription */ }'
-            }
-            $script:utilityInspection.requirements.azapi = @{ source = 'Azure/azapi'; version = '~> 2.12' }
-            $plans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $script:utilityTargets -Options $script:utilityOptions)
-            Invoke-AvmTerraformUtilityMigration -Plans $plans -Options $script:utilityOptions
-            Should -Invoke Invoke-AvmTerraformUtilityNativeMigration -Exactly 1
-        }
-    }
-
-    It 'does not introduce bindings in implicit local callers of a migrated utility' {
-        InModuleScope Avm.Authoring {
-            $child = Join-Path $script:utilityRoot 'modules' 'child'
-            $script:utilityInspections = @{
-                $script:utilityRoot = @{
-                    calls = @{ child = @{ source = './modules/child' } }
-                    requirements = @{}; variables = @{}
-                }
-                $child = @{
-                    calls = @{ regions = @{ source = 'Azure/avm-utl-regions/azurerm'; version = '0.12.0' } }
-                    requirements = @{}; variables = @{}
-                }
-            }
-            Mock Get-AvmTerraformUtilityInspection { New-UtilityMigrationInspection -Inspection $script:utilityInspections[$Path] }
-            $targets = @(
-                [pscustomobject]@{ Path = $script:utilityRoot; Scope = 'example'; Profiles = @('example') }
-                [pscustomobject]@{ Path = $child; Scope = 'module'; Profiles = @('module') }
-            )
-            $plans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $targets -Options $script:utilityOptions)
-            Invoke-AvmTerraformUtilityMigration -Plans $plans -Options $script:utilityOptions
-            Should -Invoke Invoke-AvmTerraformUtilityNativeMigration -Exactly 2
         }
     }
 
@@ -448,7 +327,7 @@ Describe 'Terraform utility migration planning' {
             )
             $plans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $targets -Options $script:utilityOptions)
             @($plans | ForEach-Object { $_.Target.Path }) | Should -Be @($child, $script:utilityRoot, $wrapper)
-            @($plans | Where-Object Telemetry) | Should -HaveCount 3
+            @($plans | Where-Object Affected) | Should -HaveCount 3
             $script:utilityInspections[$child].calls.cycle = @{ source = '../..' }
             { Get-AvmTerraformUtilityMigrationPlan -Targets $targets -Options $script:utilityOptions } |
                 Should -Throw '*cyclic local module calls*'
@@ -524,7 +403,6 @@ Describe 'Terraform utility migration planning' {
             $paths.IndexOf($script:utilityRoot) | Should -BeLessThan $paths.IndexOf($complete)
             $paths.IndexOf($complete) | Should -BeLessThan $paths.IndexOf($wrapper)
             @($plans | Where-Object Affected | ForEach-Object { $_.Target.Path }) | Should -Be @($example)
-            @($plans | Where-Object Telemetry) | Should -HaveCount 0
             ($plans | Where-Object { $_.Target.Path -ceq $complete }).Before.calls.parent.providers | Should -BeExactly $providers
             $script:utilityInspections[$script:utilityRoot].calls.dependency.version | Should -BeExactly '0.4.0'
 
@@ -537,173 +415,37 @@ Describe 'Terraform utility migration planning' {
 }
 
 Describe 'Terraform utility module label collisions' {
-    BeforeEach {
-        InModuleScope Avm.Authoring -Parameters @{ Root = "$TestDrive" } {
-            param($Root)
-            $script:labelRoot = $Root
-            $script:labelChild = Join-Path $Root 'modules' 'key'
-            $script:labelSibling = Join-Path $Root 'modules' 'secret'
-            $script:labelTargets = @(
-                [pscustomobject]@{ Path = $Root; Scope = 'root' }
-                [pscustomobject]@{ Path = $script:labelChild; Scope = 'module' }
-                [pscustomobject]@{ Path = $script:labelSibling; Scope = 'module' }
-            )
-            $script:labelOptions = [pscustomobject]@{
+    It 'plans selected utility calls with label <Label>' -ForEach @(
+        @{ Label = 'ordinary' }
+        @{ Label = 'keys' }
+        @{ Label = 'Keys' }
+        @{ Label = 'values' }
+        @{ Label = 'Values' }
+        @{ Label = 'Count' }
+    ) {
+        InModuleScope Avm.Authoring -Parameters @{ Label = $Label; Root = "$TestDrive" } {
+            param($Label, $Root)
+            $options = [pscustomobject]@{
                 ToolPath = 'mapotf'
                 EnvVars = @{}
                 ProfileDirs = @{ 'utility-module' = 'utility-profile' }
-                UtilityProviderSources = @{}
             }
+            $script:utilityLabel = $Label
             Mock Invoke-AvmProcess {
-                $json = if ($WorkingDirectory -ceq $script:labelRoot) {
-                    '{"calls":{"LABEL":{"source":"./modules/key","mptf":{"block_address":"module.LABEL"}},"secrets":{"source":"./modules/secret","mptf":{"block_address":"module.secrets"}}},"variables":{},"requirements":{"azapi":{"source":"Azure/azapi","version":"~> 2.12"}},"resources":{},"data_sources":{},"ephemeral":{},"migration":{"review":{},"calls":{}}}'.Replace('LABEL', $script:labelName)
-                }
-                elseif ($WorkingDirectory -ceq $script:labelChild) {
-                    '{"calls":{"regions":{"source":"Azure/avm-utl-regions/azurerm","version":"0.12.0","mptf":{"block_address":"module.regions"}}},"variables":{},"requirements":{},"resources":{},"data_sources":{},"ephemeral":{},"migration":{"review":{},"calls":{"regions":{"telemetry":true,"provider_source":"Azure/avm-utl-regions/azurerm","provider_version":"0.13.0"}}}}'
-                }
-                else {
-                    '{"calls":{},"variables":{},"requirements":{},"resources":{},"data_sources":{},"ephemeral":{},"migration":{"review":{},"calls":{}}}'
-                }
+                $json = @'
+{"calls":{"LABEL":{"source":"Azure/avm-utl-regions/azurerm","version":"0.12.0","mptf":{"block_address":"module.LABEL"}}},"variables":{},"migration":{"review":{},"calls":{"LABEL":{}}}}
+'@.Replace('LABEL', $script:utilityLabel)
                 [pscustomobject]@{ StdOut = $json }
             }
             Mock Get-ChildItem { @() }
-            Mock Get-AvmTerraformUnitTestRequiredProvider {
-                ConvertFrom-Json -InputObject '{"azapi":{"source":"Azure/azapi","version":"~> 2.12"}}' -AsHashtable
-            }
-            Mock Get-AvmTerraformUnitTestProviderSource {
-                if ($Path -ceq $script:labelChild) { return @('registry.terraform.io/azure/azapi') }
-                if ($Path -ceq $script:labelSibling) { return @('registry.terraform.io/hashicorp/random') }
-                return @('registry.terraform.io/azure/azapi', 'registry.terraform.io/hashicorp/random')
-            }
-            Mock Assert-AvmTerraformUtilityProviderMappingReview { @{ Configurations = @(); Aliases = @() } }
-            Mock Get-AvmTerraformUtilityProviderConfigurationFact { @{ Configurations = @(); Aliases = @() } }
             Mock Invoke-AvmTerraformUtilityNativeMigration {}
-            Mock Invoke-AvmMapotfTransformTarget {}
-        }
-    }
-
-    It 'traverses both local children and cleans up provider facts with label <Label>' -ForEach @(
-        @{ Label = 'ordinary' }
-        @{ Label = 'keys' }
-        @{ Label = 'Keys' }
-        @{ Label = 'values' }
-        @{ Label = 'Values' }
-        @{ Label = 'Count' }
-    ) {
-        InModuleScope Avm.Authoring -Parameters @{ Label = $Label } {
-            param($Label)
-            $script:labelName = $Label
-            $plans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $script:labelTargets -Options $script:labelOptions)
-            $plans | Should -HaveCount 3
-            $paths = @($plans | ForEach-Object { $_.Target.Path })
-            $paths.IndexOf($script:labelChild) | Should -BeLessThan $paths.IndexOf($script:labelRoot)
-            $paths.IndexOf($script:labelSibling) | Should -BeLessThan $paths.IndexOf($script:labelRoot)
-            $rootPlan = $plans | Where-Object { $_.Target.Path -ceq $script:labelRoot }
-            $rootPlan.Before.calls.GetType().FullName | Should -BeExactly 'System.Management.Automation.OrderedHashtable'
-            $rootPlan.Dependencies.GetType().FullName | Should -BeExactly 'System.Collections.Hashtable'
-            @($rootPlan.Dependencies.get_Keys()) | Should -HaveCount 2
-            $rootPlan.Dependencies[$Label] | Should -BeExactly $script:labelChild
-            $rootPlan.Dependencies['secrets'] | Should -BeExactly $script:labelSibling
-            $rootPlan.Telemetry | Should -BeTrue
-
-            Invoke-AvmTerraformUtilityProviderCleanup -Plans $plans -ModuleTargets $script:labelTargets -Options $script:labelOptions
-            Should -Invoke Assert-AvmTerraformUtilityProviderMappingReview -ParameterFilter {
-                $Path -ceq $script:labelRoot -and
-                $ProviderSourceFacts.ContainsKey($script:labelName) -and
-                $ProviderSourceFacts.ContainsKey('secrets') -and
-                $ProviderSourceFacts[$script:labelName] -contains 'registry.terraform.io/azure/azapi' -and
-                $ProviderSourceFacts['secrets'] -contains 'registry.terraform.io/hashicorp/random' -and
-                $CallsRequiringAzapi -contains $script:labelName
-            } -Exactly 1
-            $script:labelOptions.UtilityProviderSources[$script:labelRoot] |
-                Should -Be @('registry.terraform.io/azure/azapi', 'registry.terraform.io/hashicorp/random')
-        }
-    }
-
-    It 'forwards local telemetry for label <Label> while preserving the sibling' -ForEach @(
-        @{ Label = 'ordinary' }
-        @{ Label = 'keys' }
-        @{ Label = 'Keys' }
-    ) {
-        InModuleScope Avm.Authoring -Parameters @{ Label = $Label } {
-            param($Label)
-            $script:labelName = $Label
-            $plans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $script:labelTargets -Options $script:labelOptions)
-            Invoke-AvmTerraformUtilityMigration -Plans $plans -Options $script:labelOptions
-            Should -Invoke Assert-AvmTerraformUtilityProviderMappingReview -Exactly 1 -ParameterFilter {
-                $Path -ceq $script:labelRoot -and $CallsRequiringAzapi -contains $script:labelName -and
-                $CallsRequiringAzapi -notcontains 'secrets'
-            }
-        }
-    }
-
-    It 'reconciles both local provider contracts with label <Label>' -ForEach @(
-        @{ Label = 'ordinary' }
-        @{ Label = 'keys' }
-        @{ Label = 'Keys' }
-        @{ Label = 'values' }
-        @{ Label = 'Values' }
-        @{ Label = 'count' }
-        @{ Label = 'Count' }
-    ) {
-        InModuleScope Avm.Authoring -Parameters @{ Label = $Label } {
-            param($Label)
-            $script:labelName = $Label
-            $plans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $script:labelTargets -Options $script:labelOptions)
-            $childPlan = $plans | Where-Object { $_.Target.Path -ceq $script:labelChild }
-            $siblingPlan = $plans | Where-Object { $_.Target.Path -ceq $script:labelSibling }
-            $childPlan.Before.requirements = ConvertFrom-Json -AsHashtable -InputObject `
-                '{"random":{"source":"hashicorp/random","version":">= 3.6, < 4.0"}}'
-            $siblingPlan.Before.requirements = ConvertFrom-Json -AsHashtable -InputObject `
-                '{"modtm":{"source":"Azure/modtm","version":"~> 0.3"}}'
-            Mock Get-AvmTerraformUnitTestRequiredProvider {
-                if ($Path -ceq $script:labelChild) {
-                    return ConvertFrom-Json -AsHashtable -InputObject '{"random":{"source":"hashicorp/random","version":">= 3.6, < 4.0"}}'
-                }
-                return ConvertFrom-Json -AsHashtable -InputObject '{"modtm":{"source":"Azure/modtm","version":"~> 0.3"}}'
-            }
-            Sync-AvmTerraformLocalProviderMapping -Plans $plans -Options $script:labelOptions `
-                -DependencyPaths @($script:labelChild, $script:labelSibling)
-            Should -Invoke Assert-AvmTerraformUtilityProviderMappingReview -Exactly 1 -ParameterFilter {
-                $Path -ceq $script:labelRoot -and
-                $LocalProviderRequirements.get_Count() -eq 2 -and
-                $LocalProviderRequirements[$script:labelName].declared -contains 'random' -and
-                $LocalProviderRequirements[$script:labelName].original_sources['random'] -ceq 'hashicorp/random' -and
-                $LocalProviderRequirements['secrets'].declared -contains 'modtm' -and
-                $LocalProviderRequirements['secrets'].original_sources['modtm'] -ceq 'Azure/modtm' -and
-                $ProviderSourceFacts.ContainsKey($script:labelName) -and
-                -not $ProviderSourceFacts.ContainsKey('secrets')
-            }
-            Should -Invoke Invoke-AvmTerraformUtilityNativeMigration -Exactly 1 -ParameterFilter {
-                $Path -ceq $script:labelRoot -and $LocalProviderRequirements.get_Count() -eq 2
-            }
-        }
-    }
-
-    It 'plans a selected utility with label <Label>' -ForEach @(
-        @{ Label = 'ordinary' }
-        @{ Label = 'keys' }
-        @{ Label = 'Keys' }
-        @{ Label = 'values' }
-        @{ Label = 'Values' }
-        @{ Label = 'count' }
-        @{ Label = 'Count' }
-    ) {
-        InModuleScope Avm.Authoring -Parameters @{ Label = $Label } {
-            param($Label)
-            $script:labelName = $Label
-            Mock Invoke-AvmProcess {
-                $json = '{"calls":{"LABEL":{"source":"Azure/avm-utl-regions/azurerm","version":"0.12.0","mptf":{"block_address":"module.LABEL"}}},"variables":{},"requirements":{},"resources":{},"data_sources":{},"ephemeral":{},"migration":{"review":{},"calls":{"LABEL":{"telemetry":true,"provider_source":"Azure/avm-utl-regions/azurerm","provider_version":"0.13.0"}}}}'.Replace('LABEL', $script:labelName)
-                [pscustomobject]@{ StdOut = $json }
-            }
-            $plans = @(Get-AvmTerraformUtilityMigrationPlan -Targets @($script:labelTargets[0]) -Options $script:labelOptions)
+            $target = [pscustomobject]@{ Path = $Root; Scope = 'root' }
+            $plans = @(Get-AvmTerraformUtilityMigrationPlan -Targets @($target) -Options $options)
             $plans | Should -HaveCount 1
             @($plans[0].Calls.get_Keys()) | Should -Be @($Label)
-            $plans[0].Affected | Should -BeTrue
-            $plans[0].Telemetry | Should -BeTrue
-            Invoke-AvmTerraformUtilityMigration -Plans $plans -Options $script:labelOptions
+            Invoke-AvmTerraformUtilityMigration -Plans $plans -Options $options
             Should -Invoke Invoke-AvmTerraformUtilityNativeMigration -Exactly 1 -ParameterFilter {
-                $Path -ceq $script:labelRoot -and $ApplyUtilityMigration
+                $Path -ceq $Root -and $ApplyUtilityMigration
             }
         }
     }
@@ -737,227 +479,6 @@ Describe 'Terraform provider contract call labels' {
             $bindings = Get-AvmTerraformProviderContractBinding -Targets $targets -Snapshots @() -Options $options
             @($bindings[$child]) | Should -Be @('azapi')
             @($bindings[$sibling]) | Should -Be @('random')
-        }
-    }
-}
-
-Describe 'Terraform utility provider mapping proof' {
-    It 'keeps authored provider source strings literal in native review and transform arguments' {
-        InModuleScope Avm.Authoring {
-            $options = [pscustomobject]@{
-                ToolPath = 'mapotf'; EnvVars = @{}; ProfileDirs = @{ 'utility-module' = 'profile' }
-            }
-            $requirements = @{ child = @{ declared = @(); original_sources = @{ random = 'example/${literal}%{literal}' } } }
-            Mock Get-AvmTerraformUtilityProviderConfigurationFact { @{ Configurations = @(); Aliases = @() } }
-            Mock Invoke-AvmProcess { [pscustomobject]@{ StdOut = '{}' } }
-            $null = Assert-AvmTerraformUtilityProviderMappingReview -Path 'fixture' -Options $options `
-                -ProviderSourceFacts @{} -LocalProviderRequirements $requirements -CallsRequiringAzapi @()
-            Invoke-AvmTerraformUtilityNativeMigration -Path 'fixture' -Scope root -Options $options `
-                -LocalProviderRequirements $requirements -ApplyUtilityMigration:$false
-            Should -Invoke Invoke-AvmProcess -Exactly 2 -ParameterFilter {
-                @($ArgumentList | Where-Object { $_ -clike 'local_provider_requirements=*' -and $_ -cmatch '\$\$\{literal\}%%\{literal\}' }).Count -eq 1
-            }
-        }
-    }
-
-    It 'supplies current native declarations for selected local callers without inventing provider sources' {
-        InModuleScope Avm.Authoring -Parameters @{ Root = "$TestDrive" } {
-            param($Root)
-            $retired = Join-Path $Root 'modules' 'retired'
-            $retained = Join-Path $Root 'modules' 'retained'
-            $random = Join-Path $Root 'modules' 'random'
-            $unselected = Join-Path $Root 'modules' 'unselected'
-            $targets = @(
-                [pscustomobject]@{
-                    Target = [pscustomobject]@{ Path = $Root; Scope = 'root' }
-                    Dependencies = @{ retired = $retired; retained = $retained; random = $random; unselected = $unselected }
-                    Before = @{ requirements = @{} }
-                }
-                [pscustomobject]@{
-                    Target = [pscustomobject]@{ Path = Join-Path $Root 'examples' 'management'; Scope = 'example' }
-                    Dependencies = @{ shared = $retired }
-                    Before = @{ requirements = @{} }
-                }
-                [pscustomobject]@{
-                    Target = [pscustomobject]@{ Path = $retired }
-                    Dependencies = @{}
-                    Before = @{ requirements = @{ random = @{ source = 'hashicorp/random'; version = '>= 3.6, < 4.0' } } }
-                }
-                [pscustomobject]@{
-                    Target = [pscustomobject]@{ Path = $retained }
-                    Dependencies = @{}
-                    Before = @{ requirements = @{} }
-                }
-                [pscustomobject]@{
-                    Target = [pscustomobject]@{ Path = $random }
-                    Dependencies = @{}
-                    Before = @{ requirements = @{} }
-                }
-            )
-            Mock Get-AvmTerraformUnitTestRequiredProvider {
-                if ($Path -ceq $retained) { return @{ modtm = @{ source = 'Azure/modtm'; version = '~> 0.3' } } }
-                if ($Path -ceq $random) { return @{ random = @{ source = 'hashicorp/random'; version = '>= 3.6, < 4.0' } } }
-                return @{}
-            }
-            Mock Assert-AvmTerraformUtilityProviderMappingReview {
-                $CallsRequiringAzapi | Should -HaveCount 0
-                $ProviderSourceFacts.ContainsKey('retained') | Should -BeFalse
-                @($ProviderSourceFacts.Values)[0] | Should -HaveCount 0
-                if ($LocalProviderRequirements.ContainsKey('random')) {
-                    $LocalProviderRequirements.random.declared | Should -Be @('random')
-                    $LocalProviderRequirements.retained.declared | Should -Be @('modtm')
-                    $LocalProviderRequirements.retired.original_sources.random | Should -BeExactly 'hashicorp/random'
-                }
-                @($LocalProviderRequirements.Keys | Where-Object { $LocalProviderRequirements[$_].declared.Count -eq 0 }).Count | Should -Be 1
-                @{ Configurations = @(); Aliases = @() }
-            }
-            Mock Invoke-AvmTerraformUtilityNativeMigration {}
-            Sync-AvmTerraformLocalProviderMapping -Plans $targets -Options ([pscustomobject]@{}) `
-                -DependencyPaths @($retired, $retained, $random)
-            Should -Invoke Get-AvmTerraformUnitTestRequiredProvider -Exactly 1 -ParameterFilter { $Path -ceq $retired }
-            Should -Invoke Get-AvmTerraformUnitTestRequiredProvider -Exactly 1 -ParameterFilter { $Path -ceq $retained }
-            Should -Invoke Get-AvmTerraformUnitTestRequiredProvider -Exactly 1 -ParameterFilter { $Path -ceq $random }
-            Should -Invoke Get-AvmTerraformUnitTestRequiredProvider -Exactly 0 -ParameterFilter { $Path -ceq $unselected }
-            Should -Invoke Invoke-AvmTerraformUtilityNativeMigration -Exactly 2 -ParameterFilter {
-                -not $ApplyUtilityMigration -and -not $ProviderFactsComplete -and
-                -not $ProviderSourceFacts.ContainsKey('retained') -and -not $ProviderSourceFacts.ContainsKey('unselected')
-            }
-        }
-    }
-
-    It 'repairs local caller contracts before every potentially retiring dependency inspection' {
-        InModuleScope Avm.Authoring {
-            $target = [pscustomobject]@{ Path = 'fixture'; Scope = 'root' }
-            $scope = [pscustomobject]@{ Target = $target; Before = @{ requirements = @{} }; Dependencies = @{} }
-            $options = [pscustomobject]@{ UtilityProviderSources = @{} }
-            $script:providerSequence = [System.Collections.Generic.List[string]]::new()
-            Mock Sync-AvmTerraformLocalProviderMapping { $script:providerSequence.Add('repair') }
-            Mock Get-AvmTerraformUtilityInspection { @{ requirements = @{} } }
-            Mock Assert-AvmTerraformUtilityProviderMappingReview { @{ Configurations = @(); Aliases = @() } }
-            Mock Get-AvmTerraformUtilityProviderConfigurationFact { @{ Configurations = @(); Aliases = @() } }
-            Mock Invoke-AvmTerraformUtilityNativeMigration {
-                $script:providerSequence.Add($(if ($ProviderFactsComplete) { 'retire' } else { 'map' }))
-            }
-            Mock Get-AvmTerraformUnitTestProviderSource {
-                $script:providerSequence.Add('inspect')
-                @()
-            }
-            Mock Invoke-AvmMapotfTransformTarget {}
-            Invoke-AvmTerraformUtilityProviderCleanup -Plans @($scope) -ModuleTargets @($target) -Options $options
-            @($script:providerSequence) | Should -Be @('repair', 'map', 'inspect', 'retire', 'repair', 'inspect')
-        }
-    }
-
-    It 'rejects incomplete native response shapes before writing: <Json>' -ForEach @(
-        @{ Json = 'not json' }
-        @{ Json = 'null' }
-        @{ Json = '{"calls":{}}' }
-        @{ Json = '{"calls":[],"variables":{},"requirements":{},"resources":{},"data_sources":{},"ephemeral":{}}' }
-        @{ Json = '{"calls":{"example":{"source":"Azure/avm-utl-regions/azurerm"}},"variables":{},"requirements":{},"resources":{},"data_sources":{},"ephemeral":{}}' }
-        @{ Json = '{"calls":{"example":{"source":"Azure/avm-utl-regions/azurerm","mptf":{"block_address":"module.wrong"}}},"variables":{},"requirements":{},"resources":{},"data_sources":{},"ephemeral":{}}' }
-    ) {
-        InModuleScope Avm.Authoring -Parameters @{ Json = $Json } {
-            param($Json)
-            Mock Invoke-AvmProcess { [pscustomobject]@{ StdOut = $Json } }
-            $options = [pscustomobject]@{
-                ToolPath = 'mapotf'; EnvVars = @{}; ProfileDirs = @{ 'utility-module' = 'profile' }
-            }
-            { Get-AvmTerraformUtilityInspection -Path 'fixture' -Options $options } | Should -Throw '*Cannot inspect utility*'
-            Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter { $ArgumentList[0] -ceq 'debug' }
-            Should -Invoke Invoke-AvmProcess -Exactly 0 -ParameterFilter { $ArgumentList[0] -ceq 'transform' }
-        }
-    }
-
-    It 'does not use root configuration proof to skip an independently selected random child' {
-        InModuleScope Avm.Authoring -Parameters @{ Root = "$TestDrive" } {
-            param($Root)
-            $child = Join-Path $Root 'modules' 'independent'
-            $scope = [pscustomobject]@{
-                Owner = [pscustomobject]@{ Path = $Root }
-                File  = [pscustomobject]@{ FullName = Join-Path $Root 'tests' 'unit' 'scopes.tftest.hcl' }
-            }
-            $targets = @(
-                [pscustomobject]@{ Path = $Root; Profiles = @('root') }
-                [pscustomobject]@{ Path = $child; Profiles = @('module') }
-            )
-            Mock Test-AvmTerraformProviderInUse { $ModulePath -ceq $child }
-            Test-AvmTerraformScopedRandomProviderInUse -Scope $scope -ModuleTargets $targets `
-                -TargetPaths @($child) -Cache @{} -ProviderSources @{ $Root = @('registry.terraform.io/azure/azapi') } |
-                Should -BeTrue
-            Should -Invoke Test-AvmTerraformProviderInUse -Exactly 1 -ParameterFilter { $ModulePath -ceq $child }
-        }
-    }
-
-    It 'tracks only the repairable native warning and keeps ordinary inspection strict' {
-        InModuleScope Avm.Authoring {
-            $tree = "Providers required by configuration:`n.`n`u{2514}`u{2500}`u{2500} provider[registry.terraform.io/azure/modtm] ~> 0.3`n`n" +
-            "Warning: Missing required provider configuration`n`nThe local caller needs a source binding.`n"
-            $warnings = @{}
-            @(ConvertFrom-AvmTerraformProviderTree -Text $tree -Path 'fixture' `
-                    -AllowMissingProviderConfiguration -ProviderWarnings $warnings) |
-                Should -Be @('registry.terraform.io/azure/modtm')
-            $warnings.fixture | Should -BeTrue
-            { ConvertFrom-AvmTerraformProviderTree -Text $tree -Path 'fixture' } |
-                Should -Throw '*unexpected Terraform provider tree*'
-            { ConvertFrom-AvmTerraformProviderTree -Text $tree -Path 'fixture' -AllowMissingProviderConfiguration } |
-                Should -Throw '*diagnostic tracking*'
-            $unknown = $tree.Replace('Missing required provider configuration', 'Unrecognized provider diagnostic')
-            { ConvertFrom-AvmTerraformProviderTree -Text $unknown -Path 'fixture' `
-                    -AllowMissingProviderConfiguration -ProviderWarnings @{} } |
-                Should -Throw '*unexpected Terraform provider tree*'
-        }
-    }
-
-    It 'refuses to finish utility cleanup while an intermediate provider diagnostic remains' {
-        InModuleScope Avm.Authoring {
-            $target = [pscustomobject]@{ Path = 'fixture'; Scope = 'root' }
-            $requirements = @{ modtm = @{ source = 'Azure/modtm'; version = '~> 0.3' } }
-            $scope = [pscustomobject]@{ Target = $target; Before = @{ requirements = $requirements }; Dependencies = @{} }
-            $options = [pscustomobject]@{ UtilityProviderSources = @{} }
-            Mock Get-AvmTerraformUtilityInspection {
-                @{
-                    calls = @{}; requirements = $requirements
-                    resources = @{ modtm_telemetry = @{ custom = @{} } }; data_sources = @{}; ephemeral = @{}
-                }
-            }
-            Mock Get-ChildItem { @() }
-            Mock Invoke-AvmTerraformUtilityNativeMigration
-            Mock Assert-AvmTerraformUtilityProviderMappingReview { @{ Configurations = @(); Aliases = @() } }
-            Mock Get-AvmTerraformUtilityProviderConfigurationFact { @{ Configurations = @(); Aliases = @() } }
-            Mock Get-AvmTerraformUnitTestModtmRequirementPlan
-            Mock Invoke-AvmMapotfTransformTarget
-            Mock Get-AvmTerraformUnitTestProviderSource {
-                if ($AllowMissingProviderConfiguration) {
-                    $ProviderWarnings[$Path] = $true
-                    return @('registry.terraform.io/azure/modtm')
-                }
-                throw [AvmConfigurationException]::new('provider configuration is still incomplete')
-            }
-            { Invoke-AvmTerraformUtilityProviderCleanup -Plans @($scope) -ModuleTargets @($target) -Options $options } |
-                Should -Throw '*still incomplete*'
-            Should -Invoke Get-AvmTerraformUnitTestProviderSource -Exactly 2 -ParameterFilter { $AllowMissingProviderConfiguration }
-            Should -Invoke Get-AvmTerraformUnitTestProviderSource -Exactly 1 -ParameterFilter { -not $AllowMissingProviderConfiguration }
-            Should -Invoke Invoke-AvmMapotfTransformTarget -Exactly 0
-        }
-    }
-
-    It 'surfaces native provider-map review before a transform writes: <Evidence>' -ForEach @(
-        @{ Evidence = 'dependency sources'; Sources = @{ regions = @('registry.terraform.io/azure/azapi') }; Requirements = @{} }
-        @{ Evidence = 'local declarations'; Sources = @{}; Requirements = @{ regions = @{ declared = @(); original_sources = @{ random = 'hashicorp/random' } } } }
-    ) {
-        InModuleScope Avm.Authoring -Parameters @{ Sources = $Sources; Requirements = $Requirements } {
-            param($Sources, $Requirements)
-            $options = [pscustomobject]@{
-                ToolPath = 'mapotf'; EnvVars = @{}; ProfileDirs = @{ 'utility-module' = 'profile' }
-            }
-            Mock Get-AvmTerraformUtilityProviderConfigurationFact { @{ Configurations = @(); Aliases = @() } }
-            Mock Invoke-AvmProcess { [pscustomobject]@{ StdOut = '{"regions":{}}' } }
-            {
-                Assert-AvmTerraformUtilityProviderMappingReview -Path 'fixture' -Options $options `
-                    -ProviderSourceFacts $Sources -LocalProviderRequirements $Requirements `
-                    -CallsRequiringAzapi regions
-            } | Should -Throw '*requires review*'
-            Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter { $ArgumentList[0] -ceq 'debug' }
         }
     }
 }

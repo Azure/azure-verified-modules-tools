@@ -26,7 +26,6 @@ Describe 'Invoke-AvmTerraformTransform' -Tag Component {
             Ecosystem = 'terraform'
             Source    = 'path-heuristic'
         }
-        Mock Remove-AvmTelemetryTagLintDirective -ModuleName 'Avm.Authoring'
         Mock Get-AvmTerraformLocationInspection -ModuleName 'Avm.Authoring' { $null }
         Mock Get-AvmTerraformUnitTestSnapshot -ModuleName 'Avm.Authoring' { @() }
         Mock Get-AvmTerraformUtilityMigrationPlan -ModuleName 'Avm.Authoring' { @() }
@@ -145,7 +144,7 @@ Describe 'Invoke-AvmTerraformTransform' -Tag Component {
                 Should -Invoke Get-AvmTerraformUtilityMigrationPlan -Exactly 1 -ParameterFilter {
                     [bool]$PreserveSelections -eq $Preserve
                 }
-                Should -Invoke Invoke-AvmProcess -Exactly 4 -ParameterFilter { $ArgumentList[0] -eq 'transform' }
+                Should -Invoke Invoke-AvmProcess -Exactly 3 -ParameterFilter { $ArgumentList[0] -eq 'transform' }
             }
         }
         finally {
@@ -179,7 +178,7 @@ Describe 'Invoke-AvmTerraformTransform' -Tag Component {
         }
     }
 
-    It 'captures pre-upgrade evidence before utility edits and reconciles providers before mocks' {
+    It 'captures pre-upgrade evidence before utility edits and migrates before mocks' {
         InModuleScope Avm.Authoring -Parameters @{ C = $script:context } {
             param($C)
             $script:utilityPhases = [System.Collections.Generic.List[string]]::new()
@@ -188,29 +187,27 @@ Describe 'Invoke-AvmTerraformTransform' -Tag Component {
             Mock Invoke-AvmProcess { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
             Mock Get-AvmTerraformUtilityMigrationPlan {
                 $script:utilityPhases.Add('inspect')
-                @([pscustomobject]@{ Target = [pscustomobject]@{ Path = $C.Root }; Telemetry = $true; Before = @{ requirements = @{} } })
+                @([pscustomobject]@{
+                        Target = [pscustomobject]@{ Path = $C.Root }
+                        Before = @{ requirements = @{} }
+                    })
             }
             Mock Get-AvmTerraformUnitTestSnapshot { $script:utilityPhases.Add('snapshot'); @() }
             Mock Invoke-AvmTerraformUtilityMigration { $script:utilityPhases.Add('upgrade') }
             Mock Invoke-AvmParallel {
-                if ($InputObject[0].Profiles -contains 'provider-inheritance') {
-                    $script:utilityPhases.Add('inheritance')
-                }
-                elseif ($InputObject[0].Profiles -contains 'provider-contract') {
+                if ($InputObject[0].Profiles -contains 'provider-contract') {
                     $script:utilityPhases.Add('contracts')
                 }
                 else {
                     $script:utilityPhases.Add('source')
                 }
             }
-            Mock Invoke-AvmTerraformUtilityProviderCleanup { $script:utilityPhases.Add('providers') }
             Mock Invoke-AvmTerraformUnitTestMigration {
                 $script:utilityPhases.Add('mocks')
-                $Options.UtilityTelemetryPaths | Should -Be @($C.Root)
             }
             $null = Invoke-AvmTerraformTransform -Context $C
             $script:utilityPhases.ToArray() | Should -Be @(
-                'inspect', 'snapshot', 'upgrade', 'source', 'source', 'providers', 'mocks', 'inheritance', 'contracts')
+                'inspect', 'snapshot', 'upgrade', 'source', 'source', 'mocks', 'contracts')
         }
     }
 
@@ -233,10 +230,10 @@ Describe 'Invoke-AvmTerraformTransform' -Tag Component {
                 [System.IO.File]::WriteAllText($Backup, 'rewritten backup')
                 [System.IO.File]::WriteAllText($AddedBackup, 'new backup')
             }
-            Mock Invoke-AvmTerraformUtilityProviderCleanup {
-                throw [AvmConfigurationException]::new('unproven utility provider dependency')
+            Mock Invoke-AvmTerraformUnitTestMigration {
+                throw [AvmConfigurationException]::new('unit-test migration failed')
             }
-            { Invoke-AvmTerraformTransform -Context $C -CheckDrift } | Should -Throw '*unproven utility provider dependency*'
+            { Invoke-AvmTerraformTransform -Context $C -CheckDrift } | Should -Throw '*unit-test migration failed*'
         }
         [System.IO.File]::ReadAllBytes($main) | Should -Be $before
         [System.IO.File]::ReadAllBytes($backup) | Should -Be $backupBytes
@@ -268,12 +265,6 @@ Describe 'Invoke-AvmTerraformTransform' -Tag Component {
 
         InModuleScope 'Avm.Authoring' {
             Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter {
-                $ArgumentList[0] -eq 'transform' -and
-                $ArgumentList -contains '/fake/provider-inheritance' -and
-                $ArgumentList -notcontains '/fake/common' -and
-                $ArgumentList -notcontains '/fake/provider-restore'
-            }
-            Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter {
                 $FilePath -eq '/fake/mapotf' -and
                 $ArgumentList[0] -eq 'transform' -and
                 ([array]::IndexOf($ArgumentList, '/fake/root')) -lt ([array]::IndexOf($ArgumentList, '/fake/module')) -and
@@ -296,7 +287,6 @@ Describe 'Invoke-AvmTerraformTransform' -Tag Component {
                 $ArgumentList[0] -eq 'clean-backup' -and
                 $ArgumentList -contains '--tf-dir'
             }
-            Should -Invoke Remove-AvmTelemetryTagLintDirective -Exactly 1
         }
     }
 
@@ -423,7 +413,7 @@ variable "location" {
                 $ArgumentList -notcontains '/fake/root' -and
                 $ArgumentList -notcontains '/fake/module'
             }
-            Should -Invoke Invoke-AvmProcess -Exactly 8 -ParameterFilter {
+            Should -Invoke Invoke-AvmProcess -Exactly 6 -ParameterFilter {
                 $ArgumentList[0] -eq 'transform' -and
                 $WorkingDirectory -ne $Example -and
                 $ArgumentList -notcontains '/fake/example'
@@ -446,14 +436,13 @@ variable "location" {
                 @(
                     [pscustomobject]@{ Path = $C.Root; Scope = 'root'; Profiles = @('root', 'module', 'common') }
                     [pscustomobject]@{ Path = '/fake/module'; Scope = 'module'; Profiles = @('module', 'common') }
-                    [pscustomobject]@{ Path = '/fake/example'; Scope = 'example'; Profiles = @('example', 'provider-cleanup', 'common') }
-                    [pscustomobject]@{ Path = '/fake/second-example'; Scope = 'example'; Profiles = @('example', 'provider-cleanup', 'common') }
+                    [pscustomobject]@{ Path = '/fake/example'; Scope = 'example'; Profiles = @('example', 'common') }
+                    [pscustomobject]@{ Path = '/fake/second-example'; Scope = 'example'; Profiles = @('example', 'common') }
                 )
             }
             $script:transformBatches = [System.Collections.Generic.List[string]]::new()
             Mock Invoke-AvmParallel { $script:transformBatches.Add(($InputObject.Scope -join ',')) }
             Mock Invoke-AvmProcess { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
-            Mock Get-AvmRemainingModtmIssue { @() }
 
             Invoke-AvmTerraformTransform -Context $C -ThrottleLimit 4 | Out-Null
 
@@ -463,7 +452,7 @@ variable "location" {
                 $ThrottleLimit -eq 4
             }
             $script:transformBatches.ToArray() |
-                Should -Be @('root,module', 'module', 'root', 'example,example', 'root,module,example,example', 'root,module,example,example')
+                Should -Be @('root,module', 'module', 'root', 'example,example', 'root,module,example,example')
         }
     }
 
@@ -486,17 +475,16 @@ variable "location" {
                 Mock Get-AvmTerraformTransformTarget {
                     @(
                         [pscustomobject]@{ Path = $C.Root; Scope = 'root'; Profiles = @('root', 'module', 'common') }
-                        [pscustomobject]@{ Path = '/fake/example'; Scope = 'example'; Profiles = @('example', 'provider-cleanup', 'common') }
-                        [pscustomobject]@{ Path = '/fake/test'; Scope = 'test'; Profiles = @('module-call', 'variable-order', 'provider-cleanup', 'test') }
+                        [pscustomobject]@{ Path = '/fake/example'; Scope = 'example'; Profiles = @('example', 'common') }
+                        [pscustomobject]@{ Path = '/fake/test'; Scope = 'test'; Profiles = @('module-call', 'variable-order', 'test') }
                     )
                 }
                 Mock Invoke-AvmParallel
                 Mock Invoke-AvmProcess { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
-                Mock Get-AvmRemainingModtmIssue { @() }
 
                 Invoke-AvmTerraformTransform -Context $C -ThrottleLimit 4 | Out-Null
 
-                Should -Invoke Invoke-AvmParallel -Exactly 6 -ParameterFilter {
+                Should -Invoke Invoke-AvmParallel -Exactly 5 -ParameterFilter {
                     $ThrottleLimit -eq 4 -and
                     [string]::IsNullOrWhiteSpace([string]$Argument.EnvVars.TF_PLUGIN_CACHE_DIR) -and
                     $Argument.EnvVars.ContainsKey('TF_DATA_DIR') -and
@@ -535,17 +523,16 @@ variable "location" {
                 Mock Get-AvmTerraformTransformTarget {
                     @(
                         [pscustomobject]@{ Path = $C.Root; Scope = 'root'; Profiles = @('root', 'module', 'common') }
-                        [pscustomobject]@{ Path = '/fake/example'; Scope = 'example'; Profiles = @('example', 'provider-cleanup', 'common') }
-                        [pscustomobject]@{ Path = '/fake/test'; Scope = 'test'; Profiles = @('module-call', 'variable-order', 'provider-cleanup', 'test') }
+                        [pscustomobject]@{ Path = '/fake/example'; Scope = 'example'; Profiles = @('example', 'common') }
+                        [pscustomobject]@{ Path = '/fake/test'; Scope = 'test'; Profiles = @('module-call', 'variable-order', 'test') }
                     )
                 }
                 Mock Invoke-AvmParallel
                 Mock Invoke-AvmProcess { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
-                Mock Get-AvmRemainingModtmIssue { @() }
 
                 Invoke-AvmTerraformTransform -Context $C -ThrottleLimit 4 -CheckDrift:$CheckDrift | Out-Null
 
-                Should -Invoke Invoke-AvmParallel -Exactly 6 -ParameterFilter {
+                Should -Invoke Invoke-AvmParallel -Exactly 5 -ParameterFilter {
                     $Argument.EnvVars.MAPOTF_PROVIDER_SCHEMA_CACHE_DIR -ceq (Join-Path $expectedCache 'mapotf-provider-schema') -and
                     $Argument.EnvVars.MAPOTF_MODULE_SOURCE_CACHE_DIR -ceq (Join-Path $expectedCache 'mapotf-module-source') -and
                     -not $Argument.EnvVars.ContainsKey('MAPOTF_MODULE_SOURCE_CACHE') -and
@@ -581,23 +568,21 @@ variable "location" {
                 @(
                     [pscustomobject]@{ Path = $C.Root; Scope = 'root'; Profiles = @('root', 'module', 'common') }
                     [pscustomobject]@{ Path = $child; Scope = 'module'; Profiles = @('module', 'common') }
-                    [pscustomobject]@{ Path = $example; Scope = 'example'; Profiles = @('example', 'provider-cleanup', 'common') }
-                    [pscustomobject]@{ Path = $wrapper; Scope = 'test'; Profiles = @('module-call', 'variable-order', 'provider-cleanup', 'test') }
-                    [pscustomobject]@{ Path = $inner; Scope = 'test'; Profiles = @('module-call', 'variable-order', 'provider-cleanup', 'test') }
+                    [pscustomobject]@{ Path = $example; Scope = 'example'; Profiles = @('example', 'common') }
+                    [pscustomobject]@{ Path = $wrapper; Scope = 'test'; Profiles = @('module-call', 'variable-order', 'test') }
+                    [pscustomobject]@{ Path = $inner; Scope = 'test'; Profiles = @('module-call', 'variable-order', 'test') }
                 )
             }
             $script:wrapperTransformBatches = [System.Collections.Generic.List[string]]::new()
             Mock Invoke-AvmParallel { $script:wrapperTransformBatches.Add(($InputObject.Path -join '|')) }
             Mock Invoke-AvmProcess { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
-            Mock Get-AvmRemainingModtmIssue { @() }
 
             Invoke-AvmTerraformTransform -Context $C -ThrottleLimit 4 | Out-Null
 
             $script:wrapperTransformBatches.ToArray() |
                 Should -Be @(("$($C.Root)|$child"), $child, $C.Root, $example, $inner, $wrapper,
-                    ("$($C.Root)|$child|$example|$wrapper|$inner"),
                     ("$($C.Root)|$child|$example|$wrapper|$inner"))
-            Should -Invoke Invoke-AvmParallel -Exactly 8 -ParameterFilter { $ThrottleLimit -eq 4 }
+            Should -Invoke Invoke-AvmParallel -Exactly 7 -ParameterFilter { $ThrottleLimit -eq 4 }
         }
     }
 
@@ -608,7 +593,6 @@ variable "location" {
                 ProfileDirs = @{
                     'module-call' = '/fake/module-call'
                     'variable-order' = '/fake/variable-order'
-                    'provider-cleanup' = '/fake/provider-cleanup'
                 }
                 EnvVars = @{}
             }
@@ -617,14 +601,14 @@ variable "location" {
                 Invoke-AvmMapotfTransformTarget -Target ([pscustomobject]@{
                         Path = $TestDrive
                         Scope = $scope
-                        Profiles = @('module-call', 'variable-order', 'provider-cleanup')
+                        Profiles = @('module-call', 'variable-order')
                     }) -Options $options
             }
 
             Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter {
                 $ArgumentList -contains '--mptf-var' -and $ArgumentList -contains 'test_wrapper=true' -and
                 ([array]::IndexOf($ArgumentList, '/fake/module-call')) -lt ([array]::IndexOf($ArgumentList, '/fake/variable-order')) -and
-                ([array]::IndexOf($ArgumentList, '/fake/variable-order')) -lt ([array]::IndexOf($ArgumentList, '/fake/provider-cleanup'))
+                $ArgumentList -contains '/fake/variable-order'
             }
             Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter {
                 $ArgumentList -notcontains 'test_wrapper=true'
@@ -738,748 +722,6 @@ variable "location" {
         @($result.Changed).Count | Should -Be 1
         $result.Changed[0]       | Should -Be 'main.tf'
         @($result.Issues).Count  | Should -Be 0
-    }
-
-    It 'fails when an author-owned modtm resource remains after migration' {
-        $script:context | Should -Not -BeNullOrEmpty
-        Set-Content -LiteralPath (Join-Path $script:moduleDir 'main.tf') -Encoding utf8NoBOM -Value @'
-resource "modtm_custom" "authored" {}
-'@
-        $result = InModuleScope 'Avm.Authoring' -Parameters @{ C = $script:context } {
-            param($C)
-            Mock Resolve-AvmTool {
-                [pscustomobject]@{ Name = $Name; Version = 'test'; Source = 'cache'; Path = "/fake/$Name" }
-            }
-            Mock Resolve-AvmMapotfConfigDir { "/fake/$ProfileName" }
-            Mock Invoke-AvmProcess { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
-            Invoke-AvmTerraformTransform -Context $C
-        }
-
-        $result.Status | Should -Be 'fail'
-        $result.Issues | Should -HaveCount 1
-        $result.Issues[0].File | Should -BeExactly 'main.tf'
-        $result.Issues[0].Line | Should -Be 1
-        $result.Issues[0].Code | Should -BeExactly 'avm.tf.modtm-remains'
-    }
-
-    It 'reports author-owned modtm data in an example instead of removing its provider' {
-        $example = Join-Path $script:moduleDir 'examples' 'default'
-        $null = New-Item -ItemType Directory -Path $example -Force
-        Set-Content -LiteralPath (Join-Path $example 'main.tf') -Encoding utf8NoBOM -Value @'
-data "modtm_module_source" "custom" {
-  module_path = path.module
-}
-'@
-
-        $result = InModuleScope 'Avm.Authoring' -Parameters @{ C = $script:context } {
-            param($C)
-            Mock Resolve-AvmTool {
-                [pscustomobject]@{ Name = $Name; Version = 'test'; Source = 'cache'; Path = "/fake/$Name" }
-            }
-            Mock Resolve-AvmMapotfConfigDir { "/fake/$ProfileName" }
-            Mock Invoke-AvmProcess { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
-            Invoke-AvmTerraformTransform -Context $C
-        }
-
-        $result.Status | Should -Be 'fail'
-        $result.Issues | Should -HaveCount 1
-        $result.Issues[0].File.Replace('\', '/') | Should -BeExactly 'examples/default/main.tf'
-        $result.Issues[0].Code | Should -BeExactly 'avm.tf.modtm-remains'
-    }
-
-    It 'rewrites standard modtm mocks and references in Terraform test files' {
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $testFile = Join-Path $testDir 'telemetry.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Encoding utf8NoBOM -Value @'
-mock_provider "modtm" {}
-mock_provider "random" {}
-mock_provider "azapi" {}
-
-run "telemetry" {
-  assert {
-    condition     = can(modtm_telemetry.telemetry[0])
-    error_message = "Telemetry must be created."
-  }
-}
-'@
-
-        $result = InModuleScope 'Avm.Authoring' -Parameters @{ C = $script:context } {
-            param($C)
-            Mock Resolve-AvmTool {
-                [pscustomobject]@{ Name = $Name; Version = 'test'; Source = 'cache'; Path = "/fake/$Name" }
-            }
-            Mock Resolve-AvmMapotfConfigDir { "/fake/$ProfileName" }
-            Mock Invoke-AvmProcess { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
-            Invoke-AvmTerraformTransform -Context $C
-        }
-
-        $result.Status | Should -Be 'pass'
-        $result.Changed | Should -Contain ([System.IO.Path]::Combine('tests', 'unit', 'telemetry.tftest.hcl'))
-        $updated = Get-Content -LiteralPath $testFile -Raw
-        $updated | Should -Not -Match 'mock_provider "modtm"'
-        $updated | Should -Not -Match 'mock_provider "random"'
-        [regex]::Matches($updated, 'mock_provider "azapi"').Count | Should -Be 1
-        $updated | Should -Match 'can\(azapi_resource\.telemetry\[0\]\)'
-        $result.FilesProcessed | Should -Be 3
-    }
-
-    It 'preserves random mocks when a real random resource or requirement remains' -TestCases @(
-        @{ Source = 'resource "random_string" "suffix" { length = 4 }'; SourceFile = 'main.tf' }
-        @{ Source = 'terraform { required_providers { random = { source = "hashicorp/random" } } }'; SourceFile = 'main.tf' }
-        @{ Source = '{"resource":{"random_string":{"suffix":{"length":4}}}}'; SourceFile = 'generated.tf.json' }
-        @{ Source = '{"locals":'; SourceFile = 'generated.tf.json' }
-        @{ Source = '{"locals":{},"terraform":{"backend":{}}}'; SourceFile = 'generated.tf.json' }
-    ) {
-        param($Source, $SourceFile)
-        Add-Content -LiteralPath (Join-Path $script:moduleDir $SourceFile) -Value $Source
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $testFile = Join-Path $testDir 'random.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Value 'mock_provider "random" {}' -Encoding utf8NoBOM
-        $before = [System.IO.File]::ReadAllBytes($testFile)
-
-        InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir } {
-            param($Root)
-            Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                [pscustomobject]@{ Path = $Root; Profiles = @('root') })
-        }
-
-        [System.IO.File]::ReadAllBytes($testFile) | Should -Be $before
-    }
-
-    It 'provides valid AzAPI unit data for a standard telemetry mock exactly once' -TestCases @(
-        @{ Provider = 'modtm' }
-        @{ Provider = 'azapi' }
-    ) {
-        param($Provider)
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $testFile = Join-Path $testDir 'telemetry.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Value "mock_provider `"$Provider`" {}" -Encoding utf8NoBOM
-
-        $firstPass = InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir; TestPath = $testFile } {
-            param($Root, $TestPath)
-            $targets = @([pscustomobject]@{ Path = $Root; Profiles = @('root') })
-            Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets $targets
-            $firstPass = [System.IO.File]::ReadAllText($TestPath)
-            Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets $targets
-            return $firstPass
-        }
-
-        $updated = [System.IO.File]::ReadAllText($testFile)
-        $updated | Should -BeExactly $firstPass
-        $updated | Should -Not -Match 'mock_provider "modtm"'
-        [regex]::Matches($updated, 'mock_provider "azapi"').Count | Should -Be 1
-        $updated | Should -Match 'subscription_resource_id\s*=\s*"/subscriptions/00000000-0000-0000-0000-000000000000"'
-    }
-
-    It 'preserves an authored AzAPI mock while retiring modtm' {
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $testFile = Join-Path $testDir 'telemetry.tftest.hcl'
-        $mock = @'
-mock_provider "azapi" {
-  mock_data "azapi_client_config" {
-    defaults = { subscription_id = "11111111-1111-1111-1111-111111111111" }
-  }
-}
-'@
-        Set-Content -LiteralPath $testFile -Value ($mock + "`nmock_provider `"modtm`" {}`n") -Encoding utf8NoBOM
-        InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir } {
-            param($Root)
-            Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                [pscustomobject]@{ Path = $Root; Profiles = @('root') })
-        }
-        ([System.IO.File]::ReadAllText($testFile)).TrimEnd() | Should -BeExactly $mock.TrimEnd()
-    }
-
-    It 'rejects ambiguous replacement-provider mocks without rewriting the file' -TestCases @(
-        @{ Extra = 'provider "azapi" {}' }
-        @{ Extra = "run `"setup`" {`n  module { source = `"./setup`" }`n}`n" }
-        @{ Extra = "run `"mapped`" {`n  providers = { modtm = modtm }`n}`n" }
-        @{ Extra = 'mock_provider "azapi" { alias = "alternate" }' }
-        @{ Extra = "mock_provider `"azapi`" { source = `"./mocks`" }`nrun `"mapped`" {`n  providers = { modtm = modtm }`n}`n" }
-        @{ Extra = "mock_provider `"azapi`" { source = `"./mocks`" }`nrun `"setup`" {`n  module { source = `"./setup`" }`n}`n" }
-    ) {
-        param($Extra)
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $testFile = Join-Path $testDir 'telemetry.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Value ("mock_provider `"modtm`" {}`n" + $Extra) -Encoding utf8NoBOM
-        $before = [System.IO.File]::ReadAllBytes($testFile)
-        {
-            InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir } {
-                param($Root)
-                Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                    [pscustomobject]@{ Path = $Root; Profiles = @('root') })
-            }
-        } | Should -Throw '*Cannot automatically migrate telemetry mocks*'
-        [System.IO.File]::ReadAllBytes($testFile) | Should -Be $before
-    }
-
-    It 'does not introduce a mocked provider into an integration test' {
-        $testDir = Join-Path $script:moduleDir 'tests' 'integration'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $testFile = Join-Path $testDir 'telemetry.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Value 'mock_provider "modtm" {}' -Encoding utf8NoBOM
-        InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir } {
-            param($Root)
-            Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                [pscustomobject]@{ Path = $Root; Profiles = @('root') })
-        }
-        [System.IO.File]::ReadAllText($testFile) | Should -Not -Match 'mock_provider'
-    }
-
-    It 'requires complete native accounting before retiring aliased test mocks: <ExtraProvider>' -TestCases @(
-        @{ ExtraProvider = '' }
-        @{ ExtraProvider = 'modtm' }
-        @{ ExtraProvider = 'random' }
-    ) {
-        param($ExtraProvider)
-        $unit = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $unit -Force
-        $testFile = Join-Path $unit 'aliases.tftest.hcl'
-        $alias = @'
-mock_provider "azapi" {
-  alias = "alternate"
-  mock_data "azapi_resource_list" {
-    defaults = { output = { value = ["authored"] } }
-  }
-}
-'@
-        $source = $alias + @'
-
-mock_provider "modtm" {}
-mock_provider "random" {}
-run "aliased" {
-  providers = { azapi = azapi.alternate, modtm = modtm, random = random }
-}
-'@
-        if ($ExtraProvider) {
-            $source += "`nvariables { unexpected = /* outside the validated map */ $ExtraProvider }`n"
-        }
-        [System.IO.File]::WriteAllText($testFile, $source, [System.Text.UTF8Encoding]::new($false))
-        $invoke = {
-            InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir; TestFile = $testFile } {
-                param($Root, $TestFile)
-                Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                    [pscustomobject]@{ Path = $Root; Profiles = @('root') }
-                ) -UnitTestPlans @(
-                    [pscustomobject]@{
-                        Path = $TestFile
-                        TargetPaths = @($Root)
-                        MockMigrationValidated = $true
-                        AddDefaultAzapiMock = $true
-                        RetiredProviderReferences = @{ modtm = 1; random = 1 }
-                    }
-                )
-            }
-        }
-        if ($ExtraProvider) {
-            $invoke | Should -Throw '*review*'
-            [System.IO.File]::ReadAllText($testFile) | Should -BeExactly $source
-        }
-        else {
-            & $invoke
-            $updated = [System.IO.File]::ReadAllText($testFile)
-            $updated.Contains($alias) | Should -BeTrue
-            [regex]::Matches($updated, 'mock_provider "azapi"').Count | Should -Be 2
-            $updated | Should -Not -Match 'mock_provider "(modtm|random)"'
-            $updated | Should -Match 'subscription_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000"'
-            $updated | Should -Match 'providers = \{ azapi = azapi.alternate, modtm = modtm, random = random \}'
-        }
-    }
-
-    It 'preserves random mocks when a module dependency is not scanned' -TestCases @(
-        @{ Source = 'Azure/naming/azurerm' }
-        @{ Source = './unscanned-child' }
-        @{ Source = '../shared' }
-        @{ Source = './unscanned-child'; Header = 'module /* child */ "dependency"' }
-        @{ Source = './unscanned-child'; Header = "module`n`"dependency`"" }
-    ) {
-        param($Source, $Header = 'module "dependency"')
-        Set-Content -LiteralPath (Join-Path $script:moduleDir 'main.tf') -Encoding utf8NoBOM `
-            -Value "$Header {`n  source = `"$Source`"`n}`n"
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $testFile = Join-Path $testDir 'random.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Value 'mock_provider "random" {}' -Encoding utf8NoBOM
-        $before = [System.IO.File]::ReadAllBytes($testFile)
-
-        InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir } {
-            param($Root)
-            Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                [pscustomobject]@{ Path = $Root; Profiles = @('root') })
-        }
-
-        [System.IO.File]::ReadAllBytes($testFile) | Should -Be $before
-    }
-
-    It 'removes an obsolete mock when known local dependencies use only <SourceKind>' -TestCases @(
-        @{ SourceKind = 'HCL locals'; SourceFile = 'main.tf'; Source = 'locals {}' }
-        @{ SourceKind = 'JSON locals'; SourceFile = 'locals.tf.json'; Source = '{"locals":{"region":"eastus"}}' }
-        @{ SourceKind = 'JSON locals arrays'; SourceFile = 'locals.tf.json'; Source = '{"locals":[{"region":"eastus"}]}' }
-    ) {
-        param($SourceFile, $Source)
-        $child = Join-Path $script:moduleDir 'modules' 'child'
-        $null = New-Item -ItemType Directory -Path $child -Force
-        $sourcePath = Join-Path $child $SourceFile
-        Set-Content -LiteralPath $sourcePath -Encoding utf8NoBOM -Value $Source
-        $sourceBytes = [System.IO.File]::ReadAllBytes($sourcePath)
-        Set-Content -LiteralPath (Join-Path $script:moduleDir 'main.tf') -Encoding utf8NoBOM `
-            -Value "module `"child`" {`n  source = `"./modules/child`"`n}`n"
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $testFile = Join-Path $testDir 'random.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Value 'mock_provider "random" {}' -Encoding utf8NoBOM
-
-        InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir; Child = $child } {
-            param($Root, $Child)
-            Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                [pscustomobject]@{ Path = $Root; Profiles = @('root') }
-                [pscustomobject]@{ Path = $Child; Profiles = @('module') })
-        }
-
-        Get-Content -LiteralPath $testFile -Raw | Should -Not -Match 'mock_provider "random"'
-        [System.IO.File]::ReadAllBytes($sourcePath) | Should -Be $sourceBytes
-    }
-
-    It 'preserves random mocks when a local child still uses the provider' {
-        $child = Join-Path $script:moduleDir 'modules' 'child'
-        $null = New-Item -ItemType Directory -Path $child -Force
-        Set-Content -LiteralPath (Join-Path $child 'main.tf') -Encoding utf8NoBOM `
-            -Value 'resource "random_string" "suffix" { length = 4 }'
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $testFile = Join-Path $testDir 'random.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Value 'mock_provider "random" {}' -Encoding utf8NoBOM
-
-        InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir; Child = $child } {
-            param($Root, $Child)
-            Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                [pscustomobject]@{ Path = $Root; Profiles = @('root') }
-                [pscustomobject]@{ Path = $Child; Profiles = @('module') })
-        }
-
-        Get-Content -LiteralPath $testFile -Raw | Should -Match 'mock_provider "random"'
-    }
-
-    It 'preserves random mocks when a unit test setup still uses the provider' -TestCases @(
-        @{ SourceFile = 'main.tf'; Source = 'resource "random_string" "suffix" { length = 4 }' }
-        @{ SourceFile = 'main.tf.json'; Source = '{"resource":{"random_string":{"suffix":{"length":4}}}}' }
-    ) {
-        param($SourceFile, $Source)
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $setup = Join-Path $testDir 'setup'
-        $null = New-Item -ItemType Directory -Path $setup -Force
-        Set-Content -LiteralPath (Join-Path $setup $SourceFile) -Encoding utf8NoBOM -Value $Source
-        $testFile = Join-Path $testDir 'random.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Value 'mock_provider "random" {}' -Encoding utf8NoBOM
-
-        InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir } {
-            param($Root)
-            Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                [pscustomobject]@{ Path = $Root; Profiles = @('root') })
-        }
-
-        Get-Content -LiteralPath $testFile -Raw | Should -Match 'mock_provider "random"'
-    }
-
-    It 'removes an obsolete unit mock without touching example-owned random resources' {
-        $example = Join-Path $script:moduleDir 'examples' 'default'
-        $null = New-Item -ItemType Directory -Path $example -Force
-        Set-Content -LiteralPath (Join-Path $example 'main.tf') -Encoding utf8NoBOM `
-            -Value 'resource "random_integer" "region" { min = 1; max = 3 }'
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $testFile = Join-Path $testDir 'random.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Value 'mock_provider "random" {}' -Encoding utf8NoBOM
-
-        InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir; Example = $example } {
-            param($Root, $Example)
-            Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                [pscustomobject]@{ Path = $Root; Profiles = @('root') }
-                [pscustomobject]@{ Path = $Example; Profiles = @('example', 'provider-cleanup', 'common') })
-        }
-
-        Get-Content -LiteralPath $testFile -Raw | Should -Not -Match 'mock_provider "random"'
-        Get-Content -LiteralPath (Join-Path $example 'main.tf') -Raw |
-            Should -Match 'resource "random_integer"'
-    }
-
-    It 'checks random use in the selected example without including other examples' -TestCases @(
-        @{ UsesRandom = $true }
-        @{ UsesRandom = $false }
-    ) {
-        param($UsesRandom)
-        $example = Join-Path $script:moduleDir 'examples' 'selected'
-        $unselected = Join-Path $script:moduleDir 'examples' 'unselected'
-        $unit = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $example, $unselected, $unit -Force
-        $source = if ($UsesRandom) { 'resource "random_string" "suffix" { length = 4 }' } else { 'locals {}' }
-        Set-Content -LiteralPath (Join-Path $example 'main.tf') -Encoding utf8NoBOM -Value $source
-        Set-Content -LiteralPath (Join-Path $unselected 'main.tf') -Encoding utf8NoBOM `
-            -Value 'resource "random_string" "suffix" { length = 4 }'
-        $testFile = Join-Path $unit 'selected.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Encoding utf8NoBOM -Value @'
-mock_provider "modtm" {}
-mock_provider "random" {}
-run "selected" {
-  module {
-    source = "./examples/selected"
-  }
-}
-'@
-        InModuleScope Avm.Authoring -Parameters @{
-            Root = $script:moduleDir
-            Example = $example
-            Unselected = $unselected
-            TestFile = $testFile
-        } {
-            param($Root, $Example, $Unselected, $TestFile)
-            Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                [pscustomobject]@{ Path = $Root; Profiles = @('root') }
-                [pscustomobject]@{ Path = $Example; Profiles = @('example', 'provider-cleanup', 'common') }
-                [pscustomobject]@{ Path = $Unselected; Profiles = @('example', 'provider-cleanup', 'common') }
-            ) -UnitTestPlans @(
-                [pscustomobject]@{ Path = $TestFile; TargetPaths = @($Example) }
-            )
-        }
-        $updated = [System.IO.File]::ReadAllText($testFile)
-        $updated | Should -Not -Match 'mock_provider "modtm"'
-        $updated | Should -Match 'mock_provider "azapi"'
-        $updated | Should -Match 'source = "\./examples/selected"'
-        [regex]::IsMatch($updated, 'mock_provider "random"') | Should -Be $UsesRandom
-    }
-
-    It 'uses owner-wide random inspection for a selected wrapper calling its ancestor' -TestCases @(
-        @{ UsesRandom = $true }
-        @{ UsesRandom = $false }
-    ) {
-        param($UsesRandom)
-        $wrapper = Join-Path $script:moduleDir 'tests' 'wrapper'
-        $unit = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $wrapper, $unit -Force
-        $source = if ($UsesRandom) { 'resource "random_string" "suffix" { length = 4 }' } else { 'locals {}' }
-        Set-Content -LiteralPath (Join-Path $script:moduleDir 'main.tf') -Encoding utf8NoBOM -Value $source
-        Set-Content -LiteralPath (Join-Path $wrapper 'main.tf') -Encoding utf8NoBOM -Value @'
-module "test" {
-  source = "../../"
-}
-'@
-        $testFile = Join-Path $unit 'wrapper.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Encoding utf8NoBOM -Value @'
-mock_provider "modtm" {}
-mock_provider "random" {}
-run "wrapper" {
-  module {
-    source = "./tests/wrapper"
-  }
-}
-'@
-        InModuleScope Avm.Authoring -Parameters @{
-            Root = $script:moduleDir
-            Wrapper = $wrapper
-            TestFile = $testFile
-        } {
-            param($Root, $Wrapper, $TestFile)
-            Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                [pscustomobject]@{ Path = $Root; Profiles = @('root') }
-                [pscustomobject]@{ Path = $Wrapper; Profiles = @('module-call', 'variable-order', 'provider-cleanup', 'test') }
-            ) -UnitTestPlans @(
-                [pscustomobject]@{ Path = $TestFile; TargetPaths = @($Wrapper) }
-            )
-        }
-        $updated = [System.IO.File]::ReadAllText($testFile)
-        $updated | Should -Not -Match 'mock_provider "modtm"'
-        [regex]::IsMatch($updated, 'mock_provider "random"') | Should -Be $UsesRandom
-    }
-
-    It 'includes only selected examples in <Provider> preflight without losing their owner dependencies' -TestCases @(
-        @{ Provider = 'random'; ResourceType = 'random_string' }
-        @{ Provider = 'time'; ResourceType = 'time_static' }
-    ) {
-        param($Provider, $ResourceType)
-        $empty = Join-Path $script:moduleDir 'examples' 'empty'
-        $used = Join-Path $script:moduleDir 'examples' 'used'
-        $unit = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $empty, $used, $unit -Force
-        Set-Content -LiteralPath (Join-Path $script:moduleDir 'main.tf') -Value 'locals {}' -Encoding utf8NoBOM
-        Set-Content -LiteralPath (Join-Path $empty 'main.tf') -Encoding utf8NoBOM -Value @'
-module "test" {
-  source = "../.."
-}
-'@
-        Set-Content -LiteralPath (Join-Path $used 'main.tf') -Encoding utf8NoBOM `
-            -Value "resource `"$ResourceType`" `"proof`" {}"
-        InModuleScope Avm.Authoring -Parameters @{
-            Root = $script:moduleDir; Empty = $empty; Used = $used; Unit = $unit; Provider = $Provider
-        } {
-            param($Root, $Empty, $Used, $Unit, $Provider)
-            $targets = @(
-                [pscustomobject]@{ Path = $Root; Profiles = @('root', 'module') }
-                [pscustomobject]@{ Path = $Empty; Profiles = @('example') }
-                [pscustomobject]@{ Path = $Used; Profiles = @('example') }
-            )
-            $scope = [pscustomobject]@{
-                Owner = $targets[0]
-                File = [pscustomobject]@{ FullName = Join-Path $Unit 'preflight.tftest.hcl' }
-            }
-            $cache = @{}
-            $parameters = @{
-                Scope = $scope
-                ModuleTargets = $targets
-                Cache = $cache
-                Provider = $Provider
-                IncludeSelectedExamples = $true
-            }
-            Test-AvmTerraformScopedProviderInUse @parameters -TargetPaths @($Empty) | Should -BeFalse
-            Test-AvmTerraformScopedProviderInUse @parameters -TargetPaths @($Used) | Should -BeTrue
-            Test-AvmTerraformScopedProviderInUse @parameters -TargetPaths @($Empty) | Should -BeFalse
-        }
-    }
-
-    It 'migrates a native-validated sibling target and checks its actual random use' -TestCases @(
-        @{ UsesRandom = $true }
-        @{ UsesRandom = $false }
-    ) {
-        param($UsesRandom)
-        $owner = Join-Path $script:moduleDir 'modules' 'owner'
-        $sibling = Join-Path $script:moduleDir 'modules' 'sibling'
-        $unit = Join-Path $owner 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $unit, $sibling -Force
-        Set-Content -LiteralPath (Join-Path $owner 'main.tf') -Encoding utf8NoBOM -Value 'locals {}'
-        $source = if ($UsesRandom) { 'resource "random_string" "suffix" { length = 4 }' } else { 'locals {}' }
-        Set-Content -LiteralPath (Join-Path $sibling 'main.tf') -Encoding utf8NoBOM -Value $source
-        $testFile = Join-Path $unit 'sibling.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Encoding utf8NoBOM -Value @'
-mock_provider "modtm" {}
-mock_provider "random" {}
-run "sibling" {
-  module {
-    source = "../sibling"
-  }
-}
-'@
-        InModuleScope Avm.Authoring -Parameters @{
-            Root = $script:moduleDir
-            Owner = $owner
-            Sibling = $sibling
-            TestFile = $testFile
-        } {
-            param($Root, $Owner, $Sibling, $TestFile)
-            Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                [pscustomobject]@{ Path = $Root; Profiles = @('root') }
-                [pscustomobject]@{ Path = $Owner; Profiles = @('module') }
-                [pscustomobject]@{ Path = $Sibling; Profiles = @('root', 'module') }
-            ) -UnitTestPlans @(
-                [pscustomobject]@{ Path = $TestFile; TargetPaths = @($Sibling) }
-            )
-        }
-        $updated = [System.IO.File]::ReadAllText($testFile)
-        $updated | Should -Not -Match 'mock_provider "modtm"'
-        $updated | Should -Match 'mock_provider "azapi"'
-        $updated | Should -Match 'source = "\.\./sibling"'
-        [regex]::IsMatch($updated, 'mock_provider "random"') | Should -Be $UsesRandom
-    }
-
-    It 'requires manual review when an empty mock is attached to a test module' {
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $testFile = Join-Path $testDir 'delegated.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Encoding utf8NoBOM -Value @'
-mock_provider "random" {}
-run "delegated" {
-  module {
-    source = "./setup"
-  }
-}
-'@
-        $before = [System.IO.File]::ReadAllBytes($testFile)
-
-        {
-            InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir } {
-                param($Root)
-                Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                    [pscustomobject]@{ Path = $Root; Profiles = @('root') })
-            }
-        } | Should -Throw '*still uses a random mock or resource*'
-        [System.IO.File]::ReadAllBytes($testFile) | Should -Be $before
-    }
-
-    It 'rejects a random provider mapping before removing its mock' {
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $testFile = Join-Path $testDir 'mapped.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Encoding utf8NoBOM -Value @'
-mock_provider "random" {}
-run "mapped" {
-  providers = {
-    random = random
-  }
-}
-'@
-        $before = [System.IO.File]::ReadAllBytes($testFile)
-
-        {
-            InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir } {
-                param($Root)
-                Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                    [pscustomobject]@{ Path = $Root; Profiles = @('root') })
-            }
-        } | Should -Throw '*still uses a random mock or resource*'
-        [System.IO.File]::ReadAllBytes($testFile) | Should -Be $before
-    }
-
-    It 'rejects a custom random mock before rewriting another unit test' {
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $standard = Join-Path $testDir 'standard.tftest.hcl'
-        $custom = Join-Path $testDir 'custom.tftest.hcl'
-        Set-Content -LiteralPath $standard -Encoding utf8NoBOM -Value 'mock_provider "random" {}'
-        Set-Content -LiteralPath $custom -Encoding utf8NoBOM -Value @'
-mock_provider "random" {
-  override_resource {
-    target = random_string.suffix
-  }
-}
-'@
-        $before = [System.IO.File]::ReadAllBytes($standard)
-
-        {
-            InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir } {
-                param($Root)
-                Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                    [pscustomobject]@{ Path = $Root; Profiles = @('root') })
-            }
-        } | Should -Throw '*still uses a random mock or resource*'
-        [System.IO.File]::ReadAllBytes($standard) | Should -Be $before
-        Get-Content -LiteralPath $custom -Raw | Should -Match 'random_string\.suffix'
-    }
-
-    It 'rejects unaccounted retired identifier references even when random remains: <Reference>' -TestCases @(
-        @{ Reference = 'random_uuid.telemetry[0].result' }
-        @{ Reference = 'one(random_uuid.telemetry).result' }
-        @{ Reference = 'random_uuid /* keep */ . /* keep */ telemetry[0].result' }
-        @{ Reference = 'length(random_uuid.telemetry) == 0' }
-        @{ Reference = '"random_uuid.telemetry"' }
-    ) {
-        param($Reference)
-        Set-Content -LiteralPath (Join-Path $script:moduleDir 'main.tf') -Encoding utf8NoBOM `
-            -Value 'resource "random_string" "authored" { length = 4 }'
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $standard = Join-Path $testDir 'a-standard.tftest.hcl'
-        $custom = Join-Path $testDir 'z-custom.tftest.hcl'
-        Set-Content -LiteralPath $standard -Encoding utf8NoBOM -Value 'mock_provider "modtm" {}'
-        $source = "mock_provider `"random`" {}`nrun `"authored`" {`n  assert {`n    condition = $Reference`n  }`n}`n"
-        [System.IO.File]::WriteAllText($custom, $source, [System.Text.UTF8Encoding]::new($false))
-        $before = [System.IO.File]::ReadAllBytes($standard)
-        {
-            InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir } {
-                param($Root)
-                Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                    [pscustomobject]@{ Path = $Root; Profiles = @('root') })
-            }
-        } | Should -Throw '*still references retired random_uuid.telemetry*'
-        [System.IO.File]::ReadAllBytes($standard) | Should -Be $before
-        [System.IO.File]::ReadAllText($custom) | Should -BeExactly $source
-    }
-
-    It 'retains validated count assertions for the native rewrite while removing the unused random mock' {
-        $unit = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $unit -Force
-        $testFile = Join-Path $unit 'counts.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Encoding utf8NoBOM -Value @'
-mock_provider "random" {}
-run "disabled" {
-  assert {
-    condition     = length(random_uuid.telemetry) == 0
-    error_message = "Preserve this assertion."
-  }
-}
-'@
-        InModuleScope Avm.Authoring -Parameters @{ Root = $script:moduleDir; TestFile = $testFile } {
-            param($Root, $TestFile)
-            Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                [pscustomobject]@{ Path = $Root; Profiles = @('root') }
-            ) -UnitTestPlans @(
-                [pscustomobject]@{
-                    Path = $TestFile
-                    TargetPaths = @($Root)
-                    MockMigrationValidated = $true
-                    AddDefaultAzapiMock = $false
-                    TelemetryCountMigration = [pscustomobject]@{ ReferenceCount = 1 }
-                    RetiredProviderReferences = @{ modtm = 0; random = 1 }
-                }
-            )
-        }
-        $content = [System.IO.File]::ReadAllText($testFile)
-        $content | Should -Not -Match 'mock_provider "random"'
-        $content | Should -Match 'length\(random_uuid\.telemetry\) == 0'
-        $content | Should -Match 'Preserve this assertion\.'
-    }
-
-    It 'rejects custom modtm mocks before changing another test file' {
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $standard = Join-Path $testDir 'standard.tftest.hcl'
-        $custom = Join-Path $testDir 'custom.tftest.hcl'
-        Set-Content -LiteralPath $standard -Encoding utf8NoBOM -Value 'mock_provider "modtm" {}'
-        Set-Content -LiteralPath $custom -Encoding utf8NoBOM -Value @'
-mock_provider "modtm" {
-  override_resource {
-    target = modtm_telemetry.telemetry
-  }
-}
-'@
-        $before = Get-Content -LiteralPath $standard -Raw
-
-        {
-            InModuleScope 'Avm.Authoring' -Parameters @{ Root = $script:moduleDir } {
-                param($Root)
-                Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets @(
-                    [pscustomobject]@{
-                        Path = $Root
-                        Profiles = @('root', 'module', 'common')
-                    })
-            }
-        } | Should -Throw '*non-empty modtm mock*'
-        Get-Content -LiteralPath $standard -Raw | Should -BeExactly $before
-        Get-Content -LiteralPath $custom -Raw | Should -Match 'modtm_telemetry\.telemetry'
-    }
-
-    It 'restores rewritten test files after a drift check' {
-        $testDir = Join-Path $script:moduleDir 'tests' 'unit'
-        $null = New-Item -ItemType Directory -Path $testDir -Force
-        $testFile = Join-Path $testDir 'telemetry.tftest.hcl'
-        Set-Content -LiteralPath $testFile -Encoding utf8NoBOM -Value @'
-mock_provider "modtm" {
-}
-mock_provider "random" {}
-run "telemetry" {
-  assert {
-    condition     = can(modtm_telemetry.telemetry)
-    error_message = "Telemetry must be created."
-  }
-}
-'@
-        $before = [System.IO.File]::ReadAllBytes($testFile)
-
-        $result = InModuleScope 'Avm.Authoring' -Parameters @{ C = $script:context } {
-            param($C)
-            Mock Resolve-AvmTool {
-                [pscustomobject]@{ Name = $Name; Version = 'test'; Source = 'cache'; Path = "/fake/$Name" }
-            }
-            Mock Resolve-AvmMapotfConfigDir { "/fake/$ProfileName" }
-            Mock Invoke-AvmProcess { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
-            Invoke-AvmTerraformTransform -Context $C -CheckDrift
-        }
-
-        $result.Status | Should -Be 'fail'
-        $result.Changed | Should -Contain ([System.IO.Path]::Combine('tests', 'unit', 'telemetry.tftest.hcl'))
-        [System.IO.File]::ReadAllBytes($testFile) | Should -Be $before
     }
 
     It 'flags every changed file as a drift Issue under -CheckDrift' {
@@ -1716,7 +958,7 @@ run "telemetry" {
 
         $result.Status | Should -Be 'pass'
         InModuleScope 'Avm.Authoring' {
-            Should -Invoke Invoke-AvmProcess -Exactly 4 -ParameterFilter {
+            Should -Invoke Invoke-AvmProcess -Exactly 3 -ParameterFilter {
                 $ArgumentList[0] -eq 'transform' -and $RetryNetworkFailure -and $IgnoreExitCode
             }
             Should -Invoke Start-Sleep -Exactly 0
@@ -2245,145 +1487,6 @@ terraform {
     }
 }
 
-Describe 'Remove-AvmTelemetryTagLintDirective' -Tag Component {
-    BeforeEach {
-        $script:lintRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
-        $null = New-Item -ItemType Directory -Path $script:lintRoot -Force
-        $script:lintFile = Join-Path $script:lintRoot 'main.telemetry.tf'
-        Set-Content -LiteralPath $script:lintFile -Encoding utf8NoBOM -Value @'
-resource "azapi_resource" "other" {
-  tags = var.tags
-}
-
-# tflint-ignore: avm_azapi_resource_tags_required
-resource "azapi_resource" "telemetry" {
-  type = "Microsoft.Resources/deployments@2025-04-01"
-  body = { properties = { mode = "Incremental" } }
-}
-'@
-        $script:lintTarget = [pscustomobject]@{ Path = $script:lintRoot; Profiles = @('root') }
-    }
-
-    It 'removes the exact legacy telemetry directive and preserves other resources' {
-        $before = Get-Content -LiteralPath $script:lintFile -Raw
-        InModuleScope 'Avm.Authoring' -Parameters @{ Target = $script:lintTarget } {
-            param($Target)
-            Remove-AvmTelemetryTagLintDirective -Targets @($Target) -WhatIf
-        }
-        Get-Content -LiteralPath $script:lintFile -Raw | Should -BeExactly $before
-
-        InModuleScope 'Avm.Authoring' -Parameters @{ Target = $script:lintTarget } {
-            param($Target)
-            Remove-AvmTelemetryTagLintDirective -Targets @($Target)
-        }
-        $after = Get-Content -LiteralPath $script:lintFile -Raw
-        $after | Should -Not -Match 'tflint-ignore: avm_azapi_resource_tags_required'
-        $after | Should -Match '(?s)resource "azapi_resource" "other" \{\s*tags\s*=\s*var\.tags'
-
-        InModuleScope 'Avm.Authoring' -Parameters @{ Target = $script:lintTarget } {
-            param($Target)
-            Remove-AvmTelemetryTagLintDirective -Targets @($Target)
-        }
-        Get-Content -LiteralPath $script:lintFile -Raw | Should -BeExactly $after
-    }
-
-    It 'does not add a directive to a tagless telemetry deployment' {
-        Set-Content -LiteralPath $script:lintFile -Encoding utf8NoBOM -Value @'
-resource "azapi_resource" "telemetry" {
-  type = "Microsoft.Resources/deployments@2025-04-01"
-  body = { properties = { mode = "Incremental" } }
-}
-'@
-        InModuleScope 'Avm.Authoring' -Parameters @{ Target = $script:lintTarget } {
-            param($Target)
-            Remove-AvmTelemetryTagLintDirective -Targets @($Target)
-        }
-        $content = Get-Content -LiteralPath $script:lintFile -Raw
-        $content | Should -Not -Match 'tflint-ignore: avm_azapi_resource_tags_required'
-        $content | Should -Match '(?m)^resource "azapi_resource" "telemetry" \{'
-    }
-
-    It 'removes the exact legacy directive when the file uses mixed line endings' {
-        $directive = '# tflint-ignore: avm_azapi_resource_tags_required'
-        $mixed = $directive + "`n" + @'
-resource "azapi_resource" "telemetry" {
-  type = "Microsoft.Resources/deployments@2025-04-01"
-}
-'@
-        [System.IO.File]::WriteAllText(
-            $script:lintFile,
-            $mixed.Replace("`n", "`r`n").Replace($directive + "`r`n", $directive + "`n"),
-            [System.Text.UTF8Encoding]::new($false))
-
-        InModuleScope 'Avm.Authoring' -Parameters @{ Target = $script:lintTarget } {
-            param($Target)
-            Remove-AvmTelemetryTagLintDirective -Targets @($Target)
-        }
-
-        Get-Content -LiteralPath $script:lintFile -Raw |
-            Should -Not -Match 'tflint-ignore: avm_azapi_resource_tags_required'
-    }
-
-    It 'removes the exact legacy directive from a direct local module' {
-        $child = Join-Path $script:lintRoot 'modules' 'network'
-        $null = New-Item -ItemType Directory -Path $child -Force
-        $childFile = Join-Path $child 'main.telemetry.tf'
-        Copy-Item -LiteralPath $script:lintFile -Destination $childFile
-
-        InModuleScope 'Avm.Authoring' -Parameters @{
-            Target = [pscustomobject]@{ Path = $child; Scope = 'module'; Profiles = @('root', 'module', 'common') }
-        } {
-            param($Target)
-            Remove-AvmTelemetryTagLintDirective -Targets @($Target)
-        }
-
-        Get-Content -LiteralPath $childFile -Raw |
-            Should -Not -Match 'tflint-ignore: avm_azapi_resource_tags_required'
-    }
-
-    It 'does not remove a combined or authored telemetry directive' {
-        Set-Content -LiteralPath $script:lintFile -Encoding utf8NoBOM -Value @'
-# tflint-ignore: avm_azapi_resource_tags_required, avm_other_rule
-resource "azapi_resource" "telemetry" {
-  type = "Microsoft.Resources/deployments@2025-04-01"
-}
-'@
-        $before = Get-Content -LiteralPath $script:lintFile -Raw
-        InModuleScope 'Avm.Authoring' -Parameters @{ Target = $script:lintTarget } {
-            param($Target)
-            Remove-AvmTelemetryTagLintDirective -Targets @($Target)
-        }
-        Get-Content -LiteralPath $script:lintFile -Raw | Should -BeExactly $before
-    }
-
-    It 'does not remove a business-resource directive' {
-        Set-Content -LiteralPath $script:lintFile -Encoding utf8NoBOM -Value @'
-# tflint-ignore: avm_azapi_resource_tags_required
-resource "azapi_resource" "business" {
-  type = "Microsoft.Resources/deployments@2025-04-01"
-}
-'@
-        $before = Get-Content -LiteralPath $script:lintFile -Raw
-        InModuleScope 'Avm.Authoring' -Parameters @{ Target = $script:lintTarget } {
-            param($Target)
-            Remove-AvmTelemetryTagLintDirective -Targets @($Target)
-        }
-        Get-Content -LiteralPath $script:lintFile -Raw | Should -BeExactly $before
-    }
-
-    It 'does not require a telemetry resource in a prefix-free helper' {
-        Set-Content -LiteralPath $script:lintFile -Encoding utf8NoBOM -Value 'resource "azapi_resource" "other" {}'
-        $before = Get-Content -LiteralPath $script:lintFile -Raw
-        InModuleScope 'Avm.Authoring' -Parameters @{
-            Target = [pscustomobject]@{ Path = $script:lintRoot; Profiles = @('module', 'common') }
-        } {
-            param($Target)
-            Remove-AvmTelemetryTagLintDirective -Targets @($Target)
-        }
-        Get-Content -LiteralPath $script:lintFile -Raw | Should -BeExactly $before
-    }
-}
-
 Describe 'Get-AvmTerraformTransformTarget' -Tag Component {
     It 'requires correctly cased metadata for <Name>' -TestCases @(
         @{ Name = 'a missing file'; MetadataFile = '' }
@@ -2505,9 +1608,9 @@ Describe 'Get-AvmTerraformTransformTarget' -Tag Component {
         ($targets | Where-Object Path -eq $root).Profiles | Should -Be @('root', 'module', 'common')
         ($targets | Where-Object Path -eq $direct).Profiles | Should -Be @('root', 'module', 'common')
         ($targets | Where-Object Path -eq $nested).Profiles | Should -Be @('module', 'common')
-        ($targets | Where-Object Path -eq $example).Profiles | Should -Be @('example', 'provider-cleanup', 'common')
-        ($targets | Where-Object Path -eq $testWrapper).Profiles | Should -Be @('module-call', 'variable-order', 'provider-cleanup', 'test')
-        ($targets | Where-Object Path -eq $childWrapper).Profiles | Should -Be @('module-call', 'variable-order', 'provider-cleanup', 'test')
+        ($targets | Where-Object Path -eq $example).Profiles | Should -Be @('example', 'common')
+        ($targets | Where-Object Path -eq $testWrapper).Profiles | Should -Be @('module-call', 'variable-order', 'test')
+        ($targets | Where-Object Path -eq $childWrapper).Profiles | Should -Be @('module-call', 'variable-order', 'test')
         @($targets.Path) | Should -Not -Contain $notModule
         @($targets.Path) | Should -Not -Contain $helperWrapper
     }

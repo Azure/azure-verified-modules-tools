@@ -217,15 +217,6 @@ Describe 'Module Resources packaging' {
                 'disable_telemetry.mptf.hcl'
                 'location.mptf.hcl'
             )
-            'provider-cleanup' = @(
-                'remove_modtm_provider.mptf.hcl'
-            )
-            'provider-restore' = @(
-                'retain_modtm_test_provider.mptf.hcl'
-            )
-            'provider-inheritance' = @(
-                'inherit_default_providers.mptf.hcl'
-            )
             'provider-contract' = @(
                 'retain_provider_contracts.mptf.hcl'
             )

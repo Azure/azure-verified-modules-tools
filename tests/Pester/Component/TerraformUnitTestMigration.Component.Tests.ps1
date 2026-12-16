@@ -14,7 +14,6 @@ BeforeEach {
         Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
             [pscustomobject]@{ ExitCode = 0; StdOut = $EnvVars['AVM_TEST_INSPECTION_JSON']; StdErr = '' }
         }
-        Mock Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring
     }
 
 Context 'native provider inspection' {
@@ -609,110 +608,6 @@ locals = {
             }
         }
 
-        It 'carries fresh ModTM records while restoring stale manifest bytes: <Failure>' -TestCases @(
-            @{ Failure = 'none' }
-            @{ Failure = 'get'; ExpectedError = '*module installation failed*' }
-            @{ Failure = 'providers'; ExpectedError = '*missing Terraform configuration tree*' }
-            @{ Failure = 'manifest'; ExpectedError = '*not valid JSON*' }
-        ) {
-            param($Failure, $ExpectedError)
-            $manifestPath = Join-Path -Path $script:fixture.Child -ChildPath '.terraform' -AdditionalChildPath 'modules', 'modules.json'
-            $dependency = Join-Path $script:fixture.Options.InspectionRoot 'published'
-            $null = New-Item -ItemType Directory -Path $dependency, (Split-Path -Parent $manifestPath) -Force
-            Set-Content -LiteralPath (Join-Path $dependency 'main.tf') -Value 'terraform {}'
-            Set-Content -LiteralPath (Join-Path $script:fixture.Child 'main.tf') -Encoding utf8NoBOM `
-                -Value 'module "published" { source = "Azure/example/azurerm" }'
-            [byte[]]$manifestBytes = [System.Text.Encoding]::UTF8.GetBytes(
-                "{`r`n  `"Modules`": [{`"Key`":`"`",`"Dir`":`".`"},{`"Key`":`"existing`",`"Dir`":`".terraform/modules/existing`",`"Version`":`"0.1.0`"}]`r`n}`r`n")
-            [System.IO.File]::WriteAllBytes($manifestPath, $manifestBytes)
-            $lockPath = Join-Path $script:fixture.Child '.terraform.lock.hcl'
-            [byte[]]$lockBytes = @(1, 2, 3, 13, 10)
-            [System.IO.File]::WriteAllBytes($lockPath, $lockBytes)
-            $null = New-Item -ItemType Directory -Path (
-                Join-Path -Path $script:fixture.Child -ChildPath '.terraform' -AdditionalChildPath 'providers') -Force
-            $script:fixture.Options.EnvVars['AVM_TEST_FRESH_MANIFEST'] = @{
-                Modules = @(
-                    @{ Key = ''; Dir = '.' }
-                    @{ Key = 'existing'; Dir = '.terraform/modules/existing'; Version = '0.1.0' }
-                    @{ Key = 'published'; Dir = $dependency; Source = 'registry.terraform.io/Azure/example/azurerm'; Version = '0.1.0' }
-                )
-            } | ConvertTo-Json -Depth 5 -Compress
-            $script:fixture.Options.EnvVars['AVM_TEST_FAILURE'] = $Failure
-            Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-                $payload = if ($EnvVars.AVM_TEST_FAILURE -ceq 'manifest') { 'invalid JSON' } else { $EnvVars.AVM_TEST_FRESH_MANIFEST }
-                $directory = Join-Path $EnvVars.TF_DATA_DIR 'modules'
-                $null = New-Item -ItemType Directory -Path $directory -Force
-                Set-Content -LiteralPath (Join-Path $directory 'modules.json') -Value $payload -Encoding utf8NoBOM -NoNewline
-                Set-Content -LiteralPath (Join-Path $WorkingDirectory '.terraform.lock.hcl') -Value 'updated lock'
-                if ($EnvVars.AVM_TEST_FAILURE -ceq 'get') {
-                    throw [System.InvalidOperationException]::new('module installation failed')
-                }
-            } -ParameterFilter { $ArgumentList[0] -ceq 'get' }
-            Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-                $text = if ($ArgumentList[0] -ceq 'providers') {
-                    if ($EnvVars.AVM_TEST_FAILURE -ceq 'providers') { 'invalid tree' }
-                    else {
-                        "Providers required by configuration:`n.`n" +
-                        "`u{2514}`u{2500}`u{2500} module.published`n" +
-                        "    `u{2514}`u{2500}`u{2500} provider[registry.terraform.io/azure/modtm] 0.3.5`n"
-                    }
-                }
-                else { '{"published":{"source":"Azure/example/azurerm","mptf":{}}}' }
-                [pscustomobject]@{ ExitCode = 0; StdOut = $text; StdErr = '' }
-            }
-            Mock Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring {
-                @{ modtm = @{ source = 'Azure/modtm'; version = '= 0.3.5' } }
-            }
-            InModuleScope Avm.Authoring -Parameters @{
-                Fixture = $script:fixture; Failure = $Failure; ExpectedError = $ExpectedError
-                ManifestPath = $manifestPath; OriginalManifest = $manifestBytes
-            } {
-                param($Fixture, $Failure, $ExpectedError, $ManifestPath, $OriginalManifest)
-                $modules = @{ $Fixture.Child = @{} }
-                $manifests = @{}
-                $inspect = {
-                    @(Get-AvmTerraformUnitTestProviderSource -Path $Fixture.Child -ModuleTargets $Fixture.Targets `
-                            -Options $Fixture.Options -ModuleProviderSources $modules[$Fixture.Child] -ModuleManifests $manifests)
-                }
-                if ($Failure -cne 'none') {
-                    $inspect | Should -Throw $ExpectedError
-                    $manifests.Count | Should -Be 0
-                }
-                else {
-                    $sources = & $inspect
-                    $manifests[$Fixture.Child] | Should -BeOfType ([string])
-                    $manifests[$Fixture.Child] | Should -BeExactly $Fixture.Options.EnvVars.AVM_TEST_FRESH_MANIFEST
-                    [System.IO.File]::ReadAllBytes($ManifestPath) | Should -Be $OriginalManifest
-                    (Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json).Modules.Key | Should -Not -Contain 'published'
-                    $parameters = @{
-                        Path                  = $Fixture.Child
-                        ModuleTargets         = $Fixture.Targets
-                        Options               = $Fixture.Options
-                        RequiredProviders     = @{ $Fixture.Child = @{} }
-                        ProviderSources       = @{ $Fixture.Child = $sources }
-                        ModuleProviderSources = $modules
-                        OriginalRequirements  = @{ $Fixture.Child = @{ modtm = @{ source = 'Azure/modtm'; version = '~> 0.3' } } }
-                        Plans                 = @{}
-                        PlanningPaths         = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-                    }
-                    { Get-AvmTerraformUnitTestModtmRequirementPlan @parameters -ModuleManifests @{} } |
-                        Should -Throw '*freshly inspected dependency manifest is missing*'
-                    $plan = Get-AvmTerraformUnitTestModtmRequirementPlan @parameters -ModuleManifests $manifests
-                    $plan.Arguments | Should -Contain 'unit_test_modtm_dependencies=["published"]'
-                    $parameters.RequiredProviders[$Fixture.Child].modtm.source | Should -BeExactly 'Azure/modtm'
-                    $parameters.RequiredProviders[$Fixture.Child].modtm.version | Should -BeExactly '~> 0.3'
-                    $manifests[$Fixture.Child] | Should -BeExactly $Fixture.Options.EnvVars.AVM_TEST_FRESH_MANIFEST
-                }
-                Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter {
-                    $ArgumentList -join '|' -ceq 'get|-no-color' -and [bool]$RetryNetworkFailure -and
-                    $WorkingDirectory -ceq $Fixture.Child
-                }
-                Should -Invoke Invoke-AvmTerraformInit -Exactly 0
-            }
-            [System.IO.File]::ReadAllBytes($manifestPath) | Should -Be $manifestBytes
-            [System.IO.File]::ReadAllBytes($lockPath) | Should -Be $lockBytes
-        }
-
         It 'rejects incomplete or unfamiliar tree output: <Shape>' -TestCases @(
             @{ Shape = 'no configuration header'; Text = '.' }
             @{ Shape = 'no root'; Text = 'Providers required by configuration:' }
@@ -726,278 +621,6 @@ locals = {
                 param($Text)
                 { ConvertFrom-AvmTerraformProviderTree -Text $Text -Path 'target' } |
                     Should -Throw '*Cannot inspect provider dependencies*'
-            }
-        }
-
-        Context 'JSON dependency safeguards' {
-            BeforeEach {
-                $dependency = Join-Path $script:fixture.Options.InspectionRoot 'regions'
-                $null = New-Item -ItemType Directory -Path $dependency -Force
-                $script:dependencyJsonPath = Join-Path $dependency 'locals.geo.codes.tf.json'
-                $source = 'registry.terraform.io/azure/modtm'
-                $script:dependencyParameters = @{
-                    Path                  = $script:fixture.Child
-                    ModuleTargets         = $script:fixture.Targets
-                    Options               = $script:fixture.Options
-                    RequiredProviders     = @{ $script:fixture.Child = @{} }
-                    ProviderSources       = @{ $script:fixture.Child = @($source) }
-                    ModuleProviderSources = @{ $script:fixture.Child = @{ regions = @($source) } }
-                    ModuleManifests       = @{
-                        $script:fixture.Child = ConvertTo-Json -Depth 5 -Compress -InputObject @{
-                            Modules = @(
-                                @{ Key = ''; Dir = '.' }
-                                @{ Key = 'regions'; Dir = $dependency; Version = '0.9.0' }
-                            )
-                        }
-                    }
-                    OriginalRequirements  = @{}
-                    Plans                 = @{}
-                    PlanningPaths         = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-                    BindDependencies      = $true
-                }
-                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-                    [pscustomobject]@{
-                        ExitCode = 0
-                        StdOut   = '{"regions":{"source":"Azure/avm-utl-regions/azurerm","mptf":{}}}'
-                        StdErr   = ''
-                    }
-                }
-                Mock Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring {
-                    @{ modtm = @{ source = 'azure/modtm'; version = '~> 0.3' } }
-                }
-            }
-
-            It 'preserves source, version and bindings for <Shape> without changing JSON' -TestCases @(
-                @{ Shape = 'region lookup data'; Json = '{"locals":{"geo_codes_by_name":{"eastus":"US"}}}' }
-                @{ Shape = 'multiple locals blocks'; Json = '{"locals":[{"region":"eastus"},{"code":"US"}]}' }
-                @{ Shape = 'local expressions'; Json = '{"locals":{"region":"${var.location}"}}' }
-                @{ Shape = 'provider-like local data'; Json = '{"locals":{"terraform":{"required_providers":{}},"provider":{"modtm":{}}}}' }
-                @{ Shape = 'empty configuration'; Json = '{}' }
-                @{ Shape = 'multiple JSON files'; Json = '{"locals":{}}'; AdditionalJson = '{"locals":{"region":"eastus"}}' }
-            ) {
-                param($Json, $AdditionalJson)
-                Set-Content -LiteralPath $script:dependencyJsonPath -Value $Json -Encoding utf8NoBOM
-                if ($AdditionalJson) {
-                    Set-Content -LiteralPath (Join-Path (Split-Path -Parent $script:dependencyJsonPath) 'extra.tf.json') `
-                        -Value $AdditionalJson -Encoding utf8NoBOM
-                }
-                $bytes = [System.IO.File]::ReadAllBytes($script:dependencyJsonPath)
-                InModuleScope Avm.Authoring -Parameters @{ Parameters = $script:dependencyParameters } {
-                    param($Parameters)
-                    $plan = Get-AvmTerraformUnitTestModtmRequirementPlan @Parameters
-                    $plan.Arguments | Should -Contain 'unit_test_modtm_dependencies=["regions"]'
-                    $requirement = $Parameters.RequiredProviders[$Parameters.Path].modtm
-                    $requirement.source | Should -BeExactly 'registry.terraform.io/azure/modtm'
-                    $requirement.version | Should -BeExactly '~> 0.3'
-                    Should -Invoke Get-AvmTerraformUnitTestRequiredProvider -Exactly 1
-                    Should -Invoke Invoke-AvmProcess -Exactly 0 -ParameterFilter { $ArgumentList[0] -ceq 'transform' }
-                    Should -Invoke Invoke-AvmTerraformInit -Exactly 0
-                }
-                [System.IO.File]::ReadAllBytes($script:dependencyJsonPath) | Should -Be $bytes
-            }
-
-            It 'uses the captured descendant graph without modifying unchanged files: <Failure>' -ForEach @(
-                @{ Failure = $false }
-                @{ Failure = $true }
-            ) {
-                param($Failure)
-                $parameters = $script:dependencyParameters
-                $config = Split-Path -Parent $script:dependencyJsonPath
-                $nested = Join-Path $config 'nested'
-                $null = New-Item -ItemType Directory -Path $nested
-                $json = Join-Path $nested 'lookup.tf.json'
-                Set-Content -LiteralPath $json -Encoding utf8NoBOM -Value $(if ($Failure) { '{"provider":{"modtm":{}}}' } else { '{"locals":{"region":"eastus"}}' })
-                $parameters.ModuleManifests[$parameters.Path] = ConvertTo-Json -Depth 5 -Compress -InputObject @{
-                    Modules = @(
-                        @{ Key = ''; Dir = '.' }
-                        @{ Key = 'regions'; Dir = $config }
-                        @{ Key = 'regions.nested'; Dir = $nested }
-                    )
-                }
-                $snapshot = $parameters.ModuleManifests[$parameters.Path]
-                $bytes = [IO.File]::ReadAllBytes($json)
-                InModuleScope Avm.Authoring -Parameters @{
-                    Parameters = $parameters; Config = $config; Nested = $nested; Failure = $Failure
-                } {
-                    param($Parameters, $Config, $Nested, $Failure)
-                    Mock Get-AvmTerraformUnitTestRequiredProvider {
-                        if ($Path -ceq $Nested) { return @{ modtm = @{ source = 'Azure/modtm'; version = '= 0.3.5' } } }
-                        return @{}
-                    }
-                    Mock Invoke-AvmProcess {
-                        $calls = if ($WorkingDirectory -ceq $Config) { '{"nested":{"source":"./nested","mptf":{}}}' }
-                        else { '{"regions":{"source":"./unchanged","mptf":{}}}' }
-                        [pscustomobject]@{ StdOut = $calls; ExitCode = 0; StdErr = '' }
-                    }
-                    if ($Failure) {
-                        { Get-AvmTerraformUnitTestModtmRequirementPlan @Parameters } |
-                            Should -Throw '*JSON dependency requires review*'
-                        $Parameters.Plans.Count | Should -Be 0
-                        $Parameters.RequiredProviders[$Parameters.Path].Contains('modtm') | Should -BeFalse
-                    }
-                    else {
-                        $plan = Get-AvmTerraformUnitTestModtmRequirementPlan @Parameters
-                        $plan.Arguments | Should -Contain 'unit_test_modtm_dependencies=[]'
-                        $Parameters.RequiredProviders[$Parameters.Path].modtm.version | Should -BeExactly '= 0.3.5'
-                        $Parameters.RequiredProviders[$Config].Contains('modtm') | Should -BeFalse
-                        $Parameters.Plans.Count | Should -Be 1
-                    }
-                    $Parameters.PlanningPaths.Count | Should -Be 0
-                    Should -Invoke Invoke-AvmProcess -Exactly 0 -ParameterFilter { $ArgumentList[0] -cne 'debug' }
-                    Should -Invoke Invoke-AvmTerraformInit -Exactly 0
-                }
-                [IO.File]::ReadAllBytes($json) | Should -Be $bytes
-                $parameters.ModuleManifests[$parameters.Path] | Should -BeExactly $snapshot
-            }
-
-            It 'rejects <Shape> before inspecting provider requirements or planning writes' -TestCases @(
-                @{ Shape = 'malformed JSON'; Json = '{' }
-                @{ Shape = 'empty JSON'; Json = '' }
-                @{ Shape = 'JSON comments'; Json = '{"locals":{/* comment */}}' }
-                @{ Shape = 'trailing commas'; Json = '{"locals":{},}' }
-                @{ Shape = 'null document'; Json = 'null' }
-                @{ Shape = 'scalar document'; Json = 'true' }
-                @{ Shape = 'array document'; Json = '[{"locals":{}}]' }
-                @{ Shape = 'null locals'; Json = '{"locals":null}' }
-                @{ Shape = 'scalar locals'; Json = '{"locals":"eastus"}' }
-                @{ Shape = 'malformed locals block array'; Json = '{"locals":[{},null]}' }
-                @{ Shape = 'miscased locals'; Json = '{"Locals":{}}' }
-                @{ Shape = 'provider requirements'; Json = '{"terraform":{"required_providers":{"modtm":{"source":"Azure/modtm"}}}}' }
-                @{ Shape = 'provider configurations'; Json = '{"provider":{"modtm":{"alias":"other"}}}' }
-                @{ Shape = 'module calls'; Json = '{"module":{"other":{"source":"../other"}}}' }
-                @{ Shape = 'resources'; Json = '{"resource":{"modtm_telemetry":{"other":{}}}}' }
-                @{ Shape = 'data sources'; Json = '{"data":{"modtm_module_source":{"other":{}}}}' }
-                @{ Shape = 'backend configuration'; Json = '{"terraform":{"backend":{"azurerm":{}}}}' }
-                @{ Shape = 'cloud configuration'; Json = '{"terraform":{"cloud":{"organization":"example"}}}' }
-                @{ Shape = 'mixed locals and provider configuration'; Json = '{"locals":{},"provider":{"modtm":{}}}' }
-                @{ Shape = 'unknown blocks'; Json = '{"unrecognized":{}}' }
-                @{ Shape = 'a second JSON file with provider overrides'; Json = '{"locals":{}}'; AdditionalJson = '{"terraform":{"required_providers":{}}}' }
-            ) {
-                param($Json, $AdditionalJson)
-                Set-Content -LiteralPath $script:dependencyJsonPath -Value $Json -Encoding utf8NoBOM
-                if ($AdditionalJson) {
-                    Set-Content -LiteralPath (Join-Path (Split-Path -Parent $script:dependencyJsonPath) 'extra_override.tf.json') `
-                        -Value $AdditionalJson -Encoding utf8NoBOM
-                }
-                $bytes = [System.IO.File]::ReadAllBytes($script:dependencyJsonPath)
-                InModuleScope Avm.Authoring -Parameters @{ Parameters = $script:dependencyParameters } {
-                    param($Parameters)
-                    { Get-AvmTerraformUnitTestModtmRequirementPlan @Parameters } |
-                        Should -Throw "*JSON dependency 'regions' requires review*"
-                    $Parameters.Plans.Count | Should -Be 0
-                    $Parameters.RequiredProviders[$Parameters.Path].Contains('modtm') | Should -BeFalse
-                    $Parameters.PlanningPaths.Count | Should -Be 0
-                    Should -Invoke Get-AvmTerraformUnitTestRequiredProvider -Exactly 0
-                    Should -Invoke Invoke-AvmProcess -Exactly 0 -ParameterFilter { $ArgumentList[0] -ceq 'transform' }
-                    Should -Invoke Invoke-AvmTerraformInit -Exactly 0
-                }
-                [System.IO.File]::ReadAllBytes($script:dependencyJsonPath) | Should -Be $bytes
-            }
-        }
-
-        It 'synthesizes only proven ModTM version constraints: <Case>' -TestCases @(
-            @{ Case = 'unchanged published dependency'; Versions = @('= 0.3.5'); Expected = '= 0.3.5' }
-            @{ Case = 'known local target'; Versions = @('~> 0.3'); Expected = '~> 0.3'; LocalTarget = $true }
-            @{ Case = 'already complete module binding'; Versions = @('= 0.3.5'); Expected = '= 0.3.5'; Bound = $true }
-            @{ Case = 'duplicate constraints'; Versions = @('>= 0.3.5', '>= 0.3.5'); Expected = '>= 0.3.5' }
-            @{ Case = 'intersected constraints'; Versions = @('>= 0.3.5', '< 0.4.0'); Expected = '< 0.4.0, >= 0.3.5' }
-            @{ Case = 'original version precedence'; Versions = @('= 0.3.5'); Expected = '~> 0.3'; OriginalVersion = '~> 0.3' }
-            @{ Case = 'blank original version'; Versions = @('= 0.3.5'); Expected = '= 0.3.5'; OriginalVersion = ' ' }
-            @{ Case = 'unrelated provider exclusion'; Versions = @('= 0.3.5'); Expected = '= 0.3.5'; Unrelated = $true }
-            @{ Case = 'authored versionless requirement'; Versions = @('= 0.3.5'); Existing = $true }
-            @{ Case = 'missing version proof'; Versions = @($null); Reject = $true }
-            @{ Case = 'whitespace version'; Versions = @(' '); Reject = $true }
-            @{ Case = 'nonliteral version'; Versions = @(42); Reject = $true }
-            @{ Case = 'computed version'; Versions = @('${var.version}'); Reject = $true }
-        ) {
-            param($Versions, $Expected, $LocalTarget = $false, $Bound = $false, $OriginalVersion,
-                $Unrelated = $false, $Existing = $false, $Reject = $false)
-            $caller = $script:fixture.Child
-            $source = 'registry.terraform.io/azure/modtm'
-            $required = @{ $caller = @{} }
-            $modules = @{ $caller = @{} }
-            $calls = @{}
-            $records = [System.Collections.Generic.List[object]]::new()
-            $records.Add(@{ Key = ''; Dir = '.' })
-            for ($index = 0; $index -lt $Versions.Count; $index++) {
-                $name = "dependency$index"
-                $dependency = if ($LocalTarget) {
-                    $script:fixture.Root
-                }
-                else {
-                    Join-Path -Path $caller -ChildPath '.terraform' -AdditionalChildPath 'modules', $name
-                }
-                $null = New-Item -ItemType Directory -Path $dependency -Force
-                $required[$dependency] = @{ modtm = @{ source = 'Azure/modtm' } }
-                if ($null -ne $Versions[$index]) { $required[$dependency].modtm.version = $Versions[$index] }
-                $modules[$caller][$name] = @($source)
-                $calls[$name] = @{ source = 'Azure/example/azurerm'; mptf = @{} }
-                if ($Bound) { $calls[$name].providers = '{ modtm = modtm }' }
-                $records.Add(@{ Key = $name; Dir = $dependency; Version = '0.1.0' })
-            }
-            if ($Unrelated) {
-                $modules[$caller].unrelated = @('registry.terraform.io/hashicorp/random')
-                $calls.unrelated = @{ source = 'Azure/unrelated/azurerm'; mptf = @{} }
-            }
-            $original = @{}
-            if ($OriginalVersion) {
-                $original[$caller] = @{ modtm = @{ source = 'Azure/modtm'; version = $OriginalVersion } }
-            }
-            if ($Existing) {
-                $required[$caller].modtm = @{ source = 'Azure/modtm' }
-            }
-            $parameters = @{
-                Path = $caller
-                ModuleTargets = $script:fixture.Targets
-                Options = $script:fixture.Options
-                RequiredProviders = $required
-                ProviderSources = @{ $caller = @($source) }
-                ModuleProviderSources = $modules
-                ModuleManifests = @{ $caller = (ConvertTo-Json -InputObject @{ Modules = $records.ToArray() } -Depth 5 -Compress) }
-                OriginalRequirements = $original
-                Plans = @{}
-                PlanningPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-                BindDependencies = $true
-            }
-            $script:fixture.Options.EnvVars['AVM_TEST_MODTM_CALLS'] = ConvertTo-Json -InputObject $calls -Depth 5 -Compress
-            Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-                [pscustomobject]@{ ExitCode = 0; StdOut = $EnvVars.AVM_TEST_MODTM_CALLS; StdErr = '' }
-            }
-            InModuleScope Avm.Authoring -Parameters @{
-                Parameters = $parameters; Expected = $Expected; Reject = $Reject; Caller = $caller
-            } {
-                param($Parameters, $Expected, $Reject, $Caller)
-                if ($Reject) {
-                    { Get-AvmTerraformUnitTestModtmRequirementPlan @Parameters } |
-                        Should -Throw '*version constraint*requires review*'
-                    $Parameters.Plans.Count | Should -Be 0
-                    $Parameters.RequiredProviders[$Caller].Contains('modtm') | Should -BeFalse
-                }
-                else {
-                    $plan = Get-AvmTerraformUnitTestModtmRequirementPlan @Parameters
-                    $plan.Arguments | Should -Contain $Parameters.Options.ProfileDirs['provider-restore']
-                    $plan.Arguments | Should -Not -Contain $Parameters.Options.ProfileDirs.module
-                    $encoded = @($plan.Arguments | Where-Object { $_ -like 'unit_test_modtm_requirement=*' })[0].
-                        Substring('unit_test_modtm_requirement='.Length)
-                    $body = ConvertFrom-Json -InputObject $encoded
-                    $requirement = $Parameters.RequiredProviders[$Caller].modtm
-                    $requirement['version'] | Should -BeExactly $Expected
-                    $requirement.source | Should -BeIn @('Azure/modtm', 'registry.terraform.io/azure/modtm')
-                    $attributes = "    source = `"$($requirement.source)`"`n"
-                    if ($Expected) { $attributes += "    version = `"$Expected`"`n" }
-                    if ($Parameters.RequiredProviders[$Caller].modtm.Contains('version')) {
-                        $body | Should -BeExactly "required_providers {`n  modtm = {`n$attributes  }`n}`n"
-                    }
-                    else {
-                        $body | Should -BeExactly ''
-                    }
-                    $body | Should -Not -Match '\\u003[ce]'
-                    if ($body) {
-                        $plan.Capabilities.Contains("dynamic_block_body == $encoded") | Should -BeTrue
-                    }
-                }
-                Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter { $ArgumentList[0] -ceq 'debug' }
-                Should -Invoke Invoke-AvmTerraformInit -Exactly 0
             }
         }
 
@@ -1135,11 +758,6 @@ Context 'migration decisions' {
             Invoke-UnitMigrationFixture -Fixture $script:fixture
             InModuleScope Avm.Authoring -Parameters @{ Fixture = $script:fixture } {
                 param($Fixture)
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans.Count -eq 1 -and
-                    $UnitTestPlans[0].TargetPaths.Count -eq 2 -and
-                    $UnitTestPlans[0].TargetPaths -ccontains $Fixture.Child
-                }
                 Should -Invoke Invoke-AvmProcess -Exactly 1 -ParameterFilter {
                     $ArgumentList[0] -eq 'transform' -and
                     $ArgumentList[2] -ceq $Fixture.Root -and
@@ -1151,972 +769,6 @@ Context 'migration decisions' {
                     $ArgumentList -join '|' -ceq ('clean-backup|--tf-dir|' + $Fixture.Root +
                         '|--test-file|' + $Fixture.Scope.RelativePath)
                 }
-            }
-        }
-
-        It 'accounts for retired identifier assertions and verifies their exact native rule' {
-            foreach ($run in $script:fixture.After.test.runs.Values) {
-                $run.assert = @(@{ mptf = @{ attributes = @{
-                                condition = 'length(modtm_telemetry.telemetry) == 0 && length(random_uuid.telemetry) == 0'
-                            } } })
-            }
-            Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-                [pscustomobject]@{ ExitCode = 0; StdOut = 'true'; StdErr = '' }
-            } -ParameterFilter { $ArgumentList[0] -eq 'debug' }
-            Invoke-UnitMigrationFixture -Fixture $script:fixture
-            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                $UnitTestPlans[0].TelemetryCountMigration.ReferenceCount -eq 2 -and
-                $UnitTestPlans[0].RetiredProviderReferences.random -eq 2 -and
-                $UnitTestPlans[0].MockMigrationValidated
-            }
-            Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                $ArgumentList[0] -eq 'debug' -and
-                $ArgumentList -ccontains 'migrate_telemetry_counts=true' -and
-                $ArgumentList[-1].Contains('telemetry_counts["counts"].regex') -and
-                $ArgumentList[-1].Contains('telemetry_counts["counts"].replacement')
-            }
-            Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                $ArgumentList[0] -eq 'transform' -and $ArgumentList -ccontains 'migrate_telemetry_counts=true'
-            }
-        }
-
-        It 'preserves an unchanged explicit ModTM requirement in a repository test fixture' {
-            $fixtureTarget = Join-Path $script:fixture.Root 'tests' 'unit' 'fixtures' 'published'
-            $null = New-Item -ItemType Directory -Path $fixtureTarget -Force
-            Set-Content -LiteralPath (Join-Path $fixtureTarget 'main.tf') -Encoding utf8NoBOM -Value 'terraform {}'
-            foreach ($state in @($script:fixture.Before, $script:fixture.After)) {
-                $state.test.run_modules.child = @{ kind = 'local'; dir = $fixtureTarget }
-                $state.modules[$fixtureTarget] = @{ variables = @{ location = @{ required = $true } } }
-                $state.test.mock_providers.random = @{ mptf = @{ is_empty = $true } }
-            }
-            $script:fixture.Snapshots[0].Before = $script:fixture.Before
-            $script:fixture.Snapshots[0] | Add-Member -NotePropertyName ProviderRequirements -NotePropertyValue @{
-                $script:fixture.Root = @{
-                    azapi = @{ source = 'Azure/azapi'; version = '~> 2.12' }
-                    random = @{ source = 'hashicorp/random'; version = '~> 3.6' }
-                }
-                $fixtureTarget = @{
-                    azapi = @{ source = 'Azure/azapi'; version = '~> 2.12' }
-                    modtm = @{ source = 'Azure/modtm'; version = '~> 0.3' }
-                    random = @{ source = 'hashicorp/random'; version = '~> 3.6' }
-                }
-            }
-            $script:fixture.Snapshots[0] | Add-Member -NotePropertyName ProviderSources -NotePropertyValue @{
-                $script:fixture.Root = @(
-                    'registry.terraform.io/azure/azapi', 'registry.terraform.io/hashicorp/random'
-                )
-                $fixtureTarget = @(
-                    'registry.terraform.io/azure/azapi', 'registry.terraform.io/azure/modtm',
-                    'registry.terraform.io/hashicorp/random'
-                )
-            }
-            Mock Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring {
-                $script:fixture.Snapshots[0].ProviderRequirements[$Path]
-            }
-            Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                $script:fixture.Snapshots[0].ProviderSources[$Path]
-            }
-            Mock Test-AvmTerraformScopedRandomProviderInUse -ModuleName Avm.Authoring { $true }
-
-            Invoke-UnitMigrationFixture -Fixture $script:fixture
-            Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                $ArgumentList[0] -eq 'transform' -and
-                @($ArgumentList | Where-Object { $_ -like 'provider_mock_bindings=*' }).Count -eq 0
-            }
-            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                $UnitTestPlans[0].ProviderMockBindings.Count -eq 0 -and $UnitTestPlans[0].MockMigrationValidated
-            }
-        }
-
-        It 'rejects an unsupported count rule before cleanup: <Response>' -TestCases @(
-            @{ Response = 'false' }
-            @{ Response = '{}' }
-            @{ Response = 'invalid JSON' }
-        ) {
-            param($Response)
-            $script:fixture.After.test.runs.root.assert = @(
-                @{ mptf = @{ attributes = @{ condition = 'length(random_uuid.telemetry) == 1' } } })
-            $script:fixture.Options.EnvVars['AVM_TEST_CAPABILITY_RESPONSE'] = $Response
-            Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-                [pscustomobject]@{ ExitCode = 0; StdOut = $EnvVars['AVM_TEST_CAPABILITY_RESPONSE']; StdErr = '' }
-            } -ParameterFilter { $ArgumentList[0] -eq 'debug' }
-            { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*telemetry count assertions*'
-            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-            Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0 -ParameterFilter {
-                $ArgumentList[0] -in @('transform', 'clean-backup')
-            }
-        }
-
-        It 'rejects unsupported identifier use before retiring any alias or backup' {
-            $script:fixture.After.test.mock_providers = @{
-                'azapi.unit' = New-CustomTelemetryMock -Alias unit -Defaults @{ subscription_resource_id = '/subscriptions/00000000-0000-0000-0000-000000000000' }
-                'modtm.unit' = New-UnitProviderAlias -Provider modtm
-                'random.unit' = New-UnitProviderAlias -Provider random
-            }
-            foreach ($run in $script:fixture.After.test.runs.Values) {
-                $run.mptf.attributes.providers = '{ azapi = azapi.unit, modtm = modtm.unit, random = random.unit }'
-            }
-            $script:fixture.After.test.runs.root.assert = @(@{
-                    mptf = @{ attributes = @{ condition = 'length(random_uuid.telemetry[0].result) == 36' } }
-                })
-            Mock Test-AvmTerraformScopedRandomProviderInUse -ModuleName Avm.Authoring { $false }
-            Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring { @('registry.terraform.io/azure/azapi') }
-            Mock Invoke-AvmProcess -ModuleName Avm.Authoring { [pscustomobject]@{ ExitCode = 0; StdOut = 'true'; StdErr = '' } }
-            { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*before any mock retirement*'
-            Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0 -ParameterFilter {
-                $ArgumentList[0] -in @('transform', 'clean-backup')
-            }
-            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-        }
-
-        It 'restores all cleanup test bytes after alias retirement and a late <FailureStep> failure' -TestCases @(
-            @{ FailureStep = 'transform' }
-            @{ FailureStep = 'clean-backup' }
-            @{ FailureStep = 'rollback' }
-        ) {
-            param($FailureStep)
-            $script:fixture.After.test.mock_providers = @{
-                'azapi.unit' = New-CustomTelemetryMock -Alias unit -Defaults @{ subscription_id = '00000000-0000-0000-0000-000000000000' }
-                'modtm.unit' = New-UnitProviderAlias -Provider modtm
-                'random.unit' = New-UnitProviderAlias -Provider random
-            }
-            foreach ($run in $script:fixture.After.test.runs.Values) {
-                $run.mptf.attributes.providers = '{ azapi = azapi.unit, modtm = modtm.unit, random = random.unit }'
-            }
-            $script:fixture.Options.EnvVars['AVM_TEST_FILE'] = $script:fixture.Scope.File.FullName
-            $script:fixture.Options.EnvVars['AVM_TEST_FAILURE_STEP'] = $FailureStep
-            $extraPath = Join-Path $script:fixture.Root 'tests' 'integration' 'authored.tftest.hcl'
-            $null = New-Item -ItemType Directory -Path (Split-Path -Parent $extraPath) -Force
-            $extraContent = "mock_provider `"modtm`" {}`r`n# Keep this unrelated authored test.`r`n"
-            [System.IO.File]::WriteAllText($extraPath, $extraContent, [System.Text.UTF8Encoding]::new($false))
-            $extraBytes = [System.IO.File]::ReadAllBytes($extraPath)
-            $content = "mock_provider `"azapi`" { alias = `"unit`" }`r`n" +
-            "mock_provider `"modtm`" { alias = `"unit`" }`r`n" +
-            "mock_provider `"random`" { alias = `"unit`" }`r`n" +
-            "run `"root`" { providers = { azapi = azapi.unit, modtm = modtm.unit, random = random.unit } }`r`n"
-            $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($content)
-            Mock Test-AvmTerraformScopedRandomProviderInUse -ModuleName Avm.Authoring { $false }
-            Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring { @('registry.terraform.io/azure/azapi') }
-            Mock Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring {
-                $path = Join-Path $Root 'tests' 'integration' 'authored.tftest.hcl'
-                [System.IO.File]::WriteAllText($path, 'cleanup changed the integration test')
-            }
-            if ($FailureStep -ceq 'rollback') {
-                Mock Restore-AvmFileSnapshot -ModuleName Avm.Authoring
-            }
-            Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-                if ($ArgumentList[0] -eq 'transform') {
-                    if ($ArgumentList -contains 'telemetry_subscription_resource_ids={"azapi.unit":"/subscriptions/00000000-0000-0000-0000-000000000000"}') {
-                        $EnvVars['AVM_TEST_MIGRATION_UPDATED'] = 'true'
-                        if ($EnvVars.AVM_TEST_FAILURE_STEP -cin @('transform', 'rollback')) {
-                            throw [System.InvalidOperationException]::new('late native failure')
-                        }
-                    }
-                    [System.IO.File]::WriteAllText($EnvVars.AVM_TEST_FILE, 'aliases retired')
-                }
-                if ($ArgumentList[0] -eq 'clean-backup' -and
-                    $EnvVars.AVM_TEST_FAILURE_STEP -ceq 'clean-backup' -and
-                    $EnvVars['AVM_TEST_MIGRATION_UPDATED'] -ceq 'true') {
-                    throw [System.InvalidOperationException]::new('late native failure')
-                }
-                [pscustomobject]@{ ExitCode = 0; StdOut = 'true'; StdErr = '' }
-            }
-            if ($FailureStep -ceq 'rollback') {
-                { Invoke-UnitMigrationFixture -Fixture $script:fixture -TestContent $content } |
-                    Should -Throw '*could not restore the original test bytes*'
-                Should -Invoke Restore-AvmFileSnapshot -ModuleName Avm.Authoring -Exactly 1
-            }
-            else {
-                { Invoke-UnitMigrationFixture -Fixture $script:fixture -TestContent $content } | Should -Throw '*late native failure*'
-                [System.IO.File]::ReadAllBytes($script:fixture.Scope.File.FullName) | Should -Be $bytes
-                [System.IO.File]::ReadAllBytes($extraPath) | Should -Be $extraBytes
-            }
-            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1
-            Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                $ArgumentList[0] -eq 'transform' -and
-                @($ArgumentList | Where-Object { $_ -like 'retired_mock_provider_names=*' }).Count -eq 1 -and
-                @($ArgumentList | Where-Object { $_ -like 'telemetry_subscription_resource_ids=*' }).Count -eq 0
-            }
-        }
-
-        Context 'preserved local provider bindings' {
-            BeforeEach {
-                $requirements = @{}
-                $sources = @{}
-                foreach ($target in $script:fixture.Targets) {
-                    $script:fixture.Before.modules[$target.Path].variables.location = @{ required = $true }
-                    $requirements[$target.Path] = @{
-                        alz = @{ source = 'azure/alz'; version = '~> 0.21' }
-                        azapi = @{ source = 'Azure/azapi'; version = '~> 2.12' }
-                        modtm = @{ source = 'azure/modtm'; version = '~> 0.3' }
-                        random = @{ source = 'hashicorp/random'; version = '~> 3.6' }
-                        time = @{ source = 'hashicorp/time'; version = '~> 0.9' }
-                    }
-                    $sources[$target.Path] = @(
-                        'registry.terraform.io/azure/alz', 'registry.terraform.io/azure/azapi',
-                        'registry.terraform.io/azure/modtm', 'registry.terraform.io/hashicorp/random',
-                        'registry.terraform.io/hashicorp/time'
-                    )
-                }
-                foreach ($test in @($script:fixture.Before.test, $script:fixture.After.test)) {
-                    $test.providers.alz = @{
-                        mptf = @{
-                            is_empty = $false
-                            attributes = @{ library_references = @(@{ custom_url = './tests/unit/library' }) }
-                            block_type = 'provider'
-                            block_labels = @('alz')
-                            block_address = 'provider.alz'
-                        }
-                    }
-                    $test.mock_providers.modtm = @{ mptf = @{ is_empty = $true } }
-                }
-                $script:fixture.Snapshots[0] | Add-Member -NotePropertyName ProviderRequirements -NotePropertyValue $requirements
-                $script:fixture.Snapshots[0] | Add-Member -NotePropertyName ProviderSources -NotePropertyValue $sources
-                $script:fixture.Options.EnvVars['AVM_TEST_LIBRARY_SOURCE'] = 'azure/alz'
-                Mock Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring {
-                    @{
-                        alz = @{ source = $Options.EnvVars['AVM_TEST_LIBRARY_SOURCE']; version = '~> 0.21' }
-                        azapi = @{ source = 'Azure/azapi'; version = '~> 2.12' }
-                        time = @{ source = 'hashicorp/time'; version = '~> 0.9' }
-                    }
-                }
-                Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                    @(
-                        "registry.terraform.io/$($Options.EnvVars['AVM_TEST_LIBRARY_SOURCE'])", 'registry.terraform.io/azure/azapi',
-                        'registry.terraform.io/azure/modtm', 'registry.terraform.io/hashicorp/random',
-                        'registry.terraform.io/hashicorp/time'
-                    )
-                }
-                Mock Get-AvmTerraformUnitTestModtmRequirementPlan -ModuleName Avm.Authoring {
-                    $RequiredProviders[$Path].modtm = @{ source = 'azure/modtm'; version = '~> 0.3' }
-                }
-                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-                    [pscustomobject]@{ ExitCode = 0; StdOut = 'true'; StdErr = '' }
-                }
-            }
-
-            Context 'built-in mock preservation' {
-                BeforeEach {
-                    foreach ($test in @($script:fixture.Before.test, $script:fixture.After.test)) {
-                        $test.mock_providers.terraform = @{ mptf = @{ is_empty = $true } }
-                    }
-                    Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                        @(
-                            'registry.terraform.io/azure/alz', 'registry.terraform.io/azure/azapi',
-                            'registry.terraform.io/azure/modtm', 'registry.terraform.io/hashicorp/random',
-                            'registry.terraform.io/hashicorp/time', 'terraform.io/builtin/terraform'
-                        )
-                    }
-                }
-
-                It 'preserves a proven built-in mock in a <Mapping> map' -TestCases @(
-                    @{ Mapping = 'implicit default'; Authored = $false }
-                    @{ Mapping = 'complete authored'; Authored = $true }
-                ) {
-                    param($Authored)
-                    if ($Authored) {
-                        foreach ($test in @($script:fixture.Before.test, $script:fixture.After.test)) {
-                            foreach ($run in $test.runs.Values) {
-                                $run.mptf.attributes.providers = '{ alz = alz, azapi = azapi, modtm = modtm, terraform = terraform }'
-                            }
-                        }
-                    }
-                    Invoke-UnitMigrationFixture -Fixture $script:fixture
-                    Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                        $UnitTestPlans[0].ProviderMockBindings.Count -eq 0 -and $UnitTestPlans[0].MockMigrationValidated
-                    }
-                }
-
-                It 'does not invent a built-in mock for an existing real built-in default' {
-                    foreach ($test in @($script:fixture.Before.test, $script:fixture.After.test)) {
-                        $test.mock_providers.Remove('terraform')
-                    }
-                    Invoke-UnitMigrationFixture -Fixture $script:fixture
-                    Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                        $UnitTestPlans[0].ProviderMockBindings.Count -eq 0
-                    }
-                }
-
-                It 'rejects an authored map that omits the built-in mock without repairing its intent' {
-                    foreach ($test in @($script:fixture.Before.test, $script:fixture.After.test)) {
-                        $test.runs.root.mptf.attributes.providers = '{ alz = alz, azapi = azapi, modtm = modtm }'
-                    }
-                    { Invoke-UnitMigrationFixture -Fixture $script:fixture } |
-                        Should -Throw '*introduced providers need default mocks or complete known alias bindings*'
-                    Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-                    Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-                }
-            }
-
-            It 'preserves real local bindings after utility ModTM retirement' {
-                Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                    @(
-                        'registry.terraform.io/azure/alz', 'registry.terraform.io/azure/azapi',
-                        'registry.terraform.io/hashicorp/random', 'registry.terraform.io/hashicorp/time'
-                    )
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    -not $UnitTestPlans[0].RetainModtmMock -and $UnitTestPlans[0].MockMigrationValidated
-                }
-            }
-
-            It 'accepts fully mocked bindings after utility ModTM retirement' {
-                foreach ($test in @($script:fixture.Before.test, $script:fixture.After.test)) {
-                    $test.providers.Clear()
-                    foreach ($name in @('alz', 'random', 'time')) {
-                        $test.mock_providers[$name] = @{ mptf = @{ is_empty = $true } }
-                    }
-                }
-                Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                    @(
-                        'registry.terraform.io/azure/alz', 'registry.terraform.io/azure/azapi',
-                        'registry.terraform.io/hashicorp/random', 'registry.terraform.io/hashicorp/time'
-                    )
-                }
-                Mock Test-AvmTerraformScopedRandomProviderInUse -ModuleName Avm.Authoring { $true }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-            }
-
-            It 'snapshots configuration sources before adding mappings to implicit mixed-provider runs' {
-                InModuleScope Avm.Authoring -Parameters @{ Fixture = $script:fixture } {
-                    param($Fixture)
-                    Mock Get-AvmTerraformTestFileScope { $Fixture.Scope }
-                    $snapshots = @(Get-AvmTerraformUnitTestSnapshot -Root $Fixture.Root `
-                            -ModuleTargets $Fixture.Targets -Options $Fixture.Options)
-                    $snapshots[0].ProviderSources.Keys | Should -HaveCount 2
-                    $snapshots[0].ProviderSources[$Fixture.Root] | Should -Contain 'registry.terraform.io/azure/alz'
-                    Should -Invoke Get-AvmTerraformUnitTestProviderSource -Exactly 2
-                }
-            }
-
-            It 'preserves the real library configuration and implicit local defaults without generating mappings' {
-                $before = $script:fixture.After.test | ConvertTo-Json -Depth 20 -Compress
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                ($script:fixture.After.test | ConvertTo-Json -Depth 20 -Compress) | Should -BeExactly $before
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].RetainModtmMock -and
-                    $UnitTestPlans[0].ProviderMockBindings.Count -eq 0 -and $UnitTestPlans[0].MockMigrationValidated
-                }
-            }
-
-            It 'preserves implicit dependency defaults without restoring unused root requirements' {
-                foreach ($target in $script:fixture.Targets) {
-                    $script:fixture.Snapshots[0].ProviderRequirements[$target.Path].Remove('random')
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].ProviderMockBindings.Count -eq 0 -and $UnitTestPlans[0].MockMigrationValidated
-                }
-            }
-
-            It 'preserves an authored same-provider <Binding> library mapping without rewriting it' -TestCases @(
-                @{ Binding = 'default'; Alias = $false }
-                @{ Binding = 'literal alias'; Alias = $true }
-            ) {
-                param($Alias)
-                $reference = if ($Alias) { 'alz.library' } else { 'alz' }
-                foreach ($test in @($script:fixture.Before.test, $script:fixture.After.test)) {
-                    if ($Alias) {
-                        $test.providers[$reference] = $test.providers.alz
-                        $test.providers.Remove('alz')
-                        $test.providers[$reference].mptf.attributes.alias = 'library'
-                        $test.providers[$reference].mptf.block_address = 'provider.alz.library'
-                    }
-                    foreach ($run in $test.runs.Values) {
-                        $run.mptf.attributes.providers = "{ alz = $reference /* local fixture */, azapi = azapi, modtm = modtm }"
-                    }
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].ProviderMockBindings.Count -eq 0 -and $UnitTestPlans[0].MockMigrationValidated
-                }
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-            }
-
-            It 'adds only the introduced AzAPI binding to a proven mixed-provider mapping' {
-                foreach ($target in $script:fixture.Targets) {
-                    $script:fixture.Snapshots[0].ProviderRequirements[$target.Path].Remove('azapi')
-                    $script:fixture.Snapshots[0].ProviderSources[$target.Path] =
-                        @($script:fixture.Snapshots[0].ProviderSources[$target.Path] | Where-Object { $_ -notlike '*/azapi' })
-                }
-                foreach ($test in @($script:fixture.Before.test, $script:fixture.After.test)) {
-                    foreach ($run in $test.runs.Values) {
-                        $run.mptf.attributes.providers = '{ alz = alz /* local fixture */, modtm = modtm }'
-                    }
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].ProviderMockBindings.root -ceq
-                    "{ alz = alz /* local fixture */, modtm = modtm `n  azapi = azapi`n}"
-                }
-            }
-
-            It 'rejects <Unsafe> without changing any test or relaxing Azure mock coverage' -TestCases @(
-                @{ Unsafe = 'an unknown library source' }
-                @{ Unsafe = 'an unapproved real provider implementation' }
-                @{ Unsafe = 'missing original configuration proof' }
-                @{ Unsafe = 'source proof belonging only to another run' }
-                @{ Unsafe = 'a newly declared real library provider' }
-                @{ Unsafe = 'an unknown real alias' }
-                @{ Unsafe = 'inconsistent real provider identity' }
-                @{ Unsafe = 'incomplete native real provider metadata' }
-                @{ Unsafe = 'an aliased provider requirement' }
-                @{ Unsafe = 'a remote library reference' }
-                @{ Unsafe = 'parent traversal in a library reference' }
-                @{ Unsafe = 'a computed library reference' }
-                @{ Unsafe = 'a changed library provider version' }
-                @{ Unsafe = 'a real Azure provider' }
-                @{ Unsafe = 'a real Azure provider under a library name' }
-                @{ Unsafe = 'an aliased target key' }
-                @{ Unsafe = 'a cross-provider binding' }
-                @{ Unsafe = 'an omitted required Azure mock' }
-                @{ Unsafe = 'an omitted required dependency mock' }
-                @{ Unsafe = 'an originally omitted library binding' }
-                @{ Unsafe = 'a mocked provider changed to real' }
-                @{ Unsafe = 'a newly introduced unmocked local provider' }
-            ) {
-                param($Unsafe)
-                $snapshot = $script:fixture.Snapshots[0]
-                switch ($Unsafe) {
-                    'an unknown library source' {
-                        $snapshot.ProviderRequirements[$script:fixture.Root].alz.source = 'untrusted/alz'
-                    }
-                    'an unapproved real provider implementation' {
-                        $snapshot.ProviderRequirements[$script:fixture.Root].alz.source = 'untrusted/alz'
-                        $snapshot.ProviderSources[$script:fixture.Root] += 'registry.terraform.io/untrusted/alz'
-                        $script:fixture.Options.EnvVars['AVM_TEST_LIBRARY_SOURCE'] = 'untrusted/alz'
-                    }
-                    'missing original configuration proof' { $snapshot.ProviderSources.Clear() }
-                    'source proof belonging only to another run' { $snapshot.ProviderSources.Remove($script:fixture.Root) }
-                    'a newly declared real library provider' { $script:fixture.Before.test.providers.Clear() }
-                    'an unknown real alias' {
-                        $script:fixture.After.test.runs.root.mptf.attributes.providers =
-                            '{ alz = alz.unknown, azapi = azapi, modtm = modtm }'
-                    }
-                    'inconsistent real provider identity' {
-                        $script:fixture.Before.test.providers.alz.mptf.block_labels = @('azapi')
-                    }
-                    'incomplete native real provider metadata' {
-                        $script:fixture.Before.test.providers.alz.mptf.Remove('is_empty')
-                    }
-                    'an aliased provider requirement' {
-                        $snapshot.ProviderRequirements[$script:fixture.Root].alz.configuration_aliases = @('alz.other')
-                    }
-                    'a remote library reference' {
-                        $script:fixture.Before.test.providers.alz.mptf.attributes.library_references[0].custom_url = 'https://example.test/library'
-                    }
-                    'parent traversal in a library reference' {
-                        $script:fixture.Before.test.providers.alz.mptf.attributes.library_references[0].custom_url = './../library'
-                    }
-                    'a computed library reference' {
-                        $script:fixture.Before.test.providers.alz.mptf.attributes.library_references[0].custom_url = './${var.library}'
-                    }
-                    'a changed library provider version' {
-                        $snapshot.ProviderRequirements[$script:fixture.Root].alz.version = '~> 0.20'
-                    }
-                    'a real Azure provider' { $script:fixture.After.test.providers.azapi = @{} }
-                    'a real Azure provider under a library name' {
-                        $snapshot.ProviderRequirements[$script:fixture.Root].alz.source = 'Azure/azapi'
-                        $script:fixture.Options.EnvVars['AVM_TEST_LIBRARY_SOURCE'] = 'Azure/azapi'
-                    }
-                    'an aliased target key' {
-                        $script:fixture.After.test.runs.root.mptf.attributes.providers =
-                            '{ alz.library = alz, azapi = azapi, modtm = modtm }'
-                    }
-                    'a cross-provider binding' {
-                        $script:fixture.After.test.runs.root.mptf.attributes.providers =
-                            '{ alz = azapi, azapi = azapi, modtm = modtm }'
-                    }
-                    'an omitted required Azure mock' {
-                        $script:fixture.After.test.runs.root.mptf.attributes.providers = '{ alz = alz, modtm = modtm }'
-                    }
-                    'an omitted required dependency mock' {
-                        $script:fixture.After.test.runs.root.mptf.attributes.providers = '{ alz = alz, azapi = azapi }'
-                    }
-                    'an originally omitted library binding' {
-                        foreach ($test in @($script:fixture.Before.test, $script:fixture.After.test)) {
-                            $test.runs.root.mptf.attributes.providers = '{ azapi = azapi, modtm = modtm }'
-                        }
-                    }
-                    'a mocked provider changed to real' {
-                        $script:fixture.Before.test.mock_providers.alz = @{ mptf = @{ is_empty = $true } }
-                    }
-                    'a newly introduced unmocked local provider' {
-                        $snapshot.ProviderSources[$script:fixture.Root] =
-                            @($snapshot.ProviderSources[$script:fixture.Root] | Where-Object { $_ -notlike '*/time' })
-                    }
-                }
-                { Invoke-UnitMigrationFixture -Fixture $script:fixture } |
-                    Should -Throw '*introduced providers need default mocks or complete known alias bindings*'
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-            }
-        }
-
-        Context 'retained random mock bindings' {
-            BeforeEach {
-                foreach ($target in $script:fixture.Targets) {
-                    $script:fixture.Before.modules[$target.Path].variables.location = @{ required = $true }
-                }
-                $script:fixture.After.test.mock_providers.random = @{
-                    mptf = @{ is_empty = $false; attributes = @{} }
-                }
-                Mock Test-AvmTerraformScopedRandomProviderInUse -ModuleName Avm.Authoring { $true }
-                Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                    @('registry.terraform.io/azure/azapi', 'registry.terraform.io/hashicorp/random')
-                }
-                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-                    [pscustomobject]@{ ExitCode = 0; StdOut = 'true'; StdErr = '' }
-                } -ParameterFilter { $ArgumentList[0] -eq 'debug' }
-            }
-
-            It 'binds all retained mocks only in the selected target without its own requirement' {
-                $script:fixture.After.test.mock_providers.azurerm = @{ mptf = @{ is_empty = $true } }
-                $script:fixture.Options.EnvVars['AVM_TEST_OWNER_PATH'] = $script:fixture.Root
-                Mock Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring {
-                    if ($Path -ceq $Options.EnvVars['AVM_TEST_OWNER_PATH']) {
-                        return @{ azapi = @{ source = 'Azure/azapi' }; random = @{ source = 'hashicorp/random' } }
-                    }
-                    return @{ azapi = @{ source = 'Azure/azapi' } }
-                }
-                Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                    @('registry.terraform.io/azure/azapi', 'registry.terraform.io/hashicorp/random', 'registry.terraform.io/hashicorp/azurerm')
-                }
-                $before = $script:fixture.After.test | ConvertTo-Json -Depth 20 -Compress
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                ($script:fixture.After.test | ConvertTo-Json -Depth 20 -Compress) | Should -BeExactly $before
-                Should -Invoke Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring -Exactly 2
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $ArgumentList[0] -eq 'transform' -and
-                    $ArgumentList -ccontains ('provider_mock_bindings=' +
-                        (ConvertTo-Json -InputObject @{ child = "{`n  azapi = azapi`n  azurerm = azurerm`n  random = random`n}" } -Compress))
-                }
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $ArgumentList[0] -eq 'debug' -and
-                    $ArgumentList[-1].Contains('provider_mocks["child"].dynamic_block_body')
-                }
-            }
-
-            It 'includes the replacement AzAPI mock without binding the retired ModTM mock' {
-                $script:fixture.After.test.mock_providers.Remove('azapi')
-                $script:fixture.After.test.mock_providers.modtm = @{ mptf = @{ is_empty = $true } }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $ArgumentList[0] -eq 'transform' -and
-                    @($ArgumentList | Where-Object {
-                            $_ -like 'provider_mock_bindings=*' -and
-                            $_.Contains('azapi = azapi') -and $_.Contains('random = random') -and -not $_.Contains('modtm')
-                        }).Count -eq 1
-                }
-            }
-
-            It 'leaves direct random requirements and their implicit bindings alone' {
-                Mock Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring {
-                    @{ azapi = @{ source = 'Azure/azapi' }; random = @{ source = 'hashicorp/random' } }
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-            }
-
-            It 'does not retain or bind obsolete empty random mocks' {
-                Mock Test-AvmTerraformScopedRandomProviderInUse -ModuleName Avm.Authoring { $false }
-                $script:fixture.After.test.mock_providers.random.mptf.is_empty = $true
-                Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                    @('registry.terraform.io/azure/azapi')
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring -Exactly 2
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-            }
-
-            It 'does not impose mappings on uninstrumented targets' {
-                foreach ($target in $script:fixture.Targets) {
-                    $target.Profiles = @('module', 'common')
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring -Exactly 0
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-            }
-
-            It 'preserves complete authored or previously generated mappings' {
-                foreach ($run in $script:fixture.After.test.runs.Values) {
-                    $run.mptf.attributes.providers = '{ random = random, azapi = azapi }'
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-            }
-
-            It 'does not bind a random mock to a target that only uses AzAPI' {
-                Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                    @('registry.terraform.io/azure/azapi')
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-            }
-
-            It 'excludes a mock used only by another target' {
-                $script:fixture.After.test.mock_providers.time = @{ mptf = @{ is_empty = $true } }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $ArgumentList[0] -eq 'transform' -and
-                    @($ArgumentList | Where-Object { $_ -like 'provider_mock_bindings=*' -and $_.Contains('time') }).Count -eq 0
-                }
-            }
-
-            It 'rejects unsafe bindings before changing any test file: <Unsafe>' -TestCases @(
-                @{ Unsafe = 'random alias' }
-                @{ Unsafe = 'unrelated alias' }
-                @{ Unsafe = 'real random' }
-                @{ Unsafe = 'real unrelated' }
-                @{ Unsafe = 'partial mapping' }
-                @{ Unsafe = 'remapped mapping' }
-                @{ Unsafe = 'missing AzAPI mock' }
-            ) {
-                param($Unsafe)
-                switch ($Unsafe) {
-                    'random alias' { $script:fixture.After.test.mock_providers['random.alternate'] = @{ mptf = @{ is_empty = $true } } }
-                    'unrelated alias' { $script:fixture.After.test.mock_providers['time.alternate'] = @{ mptf = @{ is_empty = $true } } }
-                    'real random' { $script:fixture.After.test.providers.random = @{} }
-                    'real unrelated' { $script:fixture.After.test.providers.time = @{} }
-                    'partial mapping' { $script:fixture.After.test.runs.root.mptf.attributes.providers = '{ random = random }' }
-                    'remapped mapping' { $script:fixture.After.test.runs.root.mptf.attributes.providers = '{ random = random, azapi = azapi.alternate }' }
-                    'missing AzAPI mock' { $script:fixture.After.test.mock_providers.Remove('azapi') }
-                }
-                { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*Cannot automatically migrate unit test*'
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-            }
-
-            It 'rejects unsupported native mapping capabilities before cleanup' -TestCases @(
-                @{ Response = 'false' }
-                @{ Response = '{}' }
-                @{ Response = 'null' }
-                @{ Response = 'invalid JSON' }
-            ) {
-                param($Response)
-                $script:fixture.Options.EnvVars['AVM_TEST_CAPABILITY_RESPONSE'] = $Response
-                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-                    [pscustomobject]@{ ExitCode = 0; StdOut = $EnvVars['AVM_TEST_CAPABILITY_RESPONSE']; StdErr = '' }
-                } -ParameterFilter { $ArgumentList[0] -eq 'debug' }
-                { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*provider bindings*'
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0 -ParameterFilter {
-                    $ArgumentList[0] -in @('transform', 'clean-backup')
-                }
-            }
-
-            It 'does not change provider bindings under WhatIf' {
-                Invoke-UnitMigrationFixture -Fixture $script:fixture -WhatIf
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-            }
-        }
-
-        Context 'retained ModTM mock bindings' {
-            BeforeEach {
-                foreach ($target in $script:fixture.Targets) {
-                    $script:fixture.Before.modules[$target.Path].variables.location = @{ required = $true }
-                }
-                $script:fixture.After.test.mock_providers.modtm = @{ mptf = @{ is_empty = $true } }
-                Mock Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring {
-                    @{ azapi = @{ source = 'Azure/azapi' }; modtm = @{ source = 'Azure/modtm' } }
-                }
-                Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                    @('registry.terraform.io/azure/azapi', 'registry.terraform.io/azure/modtm')
-                }
-                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-                    [pscustomobject]@{ ExitCode = 0; StdOut = 'true'; StdErr = '' }
-                }
-            }
-
-            It 'retains direct ModTM requirements and complete explicit mock mappings' {
-                foreach ($run in $script:fixture.After.test.runs.Values) {
-                    $run.mptf.attributes.providers = '{ azapi = azapi, modtm = modtm }'
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].RetainModtmMock -and
-                    $UnitTestPlans[0].ProviderMockBindings.Count -eq 0 -and
-                    $UnitTestPlans[0].RetainedProviderReferences.modtm -eq 2 -and
-                    $UnitTestPlans[0].RetiredProviderReferences.modtm -eq 0
-                }
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-            }
-
-            It 'retires only a legacy ModTM source mock that its owning module cannot bind' {
-                $script:fixture.After.test.runs.Remove('root')
-                $script:fixture.After.test.run_modules.Remove('root')
-                $script:fixture.Before.test.runs.Remove('root')
-                $script:fixture.Before.test.run_modules.Remove('root')
-                $legacyMock = @{
-                    mptf      = @{
-                        is_empty      = $false
-                        attributes    = @{}
-                        block_type    = 'mock_provider'
-                        block_labels  = @('modtm')
-                        block_address = 'mock_provider.modtm'
-                    }
-                    mock_data = @(@{
-                            mptf = @{
-                                block_labels = @('modtm_module_source')
-                                attributes   = @{ defaults = @{
-                                        module_source  = 'registry.terraform.io/Azure/avm-res-example/azurerm'
-                                        module_version = '0.1.0'
-                                    } }
-                            }
-                        })
-                }
-                $script:fixture.After.test.mock_providers.modtm =
-                    $legacyMock | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable
-                $script:fixture.Before.test.mock_providers.modtm =
-                    $legacyMock | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable
-                foreach ($test in @($script:fixture.Before.test, $script:fixture.After.test)) {
-                    $test.runs.child.mptf.attributes.providers = '{ azapi = azapi, modtm = modtm }'
-                }
-                $script:fixture.Options.EnvVars['AVM_TEST_OWNER_PATH'] = $script:fixture.Root
-                Mock Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring {
-                    if ($Path -ceq $Options.EnvVars['AVM_TEST_OWNER_PATH']) {
-                        return @{ azapi = @{ source = 'Azure/azapi' } }
-                    }
-                    return @{ azapi = @{ source = 'Azure/azapi' }; modtm = @{ source = 'Azure/modtm' } }
-                }
-                Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
-                    $output = if ($ArgumentList[-1] -ceq 'data.module.unit_test_modtm_calls.result') { '{}' } else { 'true' }
-                    [pscustomobject]@{ ExitCode = 0; StdOut = $output; StdErr = '' }
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    -not $UnitTestPlans[0].RetainModtmMock -and
-                    $UnitTestPlans[0].RetiredMockNames -contains 'modtm' -and
-                    $UnitTestPlans[0].ProviderMockBindings.child -ceq '{ azapi = azapi,    }' -and
-                    $UnitTestPlans[0].RetiredProviderReferences.modtm -eq 1 -and
-                    $UnitTestPlans[0].RetainedProviderReferences.modtm -eq 0
-                }
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $ArgumentList[0] -eq 'transform' -and
-                    @($ArgumentList | Where-Object { $_ -ceq 'retired_mock_provider_names=["modtm"]' }).Count -eq 1 -and
-                    @($ArgumentList | Where-Object { $_ -like 'provider_mock_bindings=*' }).Count -eq 0
-                }
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $ArgumentList[0] -eq 'transform' -and
-                    @($ArgumentList | Where-Object { $_ -ceq 'retired_mock_provider_names=["modtm"]' }).Count -eq 1 -and
-                    @($ArgumentList | Where-Object {
-                            $_ -like 'provider_mock_bindings=*' -and $_.Contains('azapi = azapi') -and -not $_.Contains('modtm')
-                        }).Count -eq 1
-                }
-            }
-
-            It 'requires review instead of deleting authored non-telemetry ModTM mock data' {
-                $script:fixture.After.test.mock_providers.modtm = @{
-                    mptf          = @{
-                        is_empty      = $false
-                        attributes    = @{}
-                        block_type    = 'mock_provider'
-                        block_labels  = @('modtm')
-                        block_address = 'mock_provider.modtm'
-                    }
-                    mock_resource = @(@{
-                            mptf = @{
-                                block_labels = @('modtm_resource')
-                                attributes   = @{ defaults = @{ value = 'authored' } }
-                            }
-                        })
-                }
-                $script:fixture.Options.EnvVars['AVM_TEST_OWNER_PATH'] = $script:fixture.Root
-                Mock Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring {
-                    if ($Path -ceq $Options.EnvVars['AVM_TEST_OWNER_PATH']) {
-                        return @{ azapi = @{ source = 'Azure/azapi' } }
-                    }
-                    return @{ azapi = @{ source = 'Azure/azapi' }; modtm = @{ source = 'Azure/modtm' } }
-                }
-                { Invoke-UnitMigrationFixture -Fixture $script:fixture } |
-                    Should -Throw '*owning module must explicitly declare Azure/modtm*'
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-            }
-
-            It 'ensures introduced AzAPI coverage with a required nonempty ModTM mock and <Binding> bindings' -TestCases @(
-                @{ Binding = 'implicit'; Explicit = $false }
-                @{ Binding = 'explicit'; Explicit = $true }
-            ) {
-                param($Explicit)
-                $script:fixture.After.test.mock_providers.Remove('azapi')
-                $script:fixture.After.test.mock_providers.azurerm = @{ mptf = @{ is_empty = $true } }
-                $script:fixture.After.test.mock_providers.modtm = @{
-                    mptf = @{ is_empty = $false; attributes = @{} }
-                    mock_resource = @(@{ mptf = @{ block_labels = @('modtm_telemetry'); attributes = @{ defaults = @{ tags = @{ fixture = 'mock-only' } } } } })
-                }
-                $script:fixture.Options.EnvVars['AVM_TEST_OWNER_PATH'] = $script:fixture.Root
-                Mock Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring {
-                    $requirements = @{ azapi = @{ source = 'Azure/azapi' }; azurerm = @{ source = 'hashicorp/azurerm' } }
-                    if ($Path -ceq $Options.EnvVars['AVM_TEST_OWNER_PATH']) {
-                        $requirements.modtm = @{ source = 'Azure/modtm' }
-                    }
-                    $requirements
-                }
-                Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                    @('registry.terraform.io/azure/azapi', 'registry.terraform.io/hashicorp/azurerm', 'registry.terraform.io/azure/modtm')
-                }
-                Mock Get-AvmTerraformUnitTestModtmRequirementPlan -ModuleName Avm.Authoring {
-                    $RequiredProviders[$Path].modtm = @{ source = 'Azure/modtm' }
-                }
-                if ($Explicit) {
-                    $script:fixture.Before.test.mock_providers = $script:fixture.After.test.mock_providers
-                    $originalRequirements = @{}
-                    $originalSources = @{}
-                    foreach ($path in @($script:fixture.Root, $script:fixture.Child)) {
-                        $originalRequirements[$path] = @{
-                            azurerm = @{ source = 'hashicorp/azurerm' }
-                            modtm = @{ source = 'Azure/modtm' }
-                        }
-                        $originalSources[$path] = @('registry.terraform.io/hashicorp/azurerm', 'registry.terraform.io/azure/modtm')
-                    }
-                    $script:fixture.Snapshots[0] | Add-Member -NotePropertyName ProviderRequirements -NotePropertyValue $originalRequirements
-                    $script:fixture.Snapshots[0] | Add-Member -NotePropertyName ProviderSources -NotePropertyValue $originalSources
-                    foreach ($run in $script:fixture.After.test.runs.Values) {
-                        $run.mptf.attributes.providers = '{ azurerm = azurerm, modtm = modtm }'
-                    }
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].AddDefaultAzapiMock -and $UnitTestPlans[0].RetainModtmMock -and
-                    $UnitTestPlans[0].MockMigrationValidated
-                }
-                if ($Explicit) {
-                    Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                        $UnitTestPlans[0].ProviderMockBindings.root.Contains('azapi = azapi') -and
-                        $UnitTestPlans[0].ProviderMockBindings.root.Contains('modtm = modtm')
-                    }
-                }
-                else {
-                    Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                        $UnitTestPlans[0].ProviderMockBindings.Count -eq 0
-                    }
-                }
-            }
-
-            It 'does not borrow a child alias binding to cover the root run' {
-                $script:fixture.After.test.mock_providers.Remove('modtm')
-                $script:fixture.After.test.mock_providers['modtm.unit'] = New-UnitProviderAlias -Provider modtm
-                $script:fixture.After.test.runs.child.mptf.attributes.providers = '{ azapi = azapi, modtm = modtm.unit }'
-                Mock Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring {
-                    @{ azapi = @{ source = 'Azure/azapi' } }
-                }
-                Mock Get-AvmTerraformUnitTestModtmRequirementPlan -ModuleName Avm.Authoring {
-                    $RequiredProviders[$Path].modtm = @{ source = 'Azure/modtm' }
-                }
-                { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*Cannot automatically migrate unit test*'
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0 -ParameterFilter {
-                    $ArgumentList[0] -in @('transform', 'clean-backup')
-                }
-            }
-
-            It 'retires only the unused selected target binding while keeping the required mock' {
-                $script:fixture.Options.EnvVars['AVM_TEST_OWNER_PATH'] = $script:fixture.Root
-                foreach ($run in $script:fixture.After.test.runs.Values) {
-                    $run.mptf.attributes.providers = '{ azapi = azapi, modtm = modtm }'
-                }
-                Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                    if ($Path -ceq $Options.EnvVars['AVM_TEST_OWNER_PATH']) {
-                        return @('registry.terraform.io/azure/azapi', 'registry.terraform.io/azure/modtm')
-                    }
-                    return @('registry.terraform.io/azure/azapi')
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].RetainModtmMock -and
-                    $UnitTestPlans[0].ProviderMockBindings.Count -eq 1 -and
-                    $UnitTestPlans[0].ProviderMockBindings.child -ceq '{ azapi = azapi,    }' -and
-                    $UnitTestPlans[0].RetainedProviderReferences.modtm -eq 1 -and
-                    $UnitTestPlans[0].RetiredProviderReferences.modtm -eq 1
-                }
-            }
-
-            It 'requires review for a nonempty retained ModTM binding in an unused child' {
-                $script:fixture.After.test.mock_providers.modtm = @{
-                    mptf = @{ is_empty = $false; attributes = @{} }
-                    mock_resource = @(@{ mptf = @{ block_labels = @('modtm_telemetry'); attributes = @{ defaults = @{ tags = @{ fixture = 'mock-only' } } } } })
-                }
-                $script:fixture.Options.EnvVars['AVM_TEST_OWNER_PATH'] = $script:fixture.Root
-                foreach ($run in $script:fixture.After.test.runs.Values) {
-                    $run.mptf.attributes.providers = '{ azapi = azapi, modtm = modtm }'
-                }
-                Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                    if ($Path -ceq $Options.EnvVars['AVM_TEST_OWNER_PATH']) {
-                        return @('registry.terraform.io/azure/azapi', 'registry.terraform.io/azure/modtm')
-                    }
-                    return @('registry.terraform.io/azure/azapi')
-                }
-                { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*run provider mappings*'
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-            }
-
-            It 'does not let an unselected owner retain a selected child unused mock' {
-                $script:fixture.After.test.runs.Remove('root')
-                $script:fixture.After.test.run_modules.Remove('root')
-                $script:fixture.Before.test.runs.Remove('root')
-                $script:fixture.Before.test.run_modules.Remove('root')
-                Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                    @('registry.terraform.io/azure/azapi')
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                InModuleScope Avm.Authoring -Parameters @{ Fixture = $script:fixture } {
-                    param($Fixture)
-                    Should -Invoke Get-AvmTerraformUnitTestProviderSource -Exactly 1 -ParameterFilter { $Path -ceq $Fixture.Child }
-                }
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    -not $UnitTestPlans[0].RetainModtmMock
-                }
-            }
-
-            It 'preserves implicit required mocks when the selected target inherits ModTM without declaring it' {
-                Mock Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring {
-                    @{ azapi = @{ source = 'Azure/azapi' } }
-                }
-                Mock Get-AvmTerraformUnitTestModtmRequirementPlan -ModuleName Avm.Authoring {
-                    $RequiredProviders[$Path].modtm = @{ source = 'registry.terraform.io/azure/modtm' }
-                }
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0 -ParameterFilter {
-                    $ArgumentList[0] -eq 'transform'
-                }
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].RetainModtmMock -and $UnitTestPlans[0].ProviderMockBindings.Count -eq 0 -and
-                    $UnitTestPlans[0].MockMigrationValidated
-                }
-            }
-
-            It 'rejects an unproven provider source before changing any test' -TestCases @(
-                @{ Source = 'registry.terraform.io/hashicorp/modtm' }
-                @{ Source = 'example.com/untrusted/modtm' }
-            ) {
-                param($Source)
-                $script:fixture.Options.EnvVars['AVM_TEST_MODTM_SOURCE'] = $Source
-                Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                    @('registry.terraform.io/azure/azapi', $Options.EnvVars['AVM_TEST_MODTM_SOURCE'])
-                }
-                { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*unexpected ModTM provider source*'
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-            }
-
-            It 'rejects real or aliased ModTM providers before retaining a mock: <Shape>' -TestCases @(
-                @{ Shape = 'real' }
-                @{ Shape = 'aliased' }
-            ) {
-                param($Shape)
-                if ($Shape -eq 'real') {
-                    $script:fixture.After.test.providers.modtm = @{}
-                }
-                else {
-                    $script:fixture.After.test.mock_providers['modtm.alternate'] = @{ mptf = @{ is_empty = $false } }
-                }
-                { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*Cannot automatically migrate unit test*'
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
             }
         }
 
@@ -2227,7 +879,6 @@ Context 'migration decisions' {
                     $script:fixture.After.test.mock_providers.azapi = New-CustomTelemetryMock -Defaults $Value
                     { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*defaults must be a statically inspectable object literal*'
                     Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-                    Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
                 }
 
                 It 'rejects subscription IDs that cannot supply a matching resource ID' -TestCases @(
@@ -2243,30 +894,6 @@ Context 'migration decisions' {
                         New-CustomTelemetryMock -Defaults @{ subscription_id = $Value }
                     { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*subscription_id is not a literal GUID*'
                     Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-                    Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-                }
-
-                It 'rejects ambiguous mock bindings even when no location input is needed' -TestCases @(
-                    @{ Unsafe = 'source' }
-                    @{ Unsafe = 'real' }
-                    @{ Unsafe = 'alias' }
-                    @{ Unsafe = 'mapping' }
-                    @{ Unsafe = 'duplicate' }
-                ) {
-                    param($Unsafe)
-                    switch ($Unsafe) {
-                        source { $script:fixture.After.test.mock_providers.azapi.mptf.attributes.source = './mocks' }
-                        real { $script:fixture.After.test.providers.azapi = @{} }
-                        alias { $script:fixture.After.test.mock_providers['azapi.alternate'] = @{ mptf = @{ is_empty = $true } } }
-                        mapping { $script:fixture.After.test.runs.root.mptf.attributes.providers = '{ azapi = azapi.alternate }' }
-                        duplicate {
-                            $script:fixture.After.test.mock_providers.azapi.mock_data +=
-                                $script:fixture.After.test.mock_providers.azapi.mock_data[0]
-                        }
-                    }
-                    { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*Cannot automatically migrate unit test*'
-                    Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-                    Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
                 }
 
                 It 'rejects incomplete customized-mock inspection' -TestCases @(
@@ -2284,7 +911,6 @@ Context 'migration decisions' {
                         'data attributes' { $mock.mock_data[0].mptf.Remove('attributes') }
                     }
                     { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*invalid AzAPI*'
-                    Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
                 }
 
                 It 'does not augment mocks for targets without telemetry' {
@@ -2307,7 +933,6 @@ Context 'migration decisions' {
                         [pscustomobject]@{ ExitCode = 0; StdOut = $EnvVars['AVM_TEST_CAPABILITY_RESPONSE']; StdErr = '' }
                     } -ParameterFilter { $ArgumentList[0] -eq 'debug' }
                     { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*label-safe*'
-                    Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
                     Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0 -ParameterFilter {
                         $ArgumentList[0] -in @('transform', 'clean-backup')
                     }
@@ -2316,7 +941,6 @@ Context 'migration decisions' {
                 It 'does not change customized mocks under WhatIf' {
                     Invoke-UnitMigrationFixture -Fixture $script:fixture -WhatIf
                     Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-                    Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
                 }
         }
 
@@ -2341,74 +965,6 @@ Context 'migration decisions' {
                 } -ParameterFilter { $ArgumentList[0] -eq 'debug' }
             }
 
-            It 'plans distinct default and aliased client IDs and lossless retired bindings' {
-                $script:fixture.After.test.runs.root.mptf.attributes.providers =
-                    '{ azapi = azapi.alternate, modtm = modtm, random = random }'
-                $before = $script:fixture.After.test | ConvertTo-Json -Depth 20 -Compress
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                ($script:fixture.After.test | ConvertTo-Json -Depth 20 -Compress) | Should -BeExactly $before
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].MockMigrationValidated -and
-                    -not $UnitTestPlans[0].AddDefaultAzapiMock -and
-                    $UnitTestPlans[0].TelemetrySubscriptionResourceIds.azapi -ceq '/subscriptions/11111111-1111-1111-1111-111111111111' -and
-                    $UnitTestPlans[0].TelemetrySubscriptionResourceIds['azapi.alternate'] -ceq '/subscriptions/22222222-2222-2222-2222-222222222222' -and
-                    $UnitTestPlans[0].RetiredProviderReferences.modtm -eq 1 -and
-                    $UnitTestPlans[0].RetiredProviderReferences.random -eq 1 -and
-                    $UnitTestPlans[0].ProviderMockBindings.root -ceq '{ azapi = azapi.alternate,       }'
-                }
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $ArgumentList[0] -eq 'debug' -and
-                    $ArgumentList[-1].Contains('telemetry_mock["azapi"].match_nested_block_labels') -and
-                    $ArgumentList[-1].Contains('telemetry_mock["azapi.alternate"].merge_object_attributes') -and
-                    $ArgumentList[-1].Contains('provider_mocks["root"].dynamic_block_body')
-                }
-            }
-
-            It 'preserves known aliased target bindings while retiring unused providers' {
-                $script:fixture.After.test.runs.root.mptf.attributes.providers =
-                    '{ azapi = azapi.alternate, azapi.alternate = azapi.alternate, modtm = modtm, random = random }'
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].MockMigrationValidated -and
-                    $UnitTestPlans[0].ProviderMockBindings.root -ceq '{ azapi = azapi.alternate, azapi.alternate = azapi.alternate,       }' -and
-                    $UnitTestPlans[0].TelemetrySubscriptionResourceIds['azapi.alternate'] -ceq '/subscriptions/22222222-2222-2222-2222-222222222222'
-                }
-            }
-
-            It 'retains a rewritten alias binding for run label <Label>' -ForEach @(
-                @{ Label = 'keys' }
-                @{ Label = 'Values' }
-                @{ Label = 'count' }
-            ) {
-                foreach ($state in @($script:fixture.Before, $script:fixture.After)) {
-                    $state.test.runs[$Label] = $state.test.runs['root']
-                    $state.test.run_modules[$Label] = $state.test.run_modules['root']
-                    $state.test.runs.Remove('root')
-                    $state.test.run_modules.Remove('root')
-                }
-                $script:fixture.After.test.runs[$Label].mptf.attributes.providers =
-                    '{ azapi = azapi.alternate, modtm = modtm, random = random }'
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].ProviderMockBindings.get_Count() -eq 1 -and
-                    $UnitTestPlans[0].ProviderMockBindings[$Label] -ceq '{ azapi = azapi.alternate,       }'
-                }
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $ArgumentList[0] -eq 'debug' -and
-                    $ArgumentList[-1].Contains("provider_mocks[`"$Label`"].dynamic_block_body")
-                }
-            }
-
-            It 'requests a default replacement without confusing it with the existing alias' {
-                $script:fixture.After.test.mock_providers.Remove('azapi')
-                Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].AddDefaultAzapiMock -and
-                    $UnitTestPlans[0].TelemetrySubscriptionResourceIds.Count -eq 1 -and
-                    $UnitTestPlans[0].TelemetrySubscriptionResourceIds.ContainsKey('azapi.alternate')
-                }
-            }
-
             It 'accepts an alias-only mock when every run explicitly binds that known alias' {
                 $script:fixture.After.test.mock_providers.Remove('azapi')
                 $script:fixture.After.test.mock_providers.Remove('modtm')
@@ -2416,21 +972,6 @@ Context 'migration decisions' {
                     $run.mptf.attributes.providers = '{ azapi = azapi.alternate }'
                 }
                 Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].MockMigrationValidated -and
-                    -not $UnitTestPlans[0].AddDefaultAzapiMock -and
-                    $UnitTestPlans[0].ProviderMockBindings.Count -eq 0 -and
-                    $UnitTestPlans[0].TelemetrySubscriptionResourceIds.Count -eq 1
-                }
-            }
-
-            It 'does not treat an unbound alias as a default provider' {
-                $script:fixture.After.test.mock_providers.Remove('azapi')
-                $script:fixture.After.test.mock_providers.Remove('modtm')
-                $script:fixture.After.test.runs.root.mptf.attributes.providers = '{ azapi = azapi.alternate }'
-                { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*introduced providers need default mocks*'
-                Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
             }
 
             It 'preserves already complete alias bindings and client defaults without a native rewrite' {
@@ -2441,10 +982,6 @@ Context 'migration decisions' {
                 $script:fixture.After.test.runs.root.mptf.attributes.providers = '{ azapi = azapi.alternate }'
                 Invoke-UnitMigrationFixture -Fixture $script:fixture
                 Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].ProviderMockBindings.Count -eq 0 -and
-                    $UnitTestPlans[0].TelemetrySubscriptionResourceIds.Count -eq 0
-                }
             }
 
             It 'does not generate an aliased target key when binding inherited defaults' {
@@ -2453,11 +990,6 @@ Context 'migration decisions' {
                     @('registry.terraform.io/azure/azapi', 'registry.terraform.io/hashicorp/random')
                 }
                 Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].ProviderMockBindings.Count -eq 2 -and
-                    $UnitTestPlans[0].ProviderMockBindings.root -ceq "{`n  azapi = azapi`n  random = random`n}" -and
-                    $UnitTestPlans[0].ProviderMockBindings.child -ceq "{`n  azapi = azapi`n  random = random`n}"
-                }
             }
 
             It 'rejects unproven alias metadata before any write: <Invalid>' -TestCases @(
@@ -2480,7 +1012,6 @@ Context 'migration decisions' {
                 }
                 { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw $Expected
                 Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
             }
         }
 
@@ -2505,15 +1036,12 @@ Context 'migration decisions' {
                 $script:fixture.After.modules[$target.Path].variables.enable_telemetry = @{ required = $false; default = 'true' }
             }
             Invoke-UnitMigrationFixture -Fixture $script:fixture
-            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                $UnitTestPlans[0].NewLocationPaths.Count -eq 2
-            }
             Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
                 $ArgumentList[0] -eq 'transform'
             }
         }
 
-        It 'preserves existing null defaults during repeated telemetry migration: <Default>' -TestCases @(
+        It 'preserves existing null defaults during repeated transforms: <Default>' -TestCases @(
             @{ Default = $null }
             @{ Default = 'null' }
         ) {
@@ -2565,38 +1093,16 @@ Context 'migration decisions' {
 
         It 'does not let an authored global location hide unmocked telemetry' {
             $script:fixture.After.test.variables = @{ mptf = @{ attributes = @{ location = 'uksouth' } } }
+            foreach ($target in $script:fixture.Targets) {
+                $script:fixture.After.modules[$target.Path].variables.location = @{
+                    required = $false; type = 'string'; default = 'null'
+                }
+                $script:fixture.After.modules[$target.Path].variables.enable_telemetry = @{
+                    required = $false; default = 'true'
+                }
+            }
             $script:fixture.After.test.mock_providers.Clear()
             { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*Cannot automatically migrate unit test*'
-            Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-        }
-
-        It 'preserves empty-file safety with <Declaration>' -TestCases @(
-            @{ Declaration = 'no providers'; RealProvider = $false }
-            @{ Declaration = 'a real provider'; RealProvider = $true }
-        ) {
-            param($RealProvider)
-            foreach ($test in @($script:fixture.Before.test, $script:fixture.After.test)) {
-                $test.runs.Clear()
-                $test.run_modules.Clear()
-                $test.mock_providers.Clear()
-            }
-            if ($RealProvider) {
-                $script:fixture.After.test.providers.azapi = @{}
-                { Invoke-UnitMigrationFixture -Fixture $script:fixture -TestContent 'provider "azapi" {}' } |
-                    Should -Throw '*without real providers*'
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-            }
-            else {
-                Invoke-UnitMigrationFixture -Fixture $script:fixture -TestContent '# Empty authored test file.'
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].ProviderMockBindings.Count -eq 0 -and
-                    -not $UnitTestPlans[0].AddDefaultAzapiMock -and
-                    $UnitTestPlans[0].TelemetrySubscriptionResourceIds.Count -eq 0
-                }
-                Should -Invoke Get-AvmTerraformUnitTestRequiredProvider -ModuleName Avm.Authoring -Exactly 0
-                [System.IO.File]::ReadAllText($script:fixture.Scope.File.FullName) | Should -BeExactly '# Empty authored test file.'
-            }
             Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
         }
 
@@ -2639,7 +1145,6 @@ Context 'migration decisions' {
                 alias { $script:fixture.After.test.mock_providers['azapi.alternate'] = @{ mptf = @{ is_empty = $false } } }
             }
             { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*Cannot automatically migrate unit test*'
-            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
             Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
         }
 
@@ -2672,23 +1177,10 @@ Context 'migration decisions' {
             }
             if ($UnmockedSource) {
                 { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*Cannot automatically migrate unit test*'
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
             }
             else {
                 Invoke-UnitMigrationFixture -Fixture $script:fixture
-                Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
-                    $UnitTestPlans[0].ProviderMockBindings.child -ceq "{ azurerm = azurerm /* retain */ `n  azapi = azapi`n}" -and
-                    $UnitTestPlans[0].MockMigrationValidated
-                }
             }
-        }
-
-        It 'allows an empty modtm mock to be replaced before adding the input' {
-            $script:fixture.After.test.mock_providers.Clear()
-            $script:fixture.After.test.mock_providers.modtm = @{ mptf = @{ is_empty = $true } }
-            Invoke-UnitMigrationFixture -Fixture $script:fixture
-            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 1
-            Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter { $ArgumentList[0] -eq 'transform' }
         }
 
         It 'does not demand an AzAPI mock for a non-telemetry AzureRM helper' {
@@ -2707,23 +1199,6 @@ Context 'migration decisions' {
             Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter { $ArgumentList[0] -eq 'transform' }
         }
 
-        It 'checks unmocked <UnmockedSource> coverage even when inputs and client defaults need no repair' -TestCases @(
-            @{ UnmockedSource = 'registry.terraform.io/hashicorp/azurerm' }
-            @{ UnmockedSource = 'registry.terraform.io/azure/modtm' }
-        ) {
-            param($UnmockedSource)
-            foreach ($target in $script:fixture.Targets) {
-                $script:fixture.Before.modules[$target.Path].variables.location = @{ required = $true }
-            }
-            $script:fixture.Options.EnvVars['AVM_TEST_UNMOCKED_SOURCE'] = $UnmockedSource
-            Mock Get-AvmTerraformUnitTestProviderSource -ModuleName Avm.Authoring {
-                @('registry.terraform.io/azure/azapi', $Options.EnvVars['AVM_TEST_UNMOCKED_SOURCE'])
-            }
-            { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*Cannot automatically migrate unit test*'
-            Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-        }
-
         It 'preserves uninstrumented identifier assertions without retiring their provider mocks' {
             foreach ($target in $script:fixture.Targets) {
                 $target.Profiles = @('module', 'common')
@@ -2736,21 +1211,10 @@ Context 'migration decisions' {
             Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
         }
 
-        It 'rejects remapped provider bindings even when only mock cleanup is required' {
-            foreach ($target in $script:fixture.Targets) {
-                $script:fixture.Before.modules[$target.Path].variables.location = @{ required = $true }
-            }
-            $script:fixture.After.test.mock_providers.azapi = @{ mptf = @{ is_empty = $true } }
-            $script:fixture.After.test.runs.child.mptf.attributes.providers = '{ azapi = azapi.alternate }'
-            { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*run provider mappings*'
-            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
-        }
-
         It 'rejects a concurrently changed test file' {
             Mock Get-FileHash -ModuleName Avm.Authoring { [pscustomobject]@{ Hash = 'changed' } }
             { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*changed while its modules were transformed*'
             Should -Invoke Get-AvmTerraformUnitTestInspection -ModuleName Avm.Authoring -Exactly 0
-            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
         }
 
         It 'rejects changed or removed run targets before modifying any test' -TestCases @(
@@ -2765,13 +1229,11 @@ Context 'migration decisions' {
                 $script:fixture.After.test.run_modules.Remove('child')
             }
             { Invoke-UnitMigrationFixture -Fixture $script:fixture } | Should -Throw '*changed*target*during migration*'
-            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
             Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
         }
 
         It 'honours WhatIf without modifying mocks or running a native transform' {
             Invoke-UnitMigrationFixture -Fixture $script:fixture -WhatIf
-            Should -Invoke Remove-AvmLegacyTelemetryTestMock -ModuleName Avm.Authoring -Exactly 0
             Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
         }
 

@@ -290,7 +290,6 @@ function Get-AvmTerraformUnitTestSnapshot {
     $ErrorActionPreference = 'Stop'
     $requirements = @{}
     $originalProviderSources = @{}
-    $utilityPaths = if ($null -ne $Options.PSObject.Properties['UtilityTelemetryPaths']) { $Options.UtilityTelemetryPaths } else { @() }
     $providerUse = @{}
     $localProviderSources = @(
         'registry.terraform.io/azure/alz'
@@ -322,8 +321,8 @@ function Get-AvmTerraformUnitTestSnapshot {
                 if (-not $requirements.ContainsKey($targetPath)) {
                     $requirements[$targetPath] = Get-AvmTerraformUnitTestRequiredProvider -Path $targetPath -Options $Options
                 }
-                $instrumented = $targetPath -cin $utilityPaths -or
-                @($ModuleTargets | Where-Object { $_.Path -ceq $targetPath -and $_.Profiles -contains 'root' }).Count -gt 0
+                $instrumented = @($ModuleTargets |
+                        Where-Object { $_.Path -ceq $targetPath -and $_.Profiles -contains 'root' }).Count -gt 0
                 $unmockedNames = @($requirements[$targetPath].Keys | Where-Object { $_ -cnotin $mockedNames })
                 $localNames = @(Get-AvmTerraformUnitTestMockProviderName -ProviderNames $unmockedNames `
                         -RequiredProviders $requirements[$targetPath] -ProviderSources $localProviderSources)
@@ -344,97 +343,6 @@ function Get-AvmTerraformUnitTestSnapshot {
             ProviderSources      = $originalProviderSources
         }
     }
-}
-
-function Get-AvmTerraformUnitTestMockAlias {
-    [CmdletBinding()]
-    [OutputType([hashtable])]
-    param(
-        [Parameter(Mandatory)] [System.Collections.IDictionary] $Test,
-        [Parameter(Mandatory)] [string] $Path
-    )
-
-    Set-StrictMode -Version 3.0
-    $aliases = @{}
-    foreach ($name in @($Test.mock_providers.Keys | Where-Object { $_ -cmatch '\.' })) {
-        $identity = [regex]::Match($name, '\A(?<provider>[A-Za-z_][A-Za-z0-9_-]*)\.(?<alias>[A-Za-z_][A-Za-z0-9_-]*)\z')
-        $mock = $Test.mock_providers[$name]
-        if (-not $identity.Success -or
-            $mock -isnot [System.Collections.IDictionary] -or
-            $mock['mptf'] -isnot [System.Collections.IDictionary] -or
-            $mock.mptf['is_empty'] -isnot [bool] -or $mock.mptf.is_empty -ne $false -or
-            $mock.mptf['attributes'] -isnot [System.Collections.IDictionary] -or
-            $mock.mptf.attributes['alias'] -cne $identity.Groups['alias'].Value -or
-            $mock.mptf['block_address'] -cne "mock_provider.$name" -or
-            $mock.mptf['block_type'] -cne 'mock_provider' -or
-            $mock.mptf['block_labels'] -isnot [System.Collections.IList] -or
-            @($mock.mptf.block_labels).Count -ne 1 -or
-            $mock.mptf.block_labels[0] -cne $identity.Groups['provider'].Value) {
-            throw [AvmConfigurationException]::new(
-                "Cannot automatically migrate unit test '$Path': alias '$name' requires literal native mock metadata with consistent labels and address.")
-        }
-        if ($mock.mptf.attributes.Contains('source') -and
-            ($mock.mptf.attributes.source -isnot [string] -or
-            [string]::IsNullOrWhiteSpace($mock.mptf.attributes.source) -or
-            $mock.mptf.attributes.source -match '\$\{|%\{')) {
-            throw [AvmConfigurationException]::new(
-                "Cannot automatically migrate unit test '$Path': alias '$name' has an unproven mock source.")
-        }
-        $nested = @($mock.Keys | Where-Object { $_ -cnotin @('mptf', 'alias', 'source') })
-        $aliases[$name] = $mock.mptf.attributes.Count -eq 1 -and $nested.Count -eq 0
-    }
-    return $aliases
-}
-
-function Test-AvmTerraformUnitTestLegacyModtmMock {
-    [CmdletBinding()]
-    [OutputType([bool])]
-    param(
-        [Parameter(Mandatory)] [object] $Mock
-    )
-
-    Set-StrictMode -Version 3.0
-    if ($Mock -isnot [System.Collections.IDictionary] -or
-        $Mock['mptf'] -isnot [System.Collections.IDictionary] -or
-        $Mock.mptf['is_empty'] -ne $false -or
-        $Mock.mptf['attributes'] -isnot [System.Collections.IDictionary] -or
-        $Mock.mptf.attributes.Count -ne 0 -or
-        $Mock.mptf['block_type'] -cne 'mock_provider' -or
-        $Mock.mptf['block_address'] -cne 'mock_provider.modtm' -or
-        $Mock.mptf['block_labels'] -isnot [System.Collections.IList] -or
-        @($Mock.mptf.block_labels).Count -ne 1 -or $Mock.mptf.block_labels[0] -cne 'modtm' -or
-        @($Mock.Keys | Where-Object { $_ -cnotin @('mptf', 'mock_data') }).Count -gt 0) {
-        return $false
-    }
-    $configs = @($Mock['mock_data'])
-    if ($configs.Count -ne 1) { return $false }
-    $config = $configs[0]
-    if ($config -isnot [System.Collections.IDictionary] -or
-        $config['mptf'] -isnot [System.Collections.IDictionary] -or
-        $config.mptf['block_labels'] -isnot [System.Collections.IList] -or
-        @($config.mptf.block_labels).Count -ne 1 -or
-        $config.mptf.block_labels[0] -cne 'modtm_module_source' -or
-        $config.mptf['attributes'] -isnot [System.Collections.IDictionary] -or
-        @($config.Keys | Where-Object { $_ -cne 'mptf' }).Count -gt 0) {
-        return $false
-    }
-    $attributes = $config.mptf.attributes
-    if ($attributes.Count -ne 1 -or
-        $attributes['defaults'] -isnot [System.Collections.IDictionary]) {
-        return $false
-    }
-    $defaults = $attributes.defaults
-    if ($defaults.Count -ne 2 -or
-        -not $defaults.Contains('module_source') -or -not $defaults.Contains('module_version')) {
-        return $false
-    }
-    foreach ($name in @('module_source', 'module_version')) {
-        if ($defaults[$name] -isnot [string] -or
-            [string]::IsNullOrWhiteSpace($defaults[$name]) -or $defaults[$name] -match '\$\{|%\{') {
-            return $false
-        }
-    }
-    return $true
 }
 
 function Get-AvmTerraformTelemetryMockResourceId {
@@ -680,24 +588,6 @@ function Get-AvmTerraformUnitTestRequiredProvider {
     return $providers
 }
 
-function Get-AvmTerraformRetiredTestProviderReferenceCount {
-    [CmdletBinding()]
-    [OutputType([int])]
-    param(
-        [Parameter(Mandatory)] [AllowEmptyString()] [string] $Text,
-        [Parameter(Mandatory)] [ValidateSet('modtm', 'random')] [string] $Provider
-    )
-
-    Set-StrictMode -Version 3.0
-    $ErrorActionPreference = 'Stop'
-    $trivia = '(?>(?:\s|#[^\r\n]*|//[^\r\n]*|/\*[\s\S]*?\*/)*)'
-    $resource = if ($Provider -ceq 'random') { '(?:_[A-Za-z0-9_]+)?' } else { '' }
-    $pattern = '(?<![A-Za-z0-9_])' + $Provider + $resource + '\.|=' +
-    $trivia + $Provider + '(?=[ \t\r\n,}.]|$)'
-    return [regex]::Matches($Text, $pattern,
-        [System.Text.RegularExpressions.RegexOptions]::CultureInvariant, [TimeSpan]::FromSeconds(1)).Count
-}
-
 function ConvertFrom-AvmTerraformUnitTestProviderMapping {
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -705,7 +595,6 @@ function ConvertFrom-AvmTerraformUnitTestProviderMapping {
         [Parameter(Mandatory)] [AllowNull()] [object] $Expression,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $ProviderNames,
         [AllowEmptyCollection()] [string[]] $MockProviderNames = $ProviderNames,
-        [AllowEmptyCollection()] [string[]] $RetiredProviderNames = @(),
         [switch] $AllowUnlistedProviders
     )
 
@@ -728,7 +617,6 @@ function ConvertFrom-AvmTerraformUnitTestProviderMapping {
     }
     $bindings = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::Ordinal)
     $retained = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    $retiredEntries = [System.Collections.Generic.List[int]]::new()
     for ($index = 0; $index -lt $match.Groups['name'].Captures.Count; $index++) {
         $name = $match.Groups['name'].Captures[$index].Value
         $reference = $match.Groups['reference'].Captures[$index].Value
@@ -740,32 +628,14 @@ function ConvertFrom-AvmTerraformUnitTestProviderMapping {
             ($name -cne $providerName -and $reference -cne $name)) {
             return $null
         }
-        if ($providerName -cin $RetiredProviderNames) {
-            $retiredEntries.Add($index)
-        }
-        else {
-            $null = $retained.Add($providerName)
-        }
+        $null = $retained.Add($providerName)
     }
     if (-not $AllowUnlistedProviders -and -not $retained.SetEquals($ProviderNames)) { return $null }
 
-    $updated = $Expression
-    foreach ($index in @($retiredEntries | Sort-Object -Descending)) {
-        $capture = $match.Groups['entry'].Captures[$index]
-        $remainingTrivia = foreach ($group in @('before_equals', 'after_equals', 'after_reference', 'after_separator')) {
-            $match.Groups[$group].Captures[$index].Value
-        }
-        $updated = $updated.Remove($capture.Index, $capture.Length).Insert($capture.Index, ($remainingTrivia -join ''))
-    }
-    $retiredReferences = @{ modtm = 0; random = 0 }
-    foreach ($provider in $RetiredProviderNames) {
-        $retiredReferences[$provider] = Get-AvmTerraformRetiredTestProviderReferenceCount -Text $Expression -Provider $provider
-    }
     return [pscustomobject]@{
-        Expression        = $updated
-        Changed           = $updated -cne $Expression
-        Bindings          = $bindings
-        RetiredReferences = $retiredReferences
+        Expression = $Expression
+        Changed    = $false
+        Bindings   = $bindings
     }
 }
 
@@ -1380,350 +1250,13 @@ function Get-AvmTerraformUnitTestPreservedProviderBinding {
     return $bindings
 }
 
-function Get-AvmTerraformUnitTestInheritedModtmRequirement {
-    [CmdletBinding()]
-    [OutputType([pscustomobject])]
-    param(
-        [Parameter(Mandatory)] [string] $Root,
-        [Parameter(Mandatory)] [string] $ModuleKey,
-        [Parameter(Mandatory)] [System.Collections.IDictionary] $Manifest,
-        [Parameter(Mandatory)] [object] $Options,
-        [Parameter(Mandatory)] [hashtable] $RequiredProviders,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.HashSet[string]] $PlanningPaths
-    )
-
-    Set-StrictMode -Version 3.0
-    $ErrorActionPreference = 'Stop'
-    $review = "Cannot prove unchanged ModTM inheritance for '$Root' module '$ModuleKey'"
-    $record = @($Manifest.Modules | Where-Object { $_.Key -ceq $ModuleKey })
-    if ($record.Count -ne 1) {
-        throw [AvmConfigurationException]::new("$review`: no exact installed module-call match.")
-    }
-    $path = [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($record[0].Dir, $Root))
-    if (-not $PlanningPaths.Add($path)) {
-        throw [AvmConfigurationException]::new("$review`: cyclic provider dependencies require review.")
-    }
-    try {
-        foreach ($file in @(Get-ChildItem -LiteralPath $path -File |
-                    Where-Object { $_.Name.EndsWith('.tf.json', [System.StringComparison]::OrdinalIgnoreCase) })) {
-            Assert-AvmTerraformLocalsOnlyJson -Path $file.FullName -ReviewMessage "$review`: JSON dependency requires review"
-        }
-        if (-not $RequiredProviders.ContainsKey($path)) {
-            $RequiredProviders[$path] = Get-AvmTerraformUnitTestRequiredProvider -Path $path -Options $Options
-        }
-        $requirements = $RequiredProviders[$path]
-        foreach ($name in $requirements.get_Keys()) {
-            if ($name -cne 'modtm' -and $requirements[$name]['source'] -imatch '(^|/)modtm$') {
-                throw [AvmConfigurationException]::new("$review`: a different ModTM local name requires review.")
-            }
-        }
-        if ($requirements.Contains('modtm')) {
-            $provider = $requirements.modtm
-            if ($provider['source'] -notin @('Azure/modtm', 'registry.terraform.io/azure/modtm') -or
-                ($null -ne $provider['configuration_aliases'] -and @($provider.configuration_aliases).Count -gt 0)) {
-                throw [AvmConfigurationException]::new("$review`: the provider source or configuration aliases require review.")
-            }
-            $version = $provider['version']
-            if ($null -ne $version -and
-                ($version -isnot [string] -or $version.Contains('${') -or $version.Contains('%{'))) {
-                throw [AvmConfigurationException]::new("$review`: a nonliteral version constraint requires review.")
-            }
-            return [pscustomobject]@{
-                Required = $true
-                Versions = @($version | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-            }
-        }
-        $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
-            'debug', '--tf-dir', $path, '--mptf-dir', $Options.ProfileDirs['provider-restore'],
-            '--eval', 'data.module.unit_test_modtm_calls.result'
-        ) -WorkingDirectory $path -EnvVars $Options.EnvVars
-        try {
-            $calls = ConvertFrom-Json -InputObject $result.StdOut -AsHashtable -ErrorAction Stop
-        }
-        catch {
-            throw [AvmConfigurationException]::new("$review`: invalid native module-call JSON. $($_.Exception.Message)")
-        }
-        if ($calls -isnot [System.Collections.IDictionary]) {
-            throw [AvmConfigurationException]::new("$review`: native module-call inspection is incomplete.")
-        }
-        $installedCalls = @(
-            foreach ($module in $Manifest.Modules) {
-                $separator = $module.Key.LastIndexOf('.')
-                if ($separator -ge 0 -and $module.Key.Substring(0, $separator) -ceq $ModuleKey) {
-                    $module.Key.Substring($separator + 1)
-                }
-            }
-        )
-        $callNames = [System.Collections.Generic.HashSet[string]]::new([string[]]@($calls.get_Keys()), [System.StringComparer]::Ordinal)
-        if (-not $callNames.SetEquals([string[]]$installedCalls)) {
-            throw [AvmConfigurationException]::new("$review`: native calls and the installed descendant graph do not match.")
-        }
-        $required = $false
-        $versions = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-        foreach ($name in $calls.get_Keys()) {
-            $call = $calls[$name]
-            if ($call -isnot [System.Collections.IDictionary] -or
-                $call['mptf'] -isnot [System.Collections.IDictionary]) {
-                throw [AvmConfigurationException]::new("$review`: invalid native module-call metadata for '$name'.")
-            }
-            $proof = Get-AvmTerraformUnitTestInheritedModtmRequirement -Root $Root -ModuleKey "$ModuleKey.$name" `
-                -Manifest $Manifest -Options $Options -RequiredProviders $RequiredProviders -PlanningPaths $PlanningPaths
-            if (-not $proof.Required) { continue }
-            if ($call.Contains('providers')) {
-                throw [AvmConfigurationException]::new("$review`: an explicit provider map on '$name' requires review of default inheritance.")
-            }
-            $required = $true
-            foreach ($version in $proof.Versions) { $null = $versions.Add($version) }
-        }
-        return [pscustomobject]@{ Required = $required; Versions = [string[]]@($versions) }
-    }
-    finally {
-        $null = $PlanningPaths.Remove($path)
-    }
-}
-
-function Get-AvmTerraformUnitTestModtmRequirementPlan {
-    [CmdletBinding()]
-    [OutputType([pscustomobject])]
-    param(
-        [Parameter(Mandatory)] [string] $Path,
-        [Parameter(Mandatory)] [object[]] $ModuleTargets,
-        [Parameter(Mandatory)] [object] $Options,
-        [Parameter(Mandatory)] [hashtable] $RequiredProviders,
-        [Parameter(Mandatory)] [hashtable] $ProviderSources,
-        [Parameter(Mandatory)] [hashtable] $ModuleProviderSources,
-        [Parameter(Mandatory)] [hashtable] $ModuleManifests,
-        [Parameter(Mandatory)] [hashtable] $OriginalRequirements,
-        [Parameter(Mandatory)] [hashtable] $Plans,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.HashSet[string]] $PlanningPaths,
-        [switch] $BindDependencies
-    )
-
-    Set-StrictMode -Version 3.0
-    $ErrorActionPreference = 'Stop'
-    if ($Plans.ContainsKey($Path)) { return $Plans[$Path] }
-    $source = 'registry.terraform.io/azure/modtm'
-    if ($RequiredProviders[$Path].Contains('modtm')) {
-        $declared = $RequiredProviders[$Path].modtm['source']
-        if ($declared -notin @('Azure/modtm', $source)) {
-            throw [AvmConfigurationException]::new(
-                "Cannot preserve ModTM mocks for '$Path': the provider must explicitly declare the proven Azure/modtm source.")
-        }
-        if (-not $BindDependencies) { return $null }
-    }
-    if (-not $PlanningPaths.Add($Path)) {
-        throw [AvmConfigurationException]::new("Cannot preserve ModTM mocks for '$Path': cyclic local provider dependencies require review.")
-    }
-    try {
-        if (-not $ModuleManifests.ContainsKey($Path) -or $ModuleManifests[$Path] -isnot [string]) {
-            throw [AvmConfigurationException]::new("Cannot preserve ModTM mocks for '$Path': the freshly inspected dependency manifest is missing.")
-        }
-        $payload = $ModuleManifests[$Path]
-        $null = ConvertFrom-AvmTerraformModuleManifest -Payload $payload -WorkingDirectory $Path
-        $manifest = ConvertFrom-Json -InputObject $payload -AsHashtable
-        $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
-            'debug', '--tf-dir', $Path, '--mptf-dir', $Options.ProfileDirs['provider-restore'],
-            '--eval', 'data.module.unit_test_modtm_calls.result'
-        ) -WorkingDirectory $Path -EnvVars $Options.EnvVars
-        try {
-            $calls = ConvertFrom-Json -InputObject $result.StdOut -AsHashtable -ErrorAction Stop
-        }
-        catch {
-            throw [AvmConfigurationException]::new(
-                "Cannot preserve ModTM mocks for '$Path': invalid native module-call inspection. $($_.Exception.Message)")
-        }
-        if ($calls -isnot [System.Collections.IDictionary]) {
-            throw [AvmConfigurationException]::new(
-                "Cannot preserve ModTM mocks for '$Path': update the module profile to expose native ModTM module-call inspection.")
-        }
-        $dependencies = [System.Collections.Generic.List[string]]::new()
-        $dependencyVersions = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-        foreach ($name in $ModuleProviderSources[$Path].psbase.Keys) {
-            if (-not $ModuleProviderSources[$Path][$name].Contains($source)) { continue }
-            $record = @($manifest.Modules | Where-Object { $_.Key -ceq $name })
-            if ($record.Count -ne 1 -or -not $calls.Contains($name)) {
-                throw [AvmConfigurationException]::new(
-                    "Cannot preserve ModTM mocks for '$Path': dependency '$name' has no exact installed module-call match.")
-            }
-            $dependency = [System.IO.Path]::TrimEndingDirectorySeparator(
-                [System.IO.Path]::GetFullPath($record[0].Dir, $Path))
-            foreach ($jsonFile in @(Get-ChildItem -LiteralPath $dependency -File |
-                        Where-Object { $_.Name.EndsWith('.tf.json', [System.StringComparison]::OrdinalIgnoreCase) })) {
-                Assert-AvmTerraformLocalsOnlyJson -Path $jsonFile.FullName `
-                    -ReviewMessage "Cannot preserve ModTM mocks for '$Path': JSON dependency '$name' requires review"
-            }
-            if (-not $RequiredProviders.ContainsKey($dependency)) {
-                $RequiredProviders[$dependency] = Get-AvmTerraformUnitTestRequiredProvider -Path $dependency -Options $Options
-            }
-            if (-not $RequiredProviders[$dependency].Contains('modtm')) {
-                if ($dependency -cnotin $ModuleTargets.Path) {
-                    $call = $calls[$name]
-                    if ($call -isnot [System.Collections.IDictionary] -or
-                        $call['mptf'] -isnot [System.Collections.IDictionary] -or $call.Contains('providers')) {
-                        throw [AvmConfigurationException]::new(
-                            "Cannot preserve ModTM mocks for '$Path': unchanged dependency '$name' has an unproven provider map; review its default inheritance.")
-                    }
-                    $proof = Get-AvmTerraformUnitTestInheritedModtmRequirement -Root $Path -ModuleKey $name `
-                        -Manifest $manifest -Options $Options -RequiredProviders $RequiredProviders -PlanningPaths $PlanningPaths
-                    if (-not $proof.Required) {
-                        throw [AvmConfigurationException]::new(
-                            "Cannot preserve ModTM mocks for '$Path': unchanged dependency '$name' has no proven Azure/modtm requirement in its installed graph.")
-                    }
-                    foreach ($version in $proof.Versions) { $null = $dependencyVersions.Add($version) }
-                    continue
-                }
-                if (-not $ModuleProviderSources.ContainsKey($dependency)) {
-                    $ModuleProviderSources[$dependency] = @{}
-                    $ProviderSources[$dependency] = @(Get-AvmTerraformUnitTestProviderSource -Path $dependency `
-                            -ModuleTargets $ModuleTargets -Options $Options -ModuleProviderSources $ModuleProviderSources[$dependency] `
-                            -ModuleManifests $ModuleManifests)
-                }
-                $null = Get-AvmTerraformUnitTestModtmRequirementPlan -Path $dependency -ModuleTargets $ModuleTargets `
-                    -Options $Options -RequiredProviders $RequiredProviders -ProviderSources $ProviderSources `
-                    -ModuleProviderSources $ModuleProviderSources -ModuleManifests $ModuleManifests -OriginalRequirements $OriginalRequirements `
-                    -Plans $Plans -PlanningPaths $PlanningPaths
-            }
-            if ($RequiredProviders[$dependency].modtm['source'] -notin @('Azure/modtm', $source)) {
-                throw [AvmConfigurationException]::new(
-                    "Cannot preserve ModTM mocks for '$Path': dependency '$name' has a different ModTM provider source.")
-            }
-            $version = $RequiredProviders[$dependency].modtm['version']
-            if ($null -ne $version) {
-                if ($version -isnot [string] -or $version.Contains('${') -or $version.Contains('%{')) {
-                    throw [AvmConfigurationException]::new(
-                        "Cannot preserve ModTM mocks for '$Path': dependency '$name' has a nonliteral version constraint that requires review.")
-                }
-                if (-not [string]::IsNullOrWhiteSpace($version)) {
-                    $null = $dependencyVersions.Add($version)
-                }
-            }
-            $call = $calls[$name]
-            if ($call -isnot [System.Collections.IDictionary] -or
-                $call['mptf'] -isnot [System.Collections.IDictionary]) {
-                throw [AvmConfigurationException]::new("Cannot inspect ModTM provider bindings for '$Path' module '$name'.")
-            }
-            $dependencies.Add($name)
-        }
-        $existingRequirement = $RequiredProviders[$Path].Contains('modtm')
-        if ($existingRequirement -and $dependencies.Count -eq 0) { return $null }
-        if ($ModuleProviderSources[$Path].Count -eq 0) {
-            throw [AvmConfigurationException]::new(
-                "Cannot preserve ModTM mocks for '$Path': no configuration dependency proves the missing source requirement.")
-        }
-        $requirement = if ($existingRequirement) { $RequiredProviders[$Path].modtm } else { [ordered]@{ source = $source } }
-        if (-not $existingRequirement -and
-            $OriginalRequirements.ContainsKey($Path) -and $OriginalRequirements[$Path].Contains('modtm')) {
-            $original = $OriginalRequirements[$Path].modtm
-            if ($original['source'] -notin @('Azure/modtm', $source) -or
-                ($null -ne $original['version'] -and
-                ($original['version'] -isnot [string] -or $original.version.Contains('${') -or $original.version.Contains('%{'))) -or
-                ($null -ne $original['configuration_aliases'] -and @($original.configuration_aliases).Count -gt 0)) {
-                throw [AvmConfigurationException]::new(
-                    "Cannot preserve ModTM mocks for '$Path': the original provider source, version, or aliases require review.")
-            }
-            $requirement.source = $original.source
-            if (-not [string]::IsNullOrWhiteSpace($original['version'])) { $requirement.version = $original.version }
-        }
-        if (-not $existingRequirement -and -not $requirement.Contains('version')) {
-            if ($dependencyVersions.Count -eq 0) {
-                throw [AvmConfigurationException]::new(
-                    "Cannot preserve ModTM mocks for '$Path': no required dependency proves a version constraint; synthesizing the requirement requires review.")
-            }
-            $versions = [string[]]@($dependencyVersions)
-            [Array]::Sort($versions, [System.StringComparer]::Ordinal)
-            $requirement.version = $versions -join ', '
-        }
-        $requirementAttributes = foreach ($attribute in $requirement.GetEnumerator() | Where-Object { -not $existingRequirement }) {
-            $value = ConvertTo-Json -InputObject $attribute.Value -Compress
-            "    $($attribute.Key) = $value"
-        }
-        $requirementBody = if ($existingRequirement) { '' } else {
-            "required_providers {`n  modtm = {`n$($requirementAttributes -join "`n")`n  }`n}`n"
-        }
-        $bodyJson = ConvertTo-Json -InputObject $requirementBody -Compress
-        $dependenciesJson = ConvertTo-Json -InputObject @($dependencies) -Compress
-        $arguments = @(
-            'transform', '--tf-dir', $Path, '--mptf-dir', $Options.ProfileDirs['provider-restore'],
-            '--mptf-var', "unit_test_modtm_requirement=$bodyJson",
-            '--mptf-var', "unit_test_modtm_dependencies=$dependenciesJson"
-        )
-        $capabilities = [System.Collections.Generic.List[string]]::new()
-        $requirementChanges = if ($existingRequirement) { 0 } else { 1 }
-        $capabilities.Add(
-            "try(length(transform.update_in_place.unit_test_modtm_requirement), 0) + " +
-            "try(length(transform.new_block.unit_test_modtm_requirement), 0) == $requirementChanges")
-        if (-not $existingRequirement) {
-            $capabilities.Add(
-                "try(transform.update_in_place.unit_test_modtm_requirement[`"1`"].merge_object_attributes && " +
-                "transform.update_in_place.unit_test_modtm_requirement[`"1`"].dynamic_block_body == $bodyJson, " +
-                "try(transform.new_block.unit_test_modtm_requirement[`"1`"].body == $bodyJson, false))")
-        }
-        $capabilities.Add(
-            'alltrue([for name, binding in try(transform.update_in_place.unit_test_modtm_bindings, {}) : ' +
-            'contains(var.unit_test_modtm_dependencies, name) && ' +
-            'contains(keys(data.module.unit_test_modtm_calls.result[name]), "providers") && ' +
-            'binding.merge_object_attributes && binding.dynamic_block_body == "providers = { modtm = modtm }\n"])')
-        $plan = [pscustomobject]@{
-            Path         = $Path
-            Arguments    = $arguments
-            Capabilities = 'alltrue([' + ($capabilities -join ', ') + '])'
-        }
-        $Plans[$Path] = $plan
-        $RequiredProviders[$Path].modtm = $requirement
-        return $plan
-    }
-    finally {
-        $null = $PlanningPaths.Remove($Path)
-    }
-}
-
-function Get-AvmTerraformTelemetryTestCountMigration {
-    [CmdletBinding()]
-    [OutputType([pscustomobject])]
-    param(
-        [Parameter(Mandatory)] [System.Collections.IDictionary] $Test,
-        [Parameter(Mandatory)] [object[]] $ModuleTargets
-    )
-
-    Set-StrictMode -Version 3.0
-    $telemetryCount = 'length[ \t\r\n]*[(][ \t\r\n]*(?:modtm_telemetry|azapi_resource)[.]telemetry[ \t\r\n]*[)][ \t\r\n]*==[ \t\r\n]*[01]'
-    $pattern = '^((?:' + $telemetryCount + '[ \t\r\n]*&&[ \t\r\n]*)?length[ \t\r\n]*[(][ \t\r\n]*)random_uuid[.]telemetry([ \t\r\n]*[)][ \t\r\n]*==[ \t\r\n]*[01])$'
-    $instrumentedPaths = @($ModuleTargets | Where-Object { $_.Profiles -contains 'root' } |
-            ForEach-Object { $_.Path })
-    $count = 0
-    foreach ($name in $Test.runs.get_Keys()) {
-        if ($Test.run_modules[$name].dir -cnotin $instrumentedPaths) { continue }
-        $run = $Test.runs[$name]
-        if (-not $run.Contains('assert')) { continue }
-        foreach ($assertion in $run.assert) {
-            if ($assertion -isnot [System.Collections.IDictionary] -or
-                $assertion['mptf'] -isnot [System.Collections.IDictionary] -or
-                $assertion.mptf['attributes'] -isnot [System.Collections.IDictionary]) {
-                throw [AvmConfigurationException]::new("Cannot inspect telemetry assertions in unit-test run '$name'.")
-            }
-            $condition = $assertion.mptf.attributes['condition']
-            if ($condition -is [string] -and
-                [regex]::IsMatch($condition.Trim(), $pattern,
-                    [System.Text.RegularExpressions.RegexOptions]::CultureInvariant, [TimeSpan]::FromSeconds(1))) {
-                $count++
-            }
-        }
-    }
-    return [pscustomobject]@{
-        ReferenceCount = $count
-        Pattern        = $pattern
-        Replacement    = '${1}terraform_data.telemetry${2}'
-    }
-}
-
 function Invoke-AvmTerraformUnitTestMigration {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)] [string] $Root,
         [Parameter(Mandatory)] [object[]] $ModuleTargets,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Snapshots,
-        [Parameter(Mandatory)] [object] $Options,
-        [hashtable] $RetainedProviderSources
+        [Parameter(Mandatory)] [object] $Options
     )
 
     Set-StrictMode -Version 3.0
@@ -1732,15 +1265,8 @@ function Invoke-AvmTerraformUnitTestMigration {
         return
     }
     $plans = [System.Collections.Generic.List[object]]::new()
-    $randomUse = @{}
     $requiredProviders = @{}
     $providerSources = @{}
-    $moduleProviderSources = @{}
-    $moduleManifests = @{}
-    $modtmRequirementPlans = @{}
-    $planningPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    $utilityPaths = if ($null -ne $Options.PSObject.Properties['UtilityTelemetryPaths']) { $Options.UtilityTelemetryPaths } else { @() }
-    $utilityProviderSources = if ($null -ne $Options.PSObject.Properties['UtilityProviderSources']) { $Options.UtilityProviderSources } else { @{} }
     foreach ($snapshot in $Snapshots) {
         $scope = $snapshot.Scope
         if ((Get-FileHash -LiteralPath $scope.File.FullName -Algorithm SHA256).Hash -cne $snapshot.Hash) {
@@ -1756,6 +1282,7 @@ function Invoke-AvmTerraformUnitTestMigration {
         $targetPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         $globalLocationAuthored = $null -ne $after.test.variables -and
         $after.test.variables.mptf.attributes.Contains('location')
+        $introducesTelemetry = $false
         foreach ($name in $after.test.run_modules.get_Keys()) {
             $target = $after.test.run_modules[$name]
             if (-not $snapshot.Before.test.run_modules.Contains($name) -or
@@ -1785,15 +1312,16 @@ function Invoke-AvmTerraformUnitTestMigration {
                 -not $globalLocationAuthored -and -not $runLocationAuthored) {
                 $null = $newLocations.Add($target.dir)
             }
+            if ($newTelemetryLocation) {
+                $introducesTelemetry = $true
+            }
         }
         $instrumentedTargets = @($ModuleTargets |
                 Where-Object { $targetPaths.Contains($_.Path) -and $_.Profiles -contains 'root' })
-        $migratesTelemetry = $scope.Owner.Profiles -contains 'root' -or $instrumentedTargets.Count -gt 0 -or
-        @($targetPaths | Where-Object { $_ -cin $utilityPaths }).Count -gt 0
-        $telemetryCounts = Get-AvmTerraformTelemetryTestCountMigration -Test $after.test -ModuleTargets $ModuleTargets
+        $targetsTelemetry = $scope.Owner.Profiles -contains 'root' -or $instrumentedTargets.Count -gt 0
         $telemetryResourceIds = @{}
         $sourceClientDefaults = @{}
-        if ($migratesTelemetry) {
+        if ($targetsTelemetry) {
             foreach ($name in @($after.test.mock_providers.Keys | Where-Object { $_ -cmatch '^azapi(\.|$)' })) {
                 $resourceId = Get-AvmTerraformTelemetryMockResourceId `
                     -Test $after.test -Path $scope.File.FullName -ProviderName $name `
@@ -1803,132 +1331,42 @@ function Invoke-AvmTerraformUnitTestMigration {
                 }
             }
         }
-        $hasEmptyModtm = $after.test.mock_providers.Contains('modtm') -and
-        $after.test.mock_providers.modtm.mptf.is_empty
-        $mockAliases = Get-AvmTerraformUnitTestMockAlias -Test $after.test -Path $scope.File.FullName
-        $hasModtmMock = @($after.test.mock_providers.Keys | Where-Object { $_ -cmatch '^modtm(\.|$)' }).Count -gt 0
-        $retireDefaultModtmMock = $false
-        if ($migratesTelemetry -and $after.test.mock_providers.Contains('modtm')) {
-            if (-not $requiredProviders.ContainsKey($scope.Owner.Path)) {
-                $requiredProviders[$scope.Owner.Path] = Get-AvmTerraformUnitTestRequiredProvider `
-                    -Path $scope.Owner.Path -Options $Options
-            }
-            $ownerRequirement = $requiredProviders[$scope.Owner.Path]
-            $ownerHasAzureModtm = $ownerRequirement.Contains('modtm') -and
-            $ownerRequirement.modtm['source'] -in @('Azure/modtm', 'registry.terraform.io/azure/modtm')
-            if (-not $ownerHasAzureModtm -and -not $hasEmptyModtm) {
-                $retireDefaultModtmMock = Test-AvmTerraformUnitTestLegacyModtmMock `
-                    -Mock $after.test.mock_providers.modtm
-                if (-not $retireDefaultModtmMock) {
-                    throw [AvmConfigurationException]::new(
-                        "Cannot preserve the non-empty ModTM mock in '$($scope.File.FullName)': the owning module must explicitly declare Azure/modtm, and only a sole literal modtm_module_source legacy telemetry mock can be retired automatically.")
-                }
-            }
-        }
-        $modtmMockRetained = $false
-        $missingModtmRequirements = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-        if ($migratesTelemetry -and $hasModtmMock) {
-            $originalRequirements = if ($null -ne $snapshot.PSObject.Properties['ProviderRequirements']) {
-                $snapshot.ProviderRequirements
-            }
-            else { @{} }
+        $introducesAzapi = $false
+        if ($null -ne $snapshot.PSObject.Properties['ProviderRequirements']) {
             foreach ($targetPath in $targetPaths) {
+                if (-not $snapshot.ProviderRequirements.ContainsKey($targetPath) -or
+                    $snapshot.ProviderRequirements[$targetPath].Contains('azapi')) {
+                    continue
+                }
                 if (-not $requiredProviders.ContainsKey($targetPath)) {
-                    $requiredProviders[$targetPath] = Get-AvmTerraformUnitTestRequiredProvider -Path $targetPath -Options $Options
+                    $requiredProviders[$targetPath] = Get-AvmTerraformUnitTestRequiredProvider `
+                        -Path $targetPath -Options $Options
                 }
-                if (-not $moduleProviderSources.ContainsKey($targetPath)) {
-                    $moduleProviderSources[$targetPath] = @{}
-                    $providerSources[$targetPath] = @(Get-AvmTerraformUnitTestProviderSource -Path $targetPath `
-                            -ModuleTargets $ModuleTargets -Options $Options -ModuleProviderSources $moduleProviderSources[$targetPath] `
-                            -ModuleManifests $moduleManifests)
-                }
-                if (@($providerSources[$targetPath] | Where-Object {
-                            $_ -match '/modtm$' -and $_ -ine 'registry.terraform.io/azure/modtm'
-                        }).Count -gt 0) {
-                    throw [AvmConfigurationException]::new(
-                        "Cannot preserve ModTM mocks for '$targetPath': an unexpected ModTM provider source requires review.")
-                }
-                if ($providerSources[$targetPath] -notcontains 'registry.terraform.io/azure/modtm') { continue }
-                if (-not $retireDefaultModtmMock) { $modtmMockRetained = $true }
-                if (-not $requiredProviders[$targetPath].Contains('modtm') -or $modtmRequirementPlans.ContainsKey($targetPath)) {
-                    $null = $missingModtmRequirements.Add($targetPath)
-                }
-                $null = Get-AvmTerraformUnitTestModtmRequirementPlan -Path $targetPath -ModuleTargets $ModuleTargets `
-                    -Options $Options -RequiredProviders $requiredProviders -ProviderSources $providerSources `
-                    -ModuleProviderSources $moduleProviderSources -ModuleManifests $moduleManifests -OriginalRequirements $originalRequirements `
-                    -Plans $modtmRequirementPlans -PlanningPaths $planningPaths
-            }
-        }
-        $hasRandomMock = @($after.test.mock_providers.Keys | Where-Object { $_ -cmatch '^random(\.|$)' }).Count -gt 0
-        $randomMockRetained = $hasRandomMock -and (-not $migratesTelemetry -or
-            (Test-AvmTerraformScopedRandomProviderInUse -Scope $scope -ModuleTargets $ModuleTargets `
-                -TargetPaths @($targetPaths) -Cache $randomUse -ProviderSources $utilityProviderSources))
-        $missingRandomRequirements = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-        if ($migratesTelemetry -and $randomMockRetained) {
-            foreach ($target in $instrumentedTargets) {
-                if (-not $requiredProviders.ContainsKey($target.Path)) {
-                    $requiredProviders[$target.Path] = Get-AvmTerraformUnitTestRequiredProvider `
-                        -Path $target.Path -Options $Options
-                }
-                if (-not $requiredProviders[$target.Path].Contains('random')) {
-                    if (-not $providerSources.ContainsKey($target.Path)) {
-                        $providerSources[$target.Path] = @(Get-AvmTerraformUnitTestProviderSource `
-                                -Path $target.Path -ModuleTargets $ModuleTargets -Options $Options)
-                    }
-                    if ($providerSources[$target.Path] -contains 'registry.terraform.io/hashicorp/random') {
-                        $null = $missingRandomRequirements.Add($target.Path)
-                    }
+                if ($requiredProviders[$targetPath].Contains('azapi')) {
+                    $introducesAzapi = $true
+                    break
                 }
             }
         }
-        $retiredAliasNames = @(
-            foreach ($name in $mockAliases.Keys) {
-                $provider = ($name -split '\.', 2)[0]
-                if ($migratesTelemetry -and $mockAliases[$name] -and
-                    (($provider -ceq 'modtm' -and -not $modtmMockRetained) -or
-                    ($provider -ceq 'random' -and -not $randomMockRetained))) {
-                    $name
-                }
-            }
-        )
-        $retiredMockNames = @(
-            $retiredAliasNames
-            if ($retireDefaultModtmMock) { 'modtm' }
-        )
         $providerNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         foreach ($name in $after.test.mock_providers.Keys) {
-            $provider = ($name -split '\.', 2)[0]
-            if (($migratesTelemetry -and $provider -ceq 'modtm' -and -not $modtmMockRetained) -or
-                ($provider -ceq 'random' -and -not $randomMockRetained)) {
-                continue
-            }
             $null = $providerNames.Add($name)
-        }
-        $addDefaultAzapiMock = $migratesTelemetry -and -not $after.test.mock_providers.Contains('azapi') -and
-        ($hasEmptyModtm -or
-        ($hasModtmMock -and
-        @($mockAliases.Keys | Where-Object { $_ -cmatch '^azapi\.' }).Count -eq 0))
-        if ($addDefaultAzapiMock) {
-            $null = $providerNames.Add('azapi')
         }
         [string[]]$mockProviderNames = @($providerNames)
         [Array]::Sort($mockProviderNames, [System.StringComparer]::Ordinal)
         [string[]]$defaultMockProviderNames = @($mockProviderNames | Where-Object { $_ -cnotmatch '\.' })
         $providerMockBindings = @{}
-        $retiredProviderReferences = @{ modtm = 0; random = $telemetryCounts.ReferenceCount }
-        $retainedProviderReferences = @{ modtm = 0 }
-        $validateMocks = $migratesTelemetry -or $newLocations.Count -gt 0
+        $validateMocks = $introducesTelemetry -or $introducesAzapi -or
+        $newLocations.Count -gt 0
         if ($validateMocks) {
-            $requiresAzapiMock = $missingRandomRequirements.Count -gt 0 -or
-            @($instrumentedTargets | Where-Object { $newLocations.Contains($_.Path) }).Count -gt 0
+            $requiresAzapiMock = @(
+                $instrumentedTargets | Where-Object { $newLocations.Contains($_.Path) }
+            ).Count -gt 0
             $hasAzureMock = $after.test.mock_providers.Contains('azapi') -or
-            (-not $requiresAzapiMock -and $after.test.mock_providers.Contains('azurerm')) -or
-            $addDefaultAzapiMock -or ($migratesTelemetry -and $hasEmptyModtm)
-            $realProviders = @($after.test.providers.Keys | Where-Object {
-                    $missingRandomRequirements.Count -gt 0 -or $missingModtmRequirements.Count -gt 0 -or
-                    $_ -cmatch '^(azapi|azurerm)(\.|$)' -or
-                    (($modtmMockRetained -or $retireDefaultModtmMock) -and $_ -cmatch '^modtm(\.|$)')
-                })
+            (-not $requiresAzapiMock -and $after.test.mock_providers.Contains('azurerm'))
+            $realProviders = @(
+                $after.test.providers.Keys | Where-Object { $_ -cmatch '^(azapi|azurerm)(\.|$)' }
+            )
             $mappedAzapiRuns = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
             $preservedRealProviders = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
             $unsafeMappings = @(
@@ -1969,24 +1407,13 @@ function Invoke-AvmTerraformUnitTestMigration {
                         [Array]::Sort($bindingNames, [System.StringComparer]::Ordinal)
                         $implicitExpression = "{`n" +
                         (($bindingNames | ForEach-Object { "  $_ = $($defaultBindings[$_])" }) -join "`n") + "`n}"
-                        if ($missingRandomRequirements.Contains($targetPath)) {
-                            $providerMockBindings[$name] = $implicitExpression
-                        }
                         $implicitExpression
                     }
-                    $retiredNames = @(
-                        if ($migratesTelemetry -and $names -cnotcontains 'modtm' -and
-                            ($retireDefaultModtmMock -or $hasEmptyModtm -or
-                            @($retiredAliasNames | Where-Object { $_ -cmatch '^modtm\.' }).Count -gt 0)) { 'modtm' }
-                        if ($migratesTelemetry -and $names -cnotcontains 'random' -and
-                            (($after.test.mock_providers.Contains('random') -and $after.test.mock_providers.random.mptf.is_empty) -or
-                            @($retiredAliasNames | Where-Object { $_ -cmatch '^random\.' }).Count -gt 0)) { 'random' }
-                    )
                     $mapping = ConvertFrom-AvmTerraformUnitTestProviderMapping `
                         -Expression $expression -ProviderNames $names `
-                        -MockProviderNames $knownProviderNames -RetiredProviderNames $retiredNames
+                        -MockProviderNames $knownProviderNames
                     if ($null -eq $mapping -and $names -ccontains 'azapi' -and
-                        ($after.test.mock_providers.Contains('azapi') -or $addDefaultAzapiMock) -and
+                        $after.test.mock_providers.Contains('azapi') -and
                         $null -ne $snapshot.PSObject.Properties['ProviderSources'] -and
                         $snapshot.ProviderSources.ContainsKey($targetPath) -and
                         $null -ne $snapshot.PSObject.Properties['ProviderRequirements'] -and
@@ -2004,10 +1431,8 @@ function Invoke-AvmTerraformUnitTestMigration {
                         if ($null -ne $originalMapping -and
                             @($originalMapping.Bindings.Keys | Where-Object { ($_ -split '\.', 2)[0] -ceq 'azapi' }).Count -eq 0) {
                             $uncovered = @(
-                                foreach ($source in $snapshot.ProviderSources[$targetPath] | Where-Object {
-                                        $_ -notmatch '/builtin/' -and
-                                        (-not $retireDefaultModtmMock -or $_ -ine 'registry.terraform.io/azure/modtm')
-                                    }) {
+                                foreach ($source in $snapshot.ProviderSources[$targetPath] |
+                                        Where-Object { $_ -notmatch '/builtin/' }) {
                                     if (@(Get-AvmTerraformUnitTestMockProviderName -ProviderNames @(@($originalMapping.Bindings.Keys) + @($preservedBindings.Keys)) `
                                                 -RequiredProviders $snapshot.ProviderRequirements[$targetPath] -ProviderSources @($source)).Count -eq 0) {
                                         $source
@@ -2019,13 +1444,11 @@ function Invoke-AvmTerraformUnitTestMigration {
                                     "`n  azapi = azapi`n")
                                 $candidateMapping = ConvertFrom-AvmTerraformUnitTestProviderMapping `
                                     -Expression $expression -ProviderNames $names `
-                                    -MockProviderNames $knownProviderNames -RetiredProviderNames $retiredNames
+                                    -MockProviderNames $knownProviderNames
                                 if ($null -ne $candidateMapping) {
                                     $uncovered = @(
-                                        foreach ($source in $providerSources[$targetPath] | Where-Object {
-                                                $_ -notmatch '/builtin/' -and
-                                                (-not $retireDefaultModtmMock -or $_ -ine 'registry.terraform.io/azure/modtm')
-                                            }) {
+                                        foreach ($source in $providerSources[$targetPath] |
+                                                Where-Object { $_ -notmatch '/builtin/' }) {
                                             if (@(Get-AvmTerraformUnitTestMockProviderName -ProviderNames @(@($candidateMapping.Bindings.Keys) + @($preservedBindings.Keys)) `
                                                         -RequiredProviders $requiredProviders[$targetPath] -ProviderSources @($source)).Count -eq 0) {
                                                 $source
@@ -2045,10 +1468,8 @@ function Invoke-AvmTerraformUnitTestMigration {
                     }
                     else {
                         $uncovered = @(
-                            foreach ($source in $providerSources[$targetPath] | Where-Object {
-                                    $_ -notmatch '/builtin/' -and
-                                    (-not $retireDefaultModtmMock -or $_ -ine 'registry.terraform.io/azure/modtm')
-                                }) {
+                            foreach ($source in $providerSources[$targetPath] |
+                                    Where-Object { $_ -notmatch '/builtin/' }) {
                                 if (@(Get-AvmTerraformUnitTestMockProviderName -ProviderNames @(@($mapping.Bindings.Keys) + @($preservedBindings.Keys)) `
                                             -RequiredProviders $requiredProviders[$targetPath] -ProviderSources @($source)).Count -eq 0) {
                                     $source
@@ -2064,14 +1485,6 @@ function Invoke-AvmTerraformUnitTestMigration {
                         }
                         if ($mapping.Changed) {
                             $providerMockBindings[$name] = $mapping.Expression
-                        }
-                        foreach ($provider in @('modtm', 'random')) {
-                            $retiredProviderReferences[$provider] += $mapping.RetiredReferences[$provider]
-                        }
-                        if ($run.mptf.attributes.Contains('providers')) {
-                            $retainedProviderReferences.modtm +=
-                            (Get-AvmTerraformRetiredTestProviderReferenceCount -Text $run.mptf.attributes.providers -Provider modtm) -
-                            $mapping.RetiredReferences.modtm
                         }
                     }
                 }
@@ -2107,13 +1520,6 @@ function Invoke-AvmTerraformUnitTestMigration {
             $bindingsJson = (ConvertTo-Json -InputObject $providerMockBindings -Depth 5 -Compress).Replace('${', '$${').Replace('%{', '%%{')
             $arguments += @('--mptf-var', "provider_mock_bindings=$bindingsJson")
         }
-        if ($telemetryCounts.ReferenceCount -gt 0) {
-            $arguments += @('--mptf-var', 'migrate_telemetry_counts=true')
-        }
-        if ($retiredMockNames.Count -gt 0) {
-            $retiredJson = ConvertTo-Json -InputObject @($retiredMockNames) -Compress
-            $arguments += @('--mptf-var', "retired_mock_provider_names=$retiredJson")
-        }
         $plans.Add([pscustomobject]@{
                 Path                             = $scope.File.FullName
                 Scope                            = $scope
@@ -2121,118 +1527,14 @@ function Invoke-AvmTerraformUnitTestMigration {
                 NewLocationPaths                 = @($newLocations)
                 TelemetrySubscriptionResourceIds = $telemetryResourceIds
                 SourceClientDefaults             = $sourceClientDefaults
-                TelemetryCountMigration          = $telemetryCounts
                 ProviderMockBindings             = $providerMockBindings
                 MockMigrationValidated           = $validateMocks
-                AddDefaultAzapiMock              = $addDefaultAzapiMock
-                RetainModtmMock                  = $modtmMockRetained
-                RetainRandomMock                 = $randomMockRetained
-                RetiredAliasNames                = $retiredAliasNames
-                RetiredMockNames                 = $retiredMockNames
-                RetiredProviderReferences        = $retiredProviderReferences
-                RetainedProviderReferences       = $retainedProviderReferences
                 Arguments                        = $arguments
             })
     }
 
-    $allOriginalRequirements = @{}
-    foreach ($snapshot in $Snapshots) {
-        if ($null -ne $snapshot.PSObject.Properties['ProviderRequirements']) {
-            foreach ($path in $snapshot.ProviderRequirements.Keys) {
-                $allOriginalRequirements[$path] = $snapshot.ProviderRequirements[$path]
-            }
-        }
-    }
-    $callerInspections = @{}
-    $retainedPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    foreach ($path in @($requiredProviders.Keys)) {
-        $isTestFixture = @($ModuleTargets |
-                Where-Object { Test-AvmTerraformRootModuleTarget -Target $_ } |
-                Where-Object { Test-AvmTerraformTestFixtureDirectory -Root $_.Path -Path $path }).Count -gt 0
-        if ($requiredProviders[$path].Contains('modtm') -and $providerSources.ContainsKey($path) -and
-            $providerSources[$path] -contains 'registry.terraform.io/azure/modtm' -and -not $isTestFixture) {
-            $null = $retainedPaths.Add($path)
-        }
-    }
-    $addedCaller = $true
-    while ($retainedPaths.Count -gt 0 -and $addedCaller) {
-        $addedCaller = $false
-        foreach ($target in $ModuleTargets) {
-            if ($retainedPaths.Contains($target.Path)) { continue }
-            if ($providerSources.ContainsKey($target.Path) -and
-                $providerSources[$target.Path] -notcontains 'registry.terraform.io/azure/modtm') { continue }
-            if (-not $callerInspections.ContainsKey($target.Path)) {
-                $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
-                    'debug', '--tf-dir', $target.Path, '--mptf-dir', $Options.ProfileDirs['provider-restore'],
-                    '--eval', 'data.module.unit_test_modtm_calls.result'
-                ) -WorkingDirectory $target.Path -EnvVars $Options.EnvVars
-                try {
-                    $callerInspections[$target.Path] = ConvertFrom-Json -InputObject $result.StdOut -AsHashtable -ErrorAction Stop
-                }
-                catch {
-                    throw [AvmConfigurationException]::new("Cannot inspect retained ModTM callers in '$($target.Path)': invalid native JSON. $($_.Exception.Message)")
-                }
-                if ($callerInspections[$target.Path] -isnot [System.Collections.IDictionary]) {
-                    throw [AvmConfigurationException]::new("Cannot inspect retained ModTM callers in '$($target.Path)': the module profile must expose native module calls.")
-                }
-            }
-            $requiresModtm = @($callerInspections[$target.Path].Values | Where-Object {
-                    $_ -is [System.Collections.IDictionary] -and $_['source'] -is [string] -and
-                    ($_.source.StartsWith('./', [System.StringComparison]::Ordinal) -or
-                    $_.source.StartsWith('../', [System.StringComparison]::Ordinal)) -and
-                    $retainedPaths.Contains([System.IO.Path]::TrimEndingDirectorySeparator(
-                            [System.IO.Path]::GetFullPath($_.source, $target.Path)))
-                }).Count -gt 0
-            if (-not $requiresModtm) { continue }
-            if (-not $requiredProviders.ContainsKey($target.Path)) {
-                $requiredProviders[$target.Path] = Get-AvmTerraformUnitTestRequiredProvider -Path $target.Path -Options $Options
-            }
-            if (-not $moduleProviderSources.ContainsKey($target.Path)) {
-                $moduleProviderSources[$target.Path] = @{}
-                $providerSources[$target.Path] = @(Get-AvmTerraformUnitTestProviderSource -Path $target.Path `
-                        -ModuleTargets $ModuleTargets -Options $Options -ModuleProviderSources $moduleProviderSources[$target.Path] `
-                        -ModuleManifests $moduleManifests)
-            }
-            $null = Get-AvmTerraformUnitTestModtmRequirementPlan -Path $target.Path -ModuleTargets $ModuleTargets `
-                -Options $Options -RequiredProviders $requiredProviders -ProviderSources $providerSources `
-                -ModuleProviderSources $moduleProviderSources -ModuleManifests $moduleManifests `
-                -OriginalRequirements $allOriginalRequirements -Plans $modtmRequirementPlans -PlanningPaths $planningPaths -BindDependencies
-            $null = $retainedPaths.Add($target.Path)
-            $addedCaller = $true
-        }
-    }
-
-    if ($null -ne $RetainedProviderSources) {
-        foreach ($path in $retainedPaths) {
-            if ($requiredProviders[$path].modtm['source'] -in @('Azure/modtm', 'registry.terraform.io/azure/modtm')) {
-                $RetainedProviderSources[$path] = @(@($RetainedProviderSources[$path]) +
-                    'registry.terraform.io/azure/modtm' | Where-Object { $null -ne $_ } | Sort-Object -Unique)
-            }
-        }
-    }
-
-    foreach ($plan in $modtmRequirementPlans.Values) {
-        if ([string]::IsNullOrWhiteSpace($Options.ProfileDirs['common'])) {
-            throw [AvmConfigurationException]::new("Cannot preserve ModTM mocks for '$($plan.Path)': the common ordering profile is required.")
-        }
-        $result = Invoke-AvmProcess -FilePath $Options.ToolPath `
-            -ArgumentList (@('debug') + $plan.Arguments[1..($plan.Arguments.Count - 1)] + @('--eval', $plan.Capabilities)) `
-            -WorkingDirectory $plan.Path -EnvVars $Options.EnvVars
-        try {
-            $supported = ConvertFrom-Json -InputObject $result.StdOut -ErrorAction Stop
-        }
-        catch {
-            throw [AvmConfigurationException]::new(
-                "Cannot verify native ModTM source preservation for '$($plan.Path)': invalid capability response. $($_.Exception.Message)")
-        }
-        if ($supported -isnot [bool] -or -not $supported) {
-            throw [AvmConfigurationException]::new(
-                "Cannot preserve ModTM mocks for '$($plan.Path)': update MaPoTF and the module profile to support exact source requirements and lossless dependency provider bindings.")
-        }
-    }
     foreach ($plan in $plans | Where-Object {
-            $_.TelemetrySubscriptionResourceIds.Count -gt 0 -or $_.ProviderMockBindings.get_Count() -gt 0 -or
-            $_.TelemetryCountMigration.ReferenceCount -gt 0 -or $_.RetiredMockNames.Count -gt 0
+            $_.TelemetrySubscriptionResourceIds.Count -gt 0 -or $_.ProviderMockBindings.get_Count() -gt 0
         }) {
         $capabilities = [System.Collections.Generic.List[string]]::new()
         $capabilityName = 'label-safe object merging'
@@ -2270,19 +1572,6 @@ function Invoke-AvmTerraformUnitTestMigration {
                 $capabilities.Add("try(transform.update_in_place.provider_mocks[$nameJson].dynamic_block_body == $bodyJson, false)")
             }
         }
-        if ($plan.TelemetryCountMigration.ReferenceCount -gt 0) {
-            $capabilityName += ' and telemetry count assertions'
-            $patternJson = ConvertTo-Json -InputObject $plan.TelemetryCountMigration.Pattern -Compress
-            $replacementJson = (ConvertTo-Json -InputObject $plan.TelemetryCountMigration.Replacement -Compress).Replace('${', '$${')
-            $capabilities.Add(
-                "try(transform.regex_replace_expression.telemetry_counts[`"counts`"].regex == $patternJson, false) && " +
-                "try(transform.regex_replace_expression.telemetry_counts[`"counts`"].replacement == $replacementJson, false)")
-        }
-        foreach ($name in $plan.RetiredMockNames) {
-            $nameJson = ConvertTo-Json -InputObject $name -Compress
-            $addressJson = ConvertTo-Json -InputObject "mock_provider.$name" -Compress
-            $capabilities.Add("try(transform.remove_block.retired_mocks[$nameJson].target_block_address == $addressJson, false)")
-        }
         $arguments = @('debug') + $plan.Arguments[1..($plan.Arguments.Count - 1)] + @(
             '--eval',
             ('alltrue([' + ($capabilities -join ', ') + '])')
@@ -2298,65 +1587,17 @@ function Invoke-AvmTerraformUnitTestMigration {
         }
         if ($supported -isnot [bool] -or -not $supported) {
             throw [AvmConfigurationException]::new(
-                "Cannot migrate customized telemetry mocks in '$($plan.Path)': update MaPoTF and the unit-test profile to support $capabilityName; remove outdated tool or profile overrides.")
+                "Cannot update telemetry mocks in '$($plan.Path)': update MaPoTF and the unit-test profile to support $capabilityName; remove outdated tool or profile overrides.")
         }
     }
-    $trivia = '(?:\s|/\*[\s\S]*?\*/|//[^\r\n]*|#[^\r\n]*)*'
-    $identifierReference = '(?<![A-Za-z0-9_-])random_uuid' + $trivia + '\.' + $trivia + 'telemetry(?![A-Za-z0-9_-])'
     $testScopes = @(Get-AvmTerraformTestFileScope -Root $Root -ModuleTargets $ModuleTargets)
-    foreach ($scope in $testScopes) {
-        $plan = $plans | Where-Object { $_.Path -ceq $scope.File.FullName } | Select-Object -First 1
-        $instrumentedTargets = @($ModuleTargets |
-                Where-Object { $null -ne $plan -and $_.Path -cin $plan.TargetPaths -and $_.Profiles -contains 'root' })
-        if ($scope.Owner.Profiles -notcontains 'root' -and $instrumentedTargets.Count -eq 0) { continue }
-        $text = [System.IO.File]::ReadAllText($scope.File.FullName)
-        $references = [regex]::Matches($text, $identifierReference,
-            [System.Text.RegularExpressions.RegexOptions]::CultureInvariant, [TimeSpan]::FromSeconds(1)).Count
-        $validatedReferences = if ($null -ne $plan) { $plan.TelemetryCountMigration.ReferenceCount } else { 0 }
-        if ($references -ne $validatedReferences) {
-            throw [AvmConfigurationException]::new(
-                "Test file '$($scope.File.FullName)' still references retired random_uuid.telemetry; unsupported references require review before any mock retirement.")
-        }
-    }
     $testPaths = @($testScopes | ForEach-Object { $_.File.FullName })
     $testSnapshot = Get-AvmFileSnapshot -Path $testPaths
     try {
-        foreach ($plan in $plans | Where-Object { $_.RetiredMockNames.Count -gt 0 }) {
-            $retiredJson = ConvertTo-Json -InputObject @($plan.RetiredMockNames) -Compress
-            try {
-                $null = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
-                    'transform', '--tf-dir', $plan.Scope.Owner.Path, '--test-file', $plan.Scope.RelativePath,
-                    '--mptf-dir', $Options.ProfileDirs['unit-test'],
-                    '--mptf-var', "retired_mock_provider_names=$retiredJson"
-                ) -WorkingDirectory $plan.Scope.Owner.Path -EnvVars $Options.EnvVars
-            }
-            finally {
-                $null = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
-                    'clean-backup', '--tf-dir', $plan.Scope.Owner.Path, '--test-file', $plan.Scope.RelativePath
-                ) -WorkingDirectory $plan.Scope.Owner.Path -EnvVars $Options.EnvVars
-            }
-        }
-        foreach ($plan in $modtmRequirementPlans.Values | Sort-Object { $_.Path.Length } -Descending) {
-            try {
-                $arguments = $plan.Arguments + @('--mptf-dir', $Options.ProfileDirs['common'])
-                $null = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList $arguments `
-                    -WorkingDirectory $plan.Path -EnvVars $Options.EnvVars
-                if ($null -ne $RetainedProviderSources) {
-                    $RetainedProviderSources[$plan.Path] = @(@($RetainedProviderSources[$plan.Path]) +
-                        'registry.terraform.io/azure/modtm' | Where-Object { $null -ne $_ } | Sort-Object -Unique)
-                }
-            }
-            finally {
-                $null = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @('clean-backup', '--tf-dir', $plan.Path) `
-                    -WorkingDirectory $plan.Path -EnvVars $Options.EnvVars
-            }
-        }
-        Remove-AvmLegacyTelemetryTestMock -Root $Root -ModuleTargets $ModuleTargets -UnitTestPlans $plans.ToArray() `
-            -UtilityTelemetryPaths $utilityPaths
         foreach ($plan in $plans |
                 Where-Object {
                     $_.NewLocationPaths.Count -gt 0 -or $_.TelemetrySubscriptionResourceIds.Count -gt 0 -or
-                    $_.ProviderMockBindings.get_Count() -gt 0 -or $_.TelemetryCountMigration.ReferenceCount -gt 0
+                    $_.ProviderMockBindings.get_Count() -gt 0
                 }) {
             try {
                 $null = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList $plan.Arguments `

@@ -6,7 +6,6 @@ mock_provider "azapi" {
     }
   }
 }
-mock_provider "modtm" {}
 mock_provider "random" {}
 mock_provider "terraform" {}
 
@@ -19,7 +18,6 @@ run "apply" {
 
   providers = {
     azapi     = azapi
-    modtm     = modtm
     random    = random
     terraform = terraform
   }
@@ -54,7 +52,6 @@ run "current_interface" {
 
   providers = {
     azapi     = azapi
-    modtm     = modtm
     random    = random
     terraform = terraform
   }
@@ -74,7 +71,6 @@ run "safe_defaults" {
 
   providers = {
     azapi     = azapi
-    modtm     = modtm
     random    = random
     terraform = terraform
   }
@@ -90,7 +86,6 @@ run "telemetry_disabled" {
 
   providers = {
     azapi     = azapi
-    modtm     = modtm
     random    = random
     terraform = terraform
   }
