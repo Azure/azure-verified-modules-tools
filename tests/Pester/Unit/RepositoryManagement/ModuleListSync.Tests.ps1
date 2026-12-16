@@ -32,6 +32,23 @@ body:
       required: true
 '@
     }
+
+    function New-TerraformModuleDropdownFixtureContent {
+        @'
+name: AVM - Module Issue
+body:
+  - type: dropdown
+    id: module-name-dropdown
+    attributes:
+      label: Module Name
+      options:
+        - ""
+        - "tf/ptn/example-repo"
+        - "tf/utl/regions"
+    validations:
+      required: true
+'@
+    }
 }
 
 AfterAll {
@@ -80,6 +97,43 @@ Describe 'Get-AvmModuleListSyncCatalogModulePaths' {
         }
         $result = Get-AvmModuleListSyncCatalogModulePaths -Repository 'Azure/bicep-registry-modules'
         $result.res | Should -Be @('avm/res/top-available', 'avm/res/top-orphaned')
+    }
+
+    It 'uses the Terraform catalog profile and accepts only tf paths from Azure avm' {
+        Mock Get-AvmReviewerRoutingCatalogIndex {
+            @{
+                'tf/ptn/example-repo' = @{ modulePath = 'tf/ptn/example-repo'; moduleStatus = 'Available'; parentModule = $null }
+                'tf/utl/regions' = @{ modulePath = 'tf/utl/regions'; moduleStatus = 'Available'; parentModule = $null }
+                'tf/res/child' = @{ modulePath = 'tf/res/child'; moduleStatus = 'Available'; parentModule = 'tf/res/parent' }
+                'avm/res/wrong-ecosystem' = @{ modulePath = 'avm/res/wrong-ecosystem'; moduleStatus = 'Available'; parentModule = $null }
+            }
+        }
+
+        $result = Get-AvmModuleListSyncCatalogModulePaths -Repository 'Azure/avm' -Ecosystem 'terraform'
+
+        $result.ptn | Should -Be @('tf/ptn/example-repo')
+        $result.res | Should -HaveCount 0
+        $result.utl | Should -Be @('tf/utl/regions')
+        Should -Invoke Get-AvmReviewerRoutingCatalogIndex -Times 1 -ParameterFilter {
+            $Repository -ceq 'Azure/avm' -and $Ecosystem -ceq 'terraform'
+        }
+    }
+
+    It 'fails when the Terraform profile has no eligible modules' {
+        Mock Get-AvmReviewerRoutingCatalogIndex { @{} }
+
+        { Get-AvmModuleListSyncCatalogModulePaths -Repository 'Azure/avm' -Ecosystem 'terraform' } |
+            Should -Throw '*no eligible*'
+    }
+
+    It 'preserves the Bicep empty-list behavior' {
+        Mock Get-AvmReviewerRoutingCatalogIndex { @{} }
+
+        $result = Get-AvmModuleListSyncCatalogModulePaths -Repository 'Azure/bicep-registry-modules'
+
+        $result.ptn | Should -HaveCount 0
+        $result.res | Should -HaveCount 0
+        $result.utl | Should -HaveCount 0
     }
 }
 
@@ -155,6 +209,42 @@ Describe 'Resolve-AvmModuleDropdownSync' {
     It 'throws when the dropdown block cannot be found' {
         { Resolve-AvmModuleDropdownSync -Content "no dropdown here`n" -DesiredModulePaths $script:desired } | Should -Throw
     }
+
+    It 'reconciles Terraform options and preserves the Bicep form shape' {
+        $content = New-TerraformModuleDropdownFixtureContent
+        $desired = @{
+            ptn = @('tf/ptn/example-repo')
+            res = @()
+            utl = @('tf/utl/regions', 'tf/utl/types/avm-common-types')
+        }
+
+        $result = Resolve-AvmModuleDropdownSync -Content $content -DesiredModulePaths $desired `
+            -Ecosystem 'terraform'
+
+        $result.Changed | Should -BeTrue
+        $result.Added | Should -Be @('tf/utl/types/avm-common-types')
+        $result.Removed | Should -HaveCount 0
+        $result.Content | Should -Match '"tf/ptn/example-repo"'
+        $result.Content | Should -Match '"tf/utl/regions"'
+        $result.Content | Should -Match '"tf/utl/types/avm-common-types"'
+        $result.Content.Replace('        - "tf/utl/types/avm-common-types"' + "`n", '') |
+            Should -Be $content
+    }
+
+    It 'is idempotent for an existing Terraform dropdown' {
+        $content = New-TerraformModuleDropdownFixtureContent
+        $desired = @{
+            ptn = @('tf/ptn/example-repo')
+            res = @()
+            utl = @('tf/utl/regions')
+        }
+
+        $result = Resolve-AvmModuleDropdownSync -Content $content -DesiredModulePaths $desired `
+            -Ecosystem 'terraform'
+
+        $result.Changed | Should -BeFalse
+        $result.Content | Should -BeExactly $content
+    }
 }
 
 Describe 'New-AvmModuleListSyncPullRequestBody' {
@@ -215,6 +305,7 @@ Describe 'Invoke-AvmModuleListSync' {
                 utl = @('avm/utl/types/avm-common-types')
             }
         }
+
         $result = Invoke-AvmModuleListSync -Repository 'Azure/bicep-registry-modules'
         $result.PullRequestUrl | Should -Be 'https://github.com/Azure/bicep-registry-modules/pull/1'
         Should -Invoke Invoke-RepositoryFileSync -Times 1 -ParameterFilter {
@@ -222,6 +313,30 @@ Describe 'Invoke-AvmModuleListSync' {
             $ExpectedActor.login -eq 'configured-bot[bot]' -and $ExpectedActor.id -eq 999999 -and
             $ExpectedActor.type -eq 'Bot' -and $PlanHasChanges -and
             $GeneratedFiles.ContainsKey('.github/ISSUE_TEMPLATE/avm_module_issue.yml')
+        }
+    }
+
+    It 'synchronizes Terraform dropdown paths for Azure avm with the same verified sync engine' {
+        Mock Get-AvmModuleListSyncCatalogModulePaths {
+            @{
+                ptn = @('tf/ptn/example-repo')
+                res = @()
+                utl = @('tf/utl/regions', 'tf/utl/types/avm-common-types')
+            }
+        }
+        Mock Get-AvmRepositoryFileAtRef {
+            [pscustomobject]@{ Content = (New-TerraformModuleDropdownFixtureContent); Sha = 'deadbeef' }
+        }
+
+        $result = Invoke-AvmModuleListSync -Repository 'Azure/avm' -Ecosystem 'terraform'
+
+        $result.PullRequestUrl | Should -Be 'https://github.com/Azure/bicep-registry-modules/pull/1'
+        Should -Invoke Get-AvmModuleListSyncCatalogModulePaths -Times 1 -ParameterFilter {
+            $Repository -ceq 'Azure/avm' -and $Ecosystem -ceq 'terraform'
+        }
+        Should -Invoke Invoke-RepositoryFileSync -Times 1 -ParameterFilter {
+            $Repository -ceq 'Azure/avm' -and $StableBranch -eq 'avm-bot/sync-module-dropdown' -and
+            $GeneratedFiles['.github/ISSUE_TEMPLATE/avm_module_issue.yml'] -Match '"tf/utl/types/avm-common-types"'
         }
     }
 
@@ -310,6 +425,11 @@ Describe 'Invoke-AvmModuleListSync entry point diagnostics' {
     It 'wraps the sync invocation in a try/catch that prints a FATAL banner and rethrows' {
         $script:entryPointText | Should -Match '(?ms)try\s*\{\s*Invoke-AvmModuleListSync\b.*?\}\s*catch\s*\{.*?Write-Host\s+"FATAL:.*?Write-Host\s+\$_\.ScriptStackTrace.*?throw\s*\r?\n\}'
     }
+
+    It 'accepts and forwards the validated ecosystem parameter' {
+        $script:entryPointText | Should -Match "(?ms)\[ValidateSet\('bicep', 'terraform'\)\].*?\[string\] \`$Ecosystem = 'bicep'"
+        $script:entryPointText | Should -Match '(?m)^        -Ecosystem \$Ecosystem -WhatIf:\$WhatIfPreference$'
+    }
 }
 
 Describe 'Module dropdown sync workflow safety' {
@@ -358,7 +478,7 @@ Describe 'Module dropdown sync workflow safety' {
         $script:workflowText | Should -Match "\`$whatIf\s*=\s*\`$env:WHAT_IF\s*-eq\s*'true'"
     }
 
-    It 'runs only from trusted main-branch workflows with the existing BRM-scoped token' {
+    It 'runs only from trusted main-branch workflows with the scoped BRM and avm token' {
         $guard = [regex]::Match($script:workflowText,
             '(?ms)^  sync:\r?\n    name: [^\r\n]+\r?\n    if: >-\r?\n(?<body>.*?)(?=^    runs-on:)')
         $guard.Success | Should -BeTrue
@@ -369,8 +489,19 @@ Describe 'Module dropdown sync workflow safety' {
             "github.workflow_ref == 'Azure/azure-verified-modules-tools/.github/workflows/module-metadata-sync.yml@refs/heads/main')")
         $script:workflowText | Should -Match '(?m)^permissions:\r?\n  contents: read$'
         $script:workflowText | Should -Match '(?m)^    environment: avm$'
-        $script:workflowText | Should -Match '(?ms)repositories: bicep-registry-modules\s+permission-contents: write\s+permission-pull-requests: write'
+        $script:workflowText | Should -Match '(?ms)repositories: bicep-registry-modules,avm\s+permission-contents: write\s+permission-pull-requests: write'
         $script:workflowText | Should -Not -Match 'secrets: inherit'
+    }
+
+    It 'keeps the Bicep invocation unchanged and adds a Terraform avm invocation' {
+        $script:workflowText | Should -Match (
+            "(?ms)-Repository 'Azure/bicep-registry-modules'\s+``\r?\n\s+-WhatIf:\`$whatIf")
+        $script:workflowText | Should -Match (
+            "(?ms)-Repository 'Azure/avm'\s+``\r?\n\s+-Ecosystem 'terraform'\s+``\r?\n\s+-WhatIf:\`$whatIf")
+        ([regex]::Matches(
+                $script:workflowText,
+                '(?m)^\s*\./repository-management/module-list-sync/scripts/Invoke-AvmModuleListSync\.ps1\s+`$')).Count |
+            Should -Be 2
     }
 
     It 'never interpolates ${{ }} expressions directly into a run: body' {

@@ -69,7 +69,7 @@ jobs:
           client-id: ${{ vars.AVM_APP_CLIENT_ID }}
           private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
           owner: Azure
-          repositories: bicep-registry-modules
+          repositories: bicep-registry-modules,avm
           permission-contents: write
           permission-pull-requests: write
 
@@ -87,6 +87,11 @@ jobs:
 
           ./repository-management/module-list-sync/scripts/Invoke-AvmModuleListSync.ps1 `
             -Repository 'Azure/bicep-registry-modules' `
+            -WhatIf:$whatIf
+
+          ./repository-management/module-list-sync/scripts/Invoke-AvmModuleListSync.ps1 `
+            -Repository 'Azure/avm' `
+            -Ecosystem 'terraform' `
             -WhatIf:$whatIf
 
           $global:LASTEXITCODE = 0
