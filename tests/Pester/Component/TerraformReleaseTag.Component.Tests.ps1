@@ -147,9 +147,9 @@ Describe 'Component: Terraform release tag identity' -Tag Component {
                     -RequiredRemoteBranch 'refs/heads/main' -Confirm:$false
             } | Should -Throw '*required remote branch*changed*'
         }
-        (& git --git-dir $script:remote rev-parse `
-                -q --verify "refs/tags/$($script:proposal.Tag)").Count |
-            Should -Be 0
+        @(& git --git-dir $script:remote rev-parse `
+            -q --verify "refs/tags/$($script:proposal.Tag)") |
+            Should -BeNullOrEmpty
     }
 
     It 'leaves emergency tags alone, starts the next PR range after them, and verifies approved retries' {
