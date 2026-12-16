@@ -144,6 +144,8 @@ console.log(JSON.stringify(outputs));
             Should -Match 'current Azure/avm main.*fails if main has advanced'
         $script:releaseCaller.jobs.initialize.with.dryRun |
             Should -BeExactly '${{ inputs.dryRun }}'
+        $script:releaseDefinition.jobs.bootstrap.with.requireReviewedRef |
+            Should -BeExactly '${{ !inputs.dryRun }}'
         $script:releaseCaller.jobs.release['if'] |
             Should -Match "!inputs.dryRun"
         $script:releaseCaller.jobs.initialize.permissions.Contains('actions') |
@@ -214,6 +216,72 @@ console.log(JSON.stringify(outputs));
         }
     }
 
+    It 'requires approval-summary capability before selecting releases' {
+        $step = [scriptblock]::Create(
+            ($script:releaseDefinition.jobs.initialize.steps |
+                Where-Object name -EQ 'Select release requests').run)
+        Mock Import-Module
+        Mock Get-Module {
+            @{
+                PrivateData = @{
+                    AvmCapabilities = @{
+                        TerraformMonorepoRelease = 7
+                        TerraformMonorepoReleaseNotes = 1
+                    }
+                }
+            }
+        } -ParameterFilter { $Name -eq 'Avm.Authoring' }
+        Mock Initialize-AvmTerraformReleaseMatrix { throw 'Unexpected release planning.' }
+        $savedTemp = $env:RUNNER_TEMP
+        try {
+            $env:RUNNER_TEMP = $TestDrive
+            { & $step } |
+                Should -Throw '*TerraformMonorepoReleaseApprovalSummary = 1*'
+            Should -Invoke Initialize-AvmTerraformReleaseMatrix -Exactly 0
+        }
+        finally {
+            $env:RUNNER_TEMP = $savedTemp
+        }
+    }
+
+    It 'rejects incomplete approval summary fields from the runtime' {
+        $step = [scriptblock]::Create(
+            ($script:releaseDefinition.jobs.initialize.steps |
+                Where-Object name -EQ 'Select release requests').run)
+        Mock Import-Module
+        Mock Get-Module {
+            @{
+                PrivateData = @{
+                    AvmCapabilities = @{
+                        TerraformMonorepoRelease = 7
+                        TerraformMonorepoReleaseNotes = 1
+                        TerraformMonorepoReleaseApprovalSummary = 1
+                    }
+                }
+            }
+        } -ParameterFilter { $Name -eq 'Avm.Authoring' }
+        Mock Initialize-AvmTerraformReleaseMatrix {
+            [pscustomobject]@{
+                ModulePath = 'tf/ptn/example-repo'
+                Tag = 'tf/ptn/example-repo/0.1.1'
+            }
+        }
+        $env:RUNNER_TEMP = $TestDrive
+        $env:GITHUB_WORKSPACE = $script:root
+        $env:MODULE_PATH = 'tf/ptn/example-repo'
+        $env:TARGET_COMMIT = 'b' * 40
+        $env:DRY_RUN = 'false'
+        try {
+            { & $step } | Should -Throw '*incomplete Terraform release approval summary*'
+        }
+        finally {
+            foreach ($name in @('RUNNER_TEMP', 'GITHUB_WORKSPACE', 'MODULE_PATH',
+                    'TARGET_COMMIT', 'DRY_RUN')) {
+                Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
     It 'uses the frozen tag and notes for an <State> digest' -ForEach @(
         @{ State = 'unchanged'; Digest = 'a' * 64; Creates = $true }
         @{ State = 'edited'; Digest = 'b' * 64; Creates = $false }
@@ -254,6 +322,7 @@ console.log(JSON.stringify(outputs));
                     Should -Invoke Set-AvmReleaseTagProposalsInternal -Exactly 1 -ParameterFilter {
                         $Root -ceq $env:GITHUB_WORKSPACE -and
                         $TargetCommit -ceq $env:TARGET_COMMIT -and
+                        $RequiredRemoteBranch -ceq 'refs/heads/main' -and
                         $Proposal.Count -eq 1 -and
                         $Proposal[0].Tag -ceq $env:EXPECTED_TAG -and
                         $Proposal[0].Annotation -ceq 'Approved frozen annotation'
@@ -263,6 +332,7 @@ console.log(JSON.stringify(outputs));
                     Should -Invoke Set-AvmReleaseTagProposalsInternal -Exactly 0
                 }
             }
+
         }
         finally {
             foreach ($name in @('RUNNER_TEMP', 'GITHUB_WORKSPACE', 'MODULE_PATH',
@@ -376,7 +446,10 @@ console.log(JSON.stringify(outputs));
                 BaseVersion = '0.1.0'
                 Version = '0.1.1'
                 Bump = 'patch'
-                PullRequestLabels = @()
+                PullRequestLabels = @([pscustomobject]@{
+                        Number = 42
+                        Label = 'patch'
+                    })
                 Annotation = 'Release proposal'
             }
         }

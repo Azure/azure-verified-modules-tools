@@ -457,9 +457,10 @@ function Set-AvmTerraformReleaseTagsInternal {
         Created     = $false
     }
     $parameters = @{
-        Root         = $Root
-        TargetCommit = $TargetCommit
-        Proposal     = @($proposal)
+        Root                 = $Root
+        TargetCommit         = $TargetCommit
+        Proposal             = @($proposal)
+        RequiredRemoteBranch = 'refs/heads/main'
     }
     if ($WhatIfPreference) { $parameters.WhatIf = $true }
     if ($PSBoundParameters.ContainsKey('Confirm')) {

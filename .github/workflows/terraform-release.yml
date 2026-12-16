@@ -20,7 +20,7 @@ on:
         type: string
         required: true
       authoringRef:
-        description: 'Avm.Authoring reference: authoringSource=gallery uses a package version; authoringSource=repo uses a Tools SHA, tag, or branch.'
+        description: 'Avm.Authoring reference: gallery uses a package version; repo uses a Tools ref (writing runs require its commit on Tools main; dry runs allow other refs).'
         type: string
         required: true
       initializeOnly:
@@ -50,6 +50,7 @@ jobs:
     with:
       authoringSource: ${{ inputs.authoringSource }}
       authoringRef: ${{ inputs.authoringRef }}
+      requireReviewedRef: ${{ !inputs.dryRun }}
 
   initialize:
     name: Select pending module releases
@@ -124,6 +125,9 @@ jobs:
           if ($capabilities['TerraformMonorepoReleaseNotes'] -ne 1) {
               throw 'GitHub release notes require Avm.Authoring with TerraformMonorepoReleaseNotes = 1.'
           }
+          if ($capabilities['TerraformMonorepoReleaseApprovalSummary'] -ne 1) {
+              throw 'Approval summaries require Avm.Authoring with TerraformMonorepoReleaseApprovalSummary = 1. Publish the compatible Avm.Authoring package before using this workflow.'
+          }
           $requestedPaths = $env:MODULE_PATH.Trim()
           $modulePaths = if ([string]::IsNullOrWhiteSpace($requestedPaths)) { @() }
           else {
@@ -157,6 +161,21 @@ jobs:
                   }
               }
           )
+          foreach ($proposal in $plan) {
+              $baseVersion = $proposal.PSObject.Properties['BaseVersion']
+              $pullRequestLabels = $proposal.PSObject.Properties['PullRequestLabels']
+              if ($null -eq $baseVersion -or
+                  [string]::IsNullOrWhiteSpace([string]$baseVersion.Value) -or
+                  $null -eq $pullRequestLabels -or
+                  @($pullRequestLabels.Value).Count -eq 0 -or
+                  @($pullRequestLabels.Value | Where-Object {
+                      $null -eq $_.PSObject.Properties['Number'] -or
+                      $null -eq $_.PSObject.Properties['Label'] -or
+                      [string]::IsNullOrWhiteSpace([string]$_.Label)
+                  }).Count -gt 0) {
+                  throw 'The selected Avm.Authoring runtime returned an incomplete Terraform release approval summary. Publish a package with TerraformMonorepoReleaseApprovalSummary = 1.'
+              }
+          }
           $matrix = @{ include = @($plan | ForEach-Object {
               @{
                 modulePath = $_.ModulePath

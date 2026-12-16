@@ -66,7 +66,10 @@ function Set-AvmReleaseTagProposalsInternal {
 
         [Parameter(Mandatory)]
         [AllowEmptyCollection()]
-        [object[]] $Proposal
+        [object[]] $Proposal,
+
+        [AllowEmptyString()]
+        [string] $RequiredRemoteBranch = ''
     )
 
     Set-StrictMode -Version 3.0
@@ -159,6 +162,15 @@ function Set-AvmReleaseTagProposalsInternal {
             GIT_CONFIG_COUNT = '1'
             GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader'
             GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $authorization"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($RequiredRemoteBranch)) {
+            $remoteBranch = (Invoke-AvmReleaseGit -Root $Root -Arguments @(
+                    'ls-remote', '--refs', 'origin', $RequiredRemoteBranch
+                ) -Remote).StdOut.Trim()
+            if ($remoteBranch -cne "$TargetCommit`t$RequiredRemoteBranch") {
+                throw [AvmConfigurationException]::new(
+                    "The required remote branch '$RequiredRemoteBranch' changed after release approval; use a fresh selection and retry.")
+            }
         }
         $confirmed = $false
         $pushArguments = @(

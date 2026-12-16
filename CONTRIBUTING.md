@@ -289,15 +289,19 @@ report skipped v1+ proposals in the summary and continue with eligible 0.x
 modules. Explicit v1+ requests fail. This is enforced at release time, not
 by an extra PR approval.
 
-The writer runs in `publish-approval`, with no required reviewers, as in
-Bicep. The workflow shows the proposal in the selector's summary and
-revalidates its digest before writing. A blank target uses the dispatched
-commit and fails if main has moved. The workflow creates the annotated
-monorepo tag and its GitHub Release.
+Blank module-path and non-dry-run releases pause in the selector's
+`publish-approval` job after its proposal summary is complete. Azure/avm configures
+the engineering owners team as required reviewers; path-scoped and dry-run
+selections do not reference the environment. The writer revalidates the approved
+digest and confirms that the target is still upstream main immediately before
+creating a tag. A blank target uses the dispatched commit and fails if main has
+moved. The workflow creates the annotated monorepo tag and its GitHub Release.
 
-Both release jobs require `Avm.Authoring` with `TerraformMonorepoRelease = 7`.
-Publish a compatible package before updating the Azure/avm caller pins;
-Avm.Authoring 1.8.0 is not compatible with the tag-only workflow.
+Both release jobs require `Avm.Authoring` with `TerraformMonorepoRelease = 7`,
+`TerraformMonorepoReleaseNotes = 1`, and
+`TerraformMonorepoReleaseApprovalSummary = 1`. Publish a compatible package
+before updating the Azure/avm caller pins; older packages cannot produce the
+approval summary required by the workflow.
 
 ### Publish a released Terraform module
 

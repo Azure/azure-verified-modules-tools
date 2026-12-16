@@ -134,7 +134,7 @@ on:
           - repo
       authoringRef:
         type: string
-        description: "Avm.Authoring reference: authoringSource=gallery uses a package version (blank = latest); authoringSource=repo uses a tools SHA, tag or branch (blank = latest stable tag)."
+        description: "Avm.Authoring reference: gallery uses a package version; repo uses a Tools ref (writing runs require its commit on Tools main; dry runs allow other refs)."
         required: false
   pull_request:
     types:
