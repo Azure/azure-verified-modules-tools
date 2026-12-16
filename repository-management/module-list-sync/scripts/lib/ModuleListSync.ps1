@@ -1,13 +1,28 @@
 #Requires -Version 7.4
 
-# Keeps the "Module Name" dropdown in bicep-registry-modules'
-# avm_module_issue.yml in sync with the published module catalog, opening
+# Keeps AVM repository "Module Name" dropdowns in sync with the published module catalog, opening
 # and auto-merging a pull request through the shared RepositoryFileSync
 # engine instead of the original's drift-report issue.
 
 $script:AvmModuleListSyncCategoryOrder = @('ptn', 'res', 'utl')
-$script:AvmModuleListSyncLineRegex = '^(?<indent>\s*)(?<comment>#\s*)?-\s+"(?<path>avm/(?:res|ptn|utl)/[^"]+)"\s*$'
 $script:AvmModuleListSyncIncludedStatuses = @('Available', 'Orphaned')
+$script:AvmModuleListSyncProfiles = @{
+    bicep     = @{ CatalogEcosystem = 'bicep'; ModulePathPrefix = 'avm'; FailOnEmpty = $false }
+    terraform = @{ CatalogEcosystem = 'terraform'; ModulePathPrefix = 'tf'; FailOnEmpty = $true }
+}
+
+function Get-AvmModuleListSyncLineRegex {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [ValidateSet('bicep', 'terraform')]
+        [string] $Ecosystem = 'bicep'
+    )
+
+    $pathPrefix = [regex]::Escape([string]$script:AvmModuleListSyncProfiles[$Ecosystem].ModulePathPrefix)
+    return '^(?<indent>\s*)(?<comment>#\s*)?-\s+"(?<path>' + $pathPrefix +
+        '/(?:res|ptn|utl)/[^"]+)"\s*$'
+}
 
 function Get-AvmModuleListSyncCatalogModulePaths {
     <#
@@ -22,22 +37,34 @@ function Get-AvmModuleListSyncCatalogModulePaths {
     #>
     [CmdletBinding()]
     [OutputType([hashtable])]
-    param([Parameter(Mandatory)] [string] $Repository)
+    param(
+        [Parameter(Mandatory)] [string] $Repository,
+        [ValidateSet('bicep', 'terraform')] [string] $Ecosystem = 'bicep'
+    )
 
-    $index = Get-AvmReviewerRoutingCatalogIndex -Repository $Repository
+    $profile = $script:AvmModuleListSyncProfiles[$Ecosystem]
+    $index = Get-AvmReviewerRoutingCatalogIndex -Repository $Repository `
+        -Ecosystem $profile.CatalogEcosystem
     $byCategory = @{}
     foreach ($category in $script:AvmModuleListSyncCategoryOrder) { $byCategory[$category] = [System.Collections.Generic.List[string]]::new() }
     foreach ($entry in $index.Values) {
         if ($entry.moduleStatus -cnotin $script:AvmModuleListSyncIncludedStatuses) { continue }
         if (-not [string]::IsNullOrWhiteSpace([string]$entry.parentModule)) { continue }
         $path = [string]$entry.modulePath
-        if ($path -notmatch '^avm/(?<category>res|ptn|utl)/') { continue }
+        $pathPattern = '^' + [regex]::Escape([string]$profile.ModulePathPrefix) +
+            '/(?<category>res|ptn|utl)/'
+        if ($path -notmatch $pathPattern) { continue }
         $byCategory[$Matches['category']].Add($path)
     }
 
     $result = @{}
     foreach ($category in $script:AvmModuleListSyncCategoryOrder) {
         $result[$category] = @($byCategory[$category] | Sort-Object)
+    }
+    if ($profile.FailOnEmpty -and
+        @($result.Values | ForEach-Object { $_ }).Count -eq 0) {
+        throw [System.IO.InvalidDataException]::new(
+            "The published module catalog contains no eligible [$Ecosystem] modules for [$Repository].")
     }
     return $result
 }
@@ -56,19 +83,21 @@ function Resolve-AvmModuleDropdownSync {
     [OutputType([hashtable])]
     param(
         [Parameter(Mandatory)] [string] $Content,
-        [Parameter(Mandatory)] [hashtable] $DesiredModulePaths
+        [Parameter(Mandatory)] [hashtable] $DesiredModulePaths,
+        [ValidateSet('bicep', 'terraform')] [string] $Ecosystem = 'bicep'
     )
 
     $normalized = $Content.Replace("`r`n", "`n")
     $lines = @($normalized.Split("`n"))
+    $lineRegex = Get-AvmModuleListSyncLineRegex -Ecosystem $Ecosystem
 
     $startIndex = 0
-    while ($startIndex -lt $lines.Length -and $lines[$startIndex] -notmatch $script:AvmModuleListSyncLineRegex) { $startIndex++ }
+    while ($startIndex -lt $lines.Length -and $lines[$startIndex] -notmatch $lineRegex) { $startIndex++ }
     if ($startIndex -ge $lines.Length) {
         throw [System.IO.InvalidDataException]::new('Could not find the module dropdown list in avm_module_issue.yml.')
     }
     $endIndex = $startIndex
-    while ($endIndex -lt $lines.Length -and $lines[$endIndex] -match $script:AvmModuleListSyncLineRegex) { $endIndex++ }
+    while ($endIndex -lt $lines.Length -and $lines[$endIndex] -match $lineRegex) { $endIndex++ }
     $endIndex--
 
     $indent = $Matches['indent']
@@ -77,7 +106,7 @@ function Resolve-AvmModuleDropdownSync {
         $byCategory[$category] = [System.Collections.Generic.List[string]]::new()
     }
     for ($i = $startIndex; $i -le $endIndex; $i++) {
-        if ($lines[$i] -notmatch $script:AvmModuleListSyncLineRegex) { continue }
+        if ($lines[$i] -notmatch $lineRegex) { continue }
         if (-not $Matches['comment']) {
             $category = ($Matches['path'] -split '/')[1]
             $byCategory[$category].Add($Matches['path'])
@@ -145,7 +174,8 @@ function Invoke-AvmModuleListSync {
     param(
         [Parameter(Mandatory)] [string] $Repository,
         [string] $DefaultBranch = 'main',
-        [string] $IssueTemplatePath = '.github/ISSUE_TEMPLATE/avm_module_issue.yml'
+        [string] $IssueTemplatePath = '.github/ISSUE_TEMPLATE/avm_module_issue.yml',
+        [ValidateSet('bicep', 'terraform')] [string] $Ecosystem = 'bicep'
     )
 
     Set-StrictMode -Version 3.0
@@ -156,9 +186,10 @@ function Invoke-AvmModuleListSync {
     Write-Verbose "[1/1] Syncing module dropdown for [$Repository]." -Verbose
 
     try {
-        $desired = Get-AvmModuleListSyncCatalogModulePaths -Repository $Repository
+        $desired = Get-AvmModuleListSyncCatalogModulePaths -Repository $Repository -Ecosystem $Ecosystem
         $file = Get-AvmRepositoryFileAtRef -Repository $Repository -Path $IssueTemplatePath -Ref $DefaultBranch
-        $plan = Resolve-AvmModuleDropdownSync -Content $file.Content -DesiredModulePaths $desired
+        $plan = Resolve-AvmModuleDropdownSync -Content $file.Content -DesiredModulePaths $desired `
+            -Ecosystem $Ecosystem
     }
     catch {
         # A setup failure is fatal (there is nothing left to sync), but a bare rethrow can be
@@ -186,12 +217,18 @@ function Invoke-AvmModuleListSync {
         Write-Host "  Removed: $(Format-AvmRunSummaryList -Values $plan.Removed)"
     }
     $expectedActor = Get-RepositorySyncConfiguredBotActor
+    $title = if ($Ecosystem -ceq 'terraform') {
+        'chore(module-list): sync AVM module dropdown'
+    }
+    else {
+        'chore(module-list): sync AVM module dropdown [skip ci]'
+    }
     $result = Invoke-RepositoryFileSync -Repository $Repository -DefaultBranch $DefaultBranch `
         -VerifyCandidate -ExpectedActor $expectedActor -PlanHasChanges:$plan.Changed `
         -StableBranch 'avm-bot/sync-module-dropdown' `
         -AllowedPaths @($IssueTemplatePath) `
         -GeneratedFiles @{ $IssueTemplatePath = $plan.Content } `
-        -Title 'chore(module-list): sync AVM module dropdown [skip ci]' `
+        -Title $title -AutoMerge:($Ecosystem -ceq 'terraform') `
         -Body (New-AvmModuleListSyncPullRequestBody -Added $plan.Added -Removed $plan.Removed) `
         -WhatIf:$WhatIfPreference
 

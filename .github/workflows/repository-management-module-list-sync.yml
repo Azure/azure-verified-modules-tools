@@ -5,9 +5,11 @@ name: 'Repos: Module List Sync'
 #  - schedule + workflow_dispatch + guarded workflow_call. This opens pull
 #    requests with a scoped cross-repo app token.
 #  - Four offset six-hour reconciliation runs ('13 */6 * * *').
-#  - The generated pull request is auto-merged (squash) through the same
-#    VerifyCandidate/ExpectedActor-gated path the terraform pre-commit flow
-#    uses, once verification of the actor/branch/tree state passes.
+#  - Bicep pull requests retain the immediate --admin squash merge. Azure/avm
+#    pull requests queue normal squash auto-merge. Both use the same
+#    VerifyCandidate/ExpectedActor-gated path after actor/branch/tree checks.
+#  - Each target gets a separate, one-repository app token because the shared
+#    writer rejects multi-repository installation-token scopes.
 #  - The catalog-derived module list is compared against a stable branch/PR
 #    (avm-bot/sync-module-dropdown) so repeated runs update the same PR instead of
 #    opening a new one every day the catalog stays ahead of the template.
@@ -62,8 +64,8 @@ jobs:
         shell: pwsh
         run: Import-Module Avm.Authoring
 
-      - name: Create scoped module-list-sync token
-        id: app-token
+      - name: Create scoped Bicep module-list-sync token
+        id: bicep-app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: ${{ vars.AVM_APP_CLIENT_ID }}
@@ -73,9 +75,9 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      - name: Sync module dropdown list
+      - name: Sync Bicep module dropdown list
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.bicep-app-token.outputs.token }}
           AVM_APP_BOT_LOGIN: ${{ vars.AVM_APP_BOT_LOGIN }}
           AVM_APP_BOT_USER_ID: ${{ vars.AVM_APP_BOT_USER_ID }}
           WHAT_IF: ${{ inputs.what_if }}
@@ -87,6 +89,36 @@ jobs:
 
           ./repository-management/module-list-sync/scripts/Invoke-AvmModuleListSync.ps1 `
             -Repository 'Azure/bicep-registry-modules' `
+            -WhatIf:$whatIf
+
+          $global:LASTEXITCODE = 0
+
+      - name: Create scoped Azure avm module-list-sync token
+        id: avm-app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+          owner: Azure
+          repositories: avm
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Sync Azure avm module dropdown list
+        env:
+          GH_TOKEN: ${{ steps.avm-app-token.outputs.token }}
+          AVM_APP_BOT_LOGIN: ${{ vars.AVM_APP_BOT_LOGIN }}
+          AVM_APP_BOT_USER_ID: ${{ vars.AVM_APP_BOT_USER_ID }}
+          WHAT_IF: ${{ inputs.what_if }}
+        run: |
+          Import-Module Avm.Authoring -Force -ErrorAction Stop
+
+          $whatIf = $env:WHAT_IF -eq 'true'
+          Write-Output "What if: $whatIf"
+
+          ./repository-management/module-list-sync/scripts/Invoke-AvmModuleListSync.ps1 `
+            -Repository 'Azure/avm' `
+            -Ecosystem 'terraform' `
             -WhatIf:$whatIf
 
           $global:LASTEXITCODE = 0

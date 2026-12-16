@@ -51,8 +51,17 @@ function Assert-RepositorySyncPullRequest {
 
     Set-StrictMode -Version 3.0
     Assert-RepositorySyncActor -Actor $PullRequest.user -ExpectedActor $Context.ExpectedActor
-    if ($PullRequest.auto_merge) {
+    $allowAutoMerge = $Context.ContainsKey('AllowAutoMerge') -and $Context.AllowAutoMerge
+    $requireAutoMerge = $Context.ContainsKey('RequireAutoMerge') -and $Context.RequireAutoMerge
+    if ($PullRequest.auto_merge -and -not $allowAutoMerge) {
         throw [System.InvalidOperationException]::new('The candidate already has auto-merge enabled; review that configuration before synchronizing.')
+    }
+    if ($requireAutoMerge) {
+        if (-not $PullRequest.auto_merge -or $PullRequest.auto_merge.merge_method -cne 'squash') {
+            throw [System.InvalidOperationException]::new(
+                'The synchronization pull request did not enable the expected squash auto-merge.')
+        }
+        Assert-RepositorySyncActor -Actor $PullRequest.auto_merge.enabled_by -ExpectedActor $Context.ExpectedActor
     }
     $state = if ($Merged) { 'closed' } else { 'open' }
     if ($PullRequest.state -cne $state -or [bool]$PullRequest.merged -ne $Merged.IsPresent -or $PullRequest.draft -or
@@ -142,6 +151,7 @@ function Invoke-RepositoryFileSync {
         [Parameter(Mandatory)] [string] $DefaultBranch,
         [switch] $PlanOnly,
         [switch] $ReviewOnly,
+        [switch] $AutoMerge,
         [switch] $DirectCommit,
         [switch] $PlanHasChanges,
         [string] $CandidateOutputDirectory,
@@ -193,7 +203,7 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
     }
     if ($DirectCommit -and (
         $CandidateOutputDirectory -or $StableBranch -or $ReviewOnly -or $VerifyCandidate -or
-        $ExpectedActor -or $ValidateChange -or $AllowedPaths.Count -eq 0 -or
+        $AutoMerge -or $ExpectedActor -or $ValidateChange -or $AllowedPaths.Count -eq 0 -or
         $ExpectedRepositoryId -le 0 -or -not $ExpectedBaseSha
     )) {
         throw [System.ArgumentException]::new(
@@ -217,6 +227,13 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
     }
     if (($StableBranch -or $ExpectedActor -or $ValidateChange) -and -not $VerifyCandidate) {
         throw [System.ArgumentException]::new('Stable branches, expected actors, and validation hooks require candidate verification.')
+    }
+    if ($AutoMerge -and ($ReviewOnly -or $CandidateOutputDirectory)) {
+        throw [System.ArgumentException]::new(
+            'Auto-merge requires pull-request publication and cannot use review-only or candidate-output staging.')
+    }
+    if ($AutoMerge -and -not $VerifyCandidate) {
+        throw [System.ArgumentException]::new('Auto-merge requires verified candidate publication.')
     }
     if ($ExpectedActor) {
         if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
@@ -270,6 +287,7 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
             Repository = $repo; Root = $root; BaseSha = $baseSha; DefaultBranch = $DefaultBranch
             AllowedPaths = $AllowedPaths; ExpectedActor = $ExpectedActor; ValidateChange = $ValidateChange
             State = $State; PlanOnly = $PlanOnly.IsPresent; Phase = 'Base'
+            AllowAutoMerge = $AutoMerge.IsPresent; RequireAutoMerge = $false
         }
         if ($ValidateChange) { & $ValidateChange $context }
         Push-Location $root
@@ -500,19 +518,43 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
             if ($VerifyCandidate) { Assert-RepositorySyncCandidate -Context $context }
             if ($ReviewOnly) { $result.Status = 'ReviewRequired'; return $result }
             if ($VerifyCandidate -and -not $repo.allow_squash_merge) { throw [System.InvalidOperationException]::new('Squash merging is unavailable on the synchronization target.') }
+            if ($VerifyCandidate -and $AutoMerge -and -not $repo.allow_auto_merge) {
+                throw [System.InvalidOperationException]::new('Auto-merge is unavailable on the synchronization target.')
+            }
             if ($ExpectedBaseSha -and
                 (Get-RepositoryBranchHead -Repository $Repository -Branch $DefaultBranch) -cne $baseSha) {
                 throw [System.InvalidOperationException]::new('The target branch moved before the validated candidate could be merged.')
             }
+            if ($AutoMerge -and $context.PullRequest.auto_merge) {
+                $context.RequireAutoMerge = $true
+                Assert-RepositorySyncPullRequest -Context $context -PullRequest $context.PullRequest
+                $result.Status = 'AutoMergeQueued'
+                return $result
+            }
             $merge = @(
-                'pr', 'merge', $result.PullRequestUrl, "--repo=$Repository", '--squash', '--admin',
+                'pr', 'merge', $result.PullRequestUrl, "--repo=$Repository", '--squash',
                 '--match-head-commit', $context.HeadSha, '--subject', $Title, '--body='
             )
+            if ($AutoMerge) { $merge += '--auto' } else { $merge += '--admin' }
             if (-not $KeepBranch) { $merge += '--delete-branch' }
             $retries = if ($ExpectedActor) { 0 } else { 5 }
             $null = Invoke-RepositoryGitHub -Arguments $merge -MaxRetries $retries
+            if ($AutoMerge) {
+                $autoMergeResult = Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/pulls/$($context.PullRequest.number)"
+                if (-not $autoMergeResult.merged) {
+                    $context.RequireAutoMerge = $true
+                    Assert-RepositorySyncPullRequest -Context $context -PullRequest $autoMergeResult
+                    $result.Status = 'AutoMergeQueued'
+                    return $result
+                }
+            }
             if ($VerifyCandidate) {
-                $merged = Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/pulls/$($context.PullRequest.number)"
+                $merged = if ($AutoMerge) {
+                    $autoMergeResult
+                }
+                else {
+                    Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/pulls/$($context.PullRequest.number)"
+                }
                 Assert-RepositorySyncPullRequest -Context $context -PullRequest $merged -Merged
                 Assert-RepositorySyncActor -Actor $merged.merged_by -ExpectedActor $ExpectedActor
                 $commit = Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/commits/$($merged.merge_commit_sha)"
