@@ -5,9 +5,9 @@ name: 'Repos: Module List Sync'
 #  - schedule + workflow_dispatch + guarded workflow_call. This opens pull
 #    requests with a scoped cross-repo app token.
 #  - Four offset six-hour reconciliation runs ('13 */6 * * *').
-#  - Bicep pull requests retain the immediate --admin squash merge. Azure/avm
-#    pull requests queue normal squash auto-merge. Both use the same
-#    VerifyCandidate/ExpectedActor-gated path after actor/branch/tree checks.
+#  - The generated pull requests are immediately merged with --admin (squash)
+#    through the VerifyCandidate/ExpectedActor-gated path after actor/branch/tree
+#    verification.
 #  - Each target gets a separate, one-repository app token because the shared
 #    writer rejects multi-repository installation-token scopes.
 #  - The catalog-derived module list is compared against a stable branch/PR
