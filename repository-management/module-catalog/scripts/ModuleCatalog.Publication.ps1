@@ -162,7 +162,7 @@ function Get-AvmCatalogPublicationRowRemovals {
     $catalog = Read-AvmCatalogJson -Path (Join-Path $BundlePath $catalogOutput.bundlePath)
     foreach ($group in $catalog.modules.Values) {
         foreach ($record in @($group.bicep) + @($group.terraform)) {
-            $key = Get-AvmCatalogKey -Ecosystem $record.ecosystem -Repository $record.repository -ModulePath $record.modulePath
+            $key = Get-AvmCatalogRecordKey -Record $record
             if ($excludedKeys.Contains($key)) {
                 throw [System.IO.InvalidDataException]::new("Excluded module remains in the generated catalog: $key")
             }

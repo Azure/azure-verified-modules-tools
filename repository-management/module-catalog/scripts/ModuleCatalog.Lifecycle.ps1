@@ -78,8 +78,27 @@ function Get-AvmCatalogExcludedModuleKey {
         if ($module.moduleStatus -cne 'Deprecated' -or $module.registry.status -cne 'not-published') {
             throw [System.IO.InvalidDataException]::new('Only validated deprecated, unpublished modules may be excluded from the catalog.')
         }
-        $identity = New-AvmCatalogIdentity -Ecosystem $module.ecosystem -Repository $module.repository `
-            -ModulePath $module.modulePath -Configuration $Configuration
+        $identity = if ($module.ecosystem -ceq 'terraform' -and $module.repository -ceq 'Azure/avm') {
+            $moduleName = [string]$module.moduleName
+            $source = [regex]::Match([string]$module.repoURL,
+                '^https://github\.com/Azure/avm/tree/main/(?<path>tf/(res/[a-z0-9-]+/[a-z0-9-]+|(ptn|utl)/[a-z0-9-]+)(?<child>/modules/[a-z0-9_-]+)?)$')
+            $path = $source.Groups['path'].Value
+            $child = $source.Groups['child'].Value.TrimStart('/')
+            $expectedPath = if ($child) { $child } else { $path }
+            $namePattern = '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*' + $(if ($child) { [regex]::Escape("//$child") } else { '' }) + '$'
+            if (-not $source.Success -or [string]$module.modulePath -cne $expectedPath -or $moduleName -cnotmatch $namePattern) {
+                throw [System.IO.InvalidDataException]::new("Excluded module has invalid monorepo source identity: $moduleName")
+            }
+            [pscustomobject]@{
+                Key = Get-AvmCatalogRecordKey -Record $module
+                ModuleName = $moduleName; ModuleType = @{ res = 'resource'; ptn = 'pattern'; utl = 'utility' }[(($path -split '/')[1])]
+                RepoURL = $module.repoURL; Provider = $module.provider
+            }
+        }
+        else {
+            New-AvmCatalogIdentity -Ecosystem $module.ecosystem -Repository $module.repository `
+                -ModulePath $module.modulePath -Configuration $Configuration
+        }
         if ($module.moduleName -cne $identity.ModuleName -or $module.moduleType -cne $identity.ModuleType -or
             $module.repoURL -cne $identity.RepoURL -or $module.provider -cne $identity.Provider) {
             throw [System.IO.InvalidDataException]::new("Excluded module identity disagrees with its repository and path: $($identity.Key)")

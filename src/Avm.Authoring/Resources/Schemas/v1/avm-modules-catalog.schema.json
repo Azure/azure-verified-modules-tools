@@ -181,7 +181,7 @@
           "if": { "properties": { "ecosystem": { "const": "terraform" } } },
           "then": {
             "properties": {
-              "repository": { "pattern": "^Azure/terraform-(azurerm|azapi|azure)-avm-(res|ptn|utl)-[a-z0-9-]+$" }
+              "repository": { "pattern": "^(Azure/avm|Azure/terraform-(azurerm|azapi|azure)-avm-(res|ptn|utl)-[a-z0-9-]+)$" }
             }
           }
         },

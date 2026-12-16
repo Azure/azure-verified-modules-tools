@@ -64,6 +64,24 @@ Describe 'Get-AvmRootModule' {
         $bicep.MetadataPath | Should -Be 'avm/res/net/thing/metadata.json'
         $bicep.ChildModuleCount | Should -Be 1
     }
+
+    It 'locates migrated Terraform metadata by module path and counts children per family' {
+        $entry = { param($Name, $Path, $Parent) @{ ecosystem = 'terraform'; moduleType = 'Pattern'; moduleName = $Name; modulePath = $Path
+                repository = 'Azure/avm'; parentModule = $Parent; familyModule = '.'; owners = @()
+                moduleStatus = 'Available'; repoURL = ''; moduleDisplayName = $Name } }
+        $index = @{ modules = @{ k = @{ terraform = @(
+                        (& $entry 'avm-ptn-one' 'tf/ptn/one' $null)
+                        (& $entry 'avm-ptn-one//modules/a' 'modules/a' '.')
+                        (& $entry 'avm-ptn-one//modules/b' 'modules/b' '.')
+                        (& $entry 'avm-ptn-two' 'tf/ptn/two' $null)
+                    ) } } }
+        $roots = (Get-AvmRootModule -Index $index).Roots
+        $one = $roots | Where-Object ModuleName -EQ 'avm-ptn-one'
+        $two = $roots | Where-Object ModuleName -EQ 'avm-ptn-two'
+        $one.MetadataPath | Should -BeExactly 'tf/ptn/one/metadata.json'
+        $one.ChildModuleCount | Should -Be 2
+        $two.ChildModuleCount | Should -Be 0
+    }
 }
 
 Describe 'Get-AvmOwnerStatus' {

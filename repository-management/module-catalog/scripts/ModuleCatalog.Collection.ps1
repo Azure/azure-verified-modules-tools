@@ -1220,10 +1220,20 @@ function Copy-AvmCatalogTerraformMonorepoSource {
                     $scopeTarget,
                     'Save Terraform monorepo source evidence into the catalog snapshot')) {
                 $null = New-Item -ItemType Directory -Path $scopeTarget -Force
+                $sourceModulePath = if ($scope -ceq '.') {
+                    $entry.ModulePath
+                }
+                else {
+                    "$($entry.ModulePath)/$scope"
+                }
                 if ($hasSource) {
                     [IO.File]::WriteAllBytes(
                         (Join-Path $scopeTarget '.avm-source-present'), [byte[]]@())
                 }
+                [IO.File]::WriteAllText(
+                    (Join-Path $scopeTarget '.avm-monorepo-path'),
+                    $sourceModulePath + "`n",
+                    [System.Text.UTF8Encoding]::new($false))
                 if (Test-Path -LiteralPath $metadata -PathType Leaf) {
                     [IO.File]::Copy($metadata, (Join-Path $scopeTarget 'metadata.json'))
                 }

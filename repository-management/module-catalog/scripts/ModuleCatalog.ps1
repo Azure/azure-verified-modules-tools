@@ -50,6 +50,18 @@ function Get-AvmCatalogKey {
     return '{0}:{1}:{2}' -f $Ecosystem, $Repository.ToLowerInvariant(), $ModulePath
 }
 
+function Get-AvmCatalogRecordKey {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][object] $Record)
+
+    $path = [string]$Record.modulePath
+    if ($Record.ecosystem -ceq 'terraform' -and $Record.repository -ceq 'Azure/avm') {
+        # Migrated child records keep a relative modulePath; the full monorepo path is in repoURL.
+        $path = [string]$Record.repoURL -creplace '^https://github\.com/Azure/avm/tree/main/', ''
+    }
+    return Get-AvmCatalogKey -Ecosystem $Record.ecosystem -Repository $Record.repository -ModulePath $path
+}
+
 function Get-AvmCatalogOrdinal {
     [CmdletBinding()]
     param([AllowEmptyCollection()][string[]] $Values)
@@ -110,6 +122,8 @@ function New-AvmCatalogIdentity {
         Reference    = $reference
         ParentModule = $null
         FamilyModule = $ModulePath
+        SourceRepository = $Repository
+        SourceModulePath = $ModulePath
         Directory    = $null
         Metadata     = $null
         Deprecated   = $false
@@ -215,6 +229,18 @@ function Get-AvmCatalogSources {
             if ($scope.Path -ne '.') {
                 $identity.ParentModule = '.'
                 $identity.FamilyModule = '.'
+            }
+            $monorepoMarker = Join-Path $scope.Directory '.avm-monorepo-path'
+            if (Test-Path -LiteralPath $monorepoMarker -PathType Leaf) {
+                $text = [System.IO.File]::ReadAllText($monorepoMarker, [System.Text.UTF8Encoding]::new($false, $true))
+                $pathPattern = '^tf/(res/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*|(ptn|utl)/[a-z0-9]+(?:-[a-z0-9]+)*)(/modules/[a-z0-9_-]+)?$'
+                $sourceModulePath = $text.TrimEnd([char]"`n")
+                if ($text -cne $sourceModulePath + "`n" -or $sourceModulePath -cnotmatch $pathPattern) {
+                    throw [System.IO.InvalidDataException]::new("Invalid Terraform monorepo path evidence: $monorepoMarker")
+                }
+                $identity.SourceRepository = 'Azure/avm'
+                $identity.SourceModulePath = if ($scope.Path -eq '.') { $sourceModulePath } else { $scope.Path }
+                $identity.RepoURL = "https://github.com/Azure/avm/tree/main/$sourceModulePath"
             }
             $sources.Add($identity)
         }
@@ -329,6 +355,26 @@ function Get-AvmCatalogLegacyIdentity {
     if ($Ecosystem -eq 'bicep') {
         return New-AvmCatalogIdentity -Ecosystem bicep -Repository $Configuration.repositories.bicep -ModulePath $Row.ModuleName -Configuration $Configuration
     }
+    $monorepoMatch = [regex]::Match(
+        [string]$Row.RepoURL,
+        '^https://github\.com/Azure/avm/tree/main/(?<path>tf/(?<kind>res|ptn|utl)/[a-z0-9/-]+)$')
+    if ($monorepoMatch.Success) {
+        $moduleName = [string]$Row.ModuleName
+        $kind = $monorepoMatch.Groups['kind'].Value
+        $modulePath = $monorepoMatch.Groups['path'].Value
+        $pathPattern = '^tf/(res/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*|(ptn|utl)/[a-z0-9]+(?:-[a-z0-9]+)*)$'
+        if ($modulePath -cnotmatch $pathPattern -or
+            $moduleName -cnotmatch "^avm-$kind-[a-z0-9]+(?:-[a-z0-9]+)*$") {
+            throw [System.ArgumentException]::new('Monorepo RepoURL and Terraform ModuleName disagree.')
+        }
+        return [pscustomobject]@{
+            Key = Get-AvmCatalogKey -Ecosystem terraform -Repository Azure/avm -ModulePath $modulePath
+            Ecosystem = 'terraform'; Repository = 'Azure/avm'; RepositoryId = $moduleName
+            ModulePath = $modulePath; ModuleName = $moduleName
+            ModuleType = @{ res = 'resource'; ptn = 'pattern'; utl = 'utility' }[$kind]
+            Provider = $null; RepoURL = [string]$Row.RepoURL; Directory = $null; Metadata = $null
+        }
+    }
     $match = [regex]::Match([string]$Row.RepoURL, '^https://github\.com/(?<repository>Azure/terraform-(azurerm|azapi|azure)-avm-(res|ptn|utl)-[a-z0-9-]+)(/tree/[^/]+/(?<path>modules/[a-z0-9_-]+))?/?$')
     if (-not $match.Success) {
         throw [System.ArgumentException]::new('Legacy RepoURL does not identify a supported Terraform repository and module path.')
@@ -357,8 +403,8 @@ function New-AvmCatalogRecord {
         moduleType              = $Identity.ModuleType
         moduleStatus            = $null
         moduleName              = $Identity.ModuleName
-        modulePath              = $Identity.ModulePath
-        repository              = $Identity.Repository
+        modulePath              = $Identity.SourceModulePath
+        repository              = $Identity.SourceRepository
         repoURL                 = $Identity.RepoURL
         parentModule            = $Identity.ParentModule
         familyModule            = $Identity.FamilyModule
@@ -406,6 +452,12 @@ function Get-AvmCatalogInventory {
         }
         $sourcesByAlias[$alias] = $source
     }
+    $sourcesByMonorepoUrl = @{}
+    foreach ($source in $sources) {
+        if ($source.Ecosystem -ceq 'terraform' -and $source.SourceRepository -ceq 'Azure/avm') {
+            $sourcesByMonorepoUrl[$source.RepoURL] = $source
+        }
+    }
     $tables = [ordered]@{}
     $existingRows = @{}
     $itemsByKey = @{}
@@ -441,18 +493,24 @@ function Get-AvmCatalogInventory {
                 if ($sourcesByKey.ContainsKey($identity.Key)) {
                     $identity = $sourcesByKey[$identity.Key]
                 }
+                elseif ($identity.Repository -ceq 'Azure/avm' -and $sourcesByMonorepoUrl.ContainsKey($identity.RepoURL)) {
+                    $identity = $sourcesByMonorepoUrl[$identity.RepoURL]
+                }
                 elseif ($identity.Ecosystem -ceq 'terraform') {
-                    $alias = 'terraform|{0}|{1}' -f $identity.RepositoryId, $identity.ModulePath
+                    $aliasPath = if ($identity.Repository -ceq 'Azure/avm') { '.' } else { $identity.ModulePath }
+                    $alias = 'terraform|{0}|{1}' -f $identity.RepositoryId, $aliasPath
                     if ($sourcesByAlias.ContainsKey($alias) -and $null -ne $sourcesByAlias[$alias]) {
                         $moved = $sourcesByAlias[$alias]
-                        $renames.Add([ordered]@{
-                                sourceFile = $output.sourceFile
-                                moduleName = [string]$identity.ModuleName
-                                fromRepoURL = [string]$identity.RepoURL
-                                toRepoURL = [string]$moved.RepoURL
-                            })
                         $identity = $moved
                     }
+                }
+                if ($identity.Ecosystem -ceq 'terraform' -and [string]$row.RepoURL -cne $identity.RepoURL) {
+                    $renames.Add([ordered]@{
+                            sourceFile = $output.sourceFile
+                            moduleName = [string]$identity.ModuleName
+                            fromRepoURL = [string]$row.RepoURL
+                            toRepoURL = [string]$identity.RepoURL
+                        })
                 }
                 if ($existingRows.ContainsKey($identity.Key)) {
                     throw [System.IO.InvalidDataException]::new("Duplicate legacy identity: $($identity.Key)")
@@ -651,14 +709,14 @@ function New-AvmCatalogBundle {
                 "Module $($item.Identity.Key) has metadata but no source, yet $publication. Only proposed modules may be registered ahead of their source.")
         }
         if ($record.ecosystem -eq 'terraform' -and
-            (-not $archivedRepositories.ContainsKey($record.repository) -or $archivedRepositories[$record.repository] -isnot [bool])) {
-            throw [System.IO.InvalidDataException]::new("Repository archive snapshot is incomplete: $($record.repository). Collect a new snapshot.")
+            (-not $archivedRepositories.ContainsKey($item.Identity.Repository) -or $archivedRepositories[$item.Identity.Repository] -isnot [bool])) {
+            throw [System.IO.InvalidDataException]::new("Repository archive snapshot is incomplete: $($item.Identity.Repository). Collect a new snapshot.")
         }
         $deprecated = if ($record.ecosystem -eq 'bicep') {
             $item.Identity.Deprecated
         }
         else {
-            $archivedRepositories[$record.repository] -eq $true
+            $archivedRepositories[$item.Identity.Repository] -eq $true
         }
         $record.moduleStatus = if ($deprecated -or [string]$item.Row['ModuleStatus'] -eq 'Deprecated') {
             'Deprecated'
@@ -675,9 +733,9 @@ function New-AvmCatalogBundle {
         if ($deprecated) {
             $item.Row['ModuleStatus'] = 'Deprecated'
         }
-        if ($record.ecosystem -eq 'terraform' -and $record.modulePath -ne '.' -and $record.registry.status -eq 'available') {
+        if ($record.ecosystem -eq 'terraform' -and $item.Identity.ModulePath -ne '.' -and $record.registry.status -eq 'available') {
             $record.publicRegistryReference = 'https://registry.terraform.io/modules/Azure/{0}/{1}/{2}/submodules/{3}' -f
-                $item.Identity.RepositoryId, $record.provider, $record.registry.currentVersion, $record.modulePath.Substring('modules/'.Length)
+                $item.Identity.RepositoryId, $record.provider, $record.registry.currentVersion, $item.Identity.ModulePath.Substring('modules/'.Length)
         }
         if ($record.metadataSource -eq 'metadata') {
             $missingOwners = [System.Collections.Generic.List[string]]::new()
@@ -751,7 +809,7 @@ function New-AvmCatalogBundle {
     foreach ($canonical in @($modules.Keys)) {
         foreach ($ecosystem in @('bicep', 'terraform')) {
             $modules[$canonical][$ecosystem] = @($modules[$canonical][$ecosystem] | Where-Object {
-                    -not $excludedKeys.Contains((Get-AvmCatalogKey -Ecosystem $_.ecosystem -Repository $_.repository -ModulePath $_.modulePath))
+                    -not $excludedKeys.Contains((Get-AvmCatalogRecordKey -Record $_))
                 })
         }
         if ($modules[$canonical].bicep.Count -eq 0 -and $modules[$canonical].terraform.Count -eq 0) {
