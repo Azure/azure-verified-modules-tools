@@ -338,6 +338,19 @@ name: ".Module - Release"
 on:
   workflow_dispatch:
     inputs:
+      modulePath:
+        type: string
+        description: "One or more exact Terraform module paths, comma- or newline-separated (blank selects all modules and requires approval)."
+        required: false
+      targetCommit:
+        type: string
+        description: "Optional full lowercase SHA of the current Azure/avm main commit to release from. Leave blank to use the dispatched main SHA; the run fails if main has advanced."
+        required: false
+      dryRun:
+        type: boolean
+        description: "Preview the exact release proposals without creating tags or GitHub Releases."
+        required: false
+        default: false
       authoringSource:
         type: choice
         description: "Where to obtain the Avm.Authoring PowerShell module."
@@ -350,15 +363,6 @@ on:
         type: string
         description: "Avm.Authoring reference: authoringSource=gallery uses a package version (blank = latest); authoringSource=repo uses a tools SHA, tag or branch (blank = latest stable tag)."
         required: false
-      targetCommit:
-        type: string
-        description: "Full lowercase target SHA on Azure/avm main (blank selects the dispatched commit)."
-        required: false
-      modulePath:
-        type: string
-        description: "Exact Terraform module path (blank selects all modules)."
-        required: false
-
 permissions: {}
 
 jobs:
@@ -374,11 +378,12 @@ jobs:
       authoringRef: ${{ inputs.authoringRef || '' }}
       targetCommit: ${{ inputs.targetCommit || '' }}
       modulePath: ${{ inputs.modulePath || '' }}
+      dryRun: ${{ inputs.dryRun }}
 
   release:
     name: "${{ matrix.modulePath }}"
     needs: initialize
-    if: needs.initialize.outputs.hasModules == 'true'
+    if: needs.initialize.result == 'success' && !inputs.dryRun && needs.initialize.outputs.hasModules == 'true'
     permissions:
       contents: write
       pull-requests: read

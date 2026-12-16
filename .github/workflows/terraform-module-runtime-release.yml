@@ -25,7 +25,7 @@ jobs:
   release:
     name: 'Create ${{ inputs.modulePath }}: ${{ inputs.expectedTag }}'
     runs-on: ubuntu-latest
-    environment: publish-approval
+    if: github.repository == 'Azure/avm' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
       pull-requests: read

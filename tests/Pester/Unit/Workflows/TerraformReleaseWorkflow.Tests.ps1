@@ -16,6 +16,7 @@ Describe 'Terraform release reusable workflows' {
         $script:runtimeDefinition = ConvertFrom-Yaml $script:runtime
         $readme = Get-Content -Raw -LiteralPath (Join-Path $root 'repository-management' 'repository-sync' 'README.md')
         $caller = [regex]::Match($readme, '(?ms)^```yaml\n(name: "\.Module - Release"\n.*?)^```').Groups[1].Value
+        $script:releaseCallerText = $caller
         $script:releaseCaller = ConvertFrom-Yaml $caller
         $script:runtimeTargetScript = [string]($script:runtimeDefinition.jobs.release.steps |
             Where-Object name -EQ 'Validate release target').with.script
@@ -104,13 +105,47 @@ console.log(JSON.stringify(outputs));
 
     It 'exposes only the caller-owned selector interface' {
         @($script:releaseDefinition.on.workflow_call.inputs.Keys | Sort-Object) |
-            Should -Be @('authoringRef', 'authoringSource', 'initializeOnly', 'modulePath', 'targetCommit')
+            Should -Be @('authoringRef', 'authoringSource', 'dryRun', 'initializeOnly', 'modulePath', 'targetCommit')
+        $reusableInputs = @(
+            'modulePath', 'targetCommit', 'dryRun', 'authoringSource',
+            'authoringRef', 'initializeOnly'
+        )
+        $reusablePositions = @(
+            $reusableInputs | ForEach-Object {
+                $script:release.IndexOf("      $_`:", [StringComparison]::Ordinal)
+            }
+        )
+        $reusablePositions | Should -Be ($reusablePositions | Sort-Object)
         $script:releaseDefinition.on.workflow_call.inputs.initializeOnly.required |
             Should -BeTrue
-        $script:releaseDefinition.jobs.bootstrap.Contains('if') | Should -BeFalse
+        $script:releaseDefinition.jobs.bootstrap['if'] |
+            Should -BeExactly "github.repository == 'Azure/avm' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'"
         $script:releaseDefinition.jobs.Contains('release') | Should -BeFalse
+        $script:releaseDefinition.jobs.approval.environment |
+            Should -BeExactly 'publish-approval'
+        $script:releaseDefinition.jobs.approval.needs |
+            Should -BeExactly 'initialize'
+        $script:releaseDefinition.jobs.approval['if'] |
+            Should -Match "needs.initialize.outputs.requiresApproval == 'true'"
+        $script:runtimeDefinition.jobs.release.Contains('environment') |
+            Should -BeFalse
         @($script:runtimeDefinition.on.workflow_call.inputs.Keys | Sort-Object) |
             Should -Be @('authoringArtifact', 'expectedProposalId', 'expectedTag', 'modulePath', 'targetCommit')
+        $callerInputs = @(
+            'modulePath', 'targetCommit', 'dryRun', 'authoringSource', 'authoringRef'
+        )
+        $callerPositions = @(
+            $callerInputs | ForEach-Object {
+                $script:releaseCallerText.IndexOf("      $_`:", [StringComparison]::Ordinal)
+            }
+        )
+        $callerPositions | Should -Be ($callerPositions | Sort-Object)
+        $script:releaseCaller.on.workflow_dispatch.inputs.targetCommit.description |
+            Should -Match 'current Azure/avm main.*fails if main has advanced'
+        $script:releaseCaller.jobs.initialize.with.dryRun |
+            Should -BeExactly '${{ inputs.dryRun }}'
+        $script:releaseCaller.jobs.release['if'] |
+            Should -Match "!inputs.dryRun"
         $script:releaseCaller.jobs.initialize.permissions.Contains('actions') |
             Should -BeFalse
         $script:releaseDefinition.jobs.initialize.permissions.Contains('actions') |
@@ -133,6 +168,11 @@ console.log(JSON.stringify(outputs));
             -ContextRef 'refs/heads/feature'
         $result.ExitCode | Should -Be 1
         $result.StdErr | Should -Match 'restricted to Azure/avm main'
+    }
+
+    It 'guards reusable selector and writer jobs to manual runs on main' {
+        $script:runtimeDefinition.jobs.release['if'] |
+            Should -BeExactly "github.repository == 'Azure/avm' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'"
     }
 
     It 'rejects when upstream main advances before selection or writing' {
@@ -264,10 +304,12 @@ console.log(JSON.stringify(outputs));
             ModulePath = 'tf/ptn/example-repo'
             Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
             RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
+            BaseVersion = '0.2.2'
             Version = '0.2.3'
             Tag = 'tf/ptn/example-repo/0.2.3'
             Bump = 'patch'
             PullRequests = @(42)
+            PullRequestLabels = @([pscustomobject]@{ Number = 42; Label = 'patch' })
             ProposalId = 'a' * 64
             Notes = '## Pull requests\n- #42 fix'
             Annotation = "AVM Terraform release tf/ptn/example-repo/0.2.3`n`n## Pull requests`n- #42 fix"
@@ -284,6 +326,7 @@ console.log(JSON.stringify(outputs));
         $env:GITHUB_OUTPUT = Join-Path $TestDrive 'outputs'
         $env:TARGET_COMMIT = 'b' * 40
         $env:MODULE_PATH = ''
+        $env:DRY_RUN = 'false'
         try {
             foreach ($step in $script:releaseDefinition.jobs.initialize.steps) {
                 $javascript = if ($step['with']) { $step['with']['script'] }
@@ -298,6 +341,8 @@ console.log(JSON.stringify(outputs));
             $summary | Should -Match ([regex]::Escape($env:TARGET_COMMIT))
             $summary | Should -Match ([regex]::Escape($plan.ProposalId))
             $summary | Should -Match ([regex]::Escape($plan.Annotation))
+            $summary | Should -Match 'Current version.*Next version.*Tag / GitHub Release'
+            $summary | Should -Match '#42 \(patch\)'
             $summary | Should -Match '(?s)### Skipped releases.*tf/res/network/foo/1\.2\.3'
             $matrix = (Get-Content -LiteralPath $env:GITHUB_OUTPUT |
                     Where-Object { $_.StartsWith('moduleMatrix=') }).Substring('moduleMatrix='.Length) |
@@ -307,11 +352,105 @@ console.log(JSON.stringify(outputs));
             Get-Content -LiteralPath $env:GITHUB_OUTPUT |
                 Where-Object { $_ -ceq 'hasModules=true' } |
                 Should -HaveCount 1
-            $script:runtimeDefinition.jobs.release.environment | Should -BeExactly 'publish-approval'
+            Get-Content -LiteralPath $env:GITHUB_OUTPUT |
+                Where-Object { $_ -ceq 'requiresApproval=true' } |
+                Should -HaveCount 1
         }
         finally {
             foreach ($name in @('GITHUB_WORKSPACE', 'GITHUB_STEP_SUMMARY',
-                    'GITHUB_OUTPUT', 'RUNNER_TEMP', 'TARGET_COMMIT', 'MODULE_PATH')) {
+                    'GITHUB_OUTPUT', 'RUNNER_TEMP', 'TARGET_COMMIT', 'MODULE_PATH', 'DRY_RUN')) {
+                Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'selects comma- or newline-separated paths after trimming' {
+        $script:selectedPaths = @()
+        Mock Import-Module
+        Mock Initialize-AvmTerraformReleaseMatrix {
+            $script:selectedPaths += $ModulePath
+            [pscustomobject]@{
+                ModulePath = $ModulePath
+                Tag = "$ModulePath/0.1.1"
+                ProposalId = 'a' * 64
+                BaseVersion = '0.1.0'
+                Version = '0.1.1'
+                Bump = 'patch'
+                PullRequestLabels = @()
+                Annotation = 'Release proposal'
+            }
+        }
+        $env:GITHUB_WORKSPACE = $script:root
+        $env:RUNNER_TEMP = $TestDrive
+        $env:GITHUB_STEP_SUMMARY = Join-Path $TestDrive 'summary-paths.md'
+        $env:GITHUB_OUTPUT = Join-Path $TestDrive 'outputs-paths'
+        $env:TARGET_COMMIT = 'b' * 40
+        $env:MODULE_PATH = " tf/ptn/first `n tf/res/network/second , tf/ptn/third "
+        $env:DRY_RUN = 'false'
+        try {
+            $step = $script:releaseDefinition.jobs.initialize.steps |
+                Where-Object { $_['id'] -eq 'initialize' }
+            & ([scriptblock]::Create($step.run))
+            Should -Invoke Initialize-AvmTerraformReleaseMatrix -Exactly 3
+            $script:selectedPaths |
+                Should -Be @('tf/ptn/first', 'tf/res/network/second', 'tf/ptn/third')
+            Get-Content -LiteralPath $env:GITHUB_OUTPUT |
+                Where-Object { $_ -ceq 'requiresApproval=false' } |
+                Should -HaveCount 1
+        }
+        finally {
+            foreach ($name in @('GITHUB_WORKSPACE', 'GITHUB_STEP_SUMMARY',
+                    'GITHUB_OUTPUT', 'RUNNER_TEMP', 'TARGET_COMMIT', 'MODULE_PATH', 'DRY_RUN')) {
+                Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'rejects duplicate paths before release selection' {
+        Mock Import-Module
+        Mock Initialize-AvmTerraformReleaseMatrix
+        $env:GITHUB_WORKSPACE = $script:root
+        $env:RUNNER_TEMP = $TestDrive
+        $env:GITHUB_STEP_SUMMARY = Join-Path $TestDrive 'summary-duplicate.md'
+        $env:GITHUB_OUTPUT = Join-Path $TestDrive 'outputs-duplicate'
+        $env:TARGET_COMMIT = 'b' * 40
+        $env:MODULE_PATH = "tf/ptn/first,`ntf/ptn/first"
+        $env:DRY_RUN = 'false'
+        try {
+            $step = $script:releaseDefinition.jobs.initialize.steps |
+                Where-Object { $_['id'] -eq 'initialize' }
+            { & ([scriptblock]::Create($step.run)) } |
+                Should -Throw '*Duplicate Terraform release module paths: tf/ptn/first*'
+            Should -Invoke Initialize-AvmTerraformReleaseMatrix -Exactly 0
+        }
+        finally {
+            foreach ($name in @('GITHUB_WORKSPACE', 'GITHUB_STEP_SUMMARY',
+                    'GITHUB_OUTPUT', 'RUNNER_TEMP', 'TARGET_COMMIT', 'MODULE_PATH', 'DRY_RUN')) {
+                Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'rejects delimiter-only module path input' {
+        Mock Import-Module
+        Mock Initialize-AvmTerraformReleaseMatrix
+        $env:GITHUB_WORKSPACE = $script:root
+        $env:RUNNER_TEMP = $TestDrive
+        $env:GITHUB_STEP_SUMMARY = Join-Path $TestDrive 'summary-blank-entry.md'
+        $env:GITHUB_OUTPUT = Join-Path $TestDrive 'outputs-blank-entry'
+        $env:TARGET_COMMIT = 'b' * 40
+        $env:MODULE_PATH = ",,`n,"
+        $env:DRY_RUN = 'false'
+        try {
+            $step = $script:releaseDefinition.jobs.initialize.steps |
+                Where-Object { $_['id'] -eq 'initialize' }
+            { & ([scriptblock]::Create($step.run)) } |
+                Should -Throw '*module paths must contain at least one path or be blank*'
+            Should -Invoke Initialize-AvmTerraformReleaseMatrix -Exactly 0
+        }
+        finally {
+            foreach ($name in @('GITHUB_WORKSPACE', 'GITHUB_STEP_SUMMARY',
+                    'GITHUB_OUTPUT', 'RUNNER_TEMP', 'TARGET_COMMIT', 'MODULE_PATH', 'DRY_RUN')) {
                 Remove-Item "Env:$name" -ErrorAction SilentlyContinue
             }
         }
@@ -329,6 +468,7 @@ console.log(JSON.stringify(outputs));
         $env:GITHUB_OUTPUT = Join-Path $TestDrive 'outputs-empty'
         $env:TARGET_COMMIT = 'b' * 40
         $env:MODULE_PATH = ''
+        $env:DRY_RUN = 'true'
         try {
             $step = $script:releaseDefinition.jobs.initialize.steps |
                 Where-Object { $_['id'] -eq 'initialize' }
@@ -339,10 +479,13 @@ console.log(JSON.stringify(outputs));
             Get-Content -LiteralPath $env:GITHUB_OUTPUT |
                 Where-Object { $_ -ceq 'hasModules=false' } |
                 Should -HaveCount 1
+            Get-Content -LiteralPath $env:GITHUB_OUTPUT |
+                Where-Object { $_ -ceq 'requiresApproval=false' } |
+                Should -HaveCount 1
         }
         finally {
             foreach ($name in @('GITHUB_WORKSPACE', 'GITHUB_STEP_SUMMARY',
-                    'GITHUB_OUTPUT', 'RUNNER_TEMP', 'TARGET_COMMIT', 'MODULE_PATH')) {
+                    'GITHUB_OUTPUT', 'RUNNER_TEMP', 'TARGET_COMMIT', 'MODULE_PATH', 'DRY_RUN')) {
                 Remove-Item "Env:$name" -ErrorAction SilentlyContinue
             }
         }
