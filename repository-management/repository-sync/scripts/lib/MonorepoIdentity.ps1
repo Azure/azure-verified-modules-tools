@@ -105,7 +105,8 @@ function Publish-RepositoryMonorepoTestConfiguration {
     param(
         [Parameter(Mandatory)] [System.Collections.IDictionary] $ModulePaths,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $RunModuleIds,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $IdentityFiles
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $IdentityFiles,
+        [AllowEmptyCollection()] [string[]] $PausedModulePaths = @()
     )
 
     $required = @($RunModuleIds | Where-Object { $ModulePaths.Contains($_) } | ForEach-Object { $ModulePaths[$_] })
@@ -138,7 +139,11 @@ function Publish-RepositoryMonorepoTestConfiguration {
     if (-not $full) {
         $existing = Get-RepositoryMonorepoVariable -Name 'TEST_CLIENT_IDS'
         if ($null -ne $existing) { $clients = Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $existing -Terraform }
-        $absent = @($ModulePaths.Values | Where-Object { $_ -cnotin $required -and -not $clients.Contains($_) } | Sort-Object -CaseSensitive)
+        $absent = @($ModulePaths.Values | Where-Object {
+                $_ -cnotin $required -and
+                $_ -cnotin $PausedModulePaths -and
+                -not $clients.Contains($_)
+            } | Sort-Object -CaseSensitive)
         if ($absent.Count -gt 0) {
             throw [InvalidOperationException]::new("TEST_CLIENT_IDS has no entry for $($absent -join ', '); run a full sync of every configured test module. Nothing was published.")
         }

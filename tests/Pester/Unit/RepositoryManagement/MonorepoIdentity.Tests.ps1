@@ -17,6 +17,10 @@ Describe 'Terraform monorepo test variable publication' {
     }
 
     BeforeEach {
+        $script:modulePaths = @{
+            'avm-ptn-example-repo' = 'tf/ptn/example-repo'
+            'avm-res-network-vnet' = 'tf/res/network/vnet'
+        }
         $script:previousToken = $env:AVM_MONOREPO_VARIABLE_TOKEN
         $script:previousOffline = $env:AVM_OFFLINE
         $env:AVM_MONOREPO_VARIABLE_TOKEN = 'scoped-app-token'
@@ -78,6 +82,18 @@ Describe 'Terraform monorepo test variable publication' {
         $script:variables.ARM_TENANT_ID = $script:newTenant
         Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -RunModuleIds @('avm-ptn-example-repo') `
             -IdentityFiles @(New-IdentityFile 'tf/ptn/example-repo' $script:exampleId)
+        $script:variables.TEST_CLIENT_IDS |
+            Should -BeExactly ('{"tf/ptn/example-repo":"' + $script:exampleId + '","tf/res/network/vnet":"00000000-0000-4000-8000-000000000022"}')
+        $script:writes | Should -Be @('TEST_CLIENT_IDS')
+    }
+
+    It 'allows a paused unselected module to have no published entry in a partial run' {
+        $script:modulePaths['avm-utl-network-ip-addresses'] = 'tf/utl/network-ip-addresses'
+        $script:variables.ARM_TENANT_ID = $script:newTenant
+        Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths `
+            -RunModuleIds @('avm-ptn-example-repo') `
+            -IdentityFiles @(New-IdentityFile 'tf/ptn/example-repo' $script:exampleId) `
+            -PausedModulePaths @('tf/utl/network-ip-addresses')
         $script:variables.TEST_CLIENT_IDS |
             Should -BeExactly ('{"tf/ptn/example-repo":"' + $script:exampleId + '","tf/res/network/vnet":"00000000-0000-4000-8000-000000000022"}')
         $script:writes | Should -Be @('TEST_CLIENT_IDS')
