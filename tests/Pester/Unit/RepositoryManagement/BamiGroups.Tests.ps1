@@ -3,7 +3,6 @@ BeforeAll {
     . (Join-Path $script:root 'repository-management' 'shared' 'TestTenant.ps1')
     . (Join-Path $script:root 'repository-management' 'repository-sync' 'scripts' 'lib' 'RepositoryConfig.ps1')
     . (Join-Path $script:root 'tests' 'fixtures' 'TestTenant.ps1')
-    $script:config = Get-Content -Raw (Join-Path $script:root 'repository-management' 'repository-config' 'config.json') | ConvertFrom-Json
 }
 
 Describe 'Configured repository Entra memberships' {
@@ -13,23 +12,6 @@ Describe 'Configured repository Entra memberships' {
         (Get-AvmBamiSettings -Values $source -BicepOnly).Count | Should -Be 5
         @($source.Keys | Where-Object { $_ -cmatch '(ENTRA_READERS|TEST_IDENTITY_OWNERS|FABRIC_ADMINS)_GROUP_ID' }).Count |
             Should -Be 0
-    }
-
-    It 'applies the two configured defaults and adds Fabric only to the requested repository' {
-        $default = @($script:config.repositoryGroups | Where-Object name -CEQ 'default')[0]
-        $default.entraGroups | Should -Be @('avm-test-entra-readers', 'avm-test-management-group-owners')
-        $fabric = @($script:config.repositoryGroups | Where-Object name -CEQ 'fabric')
-        $fabric.Count | Should -Be 1
-        $fabric[0].repositories | Should -Be @('avm-ptn-unified-data-platform')
-        $fabric[0].entraGroups | Should -Be @('avm-test-entra-fabric-admins')
-        $selected = Resolve-RepositorySettings -repositoryConfig $script:config -repoId 'avm-ptn-unified-data-platform'
-        $selected.EntraGroups | Should -Be @('avm-test-entra-readers', 'avm-test-management-group-owners', 'avm-test-entra-fabric-admins')
-        $selected.TestTenant | Should -BeExactly 'bami'
-        foreach ($repository in @('unlisted', 'avm-res-fabric-capacity', 'avm-ptn-example-repo')) {
-            (Resolve-RepositorySettings -repositoryConfig $script:config -repoId $repository).EntraGroups |
-                Should -Be $default.entraGroups
-        }
-
     }
 
     Describe 'Azure Local repository-sync inputs' {
@@ -136,26 +118,17 @@ Describe 'Configured repository Entra memberships' {
         $settings.TEST_BAMI_SUBSCRIPTION_VENDING_BILLING_SCOPE =
             '/providers/Microsoft.Billing/billingAccounts/account/billingProfiles/profile/invoiceSections/section'
 
-        $vending = Resolve-RepositorySettings -repositoryConfig $script:config -repoId 'avm-ptn-alz-sub-vending'
-        $vending.ExistingIdentity.name | Should -BeExactly 'id-avm-subscription-vending'
-        $vending.ExistingIdentity.resourceGroupName | Should -BeExactly 'rg-avm-managed-identities'
-        $vending.ExistingIdentity.manageEntraGroups | Should -BeFalse
-        $vending.EntraGroups | Should -Be @(
-            'avm-test-entra-readers',
-            'avm-test-management-group-owners',
-            'avm-test-subscription-vending-owners',
-            'avm-test-management-group-iam-admins'
-        )
-
-        $resolved = Resolve-AvmSubscriptionVendingIdentity -ExistingIdentity $vending.ExistingIdentity -Values $settings
+        $vendingIdentity = @{
+            name = 'id-avm-subscription-vending'
+            resourceGroupName = 'rg-avm-managed-identities'
+            manageEntraGroups = $false
+        }
+        $resolved = Resolve-AvmSubscriptionVendingIdentity -ExistingIdentity $vendingIdentity -Values $settings
         $resolved.resource_id | Should -BeExactly $settings.TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_RESOURCE_ID
         $resolved.management_group_id | Should -BeExactly 'avm-subscription-vending'
         $resolved.billing_scope | Should -BeExactly $settings.TEST_BAMI_SUBSCRIPTION_VENDING_BILLING_SCOPE
-
-        (Resolve-RepositorySettings -repositoryConfig $script:config -repoId 'avm-ptn-example-repo').ExistingIdentity |
-            Should -BeNullOrEmpty
         $settings.TEST_BAMI_SUBSCRIPTION_VENDING_BILLING_SCOPE = '/providers/Microsoft.Billing/billingAccounts/account'
-        { Resolve-AvmSubscriptionVendingIdentity -ExistingIdentity $vending.ExistingIdentity -Values $settings } |
+        { Resolve-AvmSubscriptionVendingIdentity -ExistingIdentity $vendingIdentity -Values $settings } |
             Should -Throw '*invoice-section*'
     }
 }

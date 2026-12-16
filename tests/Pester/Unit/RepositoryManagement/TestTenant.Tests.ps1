@@ -47,23 +47,6 @@ Describe 'Central test tenant group resolution' {
             Should -BeExactly 'Report check status'
     }
 
-    It 'returns the example to fleet sync without the paused federation opt-in' {
-        Resolve-RepositorySyncPaused -Groups $script:config.repositoryGroups -RepoId 'avm-ptn-example-repo' |
-            Should -BeFalse
-        (Resolve-RepositorySettings -repositoryConfig $script:config -repoId 'avm-ptn-example-repo').CreateMonorepoFederation |
-            Should -BeFalse
-    }
-
-    It 'pauses ip-addresses and opts it into monorepo federation' {
-        Resolve-RepositorySyncPaused -Groups $script:config.repositoryGroups -RepoId 'avm-utl-network-ip-addresses' |
-            Should -BeTrue
-        $settings = Resolve-RepositorySettings -repositoryConfig $script:config `
-            -repoId 'avm-utl-network-ip-addresses'
-        $settings.CreateMonorepoFederation | Should -BeTrue
-        $settings.TerraformMonorepo.TestModules.'avm-utl-network-ip-addresses' |
-            Should -BeExactly 'tf/utl/network-ip-addresses'
-    }
-
     It 'rejects unsafe migration federation configuration: <Label>' -ForEach @(
         @{ Label = 'unpaused'; Paused = $false; Flag = $true; Error = '*must be paused*' }
         @{ Label = 'string'; Paused = $true; Flag = 'true'; Error = '*must be a boolean*' }

@@ -71,14 +71,6 @@
       ]
     },
     {
-      "name": "migration-paused",
-      "syncPaused": true,
-      "createMonorepoFederation": true,
-      "repositories": [
-        "avm-utl-network-ip-addresses"
-      ]
-    },
-    {
       "name": "canary-ring-0",
       "order": 20,
       "testTenant": "bami",

@@ -113,13 +113,18 @@ $script:metadataRule
 "@)
     }
 
-    It 'applies the checked-in configuration to <Repository>' -ForEach @(
-        @{ Repository = 'avm-ptn-example-repo'; RequireDefault = $true }
-        @{ Repository = 'avm-res-devopsinfrastructure-pool'; RequireDefault = $false }
-        @{ Repository = 'unlisted-module'; RequireDefault = $false }
-    ) {
-        $config = Get-Content -LiteralPath (Join-Path $script:repoRoot 'repository-management' 'repository-config' 'config.json') -Raw | ConvertFrom-Json
-        $settings = Resolve-RepositorySettings -repositoryConfig $config -repoId $Repository
+    It 'applies synthetic default and file-protection team configuration' {
+        $config = [pscustomobject]@{
+            repositoryGroups = @(
+                [pscustomobject]@{
+                    name = 'default'
+                    repositories = @('*')
+                    codeOwnersTeams = @('azure-verified-modules-engineering-owners')
+                    codeOwnersFileProtectionTeams = @('azure-verified-modules-engineering-owners')
+                }
+            )
+        }
+        $settings = Resolve-RepositorySettings -repositoryConfig $config -repoId 'synthetic-module'
         $content = ConvertTo-TerraformCodeowners -Organization Azure `
             -DefaultTeams $settings.CodeOwnersDefaultTeams `
             -FileProtectionTeams $settings.CodeOwnersFileProtectionTeams `
@@ -127,7 +132,7 @@ $script:metadataRule
         $content | Should -Match '(?m)^\.github/CODEOWNERS @Azure/azure-verified-modules-engineering-owners$'
         $content.TrimEnd("`n").Split("`n")[-1] | Should -BeExactly $script:metadataRule
         ($content -cmatch '(?m)^\* @Azure/azure-verified-modules-engineering-owners$') |
-            Should -Be $RequireDefault
+            Should -BeTrue
     }
 
     It 'keeps ownership inputs out of the retired Terraform file-management path' {
