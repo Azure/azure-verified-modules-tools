@@ -1,20 +1,25 @@
 function Test-AvmRuleFileMustNotExist {
     <#
     .SYNOPSIS
-        Primitive: assert that a named file does NOT exist in the target root.
+        Primitive: assert that named files do NOT exist in the target root.
 
     .DESCRIPTION
         Used by AVM convention rules that need to forbid the presence of a
-        specific file (e.g. 'output.tf' should be renamed to 'outputs.tf').
+        files (e.g. 'output.tf' should be renamed to 'outputs.tf').
 
         Parameters honoured on the rule:
-          - Path        (required, string)  : path relative to TargetRoot.
-          - FixRenameTo (optional, string)  : when -Fix is set and the file
-                                              exists, rename it to this name
-                                              inside the same directory. If
-                                              the destination exists, append
-                                              non-whitespace source content
-                                              before removing the source.
+          - Path  (string)                  : one path relative to TargetRoot.
+          - Paths (non-empty string array)  : paths relative to TargetRoot;
+                                              wildcard file paths and directory
+                                              paths are expanded and each matched
+                                              file produces one issue.
+          - FixRenameTo (optional, string)  : supported only with Path. When
+                                              -Fix is set, rename the file to
+                                              this name inside the same
+                                              directory. If the destination
+                                              exists, append non-whitespace
+                                              source content before removing
+                                              the source.
 
         Without -Fix, a present file produces a single Issue with Severity
         from the rule and Code = rule.Id, and Status='fail'. With -Fix and
@@ -48,16 +53,60 @@ function Test-AvmRuleFileMustNotExist {
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
 
-    $path = [string]$Rule.Parameters.Path
-    $full = Join-Path $TargetRoot $path
-
     $issues = New-Object 'System.Collections.Generic.List[object]'
     $filesChanged = 0
 
-    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+    $path = $null
+    $full = $null
+    $matchedPaths = New-Object 'System.Collections.Generic.List[string]'
+    if ($Rule.Parameters.ContainsKey('Path')) {
+        $path = [string]$Rule.Parameters.Path
+        $full = Join-Path $TargetRoot ($path -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+        if (Test-Path -LiteralPath $full -PathType Leaf) {
+            $matchedPaths.Add($path)
+        }
+    }
+    else {
+        foreach ($pattern in @($Rule.Parameters.Paths | ForEach-Object { [string]$_ })) {
+            $providerPath = Join-Path $TargetRoot ($pattern -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+            $matchedFiles = if (Test-Path -LiteralPath $providerPath -PathType Container) {
+                @(Get-ChildItem -LiteralPath $providerPath -File -Recurse -Force)
+            }
+            else {
+                @(Get-ChildItem -Path $providerPath -File -Force -ErrorAction SilentlyContinue)
+            }
+
+            foreach ($matchedFile in $matchedFiles) {
+                $relative = [System.IO.Path]::GetRelativePath($TargetRoot, $matchedFile.FullName).Replace('\', '/')
+                $matchedPaths.Add($relative)
+            }
+        }
+    }
+
+    $matchedPaths = @($matchedPaths | Sort-Object -Unique)
+    if ($matchedPaths.Count -eq 0) {
         return [pscustomobject][ordered]@{
             Status       = 'pass'
             Issues       = @()
+            FilesChanged = 0
+        }
+    }
+
+    if ($Rule.Parameters.ContainsKey('Paths')) {
+        foreach ($matchedPath in $matchedPaths) {
+            $issues.Add([pscustomobject][ordered]@{
+                    File     = $matchedPath
+                    Line     = 0
+                    Column   = 0
+                    Severity = $Rule.Severity
+                    Code     = $Rule.Id
+                    Message  = "File '$matchedPath' must not exist; delete it."
+                })
+        }
+
+        return [pscustomobject][ordered]@{
+            Status       = 'fail'
+            Issues       = $issues.ToArray()
             FilesChanged = 0
         }
     }
@@ -164,7 +213,7 @@ function Test-AvmRuleFileMustNotExist {
         "File '$path' must not exist; rename to '$renameTarget' (run with -Fix to apply)."
     }
     else {
-        "File '$path' must not exist."
+        "File '$path' must not exist; delete it."
     }
 
     $issues.Add([pscustomobject][ordered]@{

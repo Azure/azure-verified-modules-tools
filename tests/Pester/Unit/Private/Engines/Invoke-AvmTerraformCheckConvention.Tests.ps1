@@ -18,8 +18,11 @@ BeforeAll {
     }
 
     function script:NewTerraformContext {
-        param([string] $Root)
-        return [pscustomobject]@{ Ecosystem = 'terraform'; Root = $Root }
+        param(
+            [string] $Root,
+            [string] $Kind = 'terraform-module-repo'
+        )
+        return [pscustomobject]@{ Ecosystem = 'terraform'; Root = $Root; Kind = $Kind }
     }
 
     # Pre-stages the minimum on-disk shape (files + dirs) that
@@ -105,6 +108,72 @@ Describe 'Invoke-AvmTerraformCheckConvention engine' {
         }
         $result.Status | Should -Be 'fail'
         ($result.Issues | Where-Object Code -eq 'avm.err.requires-terraform-tf') | Should -Not -BeNullOrEmpty
+    }
+
+    It 'rejects legacy standalone-repository files in a monorepo module and lists each file' {
+        $root = script:NewBaselineRoot
+        Remove-Item -LiteralPath (Join-Path $root '_header.md')
+        Remove-Item -LiteralPath (Join-Path $root 'examples/default/_header.md')
+        foreach ($path in @(
+                '.gitignore',
+                '.github/workflows/pr-check.yml',
+                'examples/default/_footer.md'
+            )) {
+            $file = Join-Path $root $path
+            New-Item -ItemType Directory -Path (Split-Path -Parent $file) -Force | Out-Null
+            [System.IO.File]::WriteAllText($file, '# legacy', [System.Text.UTF8Encoding]::new($false))
+        }
+
+        $ctx = script:NewTerraformContext $root -Kind 'terraform-monorepo-module'
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ C = $ctx } {
+            param($C) Invoke-AvmTerraformCheckConvention -Context $C
+        }
+
+        $issues = @($result.Issues | Where-Object Code -eq 'avm.tf.monorepo-legacy-files-must-not-exist')
+        $issues.File | Should -Be @(
+            '.github/workflows/pr-check.yml'
+            '.gitignore'
+            'examples/default/_footer.md'
+        )
+        $issues.Message | ForEach-Object { $_ | Should -Match 'delete it' }
+        $result.Status | Should -Be 'fail'
+    }
+
+    It 'allows README.notes.md and other non-listed files in a monorepo module' {
+        $root = script:NewBaselineRoot
+        Remove-Item -LiteralPath (Join-Path $root '_header.md')
+        Remove-Item -LiteralPath (Join-Path $root 'examples/default/_header.md')
+        [System.IO.File]::WriteAllText(
+            (Join-Path $root 'README.notes.md'), 'notes', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText(
+            (Join-Path $root 'custom.config.json'), '{}', [System.Text.UTF8Encoding]::new($false))
+
+        $ctx = script:NewTerraformContext $root -Kind 'terraform-monorepo-module'
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ C = $ctx } {
+            param($C) Invoke-AvmTerraformCheckConvention -Context $C
+        }
+
+        @($result.Issues | Where-Object Code -eq 'avm.tf.monorepo-legacy-files-must-not-exist') |
+            Should -BeNullOrEmpty
+        $result.Status | Should -Be 'pass'
+    }
+
+    It 'does not apply monorepo legacy-file rules to standalone modules' {
+        $root = script:NewBaselineRoot
+        [System.IO.File]::WriteAllText(
+            (Join-Path $root '.gitignore'), 'terraform.tfstate', [System.Text.UTF8Encoding]::new($false))
+        New-Item -ItemType Directory -Path (Join-Path $root '.github/workflows') -Force | Out-Null
+        [System.IO.File]::WriteAllText(
+            (Join-Path $root '.github/workflows/pr-check.yml'), 'name: test', [System.Text.UTF8Encoding]::new($false))
+
+        $ctx = script:NewTerraformContext $root -Kind 'terraform-module-repo'
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ C = $ctx } {
+            param($C) Invoke-AvmTerraformCheckConvention -Context $C
+        }
+
+        @($result.Issues | Where-Object Code -eq 'avm.tf.monorepo-legacy-files-must-not-exist') |
+            Should -BeNullOrEmpty
+        $result.Status | Should -Be 'pass'
     }
 
     It 'rejects nested Terraform scope roots without rejecting nested asset directories' {
