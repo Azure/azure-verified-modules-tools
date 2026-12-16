@@ -100,9 +100,12 @@ Describe 'Terraform monorepo release planning' {
 
         $plan | Should -HaveCount 1
         $plan[0].Version | Should -BeExactly '0.2.0'
+        $plan[0].BaseVersion | Should -BeExactly '0.1.0'
         $plan[0].Tag | Should -BeExactly 'tf/ptn/example-repo/0.2.0'
         $plan[0].Bump | Should -BeExactly 'minor'
         $plan[0].PullRequests | Should -Be @(42, 43)
+        $plan[0].PullRequestLabels.Number | Should -Be @(42, 43)
+        $plan[0].PullRequestLabels.Label | Should -Be @('patch', 'minor')
         $plan[0].Notes | Should -Match '#42 fix\(example\): correct behavior \[patch\]'
         $plan[0].Notes | Should -Match '#43 feat\(example\): add mode \[minor\]'
         $plan[0].Notes | Should -Match '### Breaking changes\n- #43 feat\(example\): add mode'
@@ -131,6 +134,15 @@ Describe 'Terraform monorepo release planning' {
 
         $plan[0].Version | Should -BeExactly '0.4.0'
         $plan[0].Notes | Should -Match '### Breaking changes\n- #42 fix\(example\): correct behavior'
+    }
+
+    It 'rejects an explicit module path that is not declared in metadata' {
+        $fixture = New-TerraformReleaseFixture
+        {
+            Initialize-AvmTerraformReleaseMatrix -Root $fixture.Root `
+                -ModulePath 'tf/ptn/not-declared' `
+                -TargetCommit $fixture.Target -SkipModuleVersionCheck
+        } | Should -Throw "*Terraform release module 'tf/ptn/not-declared' does not match metadata*"
     }
 
     It 'rejects a v1 module before reading pull requests or writing tags' {

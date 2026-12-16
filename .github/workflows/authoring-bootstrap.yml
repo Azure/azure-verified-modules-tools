@@ -8,12 +8,16 @@ on:
         type: string
         default: gallery
       authoringRef:
-        description: 'Avm.Authoring reference: authoringSource=gallery uses a package version (blank = latest); authoringSource=repo uses a tools SHA, tag or branch (blank = latest stable tag).'
+        description: 'Avm.Authoring reference: gallery uses a package version; repo uses a Tools ref (reviewed-ref enforcement is controlled by requireReviewedRef).'
         type: string
         default: ''
       legacyVersion:
         type: string
         default: ''
+      requireReviewedRef:
+        description: Require repository refs to resolve to the Tools main history.
+        type: boolean
+        default: false
     outputs:
       artifact:
         value: ${{ jobs.bootstrap.outputs.artifact }}
@@ -42,3 +46,4 @@ jobs:
           authoringSource: ${{ inputs.authoringSource }}
           authoringRef: ${{ inputs.authoringRef }}
           legacyVersion: ${{ inputs.legacyVersion }}
+          requireReviewedRef: ${{ inputs.requireReviewedRef }}

@@ -405,17 +405,21 @@ function Get-AvmTerraformReleasePlanInternal {
         }
         $notes = Get-AvmTerraformReleaseNote -PullRequest $pullRequests
         $proposal = [pscustomobject]@{
-            ModuleId        = $entry.ModuleId
-            ModulePath      = $entry.ModulePath
-            Repository      = $entry.Repository
-            RegistryAddress = $entry.RegistryAddress
-            Version         = $version.ToString()
-            Tag             = $tag
-            Bump            = $bump
-            PullRequests    = @($pullRequests.Number)
-            Notes           = $notes
-            TargetCommit    = $TargetCommit
-            Reused          = [bool]$state.ReusedTag
+            ModuleId          = $entry.ModuleId
+            ModulePath        = $entry.ModulePath
+            Repository        = $entry.Repository
+            RegistryAddress   = $entry.RegistryAddress
+            BaseVersion       = $state.BaseVersion.ToString()
+            Version           = $version.ToString()
+            Tag               = $tag
+            Bump              = $bump
+            PullRequests      = @($pullRequests.Number)
+            PullRequestLabels = @($pullRequests | ForEach-Object {
+                    [pscustomobject]@{ Number = $_.Number; Label = $_.Bump }
+                })
+            Notes             = $notes
+            TargetCommit      = $TargetCommit
+            Reused            = [bool]$state.ReusedTag
         }
         Add-AvmTerraformReleaseProvenance -Proposal $proposal
         $plan.Add($proposal)
@@ -453,9 +457,10 @@ function Set-AvmTerraformReleaseTagsInternal {
         Created     = $false
     }
     $parameters = @{
-        Root         = $Root
-        TargetCommit = $TargetCommit
-        Proposal     = @($proposal)
+        Root                 = $Root
+        TargetCommit         = $TargetCommit
+        Proposal             = @($proposal)
+        RequiredRemoteBranch = 'refs/heads/main'
     }
     if ($WhatIfPreference) { $parameters.WhatIf = $true }
     if ($PSBoundParameters.ContainsKey('Confirm')) {

@@ -62,16 +62,17 @@
     AliasesToExport      = @('avm')
     PrivateData          = @{
         AvmCapabilities = @{
-            BicepTestSubscriptionSelection  = 1
-            BicepPackagedCompliance         = 1
-            BicepRequiredResourceProviders  = 1
-            PowerShellModuleArchiveRecovery = 1
-            BicepWorkflowOrchestration      = 1
-            BicepReleaseSelection           = 1
-            TerraformMonorepoRelease        = 7
-            TerraformMonorepoReleaseNotes   = 1
-            BicepAzureDependencyInventory   = 1
-            PublicProviderRegistration      = 1
+            BicepTestSubscriptionSelection          = 1
+            BicepPackagedCompliance                 = 1
+            BicepRequiredResourceProviders          = 1
+            PowerShellModuleArchiveRecovery         = 1
+            BicepWorkflowOrchestration              = 1
+            BicepReleaseSelection                   = 1
+            TerraformMonorepoRelease                = 7
+            TerraformMonorepoReleaseNotes           = 1
+            TerraformMonorepoReleaseApprovalSummary = 1
+            BicepAzureDependencyInventory           = 1
+            PublicProviderRegistration              = 1
         }
         PSData          = @{
             Tags         = @('Azure', 'AVM', 'AzureVerifiedModules', 'Bicep', 'Terraform', 'Authoring', 'CLI', 'PSEdition_Core')

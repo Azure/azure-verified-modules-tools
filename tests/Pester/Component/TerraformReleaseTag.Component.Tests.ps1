@@ -128,6 +128,30 @@ Describe 'Component: Terraform release tag identity' -Tag Component {
         }
     }
 
+    It 'stops immediately before push when the required remote branch moves' {
+        & git -C $script:root push --quiet origin main
+        Set-Content -LiteralPath (Join-Path $script:root 'main.tf') `
+            -Value 'terraform { required_version = ">= 1.5.0" }'
+        & git -C $script:root commit --quiet -am 'Move main'
+        & git -C $script:root push --quiet origin main
+
+        InModuleScope Avm.Authoring -Parameters @{
+            Root = $script:root
+            Proposal = $script:proposal
+            Target = $script:target
+        } {
+            param($Root, $Proposal, $Target)
+            {
+                Set-AvmReleaseTagProposalsInternal `
+                    -Root $Root -TargetCommit $Target -Proposal @($Proposal) `
+                    -RequiredRemoteBranch 'refs/heads/main' -Confirm:$false
+            } | Should -Throw '*required remote branch*changed*'
+        }
+        @(& git --git-dir $script:remote rev-parse `
+            -q --verify "refs/tags/$($script:proposal.Tag)") |
+            Should -BeNullOrEmpty
+    }
+
     It 'leaves emergency tags alone, starts the next PR range after them, and verifies approved retries' {
         $modulePath = 'tf/ptn/example-repo'
         $origin = 'https://github.com/Azure/avm.git'
