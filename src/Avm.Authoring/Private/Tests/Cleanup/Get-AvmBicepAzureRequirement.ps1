@@ -40,6 +40,7 @@ function Get-AvmBicepAzureRequirement {
                 'New-AzRoleAssignmentScheduleRequest'  = @('Name', 'Scope', 'PrincipalId', 'RequestType', 'RoleDefinitionId')
                 'Get-AzManagementGroupSubscription'    = @('GroupName', 'SubscriptionId')
                 'New-AzManagementGroupSubscription'    = @('GroupName', 'SubscriptionId')
+                'Remove-AzManagementGroupSubscription' = @('GroupName', 'SubscriptionId', 'Confirm')
                 'Remove-AzManagementGroup'             = @('GroupName')
             } + @{
                 'Get-AzResourceGroupDeploymentWhatIfResult'   = @('Name', 'ResourceGroupName', 'TemplateFile', 'TemplateParameterObject', 'SkipTemplateParameterPrompt', 'Mode', 'ResultFormat')
