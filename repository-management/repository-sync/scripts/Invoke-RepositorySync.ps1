@@ -112,6 +112,10 @@ $testTenant = if ($repositoryCreationModeEnabled) {
 else {
     Resolve-RepositoryTestTenantSettings -TestTenant $selectedTestTenant -BamiValues $bamiSettings
 }
+$identityOnlyPausedBootstrap = -not $repositoryCreationModeEnabled -and
+    -not $planOnly -and
+    $settings.CreateMonorepoFederation -and
+    (Resolve-RepositorySyncPaused -Groups $repositoryConfig.repositoryGroups -RepoId $repoId)
 $effectiveEntraGroups = @($settings.EntraGroups)
 $hasAzureLocalConsumerInputs = $settings.AzureLocalEnvironment -ceq 'consumer' -and
     (-not [string]::IsNullOrWhiteSpace($azureLocalEnvironmentLock) -or
@@ -142,8 +146,9 @@ if ($hasAzureLocalConsumerInputs) {
     }
 }
 if ($candidateOutputDirectory -and $migration.Mode -ceq 'legacy') {
+    $candidatePhase = if ($identityOnlyPausedBootstrap) { 'skipped' } else { 'initializing' }
     Set-RepositorySyncCandidatePhase -Directory $candidateOutputDirectory `
-        -Repository $orgAndRepoName -Phase initializing -PlanOnly $planOnly
+        -Repository $orgAndRepoName -Phase $candidatePhase -PlanOnly $planOnly
 }
 elseif ($candidateOutputDirectory) {
     Set-RepositorySyncCandidatePhase -Directory $candidateOutputDirectory `
@@ -366,7 +371,7 @@ if ($publishIdentity -or (-not $repositoryCreationModeEnabled -and $candidateOut
     }
 }
 
-if (!$repositoryCreationModeEnabled) {
+if (!$repositoryCreationModeEnabled -and -not $identityOnlyPausedBootstrap) {
     $issueLog = @(Invoke-RepositorySyncLogGroup -Name 'GitHub policy and access cleanup' -Action {
             $null = Set-RepositoryForkApprovalPolicy -Repository $orgAndRepoName -PlanOnly $planOnly -Confirm:$false
             $issues = @((Remove-LegacyBranchProtection `
@@ -389,7 +394,7 @@ if (!$repositoryCreationModeEnabled) {
 
 # Legacy consumers keep the complete authoring pre-commit gauntlet.
 # Metadata-migrated consumers receive only reviewed shared policy files.
-if (!$repositoryCreationModeEnabled) {
+if (!$repositoryCreationModeEnabled -and -not $identityOnlyPausedBootstrap) {
     if (@($issueLog | Where-Object { $_.severity -ne 'warning' }).Count -gt 0) {
         if ($candidateOutputDirectory) {
             Set-RepositorySyncCandidatePhase -Directory $candidateOutputDirectory `

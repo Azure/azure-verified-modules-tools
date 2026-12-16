@@ -564,5 +564,13 @@ jobs:
           }
           $files = @(Get-ChildItem -LiteralPath $env:IDENTITY_DIRECTORY -Recurse -File -Filter monorepo-identity.json -ErrorAction SilentlyContinue |
             ForEach-Object FullName)
+          . ./scripts/lib/RepositoryConfig.ps1
+          $pausedModulePaths = @(
+            foreach ($repoId in @($config.terraformMonorepo.testEnvironmentModules.Keys)) {
+              if (Resolve-RepositorySyncPaused -Groups $config.repositoryGroups -RepoId $repoId) {
+                $config.terraformMonorepo.testEnvironmentModules[$repoId]
+              }
+            }
+          )
           Publish-RepositoryMonorepoTestConfiguration -ModulePaths $config.terraformMonorepo.testEnvironmentModules `
-            -RunModuleIds $runModules -IdentityFiles $files
+            -RunModuleIds $runModules -IdentityFiles $files -PausedModulePaths $pausedModulePaths

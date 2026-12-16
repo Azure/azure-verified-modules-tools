@@ -500,6 +500,46 @@ Describe 'Repository sync unified driver' -Tag Component {
         $pool.name | Should -Be $planPool.name
     }
 
+    It 'keeps a paused monorepo bootstrap apply identity-only' {
+        $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
+        $script:arguments.planOnly = $false
+        $script:arguments.monorepoIdentityPath = Join-Path $TestDrive 'paused-monorepo-identity.json'
+        $script:arguments.candidateOutputDirectory = Join-Path $TestDrive 'paused-candidate'
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
+        $script:config.terraformMonorepo.testEnvironmentModules = @{
+            'avm-ptn-example-repo' = 'tf/ptn/example-repo'
+        }
+        $script:config.repositoryGroups += @{
+            name = 'migration-paused'
+            syncPaused = $true
+            createMonorepoFederation = $true
+            repositories = @('avm-ptn-example-repo')
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+
+        $null = & $script:driver @script:arguments
+
+        $script:fixture.Events | Should -Not -Contain 'fork-approval'
+        $script:fixture.Events | Should -Not -Contain 'protection'
+        $script:fixture.Events | Should -Not -Contain 'rulesets'
+        $script:fixture.Events | Should -Not -Contain 'codeql'
+        $script:fixture.Events | Should -Not -Contain 'collaborators'
+        $script:fixture.Events | Should -Not -Contain 'unmanaged-teams'
+        $script:fixture.Events | Should -Not -Contain 'files'
+        Should -Invoke Invoke-TerraformPlanAndApply -Exactly 1 -ParameterFilter { -not $planOnly }
+        Should -Invoke Set-RepositoryForkApprovalPolicy -Exactly 0
+        Should -Invoke Remove-LegacyBranchProtection -Exactly 0
+        Should -Invoke Remove-UnmanagedRulesets -Exactly 0
+        Should -Invoke Disable-CodeQlDefaultSetup -Exactly 0
+        Should -Invoke Remove-DirectCollaborators -Exactly 0
+        Should -Invoke Remove-UnmanagedRepositoryTeams -Exactly 0
+        Should -Invoke Invoke-AvmPreCommitForRepository -Exactly 0
+        Test-Path -LiteralPath $script:arguments.monorepoIdentityPath | Should -BeTrue
+        $candidate = Get-Content -LiteralPath (Join-Path $script:arguments.candidateOutputDirectory 'candidate.json') -Raw |
+            ConvertFrom-Json -AsHashtable
+        $candidate.phase | Should -BeExactly 'skipped'
+    }
+
     It 'refuses to record a monorepo identity from a plan' {
         $script:arguments.planOnly = $true
         $script:arguments.monorepoIdentityPath = Join-Path $TestDrive 'plan-identity.json'
