@@ -21,6 +21,9 @@ outputs:
   matrixParallel:
     description: The number of parallel jobs to run
     value: ${{ steps.matrix.outputs.matrixParallel }}
+  monorepoModules:
+    description: JSON array of the matrix repository IDs that own Azure/avm test identities
+    value: ${{ steps.matrix.outputs.monorepoModules }}
 
 runs:
   using: composite
@@ -74,6 +77,8 @@ runs:
         })
         $matrixJson = ConvertTo-Json -InputObject $matrix -Depth 10 -Compress
         Write-Output "matrix=$matrixJson" >> $env:GITHUB_OUTPUT
+        $monorepoModules = @($matrix | Where-Object monorepoTestIdentity | ForEach-Object repoId)
+        Write-Output "monorepoModules=$(ConvertTo-Json -InputObject $monorepoModules -Compress)" >> $env:GITHUB_OUTPUT
         Write-Information "Matrix ready: $($matrix.Count) repositories; maximum parallel jobs: $matrixParallel." -InformationAction Continue
         $global:LASTEXITCODE = 0
       shell: pwsh

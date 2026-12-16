@@ -64,6 +64,10 @@ Describe 'Repository sync candidate workflow' {
         $publisher | Should -Match 'Test-RepositoryMonorepoPublicationSuperseded -RunId \$env:GITHUB_RUN_ID'
         $script:workflow | Should -Match '(?m)^run-name: .*inputs\.plan_only && ''plan'' \|\| ''apply''.*inputs\.repositories \|\| ''All'''
         $publisher | Should -Match 'Publish-RepositoryMonorepoTestConfiguration -ModulePaths \$config\.terraformMonorepo\.testEnvironmentModules'
+        $publisher | Should -Not -Match 'outputs\.matrix\b'
+        $publisher | Should -Match ([regex]::Escape("needs.generate-matrix.outputs.monorepoModules != '[]'"))
+        $publisher | Should -Match ([regex]::Escape('MONOREPO_MODULES: ${{ needs.generate-matrix.outputs.monorepoModules }}'))
+        $script:workflow | Should -Match ([regex]::Escape('monorepoModules: ${{ steps.matrix.outputs.monorepoModules }}'))
     }
 
     It 'keeps the phases ordered with separate Tools and monorepo checkouts' {

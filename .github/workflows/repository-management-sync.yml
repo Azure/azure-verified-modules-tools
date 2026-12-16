@@ -53,6 +53,7 @@ jobs:
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       matrixParallel: ${{ steps.matrix.outputs.matrixParallel }}
+      monorepoModules: ${{ steps.matrix.outputs.monorepoModules }}
 
     steps:
       - name: Checkout
@@ -502,7 +503,7 @@ jobs:
   publish-monorepo-variables:
     name: Publish monorepo test variables
     needs: [generate-matrix, sync-repository]
-    if: always() && needs.generate-matrix.result == 'success' && github.ref == 'refs/heads/main' && github.ref_protected && !inputs.plan_only && !inputs.allow_repository_branch_apply && contains(needs.generate-matrix.outputs.matrix, '"monorepoTestIdentity":true')
+    if: always() && needs.generate-matrix.result == 'success' && github.ref == 'refs/heads/main' && github.ref_protected && !inputs.plan_only && !inputs.allow_repository_branch_apply && needs.generate-matrix.outputs.monorepoModules != '[]'
     permissions:
       actions: read
       contents: read
@@ -548,14 +549,14 @@ jobs:
           AVM_MONOREPO_VARIABLE_TOKEN: ${{ steps.monorepo-variable-token.outputs.token }}
           GH_TOKEN: ${{ github.token }}
           IDENTITY_DIRECTORY: ${{ runner.temp }}/monorepo-identities
-          SYNC_MATRIX: ${{ needs.generate-matrix.outputs.matrix }}
+          MONOREPO_MODULES: ${{ needs.generate-matrix.outputs.monorepoModules }}
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module Avm.Authoring -ErrorAction Stop
           . ./scripts/lib/RetryHelpers.ps1
           . ./scripts/lib/MonorepoIdentity.ps1
           $config = Get-Content -LiteralPath ../repository-config/config.json -Raw | ConvertFrom-Json -AsHashtable
-          $runModules = @(ConvertFrom-Json -InputObject $env:SYNC_MATRIX | Where-Object monorepoTestIdentity | ForEach-Object repoId)
+          $runModules = @(ConvertFrom-Json -InputObject $env:MONOREPO_MODULES)
           $newer = Test-RepositoryMonorepoPublicationSuperseded -RunId $env:GITHUB_RUN_ID -RunModuleIds $runModules
           if ($newer) {
             Write-Output "::notice::Skipping Azure/avm test variables; newer sync run $newer will publish them."
