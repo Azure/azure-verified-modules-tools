@@ -236,7 +236,7 @@ function Resolve-MigrationTagEntries {
             throw [System.InvalidOperationException]::new(
                 "Legacy tag '$legacyTag' does not produce a semantic version '$versionText'.")
         }
-        if ($targetCommit -notmatch '^[0-9a-f]{40}$') {
+        if ($targetCommit -cnotmatch '\A[0-9a-f]{40}\z') {
             throw [System.InvalidOperationException]::new(
                 "Legacy tag '$legacyTag' maps to '$targetCommit'; TagMap commits must be full lowercase 40-character SHA-1 values.")
         }
@@ -269,6 +269,8 @@ $tempDirectory = $null
 $currentLatest = $null
 $releaseCreationStarted = $false
 $applySucceeded = $false
+$failureMessage = $null
+$latestFailureMessage = $null
 
 try {
     $mapEntries = @(Resolve-MigrationTagEntries -TagMap $TagMap)
@@ -483,8 +485,7 @@ try {
     $applySucceeded = $true
 }
 catch {
-    Write-Error $_.Exception.Message
-    exit 1
+    $failureMessage = $_.Exception.Message
 }
 finally {
     if ($releaseCreationStarted) {
@@ -510,13 +511,22 @@ finally {
             }
         }
         catch {
-            Write-Error $_.Exception.Message
+            $latestFailureMessage = $_.Exception.Message
         }
-    }
-    if ($applySucceeded) {
-        Write-Host 'Apply and verification complete.'
     }
     if ($tempDirectory -and (Test-Path -LiteralPath $tempDirectory)) {
         Remove-Item -LiteralPath $tempDirectory -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($failureMessage) {
+        Write-Error -Message $failureMessage -ErrorAction Continue
+    }
+    if ($latestFailureMessage) {
+        Write-Error -Message $latestFailureMessage -ErrorAction Continue
+    }
+    if ($applySucceeded -and -not $failureMessage -and -not $latestFailureMessage) {
+        Write-Host 'Apply and verification complete.'
+    }
+    if ($failureMessage -or $latestFailureMessage) {
+        exit 1
     }
 }

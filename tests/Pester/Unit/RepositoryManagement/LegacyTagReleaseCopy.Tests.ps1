@@ -122,5 +122,13 @@ Describe 'Legacy Terraform tag and release body copy' {
         $shortSha = @{ 'v0.1.0' = 'abc123' }
         { Resolve-MigrationTagEntries -TagMap $shortSha } |
             Should -Throw '*full lowercase 40-character SHA-1*'
+
+        $uppercaseSha = @{ 'v0.1.0' = 'F04A1E8BD0337FF7828ED6939C69BBA50929CC6C' }
+        { Resolve-MigrationTagEntries -TagMap $uppercaseSha } |
+            Should -Throw '*full lowercase 40-character SHA-1*'
+
+        $newlineSha = @{ 'v0.1.0' = ("f04a1e8bd0337ff7828ed6939c69bba50929cc6c`n") }
+        { Resolve-MigrationTagEntries -TagMap $newlineSha } |
+            Should -Throw '*full lowercase 40-character SHA-1*'
     }
 }
