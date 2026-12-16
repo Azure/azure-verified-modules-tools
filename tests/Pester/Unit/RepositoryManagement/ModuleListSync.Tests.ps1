@@ -309,7 +309,9 @@ Describe 'Invoke-AvmModuleListSync' {
         $result = Invoke-AvmModuleListSync -Repository 'Azure/bicep-registry-modules'
         $result.PullRequestUrl | Should -Be 'https://github.com/Azure/bicep-registry-modules/pull/1'
         Should -Invoke Invoke-RepositoryFileSync -Times 1 -ParameterFilter {
-            -not $ReviewOnly -and $VerifyCandidate -and $StableBranch -eq 'avm-bot/sync-module-dropdown' -and
+            -not $ReviewOnly -and -not $AutoMerge -and $VerifyCandidate -and
+            $StableBranch -eq 'avm-bot/sync-module-dropdown' -and
+            $Title -ceq 'chore(module-list): sync AVM module dropdown [skip ci]' -and
             $ExpectedActor.login -eq 'configured-bot[bot]' -and $ExpectedActor.id -eq 999999 -and
             $ExpectedActor.type -eq 'Bot' -and $PlanHasChanges -and
             $GeneratedFiles.ContainsKey('.github/ISSUE_TEMPLATE/avm_module_issue.yml')
@@ -335,7 +337,9 @@ Describe 'Invoke-AvmModuleListSync' {
             $Repository -ceq 'Azure/avm' -and $Ecosystem -ceq 'terraform'
         }
         Should -Invoke Invoke-RepositoryFileSync -Times 1 -ParameterFilter {
-            $Repository -ceq 'Azure/avm' -and $StableBranch -eq 'avm-bot/sync-module-dropdown' -and
+            $Repository -ceq 'Azure/avm' -and $AutoMerge -and
+            $Title -ceq 'chore(module-list): sync AVM module dropdown' -and
+            $StableBranch -eq 'avm-bot/sync-module-dropdown' -and
             $GeneratedFiles['.github/ISSUE_TEMPLATE/avm_module_issue.yml'] -Match '"tf/utl/types/avm-common-types"'
         }
     }
@@ -478,7 +482,7 @@ Describe 'Module dropdown sync workflow safety' {
         $script:workflowText | Should -Match "\`$whatIf\s*=\s*\`$env:WHAT_IF\s*-eq\s*'true'"
     }
 
-    It 'runs only from trusted main-branch workflows with the scoped BRM and avm token' {
+    It 'runs only from trusted main-branch workflows with target-only app tokens' {
         $guard = [regex]::Match($script:workflowText,
             '(?ms)^  sync:\r?\n    name: [^\r\n]+\r?\n    if: >-\r?\n(?<body>.*?)(?=^    runs-on:)')
         $guard.Success | Should -BeTrue
@@ -489,15 +493,21 @@ Describe 'Module dropdown sync workflow safety' {
             "github.workflow_ref == 'Azure/azure-verified-modules-tools/.github/workflows/module-metadata-sync.yml@refs/heads/main')")
         $script:workflowText | Should -Match '(?m)^permissions:\r?\n  contents: read$'
         $script:workflowText | Should -Match '(?m)^    environment: avm$'
-        $script:workflowText | Should -Match '(?ms)repositories: bicep-registry-modules,avm\s+permission-contents: write\s+permission-pull-requests: write'
+        $script:workflowText | Should -Match '(?ms)id: bicep-app-token.*?repositories: bicep-registry-modules\s+permission-contents: write\s+permission-pull-requests: write'
+        $script:workflowText | Should -Match '(?ms)id: avm-app-token.*?repositories: avm\s+permission-contents: write\s+permission-pull-requests: write'
+        $script:workflowText | Should -Not -Match 'repositories: bicep-registry-modules,avm'
         $script:workflowText | Should -Not -Match 'secrets: inherit'
     }
 
-    It 'keeps the Bicep invocation unchanged and adds a Terraform avm invocation' {
+    It 'uses each target-only token for its matching sync invocation' {
         $script:workflowText | Should -Match (
             "(?ms)-Repository 'Azure/bicep-registry-modules'\s+``\r?\n\s+-WhatIf:\`$whatIf")
         $script:workflowText | Should -Match (
             "(?ms)-Repository 'Azure/avm'\s+``\r?\n\s+-Ecosystem 'terraform'\s+``\r?\n\s+-WhatIf:\`$whatIf")
+        $script:workflowText | Should -Match (
+            '(?ms)name: Sync Bicep module dropdown list.*?GH_TOKEN: \$\{\{ steps\.bicep-app-token\.outputs\.token \}\}')
+        $script:workflowText | Should -Match (
+            '(?ms)name: Sync Azure avm module dropdown list.*?GH_TOKEN: \$\{\{ steps\.avm-app-token\.outputs\.token \}\}')
         ([regex]::Matches(
                 $script:workflowText,
                 '(?m)^\s*\./repository-management/module-list-sync/scripts/Invoke-AvmModuleListSync\.ps1\s+`$')).Count |
