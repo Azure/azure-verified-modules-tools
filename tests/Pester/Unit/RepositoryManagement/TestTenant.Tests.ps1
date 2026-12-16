@@ -54,13 +54,12 @@ Describe 'Central test tenant group resolution' {
             Should -BeFalse
     }
 
-    It 'pauses ip-addresses and opts it into monorepo federation' {
+    It 'returns ip-addresses to fleet sync without the paused federation opt-in' {
         Resolve-RepositorySyncPaused -Groups $script:config.repositoryGroups -RepoId 'avm-utl-network-ip-addresses' |
-            Should -BeTrue
-        $settings = Resolve-RepositorySettings -repositoryConfig $script:config `
-            -repoId 'avm-utl-network-ip-addresses'
-        $settings.CreateMonorepoFederation | Should -BeTrue
-        $settings.TerraformMonorepo.TestModules.'avm-utl-network-ip-addresses' |
+            Should -BeFalse
+        (Resolve-RepositorySettings -repositoryConfig $script:config -repoId 'avm-utl-network-ip-addresses').CreateMonorepoFederation |
+            Should -BeFalse
+        $script:config.terraformMonorepo.testEnvironmentModules.'avm-utl-network-ip-addresses' |
             Should -BeExactly 'tf/utl/network-ip-addresses'
     }
 
