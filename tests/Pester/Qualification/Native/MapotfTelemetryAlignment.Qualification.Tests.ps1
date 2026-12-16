@@ -218,6 +218,10 @@ It 'preserves real local-library bindings and assertions without running their T
       source  = "hashicorp/time"
       version = "~> 0.9"
     }
+    modtm = {
+      source  = "Azure/modtm"
+      version = "= 0.3.5"
+    }
 '@
         [System.IO.File]::WriteAllText($providers,
             [System.IO.File]::ReadAllText($providers).Replace('  required_providers {', "  required_providers {`n$localProviders"),
@@ -443,13 +447,6 @@ It 'preserves non-default existing telemetry bytes for <TelemetryKind> modules' 
         Replace('This variable controls whether or not telemetry is enabled for the module.',
             'Owner-selected telemetry control.')
     [IO.File]::WriteAllText($variablesPath, $variables, [Text.UTF8Encoding]::new($false))
-    Add-Content -LiteralPath $variablesPath -Encoding utf8NoBOM -Value @'
-
-variable "owner_value" {
-  type     = string
-  nullable = true
-}
-'@
     $null = Invoke-TelemetryProcess -FilePath $script:terraformPath -Root $root `
         -ArgumentList @('fmt', '-no-color', '-recursive')
     (Invoke-TelemetryEngine -Root $root).Status | Should -BeExactly 'pass'
@@ -464,8 +461,6 @@ variable "owner_value" {
     $customVariables | Should -Match 'Owner-selected telemetry control[.]'
     $customVariables | Should -Match 'default\s*=\s*false'
     $customVariables | Should -Match 'nullable\s*=\s*true'
-    $ownerVariable = [regex]::Match($customVariables, '(?ms)^variable "owner_value" \{.*?^\}').Value
-    $ownerVariable | Should -Not -Match 'nullable\s*='
     $expected = Get-TerraformAcceptanceFiles -Root $root
     $expected.ContainsKey('main.telemetry.tf') | Should -BeTrue
     $expected.ContainsKey('variables.tf') | Should -BeTrue
@@ -480,6 +475,32 @@ variable "owner_value" {
             $actual[$path] | Should -BeExactly $expected[$path] -Because "$path should remain byte-identical"
         }
     }
+}
+
+It 'normalizes unrelated nullable defaults without changing the telemetry control' {
+    $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    New-TelemetryModule -Root $root -WithLocation
+    $variablesPath = Join-Path $root 'variables.tf'
+    Set-Content -LiteralPath $variablesPath -Encoding utf8NoBOM -Value @'
+variable "enable_telemetry" {
+  type     = bool
+  default  = true
+  nullable = true
+}
+
+variable "owner_value" {
+  type     = string
+  nullable = true
+}
+'@
+    $null = Invoke-TelemetryProcess -FilePath $script:mapotfPath -Root $root -ArgumentList @(
+        'transform', '--mptf-dir', (Join-Path $script:profilesRoot 'common'), '--tf-dir', $root
+    )
+    $actual = [IO.File]::ReadAllText($variablesPath)
+    $telemetry = [regex]::Match($actual, '(?ms)^variable "enable_telemetry" \{.*?^\}').Value
+    $owner = [regex]::Match($actual, '(?ms)^variable "owner_value" \{.*?^\}').Value
+    $telemetry | Should -Match 'nullable\s*=\s*true'
+    $owner | Should -Not -Match 'nullable\s*='
 }
 
 It 'does not reorder an owner deployment precondition or its headers' {

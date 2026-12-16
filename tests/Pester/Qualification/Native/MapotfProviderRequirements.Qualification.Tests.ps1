@@ -272,8 +272,8 @@ module "library" {
                 $tree.StdOut | Should -Match 'provider\[registry\.terraform\.io/hashicorp/random\]\s+>= 3\.6'
             }
             $content = Get-TerraformContent -Root $root
-            $content | Should -Match '# tflint-ignore: terraform_unused_required_providers\r?\n\s*random ='
-            $content | Should -Not -Match 'providers\s*='
+            $content | Should -Not -Match 'tflint-ignore'
+            $content | Should -Match 'providers\s*=\s*\{\s*random\s*=\s*random'
             if ($pass -eq 1) { $first = $content }
             else { $content | Should -BeExactly $first }
             (Invoke-UnusedProviderLint -Root $root).ExitCode | Should -Be 0
@@ -364,7 +364,6 @@ module "regions" {
   source  = "Azure/avm-utl-regions/azurerm"
   version = "0.12.0"
   location = "eastus"
-  providers = { modtm = modtm }
 }
 '@
         }
@@ -420,7 +419,12 @@ module "subject" {
                     $requirements.modtm.version | Should -BeExactly '= 0.3.5'
                     $content = Get-ChildItem -LiteralPath $caller -File -Filter '*.tf' | Sort-Object Name |
                         ForEach-Object { [IO.File]::ReadAllText($_.FullName) }
-                    $content -join "`n" | Should -Not -Match '(?m)^\s*providers\s*='
+                    if ($Utility -and $caller -ceq $Root) {
+                        $content -join "`n" | Should -Not -Match '(?m)^\s*providers\s*='
+                    }
+                    else {
+                        $content -join "`n" | Should -Match '(?m)^\s*providers\s*=\s*\{'
+                    }
                     $content -join "`n" | Should -Match 'provider "modtm" \{\}'
                     if ($Utility -and $caller -ceq $Root) {
                         $content -join "`n" | Should -Match 'version\s*=\s*"0\.13\.0"'

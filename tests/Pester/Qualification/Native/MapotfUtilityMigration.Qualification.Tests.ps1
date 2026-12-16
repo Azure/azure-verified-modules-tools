@@ -560,7 +560,13 @@ run "Count" {
         $inspection.calls['Values'].source | Should -BeExactly './modules/secret'
         $inspection.calls['keys'].providers | Should -Match 'random\.owner'
         $inspection.calls['Values'].providers | Should -Match 'random\.owner'
-        $inspection.requirements.random.version | Should -BeExactly '>= 3.6, < 4.0'
+        $requirements = InModuleScope Avm.Authoring -Parameters @{
+            Root = $script:root; Options = $script:options
+        } {
+            param($Root, $Options)
+            Get-AvmTerraformUnitTestRequiredProvider -Path $Root -Options $Options
+        }
+        $requirements.random.version | Should -BeExactly '>= 3.6, < 4.0'
         $testInspection = InModuleScope Avm.Authoring -Parameters @{
             Root = $script:root; Key = $key; Secret = $secret; Options = $script:options
         } {
