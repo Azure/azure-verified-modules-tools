@@ -61,7 +61,7 @@ Describe 'Central test tenant group resolution' {
             -repoId 'avm-utl-network-ip-addresses'
         $settings.CreateMonorepoFederation | Should -BeTrue
         $settings.TerraformMonorepo.TestModules.'avm-utl-network-ip-addresses' |
-            Should -BeExactly 'tf/utl/network/ip-addresses'
+            Should -BeExactly 'tf/utl/network-ip-addresses'
     }
 
     It 'rejects unsafe migration federation configuration: <Label>' -ForEach @(
