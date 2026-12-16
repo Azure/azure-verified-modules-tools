@@ -504,6 +504,7 @@ Describe 'Repository sync unified driver' -Tag Component {
         $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
         $script:arguments.planOnly = $false
         $script:arguments.monorepoIdentityPath = Join-Path $TestDrive 'paused-monorepo-identity.json'
+        $script:arguments.candidateOutputDirectory = Join-Path $TestDrive 'paused-candidate'
         $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
         $script:config.terraformMonorepo.testEnvironmentModules = @{
             'avm-ptn-example-repo' = 'tf/ptn/example-repo'
@@ -534,6 +535,9 @@ Describe 'Repository sync unified driver' -Tag Component {
         Should -Invoke Remove-UnmanagedRepositoryTeams -Exactly 0
         Should -Invoke Invoke-AvmPreCommitForRepository -Exactly 0
         Test-Path -LiteralPath $script:arguments.monorepoIdentityPath | Should -BeTrue
+        $candidate = Get-Content -LiteralPath (Join-Path $script:arguments.candidateOutputDirectory 'candidate.json') -Raw |
+            ConvertFrom-Json -AsHashtable
+        $candidate.phase | Should -BeExactly 'skipped'
     }
 
     It 'refuses to record a monorepo identity from a plan' {

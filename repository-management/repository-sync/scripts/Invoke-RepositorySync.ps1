@@ -146,8 +146,9 @@ if ($hasAzureLocalConsumerInputs) {
     }
 }
 if ($candidateOutputDirectory -and $migration.Mode -ceq 'legacy') {
+    $candidatePhase = if ($identityOnlyPausedBootstrap) { 'skipped' } else { 'initializing' }
     Set-RepositorySyncCandidatePhase -Directory $candidateOutputDirectory `
-        -Repository $orgAndRepoName -Phase initializing -PlanOnly $planOnly
+        -Repository $orgAndRepoName -Phase $candidatePhase -PlanOnly $planOnly
 }
 elseif ($candidateOutputDirectory) {
     Set-RepositorySyncCandidatePhase -Directory $candidateOutputDirectory `
