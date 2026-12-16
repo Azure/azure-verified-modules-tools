@@ -309,7 +309,7 @@ Describe 'Invoke-AvmModuleListSync' {
         $result = Invoke-AvmModuleListSync -Repository 'Azure/bicep-registry-modules'
         $result.PullRequestUrl | Should -Be 'https://github.com/Azure/bicep-registry-modules/pull/1'
         Should -Invoke Invoke-RepositoryFileSync -Times 1 -ParameterFilter {
-            -not $ReviewOnly -and -not $AutoMerge -and $VerifyCandidate -and
+            -not $ReviewOnly -and $VerifyCandidate -and
             $StableBranch -eq 'avm-bot/sync-module-dropdown' -and
             $Title -ceq 'chore(module-list): sync AVM module dropdown [skip ci]' -and
             $ExpectedActor.login -eq 'configured-bot[bot]' -and $ExpectedActor.id -eq 999999 -and
@@ -337,8 +337,8 @@ Describe 'Invoke-AvmModuleListSync' {
             $Repository -ceq 'Azure/avm' -and $Ecosystem -ceq 'terraform'
         }
         Should -Invoke Invoke-RepositoryFileSync -Times 1 -ParameterFilter {
-            $Repository -ceq 'Azure/avm' -and $AutoMerge -and
-            $Title -ceq 'chore(module-list): sync AVM module dropdown' -and
+            $Repository -ceq 'Azure/avm' -and
+            $Title -ceq 'chore(module-list): sync AVM module dropdown [skip ci]' -and
             $StableBranch -eq 'avm-bot/sync-module-dropdown' -and
             $GeneratedFiles['.github/ISSUE_TEMPLATE/avm_module_issue.yml'] -Match '"tf/utl/types/avm-common-types"'
         }

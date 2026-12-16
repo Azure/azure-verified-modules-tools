@@ -217,18 +217,12 @@ function Invoke-AvmModuleListSync {
         Write-Host "  Removed: $(Format-AvmRunSummaryList -Values $plan.Removed)"
     }
     $expectedActor = Get-RepositorySyncConfiguredBotActor
-    $title = if ($Ecosystem -ceq 'terraform') {
-        'chore(module-list): sync AVM module dropdown'
-    }
-    else {
-        'chore(module-list): sync AVM module dropdown [skip ci]'
-    }
     $result = Invoke-RepositoryFileSync -Repository $Repository -DefaultBranch $DefaultBranch `
         -VerifyCandidate -ExpectedActor $expectedActor -PlanHasChanges:$plan.Changed `
         -StableBranch 'avm-bot/sync-module-dropdown' `
         -AllowedPaths @($IssueTemplatePath) `
         -GeneratedFiles @{ $IssueTemplatePath = $plan.Content } `
-        -Title $title -AutoMerge:($Ecosystem -ceq 'terraform') `
+        -Title 'chore(module-list): sync AVM module dropdown [skip ci]' `
         -Body (New-AvmModuleListSyncPullRequestBody -Added $plan.Added -Removed $plan.Removed) `
         -WhatIf:$WhatIfPreference
 
