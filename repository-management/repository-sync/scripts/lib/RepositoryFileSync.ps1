@@ -540,14 +540,21 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
             $retries = if ($ExpectedActor) { 0 } else { 5 }
             $null = Invoke-RepositoryGitHub -Arguments $merge -MaxRetries $retries
             if ($AutoMerge) {
-                $queued = Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/pulls/$($context.PullRequest.number)"
-                $context.RequireAutoMerge = $true
-                Assert-RepositorySyncPullRequest -Context $context -PullRequest $queued
-                $result.Status = 'AutoMergeQueued'
-                return $result
+                $autoMergeResult = Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/pulls/$($context.PullRequest.number)"
+                if (-not $autoMergeResult.merged) {
+                    $context.RequireAutoMerge = $true
+                    Assert-RepositorySyncPullRequest -Context $context -PullRequest $autoMergeResult
+                    $result.Status = 'AutoMergeQueued'
+                    return $result
+                }
             }
             if ($VerifyCandidate) {
-                $merged = Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/pulls/$($context.PullRequest.number)"
+                $merged = if ($AutoMerge) {
+                    $autoMergeResult
+                }
+                else {
+                    Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/pulls/$($context.PullRequest.number)"
+                }
                 Assert-RepositorySyncPullRequest -Context $context -PullRequest $merged -Merged
                 Assert-RepositorySyncActor -Actor $merged.merged_by -ExpectedActor $ExpectedActor
                 $commit = Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/commits/$($merged.merge_commit_sha)"

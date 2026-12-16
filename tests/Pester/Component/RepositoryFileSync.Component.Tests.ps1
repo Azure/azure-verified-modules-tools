@@ -330,6 +330,7 @@ Describe 'Existing repository-sync publication core' -Tag Component {
             HasPullRequest = $false
             Merged = $false
             AutoMerge = $null
+            AutoMergeImmediately = $false
             HumanHead = $false
             NoChanges = $false
             RejectPush = $false
@@ -379,9 +380,15 @@ Describe 'Existing repository-sync publication core' -Tag Component {
             }
             if ($Arguments[0] -eq 'pr' -and $Arguments[1] -eq 'merge') {
                 if ($Arguments -contains '--auto') {
-                    $script:state.AutoMerge = [pscustomobject]@{
-                        merge_method = 'squash'
-                        enabled_by = New-CoreActor
+                    if ($script:state.AutoMergeImmediately) {
+                        $script:state.Merged = $true
+                        $script:state.MainSha = 'd' * 40
+                    }
+                    else {
+                        $script:state.AutoMerge = [pscustomobject]@{
+                            merge_method = 'squash'
+                            enabled_by = New-CoreActor
+                        }
                     }
                 }
                 else {
@@ -473,6 +480,30 @@ This PR is opened and merged by the AVM bot. ``[skip ci]`` is set on the commit 
         $merge | Should -Contain ('c' * 40)
         $script:state.ApiCalls | Should -HaveCount 0
         Should -Invoke Invoke-RepositoryGitHub -Exactly 1 -ParameterFilter { $Arguments -contains 'merge' -and $MaxRetries -eq 5 }
+        Test-Path -LiteralPath $script:state.Root | Should -BeFalse
+    }
+
+    It 'verifies an immediately merged Azure avm auto-merge candidate' {
+        $script:state.Repo.full_name = 'Azure/avm'
+        $script:state.AutoMergeImmediately = $true
+        $script:state.LocalPaths = @('.github/ISSUE_TEMPLATE/avm_module_issue.yml')
+        $script:state.RemotePaths = @('.github/ISSUE_TEMPLATE/avm_module_issue.yml')
+
+        $result = Invoke-RepositoryFileSync -Repository 'Azure/avm' -DefaultBranch main `
+            -StableBranch 'avm-bot/sync-module-dropdown' -ExpectedActor (New-CoreActor) `
+            -AllowedPaths @('.github/ISSUE_TEMPLATE/avm_module_issue.yml') `
+            -GeneratedFiles @{ '.github/ISSUE_TEMPLATE/avm_module_issue.yml' = 'seeded form' } `
+            -VerifyCandidate -AutoMerge -Title 'chore(module-list): sync AVM module dropdown'
+
+        $result.Status | Should -BeExactly 'Merged'
+        $result.PullRequestUrl | Should -Be 'https://github.com/Azure/avm/pull/123'
+        $script:state.Merged | Should -BeTrue
+        $script:state.AutoMerge | Should -BeNullOrEmpty
+        $merge = @($script:state.GhCalls | Where-Object { $_[0] -eq 'pr' -and $_[1] -eq 'merge' })[0]
+        $merge | Should -Contain '--auto'
+        $merge | Should -Not -Contain '--admin'
+        $script:state.ApiCalls | Should -Contain ('repos/Azure/avm/commits/' + ('d' * 40))
+        $script:state.ApiCalls | Should -Contain ('repos/Azure/avm/compare/' + ('d' * 40) + '...' + ('d' * 40))
         Test-Path -LiteralPath $script:state.Root | Should -BeFalse
     }
 
