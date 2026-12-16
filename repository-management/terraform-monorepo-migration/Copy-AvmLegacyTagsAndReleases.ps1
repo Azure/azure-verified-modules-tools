@@ -68,15 +68,10 @@ function ConvertTo-AvmMigrationReleaseBody {
         $target = "https://github.com/Azure/avm/commits/$normalizedModulePath/$Version"
     }
     $lines = [regex]::Split($LegacyBody, '\r\n|\n|\r')
-    $changed = $false
     for ($index = 0; $index -lt $lines.Count; $index++) {
         if ($lines[$index] -match '^\*\*Full Changelog\*\*:\s*https://github\.com/\S+\s*$') {
             $lines[$index] = "**Full Changelog**: $target"
-            $changed = $true
         }
-    }
-    if (-not $changed) {
-        throw [System.InvalidOperationException]::new('Legacy release body does not contain a Full Changelog line.')
     }
     return $lines -join "`n"
 }
@@ -112,16 +107,10 @@ function Get-MigrationLegacyTagCommit {
 }
 
 function Get-MigrationLatestRelease {
-    $json = Get-MigrationGhJson -ArgumentList @(
-        'release', 'list', '--repo', $moduleRepo, '--limit', '1000',
-        '--json', 'tagName,isLatest'
+    $tag = Get-MigrationGhJson -ArgumentList @(
+        'api', "repos/$moduleRepo/releases/latest", '--jq', '.tag_name'
     )
-    $releases = @($json | ConvertFrom-Json)
-    $latest = @($releases | Where-Object { $_.isLatest })
-    if ($latest.Count -eq 1) {
-        return $latest[0].tagName
-    }
-    return $null
+    return ([string]$tag).Trim()
 }
 
 function Get-MigrationReleaseBody {
@@ -206,12 +195,83 @@ function Normalize-MigrationBody {
     return $Body.Replace("`r`n", "`n").Replace("`r", "`n")
 }
 
+function Write-MigrationBodyDiff {
+    param(
+        [Parameter(Mandatory)] [string] $Label,
+        [AllowEmptyString()] [string] $LeftBody,
+        [AllowEmptyString()] [string] $RightBody
+    )
+
+    $leftLines = @()
+    if (-not [string]::IsNullOrEmpty($LeftBody)) {
+        $leftLines = @([regex]::Split((Normalize-MigrationBody -Body $LeftBody), "`n"))
+    }
+    $rightLines = @()
+    if (-not [string]::IsNullOrEmpty($RightBody)) {
+        $rightLines = @([regex]::Split((Normalize-MigrationBody -Body $RightBody), "`n"))
+    }
+    Write-Host "Changes for ${Label}:"
+    $lineCount = [math]::Max($leftLines.Count, $rightLines.Count)
+    for ($index = 0; $index -lt $lineCount; $index++) {
+        $leftLine = ''
+        $rightLine = ''
+        if ($index -lt $leftLines.Count) { $leftLine = $leftLines[$index] }
+        if ($index -lt $rightLines.Count) { $rightLine = $rightLines[$index] }
+        if ($leftLine -cne $rightLine) {
+            if ($leftLine -ne '') { Write-Host "- $leftLine" }
+            if ($rightLine -ne '') { Write-Host "+ $rightLine" }
+        }
+    }
+}
+
+function Resolve-MigrationTagEntries {
+    param([Parameter(Mandatory)] [System.Collections.IDictionary] $TagMap)
+
+    $normalizedEntries = @{}
+    foreach ($entry in @($TagMap.GetEnumerator())) {
+        $legacyTag = [string]$entry.Key
+        $targetCommit = [string]$entry.Value
+        $versionText = $legacyTag -replace '^v', ''
+        if ($versionText -notmatch '^\d+\.\d+\.\d+$') {
+            throw [System.InvalidOperationException]::new(
+                "Legacy tag '$legacyTag' does not produce a semantic version '$versionText'.")
+        }
+        if ($targetCommit -notmatch '^[0-9a-f]{40}$') {
+            throw [System.InvalidOperationException]::new(
+                "Legacy tag '$legacyTag' maps to '$targetCommit'; TagMap commits must be full lowercase 40-character SHA-1 values.")
+        }
+        $parsedVersion = $null
+        if (-not [version]::TryParse($versionText, [ref]$parsedVersion)) {
+            throw [System.InvalidOperationException]::new(
+                "Legacy tag '$legacyTag' does not produce a valid version '$versionText'.")
+        }
+        $versionKey = $parsedVersion.ToString()
+        if ($normalizedEntries.ContainsKey($versionKey)) {
+            throw [System.InvalidOperationException]::new(
+                "TagMap contains duplicate version '$versionKey' from legacy tags '$($normalizedEntries[$versionKey].LegacyTag)' and '$legacyTag'.")
+        }
+        $normalizedEntries[$versionKey] = [pscustomobject]@{
+            LegacyTag = $legacyTag
+            TargetCommit = $targetCommit
+            Version = $parsedVersion
+        }
+    }
+    return @($normalizedEntries.Values |
+        Sort-Object -Property Version |
+        ForEach-Object { [pscustomobject]@{ Key = $_.LegacyTag; Value = $_.TargetCommit } })
+}
+
 if ($MyInvocation.InvocationName -eq '.') {
     return
 }
 
+$tempDirectory = $null
+$currentLatest = $null
+$releaseCreationStarted = $false
+$applySucceeded = $false
+
 try {
-    $mapEntries = @($TagMap.GetEnumerator())
+    $mapEntries = @(Resolve-MigrationTagEntries -TagMap $TagMap)
     $previousVersion = $null
     $rows = @()
     $preflightErrors = @()
@@ -223,6 +283,7 @@ try {
     $tempDirectory = Join-Path $tempRoot ("avm-tag-release-{0}" -f [guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $tempDirectory -Force
     $currentLatest = Get-MigrationLatestRelease
+    Write-Host "Original Latest release: $currentLatest"
 
     foreach ($entry in $mapEntries) {
         $legacyTag = [string]$entry.Key
@@ -255,12 +316,29 @@ try {
         $expectedBody = $null
         $legacyLines = 0
         $expectedLines = 0
+        $bodyState = 'no-release'
         if (Test-MigrationReleaseExists -Repo $LegacyRepo -Tag $legacyTag) {
             $legacyBody = Get-MigrationReleaseBody -Repo $LegacyRepo -Tag $legacyTag
-            $legacyLines = ([regex]::Split($legacyBody.Replace("`r`n", "`n").Replace("`r", "`n"), "`n")).Count
+            $normalizedLegacyBody = Normalize-MigrationBody -Body $legacyBody
+            $legacyLines = 0
+            if (-not [string]::IsNullOrEmpty($normalizedLegacyBody)) {
+                $legacyLines = ([regex]::Split($normalizedLegacyBody, "`n")).Count
+            }
             $expectedBody = ConvertTo-AvmMigrationReleaseBody `
                 -LegacyBody $legacyBody -ModulePath $ModulePath -Version $version -PreviousVersion $previousVersion
-            $expectedLines = ([regex]::Split($expectedBody, "`n")).Count
+            $expectedLines = 0
+            if (-not [string]::IsNullOrEmpty($expectedBody)) {
+                $expectedLines = ([regex]::Split($expectedBody, "`n")).Count
+            }
+            if ([string]::IsNullOrEmpty($legacyBody)) {
+                $bodyState = 'empty-body'
+            }
+            elseif ($legacyBody -notmatch '(?m)^\*\*Full Changelog\*\*:\s*https://github\.com/\S+\s*$') {
+                $bodyState = 'no-full-changelog'
+            }
+            else {
+                $bodyState = 'full-changelog'
+            }
             $notePath = Join-Path $tempDirectory ("{0}.md" -f $monorepoTag.Replace('/', '-'))
             [System.IO.File]::WriteAllText($notePath, $expectedBody, [System.Text.UTF8Encoding]::new($false))
 
@@ -293,6 +371,7 @@ try {
             'target commit' = $targetCommit
             'tag state' = $tagState
             'release state' = $releaseState
+            'body state' = $bodyState
             'legacy lines' = $legacyLines
             'expected lines' = $expectedLines
             _legacyBody = $legacyBody
@@ -307,28 +386,19 @@ try {
 
     $rows |
         Format-Table -Property 'legacy tag', 'legacy commit', 'monorepo tag', 'target commit',
-            'tag state', 'release state', 'legacy lines', 'expected lines' -Wrap |
+            'tag state', 'release state', 'body state', 'legacy lines', 'expected lines' -Wrap |
         Out-String -Width 240 |
         Write-Host
-    Write-Host "Current Latest release: $currentLatest"
 
     foreach ($row in $rows) {
-        if ($row.'release state' -ceq 'exists-differs' -and $row._expectedBody -ne $null) {
+        if ($row.'release state' -ceq 'new' -and $row._expectedBody -ne $null) {
+            Write-MigrationBodyDiff -Label $row.'monorepo tag' `
+                -LeftBody $row._legacyBody -RightBody $row._expectedBody
+        }
+        elseif ($row.'release state' -ceq 'exists-differs' -and $row._expectedBody -ne $null) {
             $actualBody = Get-MigrationReleaseBody -Repo $moduleRepo -Tag $row.'monorepo tag'
-            $actualLines = @([regex]::Split((Normalize-MigrationBody -Body $actualBody), "`n"))
-            $expectedLinesForDiff = @([regex]::Split((Normalize-MigrationBody -Body $row._expectedBody), "`n"))
-            Write-Host "Changes for $($row.'monorepo tag'):"
-            for ($index = 0; $index -lt [math]::Max($actualLines.Count, $expectedLinesForDiff.Count); $index++) {
-                $actualLine = ''
-                $expectedLine = ''
-                if ($index -lt $actualLines.Count) { $actualLine = $actualLines[$index] }
-                if ($index -lt $expectedLinesForDiff.Count) { $expectedLine = $expectedLinesForDiff[$index] }
-                if ($actualLine -cne $expectedLine -and
-                    ($actualLine -match '^\*\*Full Changelog\*\*:' -or $expectedLine -match '^\*\*Full Changelog\*\*:')) {
-                    Write-Host "- $actualLine"
-                    Write-Host "+ $expectedLine"
-                }
-            }
+            Write-MigrationBodyDiff -Label $row.'monorepo tag' `
+                -LeftBody $actualBody -RightBody $row._expectedBody
         }
     }
 
@@ -388,6 +458,7 @@ try {
             if ($release.ExitCode -ne 0) {
                 throw [System.InvalidOperationException]::new("Failed to create release '$($row.'monorepo tag')': $($release.StdErr)")
             }
+            $releaseCreationStarted = $true
         }
     }
 
@@ -409,29 +480,42 @@ try {
         }
     }
 
-    $latestAfter = Get-MigrationLatestRelease
-    if ($latestAfter -cne $currentLatest) {
-        if ([string]::IsNullOrWhiteSpace($currentLatest)) {
-            throw [System.InvalidOperationException]::new("Latest release moved from no previous Latest to '$latestAfter'.")
-        }
-        $restore = Invoke-MigrationProcess -FilePath 'gh' -ArgumentList @(
-            'release', 'edit', $currentLatest, '--repo', $moduleRepo, '--latest'
-        ) -Environment @{ GH_HOST = 'github.com'; GH_PROMPT_DISABLED = '1'; GITHUB_TOKEN = $null }
-        if ($restore.ExitCode -ne 0) {
-            throw [System.InvalidOperationException]::new("Failed to restore Latest release '$currentLatest': $($restore.StdErr)")
-        }
-        if ((Get-MigrationLatestRelease) -cne $currentLatest) {
-            throw [System.InvalidOperationException]::new("Latest release could not be restored to '$currentLatest'.")
-        }
-        Write-Warning "Latest changed to '$latestAfter'; restored '$currentLatest'."
-    }
-    Write-Host 'Apply and verification complete.'
+    $applySucceeded = $true
 }
 catch {
     Write-Error $_.Exception.Message
     exit 1
 }
 finally {
+    if ($releaseCreationStarted) {
+        try {
+            $latestAfter = Get-MigrationLatestRelease
+            if ($latestAfter -cne $currentLatest) {
+                if ([string]::IsNullOrWhiteSpace($currentLatest)) {
+                    throw [System.InvalidOperationException]::new(
+                        "Latest release moved from no previous Latest to '$latestAfter'.")
+                }
+                $restore = Invoke-MigrationProcess -FilePath 'gh' -ArgumentList @(
+                    'release', 'edit', $currentLatest, '--repo', $moduleRepo, '--latest'
+                ) -Environment @{ GH_HOST = 'github.com'; GH_PROMPT_DISABLED = '1'; GITHUB_TOKEN = $null }
+                if ($restore.ExitCode -ne 0) {
+                    throw [System.InvalidOperationException]::new(
+                        "Failed to restore Latest release '$currentLatest': $($restore.StdErr)")
+                }
+                if ((Get-MigrationLatestRelease) -cne $currentLatest) {
+                    throw [System.InvalidOperationException]::new(
+                        "Latest release could not be restored to '$currentLatest'.")
+                }
+                Write-Warning "Latest changed to '$latestAfter'; restored '$currentLatest'."
+            }
+        }
+        catch {
+            Write-Error $_.Exception.Message
+        }
+    }
+    if ($applySucceeded) {
+        Write-Host 'Apply and verification complete.'
+    }
     if ($tempDirectory -and (Test-Path -LiteralPath $tempDirectory)) {
         Remove-Item -LiteralPath $tempDirectory -Recurse -Force -ErrorAction SilentlyContinue
     }
