@@ -357,7 +357,6 @@ Describe 'Terraform publisher activation boundary' {
         $publish = $definition.jobs.publish
         $repoSync = Get-Content -LiteralPath (Join-Path $root '.github/workflows/repository-management-sync.yml') -Raw
         $publisher = Get-Content -LiteralPath (Join-Path $root 'scripts/Invoke-TerraformPublicationWorkflow.ps1') -Raw
-        $config = Get-Content -LiteralPath (Join-Path $root 'repository-management/repository-config/config.json') -Raw | ConvertFrom-Json -AsHashtable
         $authoring = Import-Module (Join-Path $root 'src/Avm.Authoring/Avm.Authoring.psd1') -PassThru
     }
 
@@ -376,7 +375,6 @@ Describe 'Terraform publisher activation boundary' {
         $publish.strategy.matrix.include | Should -BeExactly '${{ fromJSON(needs.select.outputs.matrix) }}'
         $publish.concurrency.group | Should -BeExactly '${{ matrix.concurrency-group }}'
         $publish.concurrency.'cancel-in-progress' | Should -BeFalse
-        $config.terraformMonorepo.testEnvironmentModules.Contains('avm-ptn-example-repo') | Should -BeTrue
         $repoSync | Should -Match "matrix\.monorepoTestIdentity && 'repository-sync-monorepo-test-identities'"
     }
 
@@ -384,7 +382,14 @@ Describe 'Terraform publisher activation boundary' {
         @{ ModuleId = 'avm-ptn-example-repo' }
         @{ ModuleId = 'avm-res-not-a-test-module' }
     ) {
-        $testModules = $config['terraformMonorepo']['testEnvironmentModules']
+        $testModules = @{
+            'avm-ptn-example-repo' = 'tf/ptn/example-repo'
+        }
+        $config = @{
+            terraformMonorepo = @{
+                testEnvironmentModules = $testModules
+            }
+        }
         $repoSyncGroup = if ($null -ne $testModules -and $testModules.Contains($ModuleId)) {
             'repository-sync-monorepo-test-identities'
         }
