@@ -102,7 +102,7 @@ run "monorepo_federation_shares_one_credential_without_changing_standalone_trust
   }
 }
 
-run "preview_identity_trusts_only_its_open_pull_request_workflow" {
+run "bicep_identity_adds_one_restricted_workflow_credential" {
   command = plan
 
   variables {
@@ -113,27 +113,24 @@ run "preview_identity_trusts_only_its_open_pull_request_workflow" {
     github_organization_id              = "6844498"
     repository_sync_repository_id       = "1239632211"
     github_repository_environment_names = ["avm-validation"]
-    github_job_workflow_path            = "Azure/bicep-registry-modules/.github/workflows/avm.template.module.deployment.yml"
-    github_workflow_ref                 = "Azure/bicep-registry-modules/.github/workflows/avm.res.fabric.capacity.yml@refs/heads/main"
     github_module_federation_enabled    = false
-    github_pull_request_numbers         = ["120"]
     bicep_registry_federation_enabled   = true
   }
 
   assert {
     condition = (
       toset(keys(azapi_resource.federated_credentials)) ==
-      toset(["module-avm-validation-pr-120", "validation", "bicep-registry"])
+      toset(["validation", "bicep-registry", "bicep-registry-workflow"])
     )
-    error_message = "A preview identity must retain validation and registry federation and only add its exact PR credential."
+    error_message = "Bicep must add one workflow-restricted federation alongside the existing rollout credentials."
   }
 
   assert {
     condition = (
-      azapi_resource.federated_credentials["module-avm-validation-pr-120"].body.properties.claimsMatchingExpression.value ==
-      "claims['sub'] matches 'repository_owner_id:6844498:repository_id:447791597:environment:avm-validation:*' and claims['job_workflow_ref'] matches 'Azure/bicep-registry-modules/.github/workflows/avm.template.module.deployment.yml@*' and claims['sub'] matches '*:workflow_ref:Azure/bicep-registry-modules/.github/workflows/*' and claims['sub'] matches '*:workflow_ref:*/avm.res.fabric.capacity.yml@refs/pull/120/merge' and claims['repository_id'] eq '447791597'"
+      azapi_resource.federated_credentials["bicep-registry-workflow"].body.properties.claimsMatchingExpression.value ==
+      "claims['sub'] matches 'repository_owner_id:6844498:repository_id:447791597:environment:avm-validation' and claims['job_workflow_ref'] matches 'Azure/azure-verified-modules-tools/.github/workflows/bicep-module-*.yml@*' and claims['repository_id'] eq '447791597' and claims['repository_owner_id'] eq '6844498'"
     )
-    error_message = "The PR credential must bind the module workflow to refs/pull/120/merge."
+    error_message = "The restricted credential must bind the Bicep registry environment to the Tools module workflow family."
   }
 }
 
@@ -353,7 +350,7 @@ run "longest_published_bicep_caller_keeps_exact_bounded_claims" {
       azapi_resource.federated_credentials["module-avm-validation"].body.properties.claimsMatchingExpression.value ==
       "claims['sub'] matches 'repository_owner_id:6844498:repository_id:447791597:environment:avm-validation:*' and claims['job_workflow_ref'] matches '${var.github_job_workflow_path}@*' and claims['sub'] matches '${local.caller_subject_patterns[0]}' and claims['sub'] matches '${local.caller_subject_patterns[1]}' and claims['repository_id'] eq '447791597'" &&
       length(split(" and ", azapi_resource.federated_credentials["module-avm-validation"].body.properties.claimsMatchingExpression.value)) == 5 &&
-      toset(keys(azapi_resource.federated_credentials)) == toset(["module-avm-validation", "validation", "bicep-registry"])
+      toset(keys(azapi_resource.federated_credentials)) == toset(["module-avm-validation", "validation", "bicep-registry", "bicep-registry-workflow"])
     )
     error_message = "Long callers must retain the complete filename, trusted main, immutable IDs and existing credential addresses within each comparand limit."
   }

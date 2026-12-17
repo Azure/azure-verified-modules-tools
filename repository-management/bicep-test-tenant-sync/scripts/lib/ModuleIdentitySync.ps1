@@ -25,7 +25,6 @@ function Get-AvmBicepModuleRetirements {
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Plan,
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Settings,
         [Parameter(Mandatory)] [object] $Context,
-        [Parameter(Mandatory)] [string] $JobWorkflowPath,
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Modules,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $MainModulePaths
     )
@@ -97,8 +96,6 @@ function Get-AvmBicepModuleRetirements {
         $seenIdentity = $false
         $seenValidation = $false
         $seenRegistry = $false
-        $seenMain = $false
-        $seenPullRequestNumbers = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($resourceChange in $removed[$path]) {
             $addressMatch = [regex]::Match($resourceChange['address'], '^' + [regex]::Escape($moduleAddress) + '\.(.+)$')
             if (-not $addressMatch.Success) {
@@ -133,48 +130,28 @@ function Get-AvmBicepModuleRetirements {
                 $resourceChange['provider_name'] -ceq 'registry.terraform.io/azure/azapi') {
                 $credentialName = $null
                 $expression = $null
-                $workflowRef = $null
-                $credentialMatch = [regex]::Match($suffix, '^azapi_resource\.federated_credentials\["module-avm-validation-pr-([1-9][0-9]{0,9})"\]$')
-                if ($credentialMatch.Success) {
-                    $number = $credentialMatch.Groups[1].Value
-                    if (-not $seenPullRequestNumbers.Add($number)) {
-                        throw [System.InvalidOperationException]::new('Identity retirement contains duplicate pull-request federation.')
-                    }
-                    $credentialName = "$identityName-fic-m-avm-validation-pr-$number"
-                    $workflowRef = "Azure/bicep-registry-modules/.github/workflows/$($path.Replace('/', '.')).yml@refs/pull/$number/merge"
-                    $expression = Get-AvmBamiModuleFederationExpression -RepositoryOwnerId $Context.OrganizationId `
-                        -RepositoryId $Context.RepositoryId -Environment 'avm-validation' `
-                        -JobWorkflowPath $JobWorkflowPath -WorkflowRef $workflowRef
-                }
-                elseif ($suffix -ceq 'azapi_resource.federated_credentials["module-avm-validation"]') {
-                    if ($seenMain) {
-                        throw [System.InvalidOperationException]::new('Identity retirement contains duplicate main federation.')
-                    }
-                    $seenMain = $true
-                    $credentialName = "$identityName-fic-m-avm-validation"
-                    $workflowRef = "Azure/bicep-registry-modules/.github/workflows/$($path.Replace('/', '.')).yml@refs/heads/main"
-                    $expression = Get-AvmBamiModuleFederationExpression -RepositoryOwnerId $Context.OrganizationId `
-                        -RepositoryId $Context.RepositoryId -Environment 'avm-validation' `
-                        -JobWorkflowPath $JobWorkflowPath -WorkflowRef $workflowRef
-                }
-                elseif ($suffix -ceq 'azapi_resource.federated_credentials["validation"]') {
+                if (Test-AvmRetiredBicepFederationChange -Change $resourceChange -ModuleAddress $moduleAddress `
+                        -ModulePath $path -IdentityName $identityName -IdentityId $identityId `
+                        -RepositoryId $Context.RepositoryId -RepositoryOwnerId $Context.OrganizationId) { continue }
+                if ($suffix -ceq 'azapi_resource.federated_credentials["validation"]') {
                     $credentialName = "$identityName-fic-v-avm-validation"
                     $seenValidation = $true
                     $expression = Get-AvmBamiFederationExpression `
                         -SubjectPattern "repository_owner_id:$($Context.OrganizationId):repository_id:$($Context.ToolsRepositoryId):environment:avm-validation" `
                         -RepositoryOwnerId $Context.OrganizationId -RepositoryId $Context.ToolsRepositoryId
                 }
-                elseif ($suffix -ceq 'azapi_resource.federated_credentials["bicep-registry"]') {
-                    $credentialName = "$identityName-fic-r-avm-validation"
-                    $seenRegistry = $true
-                    $expression = Get-AvmBamiFederationExpression `
-                        -SubjectPattern "repository_owner_id:$($Context.OrganizationId):repository_id:$($Context.RepositoryId):environment:avm-validation" `
-                        -RepositoryOwnerId $Context.OrganizationId -RepositoryId $Context.RepositoryId
+                elseif ($suffix -cmatch '^azapi_resource\.federated_credentials\["(bicep-registry(?:-workflow)?)"\]$') {
+                    $key = $Matches[1]
+                    $registry = Get-AvmBicepRegistryFederation -IdentityName $identityName `
+                        -RepositoryId $Context.RepositoryId -RepositoryOwnerId $Context.OrganizationId
+                    $credentialName = $registry[$key].Name
+                    $expression = $registry[$key].Expression
+                    if ($key -ceq 'bicep-registry') { $seenRegistry = $true }
                 }
                 if ($null -eq $credentialName -or $before['type'] -cne 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2025-01-31-preview' -or
                     $before['name'] -cne $credentialName -or $before['parent_id'] -ine $identityId -or
                     $before['id'] -ine "$identityId/federatedIdentityCredentials/$credentialName" -or
-                    -not (Test-AvmBamiModuleFederation -Values $before -Expression $expression -WorkflowRef $workflowRef)) {
+                    -not (Test-AvmBamiModuleFederation -Values $before -Expression $expression)) {
                     throw [System.InvalidOperationException]::new('Identity retirement contains foreign or widened federation.')
                 }
                 continue
@@ -193,8 +170,7 @@ function Get-AvmBicepModuleRetirements {
             }
             throw [System.InvalidOperationException]::new('Identity retirement contains an unsupported managed resource.')
         }
-        if (-not $seenIdentity -or -not $seenValidation -or -not $seenRegistry -or
-            (-not $seenMain -and $seenPullRequestNumbers.Count -eq 0)) {
+        if (-not $seenIdentity -or -not $seenValidation -or -not $seenRegistry) {
             throw [System.InvalidOperationException]::new('Identity retirement requires its full identity and module federation resource set.')
         }
         $retirements[$path] = $client.ToString()
@@ -210,7 +186,6 @@ function Assert-AvmBicepIdentityPlan {
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Modules,
         [AllowEmptyCollection()] [System.Collections.IDictionary] $ExistingIdentities = @{},
         [Parameter(Mandatory)] [object] $Context,
-        [Parameter(Mandatory)] [string] $JobWorkflowPath,
         [AllowEmptyCollection()] [string[]] $MainModulePaths = @(),
         [AllowEmptyCollection()] [System.Collections.IDictionary] $PullRequestNumbers = @{},
         [switch] $PassThru
@@ -252,7 +227,7 @@ function Assert-AvmBicepIdentityPlan {
         }
     }
     $retiredModules = Get-AvmBicepModuleRetirements -Plan $Plan -Settings $Settings -Context $Context `
-        -JobWorkflowPath $JobWorkflowPath -Modules $Modules -MainModulePaths $MainModulePaths
+        -Modules $Modules -MainModulePaths $MainModulePaths
     $mainPaths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($path in $MainModulePaths) {
         Assert-AvmBicepModulePath -Path $path
@@ -306,6 +281,7 @@ function Assert-AvmBicepIdentityPlan {
             $suffix -cin @(
                 'azapi_resource.identity[0]', 'azapi_resource.federated_credentials["module-avm-validation"]',
                 'azapi_resource.federated_credentials["validation"]', 'azapi_resource.federated_credentials["bicep-registry"]',
+                'azapi_resource.federated_credentials["bicep-registry-workflow"]',
                 'azapi_resource.identity_federated_credentials["avm-validation"]',
                 'azapi_resource.validation_federated_credential[0]', 'azapi_resource.validation_federated_credential',
                 'azapi_resource.bicep_registry_federated_credential[0]'
@@ -341,7 +317,8 @@ function Assert-AvmBicepIdentityPlan {
             $mode = if ($resource['mode'] -is [string]) { $resource['mode'] } else { '<invalid>' }
             $type = if ($resource['type'] -is [string]) { $resource['type'] } else { '<invalid>' }
             $providerName = if ($resource['provider_name'] -is [string]) { $resource['provider_name'] } else { '<invalid>' }
-            $actions = if ($resource['change']['actions'] -is [System.Collections.IList] -and
+            $actions = if ($resource['change'] -is [System.Collections.IDictionary] -and
+                $resource['change']['actions'] -is [System.Collections.IList] -and
                 @($resource['change']['actions'] | Where-Object { $_ -isnot [string] }).Count -eq 0) {
                 [string]::Join(',', @($resource['change']['actions']))
             }
@@ -418,29 +395,15 @@ function Assert-AvmBicepIdentityPlan {
                         $retiring.Add($change)
                         continue
                     }
-                    if ($change['address'] -ceq "${prefix}azapi_resource.federated_credentials[`"module-avm-validation`"]" -and
-                        $actions -cin @('delete,create', 'create,delete')) {
-                        $old = @{ change = @{ actions = @('delete'); before = $change['change']['before']; after = $null } }
-                        $new = @{ change = @{ actions = @('create'); before = $null; after = $change['change']['after'] } }
-                        foreach ($key in $change.Keys) {
-                            if ($key -ceq 'change') { continue }
-                            $old[$key] = $change[$key]
-                            $new[$key] = $change[$key]
-                        }
-                        $retiring.Add($old)
-                        $new
-                        continue
-                    }
                     $change
                 }
             )
             $retired = Get-AvmBicepModuleRetirements -Plan @{ resource_changes = $retiring.ToArray() } `
-                -Settings $Settings -Context $Context -JobWorkflowPath $JobWorkflowPath -Modules @{} -MainModulePaths @()
+                -Settings $Settings -Context $Context -Modules @{} -MainModulePaths @()
             if ($retired[$path] -ieq $existingIdentity['client_id']) {
                 throw [System.InvalidOperationException]::new('A Bicep identity switch must not retire the bootstrap client.')
             }
         }
-        $modulePullRequestNumbers = if ($isPreview) { @($PullRequestNumbers[$path] | Sort-Object { [long]$_ }) } else { @() }
         if ($null -eq $existingIdentity) {
             $plannedIdentityResources = @($slice.planned_values.root_module.resources |
                 Where-Object { $_['address'] -ceq "${prefix}azapi_resource.identity[0]" })
@@ -473,9 +436,7 @@ function Assert-AvmBicepIdentityPlan {
             -RepositoryId $Context.RepositoryId -RepositoryOwnerId $Context.OrganizationId `
             -RepositorySyncRepositoryId $Context.ToolsRepositoryId -EntraGroupNames $Modules[$path] `
             -ModuleAddress $address -IdentityName $name -Environments @('avm-validation') `
-            -JobWorkflowPath $JobWorkflowPath `
-            -WorkflowRef "Azure/bicep-registry-modules/.github/workflows/$($path.Replace('/', '.')).yml@refs/heads/main" `
-            -PullRequestNumbers $modulePullRequestNumbers -IncludeMainWorkflow:(-not $isPreview) -ExistingIdentity $existingIdentity `
+            -IncludeMainWorkflow:$false -ExistingIdentity $existingIdentity `
             -BicepRegistryFederation:($null -eq $existingIdentity -or $existingIdentity['manage_entra_groups']) -PassThru
         if ($null -ne $previous) {
             $renames[$path] = $previous
@@ -533,7 +494,6 @@ function Invoke-AvmBicepModuleIdentitySync {
     }
     $mainPaths = Get-AvmBicepModulePath -BicepRoot $BicepRoot
     $modules = Resolve-AvmBicepModuleSettings -ModulePaths $mainPaths -Configuration $Configuration
-    $jobWorkflowPath = Resolve-AvmBicepModuleJobWorkflowPath -Configuration $Configuration
     $configuredExistingIdentities = Resolve-AvmBicepModuleExistingIdentities -ModulePaths $mainPaths -Configuration $Configuration
     foreach ($path in $configuredExistingIdentities.Keys) {
         $null = Resolve-AvmSubscriptionVendingIdentity -ExistingIdentity $configuredExistingIdentities[$path] -Values $Values
@@ -594,13 +554,11 @@ function Invoke-AvmBicepModuleIdentitySync {
     $planPath = Join-Path $TerraformRoot "$runId.tfplan"
     $parameters = @{
         modules = $modules
-        pull_request_numbers = $pullRequestNumbers
         existing_identities = $existingIdentities
         bami_test_settings = ConvertTo-AvmRepositoryTerraformSettings -Settings $settings
         github_repository_id = $context.RepositoryId
         github_organization_id = $context.OrganizationId
         repository_sync_repository_id = $context.ToolsRepositoryId
-        github_job_workflow_path = $jobWorkflowPath
     }
     try {
         [IO.File]::WriteAllText($inputPath, (ConvertTo-Json -InputObject $parameters -Depth 10), [Text.UTF8Encoding]::new($false))
@@ -617,10 +575,10 @@ function Invoke-AvmBicepModuleIdentitySync {
         $plan = Invoke-RepositorySyncTerraform -Root $TerraformRoot -Environment $environment `
             -Arguments @('show', '-json', $planPath) -Json
         $previousIdentities = Assert-AvmBicepIdentityPlan -Plan $plan -Settings $settings -Modules $modules `
-            -ExistingIdentities $existingIdentities -Context $context -JobWorkflowPath $jobWorkflowPath `
+            -ExistingIdentities $existingIdentities -Context $context `
             -MainModulePaths $mainPaths -PullRequestNumbers $pullRequestNumbers -PassThru
         $retiredIdentities = Get-AvmBicepModuleRetirements -Plan $plan -Settings $settings -Context $context `
-            -JobWorkflowPath $jobWorkflowPath -Modules $modules -MainModulePaths $mainPaths
+            -Modules $modules -MainModulePaths $mainPaths
         if ($retiredIdentities.Count -gt 0) {
             Assert-AvmBicepSourceInventory -BicepRoot $BicepRoot -MainModulePaths $mainPaths
         }

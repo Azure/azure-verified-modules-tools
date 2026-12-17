@@ -310,21 +310,6 @@ function Resolve-AvmBicepModuleSettings {
     return $result
 }
 
-function Resolve-AvmBicepModuleJobWorkflowPath {
-    [CmdletBinding()]
-    [OutputType([string])]
-    param([Parameter(Mandatory)] [System.Collections.IDictionary] $Configuration)
-
-    $path = $Configuration['moduleJobWorkflowPath']
-    if ($path -isnot [string] -or
-        $path -cnotmatch '^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9][A-Za-z0-9_.-]*\.ya?ml$') {
-        throw [System.ArgumentException]::new(
-            'Bicep configuration requires moduleJobWorkflowPath in owner/repository/.github/workflows/name.yml form without a Git ref.'
-        )
-    }
-    return $path
-}
-
 function Resolve-AvmBicepModuleExistingIdentities {
     [CmdletBinding()]
     [OutputType([System.Collections.IDictionary])]

@@ -93,33 +93,9 @@ variable "github_module_federation_enabled" {
   nullable    = false
 }
 
-variable "github_pull_request_numbers" {
-  type        = set(string)
-  description = "Same-repository pull request numbers allowed to call the exact module workflow."
-  default     = []
-
-  validation {
-    condition = length(var.github_pull_request_numbers) == 0 || (
-      var.bicep_registry_federation_enabled &&
-      var.github_repository_owner == "Azure" &&
-      var.github_repository_name == "bicep-registry-modules" &&
-      var.github_repository_environment_names == toset(["avm-validation"]) &&
-      !var.github_module_federation_enabled &&
-      var.github_workflow_ref != null &&
-      alltrue([
-        for number in var.github_pull_request_numbers :
-        can(regex("^[1-9][0-9]{0,9}$", number)) &&
-        length("${local.federation_identity_name}-fic-m-avm-validation-pr-${number}") <= 120 &&
-        length("*:workflow_ref:*/${replace(try(split("/.github/workflows/", var.github_workflow_ref)[1], ""), "@refs/heads/main", "@refs/pull/${number}/merge")}") <= 128
-      ])
-    )
-    error_message = "Pull request federation is limited to the Bicep Registry avm-validation environment and exact workflow paths, with bounded PR IDs and Azure credential names."
-  }
-}
-
 variable "bicep_registry_federation_enabled" {
   type        = bool
-  description = "Add the registry's owner/repository/environment subject while retaining staged workflow-bound credentials."
+  description = "Add the restricted Bicep registry credential and retain the broad credential during rollout."
   default     = false
   nullable    = false
 
@@ -129,7 +105,7 @@ variable "bicep_registry_federation_enabled" {
       var.github_repository_owner == "Azure" &&
       var.github_repository_name == "bicep-registry-modules" &&
       var.github_repository_environment_names == toset(["avm-validation"]) &&
-      can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{2,119}$", "${local.owner_repo_name}-fic-r-avm-validation"))
+      can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{2,119}$", "${local.federation_identity_name}-fic-rw-avm-validation"))
     )
     error_message = "Registry federation requires a named Azure/bicep-registry-modules identity, only avm-validation, and a canonical credential name within 120 characters."
   }
@@ -226,9 +202,10 @@ variable "is_protected_repo" {
 variable "github_job_workflow_path" {
   type        = string
   description = "Configured reusable workflow path, excluding its mutable Git reference, used for module federation."
+  default     = null
 
   validation {
-    condition = (
+    condition = var.github_job_workflow_path == null ? !var.github_module_federation_enabled : (
       can(regex("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/\\.github/workflows/[A-Za-z0-9][A-Za-z0-9_.-]*\\.ya?ml$", var.github_job_workflow_path)) &&
       length("${var.github_job_workflow_path}@*") <= 128
     )
