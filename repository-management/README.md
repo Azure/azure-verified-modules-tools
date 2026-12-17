@@ -405,13 +405,18 @@ entries in source order. The live inventory can retire paths absent from both
 protected main and qualifying open PRs; repo sync does not retire standalone
 identities at this stage.
 
-For cutover, drain old repo-sync and publication runs before merging and do
-not rerun their old revisions. Confirm the workflow and backend authorizations
+Before merging the cutover, temporarily disable `repository-management-sync.yml`
+and `terraform-publish.yml` in Tools. Let all active runs finish or cancel them,
+including queued and waiting runs. Do not rerun old revisions after the merge.
+The Terraform apply checks both workflows again and blocks active runs on any
+different Tools SHA. Confirm the workflow and backend authorizations
 and the App's Azure/avm Actions Variables grant. Review a plan-only run, then
 with explicit approval dispatch on protected `main` with `ecosystem` set to
 `Terraform` and `plan_only` cleared.
-Verify the map and pool before bumping the Azure/avm Tools pin once and
-smoke-testing the replacement identities. Scheduled Terraform runs stay
+Verify the map and pool before bumping the Azure/avm Tools pin once, passing
+`module-client-ids: ${{ vars.TEST_CLIENT_IDS }}` to the initializer in the same
+caller change, and smoke-testing the replacement identities. Re-enable repo sync
+and publication on the new Tools revision. Scheduled Terraform runs stay
 plan-only until `AVM_TERRAFORM_MONOREPO_SCHEDULED_APPLY` is set to `true` in
 Tools after cutover approval.
 

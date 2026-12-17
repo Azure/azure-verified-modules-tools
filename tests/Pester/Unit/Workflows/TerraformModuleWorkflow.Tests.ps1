@@ -27,6 +27,22 @@ Describe 'terraform-module reusable workflow' {
         & (Join-Path $PSScriptRoot '..' '..' '..' '..' 'build' 'Update-TerraformMonorepoWorkflows.ps1') -Check
     }
 
+    It 'keeps workflow-only vars and secrets contexts out of composite actions' {
+        $actions = Join-Path $PSScriptRoot '..' '..' '..' '..' '.github' 'actions'
+        foreach ($file in Get-ChildItem -LiteralPath $actions -Filter action.yml -File -Recurse) {
+            Get-Content -LiteralPath $file.FullName -Raw |
+                Should -Not -Match '\$\{\{(?:(?!\}\})[\s\S])*\b(?:vars|secrets)\s*\.' -Because $file.FullName
+        }
+    }
+
+    It 'reads the caller client-ID input before metadata-only routing can filter the selected modules' {
+        $actions = Join-Path (Split-Path (Split-Path $script:workflowPath)) 'actions'
+        $initializer = ConvertFrom-Yaml (Get-Content -LiteralPath (Join-Path $actions 'terraform-pr-check-initializer' 'action.yml') -Raw)
+        $step = $initializer.runs.steps | Where-Object { $_['id'] -ceq 'initialize' }
+        $step.env.MODULE_CLIENT_IDS | Should -BeExactly '${{ inputs.module-client-ids }}'
+        $step.run | Should -Match '(?s)\$mapping = if.+Get-AvmWorkflowModuleIdentityMap.+\$selected = @\('
+    }
+
     It 'binds the child to the same protected validation before downloading or authenticating' {
         $path = Join-Path (Split-Path $script:workflowPath -Parent) 'terraform-monorepo-e2e.yml'
         $child = (ConvertFrom-Yaml (Get-Content -LiteralPath $path -Raw)).jobs['e2e-test']

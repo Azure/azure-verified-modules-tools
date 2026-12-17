@@ -4,6 +4,9 @@ inputs:
   tools-ref:
     description: Full Tools commit SHA used to pin this action.
     required: true
+  module-client-ids:
+    description: Path-keyed TEST_CLIENT_IDS JSON from the caller workflow.
+    default: ''
   modulePaths:
     description: Comma-separated module paths for a manual replay.
     required: false
@@ -73,7 +76,7 @@ runs:
         PR_BASE: ${{ github.event.pull_request.base.sha }}
         PR_LABELS: ${{ steps.labels.outputs.names || '[]' }}
         CREDENTIALS_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.head.repo.fork }}
-        MODULE_CLIENT_IDS: ${{ vars.TEST_CLIENT_IDS }}
+        MODULE_CLIENT_IDS: ${{ inputs.module-client-ids }}
         TARGET_COMMIT: ${{ github.sha }}
         TOOLS_REF: ${{ inputs.tools-ref }}
         REPOSITORY_ID: ${{ github.repository_id }}
@@ -165,6 +168,12 @@ runs:
             throw "Selected $($roots.Count) Terraform modules; the matrix limit is 256. Split the change or dispatch smaller batches."
         }
         $authoring = Get-Module Avm.Authoring -ErrorAction Stop
+        $mapping = if ($roots.Count -gt 0 -and $env:CREDENTIALS_ALLOWED -ceq 'true' -and $env:MODULE_CLIENT_IDS) {
+            & $authoring {
+                param($ClientIds)
+                Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $ClientIds -Terraform
+            } $env:MODULE_CLIENT_IDS
+        }
         $selected = @(
             foreach ($path in $roots) {
                     $location = Join-Path $env:GITHUB_WORKSPACE $path
@@ -187,12 +196,6 @@ runs:
                 Write-Output ("::warning::Multi-module release PR: {0}." -f
                     (($selected.ModulePath | Sort-Object) -join ', '))
             }
-        }
-        $mapping = if ($selected.Count -gt 0 -and $env:CREDENTIALS_ALLOWED -ceq 'true' -and $env:MODULE_CLIENT_IDS) {
-            & $authoring {
-                param($ClientIds)
-                Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $ClientIds -Terraform
-            } $env:MODULE_CLIENT_IDS
         }
         $matrix = @(
             $selected | Sort-Object ModulePath | ForEach-Object {

@@ -164,6 +164,7 @@ jobs:
         uses: Azure/azure-verified-modules-tools/.github/actions/terraform-pr-check-initializer@REVIEWED_TOOLS_SHA
         with:
           tools-ref: REVIEWED_TOOLS_SHA
+          module-client-ids: ${{ vars.TEST_CLIENT_IDS }}
           modulePaths: ${{ inputs.modulePaths || '' }}
           authoringSource: ${{ inputs.authoringSource || 'gallery' }}
           authoringRef: ${{ inputs.authoringRef || '' }}

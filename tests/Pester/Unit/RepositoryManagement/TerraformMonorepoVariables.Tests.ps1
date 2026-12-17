@@ -95,6 +95,32 @@ Describe 'Terraform monorepo test variable publication' {
             [Environment]::SetEnvironmentVariable('GITHUB_REF_PROTECTED', ($previousProtection ?? [NullString]::Value))
             [Environment]::SetEnvironmentVariable('GITHUB_EVENT_NAME', ($previousEvent ?? [NullString]::Value))
         }
+
+        It 'blocks active runs from a different revision in either cutover workflow' {
+            Mock Invoke-RepositoryGitHubApi {
+                @{ workflow_runs = @(
+                        if ($Endpoint.Contains($script:activeRunEndpoint, [StringComparison]::Ordinal)) {
+                            @{ id = 123; head_sha = 'b' * 40 }
+                        }
+                    )
+                }
+            }
+            foreach ($run in @(
+                    @{ workflow = 'repository-management-sync.yml'; status = 'in_progress' }
+                    @{ workflow = 'terraform-publish.yml'; status = 'queued' }
+                )) {
+                $script:activeRunEndpoint = "/$($run.workflow)/runs?status=$($run.status)&"
+                { Assert-AvmTerraformMonorepoCutoverDrained -Revision ('a' * 40) } |
+                    Should -Throw "*$($run.workflow)*run 123*$($run.status)*"
+            }
+        }
+
+        It 'allows active runs on the same revision but fails closed if runs cannot be listed' {
+            Mock Invoke-RepositoryGitHubApi { @{ workflow_runs = @(@{ id = 123; head_sha = 'a' * 40 }) } }
+            { Assert-AvmTerraformMonorepoCutoverDrained -Revision ('a' * 40) } | Should -Not -Throw
+            Mock Invoke-RepositoryGitHubApi { @{ workflow_runs = $null } }
+            { Assert-AvmTerraformMonorepoCutoverDrained -Revision ('a' * 40) } | Should -Throw '*did not return a workflow run list*'
+        }
     }
 }
 
