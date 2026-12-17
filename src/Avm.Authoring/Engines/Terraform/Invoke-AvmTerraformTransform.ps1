@@ -21,9 +21,8 @@ function Resolve-AvmMapotfConfigDir {
         'config/mapotf/<profile>' override. Pass $Context.Root.
 
     .PARAMETER Profile
-        Config profile to resolve: common, module, root, module-call, variable-order, example,
-        utility-module, provider-contract, location-inspect, unit-test-inspect, unit-test,
-        or an optional test override.
+        Config profile to resolve: common, module, root, module-call,
+        variable-order, example, or an optional test override.
 
     .PARAMETER Optional
         Return $null instead of throwing when the profile does not exist.
@@ -38,7 +37,7 @@ function Resolve-AvmMapotfConfigDir {
         [string] $Root,
 
         [Parameter(Mandatory)]
-        [ValidateSet('common', 'module', 'root', 'module-call', 'variable-order', 'example', 'utility-module', 'provider-contract', 'test', 'location-inspect', 'unit-test-inspect', 'unit-test')]
+        [ValidateSet('common', 'module', 'root', 'module-call', 'variable-order', 'example', 'test')]
         [string] $ProfileName,
 
         [switch] $Optional
@@ -125,75 +124,6 @@ function Get-AvmTerraformFile {
                 -not ($parts | Where-Object { $_.StartsWith('.') -or $_ -eq 'node_modules' })
             }
     )
-}
-
-function Remove-AvmTerraformInspectionRoot {
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
-        Justification = 'Internal bounded cleanup helper; callers already gate transform execution through ShouldProcess.')]
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [AllowEmptyString()]
-        [string] $Path,
-
-        [ValidateRange(1, 600)]
-        [int] $TimeoutSec = 60
-    )
-
-    Set-StrictMode -Version 3.0
-    $ErrorActionPreference = 'Stop'
-
-    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) {
-        return
-    }
-
-    $pwshPath = [System.Environment]::ProcessPath
-    if ([string]::IsNullOrWhiteSpace($pwshPath)) {
-        $pwshPath = (Get-Command -Name 'pwsh' -CommandType Application -ErrorAction Stop).Source
-    }
-
-    $cleanupScriptPath = Join-Path ([System.IO.Path]::GetTempPath()) ('avm-inspection-cleanup-' + [guid]::NewGuid().ToString('N') + '.ps1')
-    Set-Content -LiteralPath $cleanupScriptPath -Encoding utf8NoBOM -WhatIf:$false -Value @'
-param(
-    [Parameter(Mandatory)]
-    [string] $Root
-)
-if (Test-Path -LiteralPath $Root) {
-    Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction Stop -ProgressAction SilentlyContinue
-}
-'@
-    try {
-        $processInfo = [System.Diagnostics.ProcessStartInfo]::new()
-        $processInfo.FileName = $pwshPath
-        $processInfo.UseShellExecute = $false
-        $processInfo.RedirectStandardOutput = $true
-        $processInfo.RedirectStandardError = $true
-        foreach ($arg in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $cleanupScriptPath, '-Root', $Path)) {
-            $null = $processInfo.ArgumentList.Add($arg)
-        }
-
-        $process = [System.Diagnostics.Process]::new()
-        $process.StartInfo = $processInfo
-        $process.Start() | Out-Null
-        if (-not $process.WaitForExit($TimeoutSec * 1000)) {
-            try { $process.Kill($true) } catch { Write-AvmLog "provider-inspection cleanup kill failed for '$Path': $($_.Exception.Message)" -Level Verbose | Out-Null }
-            Write-AvmLog ("provider-inspection cleanup timed out for '{0}' after {1}s; leaving temp directory for bounded progress." -f $Path, $TimeoutSec) -Level Warning | Out-Null
-            return
-        }
-
-        if ($process.ExitCode -ne 0) {
-            $stdOut = $process.StandardOutput.ReadToEnd()
-            $stdErr = $process.StandardError.ReadToEnd()
-            $detail = Add-AvmProcessFailureDetail `
-                -Message ("provider-inspection cleanup exited with code {0} for '{1}'." -f $process.ExitCode, $Path) `
-                -StdOut $stdOut `
-                -StdErr $stdErr
-            Write-AvmLog $detail -Level Warning | Out-Null
-        }
-    }
-    finally {
-        Remove-Item -LiteralPath $cleanupScriptPath -Force -ErrorAction SilentlyContinue -WhatIf:$false
-    }
 }
 
 function Get-AvmTerraformTransformTarget {
@@ -312,477 +242,6 @@ function Get-AvmTerraformTransformTarget {
     return $targets.ToArray()
 }
 
-function Test-AvmTerraformProviderInUse {
-    [CmdletBinding()]
-    [OutputType([bool])]
-    param(
-        [Parameter(Mandatory)]
-        [string] $ModulePath,
-
-        [Parameter(Mandatory)]
-        [AllowEmptyCollection()]
-        [object[]] $ModuleTargets,
-
-        [Parameter(Mandatory)]
-        [string] $TestDirectory,
-
-        [Parameter(Mandatory)]
-        [ValidateSet('modtm', 'random', 'time')]
-        [string] $Provider,
-
-        [AllowEmptyCollection()]
-        [string[]] $IncludeExamplePath = @()
-    )
-
-    Set-StrictMode -Version 3.0
-    $ErrorActionPreference = 'Stop'
-
-    $modulePrefix = $ModulePath + [System.IO.Path]::DirectorySeparatorChar
-    $directories = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    foreach ($target in $ModuleTargets) {
-        if ($target.Profiles -contains 'example' -and $target.Path -cne $ModulePath -and
-            $target.Path -cnotin $IncludeExamplePath) {
-            continue
-        }
-        if ($target.Path -cne $ModulePath -and
-            -not $target.Path.StartsWith($modulePrefix, [System.StringComparison]::Ordinal)) {
-            continue
-        }
-        $null = $directories.Add($target.Path)
-    }
-    $null = $directories.Add($TestDirectory)
-    foreach ($directory in Get-ChildItem -LiteralPath $TestDirectory -Recurse -Directory) {
-        $relativePath = [System.IO.Path]::GetRelativePath($TestDirectory, $directory.FullName)
-        if (@($relativePath -split '[\\/]' | Where-Object { $_.StartsWith('.') -or $_ -eq 'node_modules' }).Count -eq 0) {
-            $null = $directories.Add($directory.FullName)
-        }
-    }
-
-    foreach ($directory in $directories) {
-        foreach ($file in Get-ChildItem -LiteralPath $directory -File) {
-            if ($file.Name.EndsWith('.tf.json', [System.StringComparison]::OrdinalIgnoreCase)) {
-                try {
-                    Assert-AvmTerraformLocalsOnlyJson -Path $file.FullName `
-                        -ReviewMessage "Preserving $Provider mock: JSON configuration needs dependency review"
-                }
-                catch [AvmConfigurationException] {
-                    Write-AvmLog $_.Exception.Message -Level Verbose | Out-Null
-                    return $true
-                }
-                continue
-            }
-            if (-not $file.Name.EndsWith('.tf', [System.StringComparison]::OrdinalIgnoreCase)) {
-                continue
-            }
-            $source = [System.IO.File]::ReadAllText($file.FullName)
-            if ($source -match ('(?m)^[ \t]*' + $Provider + '[ \t]*=[ \t]*\{') -or
-                $source -match ('(?:hashicorp|azure)/' + $Provider) -or
-                $source -match ('(?m)^[ \t]*(?:resource|data|ephemeral)[ \t]+"' + $Provider + '_[^"]+"[ \t]+"[^"]+"')) {
-                return $true
-            }
-            $moduleBlocks = [regex]::Matches($source, '(?m)^[ \t]*module[ \t]+"[^"]+"[ \t]*\{')
-            if ([regex]::Matches($source, '(?m)^[ \t]*module\b(?!\.)').Count -ne $moduleBlocks.Count) {
-                Write-AvmLog "Preserving $Provider mock: module declarations in '$($file.FullName)' need dependency review." -Level Verbose | Out-Null
-                return $true
-            }
-            foreach ($block in $moduleBlocks) {
-                $sourceMatch = [regex]::Match(
-                    $source.Substring($block.Index + $block.Length),
-                    '\A\s*source[ \t]*=[ \t]*"(?<path>\.\.?/[^"]+)"')
-                if (-not $sourceMatch.Success) {
-                    Write-AvmLog "Preserving $Provider mock: a module source in '$($file.FullName)' is not a known local dependency." -Level Verbose | Out-Null
-                    return $true
-                }
-                $dependencyPath = [System.IO.Path]::GetFullPath($sourceMatch.Groups['path'].Value, $directory)
-                if (-not $directories.Contains([System.IO.Path]::TrimEndingDirectorySeparator($dependencyPath))) {
-                    Write-AvmLog "Preserving $Provider mock: module dependency '$dependencyPath' was not scanned." -Level Verbose | Out-Null
-                    return $true
-                }
-            }
-        }
-    }
-    return $false
-}
-
-function Test-AvmTerraformScopedProviderInUse {
-    [CmdletBinding()]
-    [OutputType([bool])]
-    param(
-        [Parameter(Mandatory)] [object] $Scope,
-        [Parameter(Mandatory)] [object[]] $ModuleTargets,
-        [AllowEmptyCollection()] [string[]] $TargetPaths = @(),
-        [Parameter(Mandatory)] [hashtable] $Cache,
-        [Parameter(Mandatory)] [ValidateSet('modtm', 'random', 'time')] [string] $Provider,
-        [switch] $IncludeSelectedExamples,
-        [hashtable] $ProviderSources = @{}
-    )
-
-    Set-StrictMode -Version 3.0
-    $ErrorActionPreference = 'Stop'
-    $testDirectory = Split-Path -Parent $Scope.File.FullName
-    $ownerPrefix = $Scope.Owner.Path + [System.IO.Path]::DirectorySeparatorChar
-    $ownerScannedPaths = @($ModuleTargets | Where-Object {
-            ($_.Profiles -notcontains 'example' -or ($IncludeSelectedExamples -and $_.Path -cin $TargetPaths)) -and
-            $_.Path.StartsWith($ownerPrefix, [System.StringComparison]::Ordinal)
-        } | ForEach-Object { $_.Path })
-    if ($ProviderSources.Count -gt 0 -and
-        (Test-AvmTerraformProviderInUse -ModulePath $testDirectory -ModuleTargets @() `
-            -TestDirectory $testDirectory -Provider $Provider)) {
-        return $true
-    }
-    foreach ($path in @($Scope.Owner.Path) + $TargetPaths) {
-        if ($ProviderSources.ContainsKey($path)) {
-            if (@($ProviderSources[$path] | Where-Object { $_ -match "/$Provider$" }).Count -gt 0) { return $true }
-            continue
-        }
-        if ($path -cin $ownerScannedPaths -and -not $ProviderSources.ContainsKey($Scope.Owner.Path)) {
-            continue
-        }
-        $key = "$Provider|$path|$testDirectory"
-        if ($IncludeSelectedExamples) {
-            $key += '|' + (ConvertTo-Json -InputObject @($TargetPaths | Sort-Object -Unique) -Compress)
-        }
-        if (-not $Cache.ContainsKey($key)) {
-            $examples = if ($IncludeSelectedExamples) { $TargetPaths } else { @() }
-            $Cache[$key] = Test-AvmTerraformProviderInUse `
-                -ModulePath $path -ModuleTargets $ModuleTargets -TestDirectory $testDirectory -Provider $Provider `
-                -IncludeExamplePath $examples
-        }
-        if ($Cache[$key]) {
-            return $true
-        }
-    }
-    return $false
-}
-
-function Test-AvmTerraformScopedRandomProviderInUse {
-    [CmdletBinding()]
-    [OutputType([bool])]
-    param(
-        [Parameter(Mandatory)] [object] $Scope,
-        [Parameter(Mandatory)] [object[]] $ModuleTargets,
-        [AllowEmptyCollection()] [string[]] $TargetPaths = @(),
-        [Parameter(Mandatory)] [hashtable] $Cache,
-        [hashtable] $ProviderSources = @{}
-    )
-
-    Test-AvmTerraformScopedProviderInUse -Scope $Scope -ModuleTargets $ModuleTargets `
-        -TargetPaths $TargetPaths -Cache $Cache -Provider random -ProviderSources $ProviderSources
-}
-
-function Get-AvmTerraformLocationInspection {
-    [CmdletBinding()]
-    [OutputType([hashtable])]
-    param(
-        [Parameter(Mandatory)][string] $Path,
-        [Parameter(Mandatory)][object] $Options
-    )
-
-    Set-StrictMode -Version 3.0
-    $ErrorActionPreference = 'Stop'
-
-    $result = Invoke-AvmProcess -FilePath $Options.ToolPath -ArgumentList @(
-        'debug', '--tf-dir', $Path,
-        '--mptf-dir', $Options.ProfileDirs['location-inspect'],
-        '--eval', 'data.variable.location.result'
-    ) -WorkingDirectory $Path -EnvVars $Options.EnvVars
-    try {
-        $inspection = ConvertFrom-Json -InputObject $result.StdOut -AsHashtable -ErrorAction Stop
-    }
-    catch {
-        throw [AvmConfigurationException]::new(
-            "Cannot inspect the location input in '$Path': invalid MaPoTF JSON. $($_.Exception.Message)")
-    }
-    if ($inspection -isnot [System.Collections.IDictionary] -or
-        $inspection.Count -gt 1 -or ($inspection.Count -eq 1 -and -not $inspection.Contains('location'))) {
-        throw [AvmConfigurationException]::new("Cannot inspect the location input in '$Path': invalid variable inspection.")
-    }
-    if ($inspection.Count -eq 0) {
-        return $null
-    }
-    $declaration = $inspection['location']
-    if ($declaration -isnot [System.Collections.IDictionary] -or
-        $declaration['mptf'] -isnot [System.Collections.IDictionary] -or
-        $declaration.mptf['block_address'] -cne 'variable.location' -or
-        $declaration.mptf['range'] -isnot [System.Collections.IDictionary]) {
-        throw [AvmConfigurationException]::new("Cannot inspect the location input in '$Path': missing native source metadata.")
-    }
-    return $declaration
-}
-
-function Set-AvmRequiredLocationLintDirective {
-    [CmdletBinding(SupportsShouldProcess)]
-    param(
-        [Parameter(Mandatory)][object[]] $Targets,
-        [Parameter(Mandatory)][object] $Options
-    )
-
-    Set-StrictMode -Version 3.0
-    $ErrorActionPreference = 'Stop'
-
-    $directive = '# tflint-ignore: terraform_unused_declarations'
-    foreach ($target in $Targets) {
-        $declaration = Get-AvmTerraformLocationInspection -Path $target.Path -Options $Options
-        if ($null -eq $declaration -or $declaration.Count -ne 4 -or
-            $declaration['type'] -cne 'string' -or $declaration['nullable'] -isnot [bool] -or
-            $declaration.nullable -or
-            $declaration['description'] -cne "The Azure region for this module's resources or telemetry deployment." -or
-            $declaration.mptf.range['file_name'] -cne 'variables.tf') {
-            continue
-        }
-
-        $path = Join-Path $target.Path 'variables.tf'
-        $content = [System.IO.File]::ReadAllText($path)
-        $lines = @($content -split '\r?\n')
-        $startLine = $declaration.mptf.range['start_line']
-        if (($startLine -isnot [int] -and $startLine -isnot [long]) -or
-            $startLine -lt 1 -or $startLine -gt $lines.Count -or
-            $lines[$startLine - 1] -cne 'variable "location" {') {
-            throw [AvmConfigurationException]::new("Cannot annotate the generated location input in '$path': invalid native source range.")
-        }
-        if ($startLine -gt 1 -and $lines[$startLine - 2] -ceq $directive) {
-            continue
-        }
-        $offset = [regex]::Matches($content, '(?m)^')[$startLine - 1].Index
-        $lineEnding = if ($content.Contains("`r`n")) { "`r`n" } else { "`n" }
-        if ($PSCmdlet.ShouldProcess($path, 'exempt the newly generated mandatory location input from the unused-declaration rule')) {
-            [System.IO.File]::WriteAllText(
-                $path, $content.Insert($offset, $directive + $lineEnding), [System.Text.UTF8Encoding]::new($false))
-        }
-    }
-}
-
-function Get-AvmTerraformProviderContractBinding {
-    [CmdletBinding()]
-    [OutputType([hashtable])]
-    param(
-        [Parameter(Mandatory)][object[]] $Targets,
-        [Parameter(Mandatory)][AllowEmptyCollection()][object[]] $Snapshots,
-        [Parameter(Mandatory)][object] $Options,
-        [hashtable] $Requirements
-    )
-
-    Set-StrictMode -Version 3.0
-    $bindings = @{}
-    foreach ($target in $Targets) {
-        $bindings[$target.Path] = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    }
-    foreach ($target in $Targets) {
-        $result = Invoke-AvmProcess -FilePath $Options.ToolPath -WorkingDirectory $target.Path -EnvVars $Options.EnvVars -ArgumentList @(
-            'debug', '--tf-dir', $target.Path, '--mptf-dir', $Options.ProfileDirs['provider-contract'],
-            '--eval', '{ calls = local.provider_contract_call_bindings, requirements = local.provider_contract_requirements }'
-        )
-        try {
-            $inspection = ConvertFrom-Json -InputObject $result.StdOut -AsHashtable -ErrorAction Stop
-        }
-        catch {
-            throw [AvmConfigurationException]::new("Cannot inspect incoming provider contracts in '$($target.Path)': invalid native JSON.")
-        }
-        if ($inspection -isnot [System.Collections.IDictionary] -or
-            $inspection['calls'] -isnot [System.Collections.IDictionary] -or
-            $inspection['requirements'] -isnot [System.Collections.IDictionary]) {
-            throw [AvmConfigurationException]::new("Cannot inspect incoming provider contracts in '$($target.Path)': invalid native calls.")
-        }
-        if ($null -ne $Requirements) { $Requirements[$target.Path] = $inspection.requirements }
-        foreach ($call in $inspection.calls.get_Values()) {
-            if ($call -isnot [System.Collections.IDictionary] -or $call['source'] -isnot [string] -or
-                $call['providers'] -isnot [System.Collections.IList] -or
-                @($call.providers | Where-Object { $_ -isnot [string] -or [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
-                throw [AvmConfigurationException]::new("Cannot inspect incoming provider contracts in '$($target.Path)': invalid native bindings.")
-            }
-            if (-not ($call.source.StartsWith('./', [StringComparison]::Ordinal) -or
-                    $call.source.StartsWith('../', [StringComparison]::Ordinal))) { continue }
-            $path = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($call.source, $target.Path))
-            if (-not $bindings.ContainsKey($path)) { continue }
-            foreach ($provider in $call.providers) { $null = $bindings[$path].Add(($provider -split '\.', 2)[0]) }
-        }
-    }
-    foreach ($snapshot in $Snapshots) {
-        $inspection = Get-AvmTerraformUnitTestInspection -Scope $snapshot.Scope -ModuleTargets $Targets -Options $Options
-        foreach ($path in @($snapshot.Scope.Owner.Path) + @($inspection.test.run_modules.get_Values() | ForEach-Object { $_.dir })) {
-            if (-not $bindings.ContainsKey($path)) { continue }
-            foreach ($provider in $inspection.test.mock_providers.Keys) {
-                $null = $bindings[$path].Add(($provider -split '\.', 2)[0])
-            }
-        }
-    }
-    return $bindings
-}
-
-function Get-AvmProviderContractLintInspection {
-    [CmdletBinding()]
-    [OutputType([hashtable])]
-    param(
-        [Parameter(Mandatory)][string] $Path,
-        [Parameter(Mandatory)][hashtable] $EnvVars,
-        [string] $Root = $Path,
-        [switch] $AllowPathFallback
-    )
-
-    Set-StrictMode -Version 3.0
-    $tool = Resolve-AvmTool -Name tflint -AllowPathFallback:$AllowPathFallback
-    $inspectionRoot = Join-Path ([IO.Path]::GetTempPath()) ('avm-provider-lint-' + [guid]::NewGuid().ToString('N'))
-    $configPath = Join-Path $inspectionRoot '.tflint.hcl'
-    try {
-        $null = [IO.Directory]::CreateDirectory($inspectionRoot)
-        $workingDirectory = $Path
-        $sanitized = @{}
-        foreach ($file in Get-ChildItem -LiteralPath $Path -File | Where-Object {
-                $_.Name.EndsWith('.tf', [StringComparison]::Ordinal) -or
-                $_.Name.EndsWith('.tf.json', [StringComparison]::Ordinal)
-            }) {
-            $content = [IO.File]::ReadAllText($file.FullName)
-            $copy = [regex]::Replace(
-                $content, '(?m)^[\t ]*# tflint-ignore: terraform_unused_required_providers[\t ]*(?=\r?$)',
-                { param($match) ' ' * $match.Length })
-            if ($copy -cne $content) { $sanitized[$file.Name] = $copy }
-        }
-        if ($sanitized.Count -gt 0) {
-            $relative = [IO.Path]::GetRelativePath($Root, $Path)
-            if ([IO.Path]::IsPathRooted($relative) -or @($relative -split '[\\/]' | Where-Object { $_ -eq '..' }).Count -gt 0) {
-                throw [AvmConfigurationException]::new("Cannot stage unused provider inspection outside '$Root': '$Path'.")
-            }
-            $sourceRoot = Join-Path $inspectionRoot 'source'
-            $WhatIfPreference = $false
-            Copy-AvmTerraformModuleTree -SourceRoot $Root -DestinationRoot $sourceRoot
-            $workingDirectory = Join-Path $sourceRoot $relative
-            foreach ($name in $sanitized.Keys) {
-                [IO.File]::WriteAllText((Join-Path $workingDirectory $name), $sanitized[$name], [Text.UTF8Encoding]::new($false))
-            }
-        }
-        [IO.File]::WriteAllText($configPath, @'
-plugin "terraform" {
-  enabled = true
-  preset  = "recommended"
-}
-'@, [Text.UTF8Encoding]::new($false))
-        $result = Invoke-AvmProcess -FilePath $tool.Path -WorkingDirectory $workingDirectory -EnvVars $EnvVars -ArgumentList @(
-            '--config', $configPath, '--only=terraform_unused_required_providers', '--format=json', '--force'
-        )
-        try {
-            $inspection = ConvertFrom-Json -InputObject $result.StdOut -AsHashtable -ErrorAction Stop
-        }
-        catch {
-            throw [AvmConfigurationException]::new("Cannot inspect unused provider declarations in '$Path': invalid TFLint JSON.")
-        }
-        if ($inspection -isnot [System.Collections.IDictionary] -or
-            $inspection['issues'] -isnot [System.Collections.IList] -or
-            $inspection['errors'] -isnot [System.Collections.IList] -or $inspection.errors.Count -gt 0) {
-            throw [AvmConfigurationException]::new("Cannot inspect unused provider declarations in '$Path': invalid TFLint inspection.")
-        }
-        foreach ($issue in $inspection.issues) {
-            if ($issue -isnot [System.Collections.IDictionary] -or $issue['rule'] -isnot [System.Collections.IDictionary] -or
-                $issue.rule['name'] -isnot [string] -or $issue['message'] -isnot [string]) {
-                throw [AvmConfigurationException]::new("Cannot inspect unused provider declarations in '$Path': invalid native issue.")
-            }
-            if ($issue['range'] -is [System.Collections.IDictionary] -and
-                $issue.range['filename'] -is [string] -and [IO.Path]::IsPathRooted($issue.range.filename) -and
-                [IO.Path]::GetDirectoryName($issue.range.filename) -ceq [IO.Path]::TrimEndingDirectorySeparator($workingDirectory)) {
-                $issue.range.filename = Join-Path $Path ([IO.Path]::GetFileName($issue.range.filename))
-            }
-        }
-        return $inspection
-    }
-    finally {
-        if (Test-Path -LiteralPath $inspectionRoot -PathType Container) {
-            Remove-AvmTerraformInspectionRoot -Path $inspectionRoot -TimeoutSec 60
-        }
-    }
-}
-
-function Set-AvmProviderContractLintDirective {
-    [CmdletBinding(SupportsShouldProcess)]
-    param(
-        [Parameter(Mandatory)][hashtable] $ProviderSources,
-        [Parameter(Mandatory)][hashtable] $ProviderBindings,
-        [Parameter(Mandatory)][object] $Options,
-        [hashtable] $OriginalRequirements = @{},
-        [switch] $AllowPathFallback
-    )
-
-    Set-StrictMode -Version 3.0
-    $ErrorActionPreference = 'Stop'
-
-    $directive = '# tflint-ignore: terraform_unused_required_providers'
-    foreach ($root in $ProviderSources.Keys | Sort-Object) {
-        $bindings = @(if ($ProviderBindings.ContainsKey($root)) { $ProviderBindings[$root] })
-        $original = if ($OriginalRequirements.ContainsKey($root)) { $OriginalRequirements[$root] } else { @{} }
-        $native = Invoke-AvmProcess -FilePath $Options.ToolPath -WorkingDirectory $root -EnvVars $Options.EnvVars -ArgumentList @(
-            'debug', '--tf-dir', $root, '--mptf-dir', $Options.ProfileDirs['provider-contract'],
-            '--mptf-var', ('provider_contract_sources={0}' -f (ConvertTo-Json -InputObject @($ProviderSources[$root]) -Compress)),
-            '--mptf-var', ('provider_contract_bindings={0}' -f (ConvertTo-Json -InputObject $bindings -Compress)),
-            '--mptf-var', ('provider_contract_original_requirements={0}' -f (
-                    ConvertTo-Json -InputObject $original -Depth 20 -Compress)),
-            '--eval', 'local.provider_contract_names'
-        )
-        try {
-            $providers = ConvertFrom-Json -InputObject $native.StdOut -NoEnumerate -ErrorAction Stop
-        }
-        catch {
-            throw [AvmConfigurationException]::new("Cannot inspect retained provider contracts in '$root': invalid native JSON.")
-        }
-        if ($providers -isnot [System.Collections.IList] -or
-            @($providers | Where-Object { $_ -isnot [string] -or [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
-            throw [AvmConfigurationException]::new("Cannot inspect retained provider contracts in '$root': invalid native provider names.")
-        }
-        if ($providers.Count -eq 0) { continue }
-        $sourceRoot = if ($Options.PSObject.Properties['Root']) { $Options.Root } else { $root }
-        $inspection = Get-AvmProviderContractLintInspection -Path $root -Root $sourceRoot `
-            -EnvVars $Options.EnvVars -AllowPathFallback:$AllowPathFallback
-        $selected = [System.Collections.Generic.List[object]]::new()
-        foreach ($issue in $inspection.issues) {
-            if ($issue -isnot [System.Collections.IDictionary] -or
-                $issue['rule'] -isnot [System.Collections.IDictionary] -or
-                $issue.rule['name'] -isnot [string] -or $issue['message'] -isnot [string]) {
-                throw [AvmConfigurationException]::new("Cannot annotate retained provider contracts in '$root': invalid native issue.")
-            }
-            if ($issue.rule.name -cne 'terraform_unused_required_providers') { continue }
-            foreach ($provider in $providers) {
-                if ($issue.message -ceq "provider '$provider' is declared in required_providers but not used by the module") {
-                    if ($issue['range'] -isnot [System.Collections.IDictionary] -or
-                        $issue.range['filename'] -isnot [string] -or
-                        $issue.range['start'] -isnot [System.Collections.IDictionary]) {
-                        throw [AvmConfigurationException]::new("Cannot annotate retained provider contracts in '$root': missing native source range.")
-                    }
-                    $selected.Add([pscustomobject]@{ Provider = $provider; Range = $issue['range'] })
-                }
-            }
-        }
-        foreach ($issue in $selected | Sort-Object @{ Expression = { $_.Range.filename } },
-            @{ Expression = { $_.Range.start.line }; Descending = $true }) {
-            $range = $issue.Range
-            if ($range -isnot [System.Collections.IDictionary] -or
-                $range['filename'] -isnot [string] -or $range['start'] -isnot [System.Collections.IDictionary]) {
-                throw [AvmConfigurationException]::new("Cannot annotate retained provider contracts in '$root': missing native source range.")
-            }
-            $path = [System.IO.Path]::GetFullPath($range.filename, $root)
-            if ([System.IO.Path]::GetDirectoryName($path) -cne [System.IO.Path]::TrimEndingDirectorySeparator($root) -or
-                [System.IO.Path]::GetExtension($path) -cne '.tf') {
-                throw [AvmConfigurationException]::new("Cannot annotate retained provider contracts in '$root': unexpected native source path '$path'.")
-            }
-            $content = [System.IO.File]::ReadAllText($path)
-            $lines = @($content -split '\r?\n')
-            $line = $range.start['line']
-            $column = $range.start['column']
-            if (($line -isnot [int] -and $line -isnot [long]) -or $line -lt 1 -or $line -gt $lines.Count -or
-                ($column -isnot [int] -and $column -isnot [long]) -or $column -lt 1 -or
-                $column + $issue.Provider.Length - 1 -gt $lines[$line - 1].Length -or
-                $lines[$line - 1].Substring($column - 1, $issue.Provider.Length) -cne $issue.Provider -or
-                -not [string]::IsNullOrWhiteSpace($lines[$line - 1].Substring(0, $column - 1))) {
-                throw [AvmConfigurationException]::new("Cannot annotate retained provider contracts in '$path': invalid native source range.")
-            }
-            if ($line -gt 1 -and $lines[$line - 2].Trim() -ceq $directive) { continue }
-            $offset = [regex]::Matches($content, '(?m)^')[$line - 1].Index
-            $indent = $lines[$line - 1].Substring(0, $column - 1)
-            $lineEnding = if ($content.Contains("`r`n")) { "`r`n" } else { "`n" }
-            if ($PSCmdlet.ShouldProcess($path, 'annotate the proven retained provider contract for TFLint')) {
-                [System.IO.File]::WriteAllText(
-                    $path, $content.Insert($offset, $indent + $directive + $lineEnding), [System.Text.UTF8Encoding]::new($false))
-            }
-        }
-    }
-}
-
 function Invoke-AvmMapotfTransformTarget {
     [CmdletBinding()]
     param(
@@ -817,19 +276,6 @@ function Invoke-AvmMapotfTransformTarget {
     }
     $transformArguments.Add('--tf-dir')
     $transformArguments.Add($Target.Path)
-    if ($Target.Profiles -contains 'provider-contract') {
-        $variables = @{
-            provider_contract_cleanup               = $true
-            provider_contract_sources               = @($Options.ProviderContractSources[$Target.Path])
-            provider_contract_bindings              = @($Options.ProviderContractBindings[$Target.Path])
-            provider_contract_unused                = @($Options.ProviderContractUnused[$Target.Path])
-            provider_contract_original_requirements = $Options.ProviderContractOriginalRequirements[$Target.Path]
-        }
-        foreach ($name in $variables.Keys) {
-            $transformArguments.Add('--mptf-var')
-            $transformArguments.Add($name + '=' + (ConvertTo-Json -InputObject $variables[$name] -Depth 20 -Compress))
-        }
-    }
     if ($Target.Scope -eq 'test' -and $Target.Profiles -contains 'module-call') {
         $transformArguments.Add('--mptf-var')
         $transformArguments.Add('test_wrapper=true')
@@ -896,25 +342,12 @@ function Invoke-AvmTerraformTransform {
         every child has its inputs, forwarding location and enable_telemetry
         where supported. That pass sorts variables after missing location
         inputs are generated, keeping the first transform idempotent.
-        Native test-file inspection snapshots local run targets and input
-        declarations before transformation. Direct provider-mocked unit runs
-        receive a test-only location only when their local target gained a
-        required input and neither global nor run variables already set it.
-        Unknown run targets are rejected rather than rewritten.
-        After those snapshots, the utility-module profile upgrades older exact
-        Regions and Interfaces pins and migrates legacy naming calls in
-        modern mode. Set AVM_TF_UTILITY_MIGRATION=preserve to keep exact utility
-        sources, versions and inputs.
-        The default is migrate; other nonempty values are configuration errors.
-        Exact-pin validation and all other transforms remain enabled.
         Examples run example, common after the module calls
         have settled. Standalone test-module directories run module-call,
         variable-order and an optional consumer test profile,
         deepest first.
         Their module calls receive only missing required locations; authored
         locations, optional defaults and telemetry opt-outs remain unchanged.
-        Proven same-provider aliases and local literal source client defaults
-        retain their authored values.
         The final call removes '*.tf.mptfbackup' files.
 
         Several of the vendored configs (e.g. order_resource_attrs) read
@@ -976,8 +409,6 @@ function Invoke-AvmTerraformTransform {
         pscustomobject with Engine, Tool, ToolPath, ToolSource, Status,
         FilesProcessed, Changed, Issues.
     #>
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseLiteralInitializerForHashtable', '',
-        Justification = 'Inspection-cache keys require ordinal, case-sensitive module identities.')]
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType([pscustomobject])]
     param(
@@ -1000,29 +431,15 @@ function Invoke-AvmTerraformTransform {
             "Invoke-AvmTerraformTransform requires a terraform context (got Ecosystem='$($Context.Ecosystem)').")
     }
 
-    $utilityMigrationMode = $env:AVM_TF_UTILITY_MIGRATION
-    if ($utilityMigrationMode -and $utilityMigrationMode -cnotin @('migrate', 'preserve')) {
-        throw [AvmConfigurationException]::new(
-            "AVM_TF_UTILITY_MIGRATION must be 'migrate' or 'preserve', or unset.")
-    }
-    if ($utilityMigrationMode -ceq 'preserve') {
-        Write-AvmLog 'transform: preserving exact utility module selections' -Level Info | Out-Null
-    }
-
     $tool = Resolve-AvmTool -Name 'mapotf' -ModuleRoot $Context.Root -AllowPathFallback:$AllowPathFallback
     $profileDirs = @{
-        common              = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'common'
-        module              = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'module'
-        root                = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'root'
-        'module-call'       = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'module-call'
-        'variable-order'    = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'variable-order'
-        example             = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'example'
-        'provider-contract' = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'provider-contract'
-        'utility-module'    = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'utility-module'
-        'location-inspect'  = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'location-inspect'
-        'unit-test-inspect' = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'unit-test-inspect'
-        'unit-test'         = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'unit-test'
-        test                = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'test' -Optional
+        common           = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'common'
+        module           = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'module'
+        root             = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'root'
+        'module-call'    = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'module-call'
+        'variable-order' = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'variable-order'
+        example          = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'example'
+        test             = Resolve-AvmMapotfConfigDir -Root $Context.Root -ProfileName 'test' -Optional
     }
     Write-AvmLog 'transform: collecting scoped targets' -Level Info | Out-Null
     $targets = @(Get-AvmTerraformTransformTarget -Root $Context.Root)
@@ -1077,7 +494,6 @@ function Invoke-AvmTerraformTransform {
         )
     }
 
-    $inspectionRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('avm-provider-inspection-' + [guid]::NewGuid().ToString('N'))
     try {
         # mapotf reads provider schemas (order_resource_attrs et al.) by shelling
         # out to terraform, which it finds by name on PATH. GitHub-hosted runners
@@ -1105,38 +521,14 @@ function Invoke-AvmTerraformTransform {
             -ErrorAction Stop
 
         $transformOptions = [pscustomobject]@{
-            Root                  = $Context.Root
-            ToolPath              = $tool.Path
-            TerraformPath         = $terraform.Path
-            ProfileDirs           = $profileDirs
-            EnvVars               = $mapotfEnv
-            InspectionRoot        = $inspectionRoot
-            InspectionModuleCache = [hashtable]::new([StringComparer]::Ordinal)
-            TransformTimeoutSec   = 600
+            ToolPath            = $tool.Path
+            ProfileDirs         = $profileDirs
+            EnvVars             = $mapotfEnv
+            TransformTimeoutSec = 600
         }
         $moduleTargets = @($targets | Where-Object { $_.Scope -in @('root', 'module') })
         $testTargets = @($targets | Where-Object { $_.Scope -eq 'test' })
         $exampleTargets = @($targets | Where-Object { $_.Scope -eq 'example' })
-        $unitTestTargets = @($moduleTargets + $testTargets + $exampleTargets)
-        Write-AvmLog 'transform: planning utility migration' -Level Info | Out-Null
-        $utilityPlans = @(Get-AvmTerraformUtilityMigrationPlan -Targets $unitTestTargets -Options $transformOptions `
-                -PreserveSelections:($utilityMigrationMode -ceq 'preserve'))
-        Write-AvmLog 'transform: utility migration plan completed' -Level Info | Out-Null
-        $originalProviderRequirements = @{}
-        foreach ($target in $unitTestTargets) { $originalProviderRequirements[$target.Path] = @{} }
-        $transformOptions | Add-Member -NotePropertyName ProviderContractOriginalRequirements -NotePropertyValue $originalProviderRequirements
-        $newLocationTargets = @(
-            foreach ($target in $moduleTargets | Where-Object { $_.Profiles -notcontains 'root' }) {
-                if ($null -eq (Get-AvmTerraformLocationInspection -Path $target.Path -Options $transformOptions)) {
-                    $target
-                }
-            }
-        )
-        Write-AvmLog 'transform: collecting unit-test migration snapshots' -Level Info | Out-Null
-        $unitSnapshots = @(Get-AvmTerraformUnitTestSnapshot -Root $Context.Root `
-                -ModuleTargets $unitTestTargets -Options $transformOptions)
-        Write-AvmLog 'transform: unit-test migration snapshots completed' -Level Info | Out-Null
-        Invoke-AvmTerraformUtilityMigration -Plans $utilityPlans -Options $transformOptions
 
         Write-AvmLog 'transform: mapotf root/module batch starting' -Level Info | Out-Null
         Invoke-AvmParallel `
@@ -1187,54 +579,6 @@ function Invoke-AvmTerraformTransform {
                     -ThrottleLimit $ThrottleLimit
             }
             Write-AvmLog 'transform: test depth batches completed' -Level Info | Out-Null
-        }
-        $retainedProviderSources = @{}
-        Write-AvmLog 'transform: unit-test migration starting' -Level Info | Out-Null
-        Invoke-AvmTerraformUnitTestMigration -Root $Context.Root -ModuleTargets $unitTestTargets `
-            -Snapshots $unitSnapshots -Options $transformOptions
-        Write-AvmLog 'transform: unit-test migration completed' -Level Info | Out-Null
-        $contractRequirements = @{}
-        $providerBindings = Get-AvmTerraformProviderContractBinding -Targets $unitTestTargets `
-            -Snapshots $unitSnapshots -Options $transformOptions -Requirements $contractRequirements
-        foreach ($target in $unitTestTargets) {
-            if (-not $retainedProviderSources.ContainsKey($target.Path)) { $retainedProviderSources[$target.Path] = @() }
-            if (-not $providerBindings.ContainsKey($target.Path)) { $providerBindings[$target.Path] = @() }
-        }
-        $contractUnused = @{}
-        foreach ($target in $unitTestTargets) {
-            $unused = [System.Collections.Generic.List[string]]::new()
-            if ($contractRequirements.ContainsKey($target.Path) -and $contractRequirements[$target.Path].Count -gt 0) {
-                $inspection = Get-AvmProviderContractLintInspection -Path $target.Path -Root $Context.Root `
-                    -EnvVars $mapotfEnv -AllowPathFallback:$AllowPathFallback
-                foreach ($issue in $inspection.issues) {
-                    if ($issue.rule.name -cne 'terraform_unused_required_providers') { continue }
-                    foreach ($name in $contractRequirements[$target.Path].Keys) {
-                        if ($issue.message -ceq "provider '$name' is declared in required_providers but not used by the module") {
-                            $unused.Add($name)
-                        }
-                    }
-                }
-            }
-            $contractUnused[$target.Path] = $unused.ToArray()
-        }
-        $transformOptions | Add-Member -NotePropertyMembers @{
-            ProviderContractSources  = $retainedProviderSources
-            ProviderContractBindings = $providerBindings
-            ProviderContractUnused   = $contractUnused
-        }
-        $contractTargets = @($targets | ForEach-Object {
-                [pscustomobject]@{ Path = $_.Path; Scope = $_.Scope; Profiles = @('provider-contract') }
-            })
-        Write-AvmLog 'transform: provider-contract batch starting' -Level Info | Out-Null
-        Invoke-AvmParallel -InputObject $contractTargets -FunctionName 'Invoke-AvmMapotfTransformTarget' `
-            -Argument $transformOptions -ThrottleLimit $ThrottleLimit
-        Write-AvmLog 'transform: provider-contract batch completed' -Level Info | Out-Null
-        if (@($retainedProviderSources.Values | ForEach-Object { $_ }).Count -gt 0) {
-            Set-AvmProviderContractLintDirective -ProviderSources $retainedProviderSources -ProviderBindings $providerBindings `
-                -Options $transformOptions -OriginalRequirements $originalProviderRequirements -AllowPathFallback:$AllowPathFallback
-        }
-        if ($newLocationTargets.Count -gt 0) {
-            Set-AvmRequiredLocationLintDirective -Targets $newLocationTargets -Options $transformOptions
         }
         Write-AvmLog 'transform: mapotf scoped transforms completed' -Level Verbose | Out-Null
 
@@ -1294,17 +638,10 @@ function Invoke-AvmTerraformTransform {
         }
     }
     finally {
-        try {
-            if ($null -ne $snapshot) {
-                Write-AvmLog 'transform: restoring terraform snapshot after drift check' -Level Verbose | Out-Null
-                $current = @(Get-AvmTerraformFile -Root $Context.Root -IncludeBackup | ForEach-Object { $_.FullName })
-                Restore-AvmFileSnapshot -Snapshot $snapshot -CurrentPath $current
-            }
-        }
-        finally {
-            if (Test-Path -LiteralPath $inspectionRoot) {
-                Remove-AvmTerraformInspectionRoot -Path $inspectionRoot -TimeoutSec 60
-            }
+        if ($null -ne $snapshot) {
+            Write-AvmLog 'transform: restoring terraform snapshot after drift check' -Level Verbose | Out-Null
+            $current = @(Get-AvmTerraformFile -Root $Context.Root -IncludeBackup | ForEach-Object { $_.FullName })
+            Restore-AvmFileSnapshot -Snapshot $snapshot -CurrentPath $current
         }
     }
 

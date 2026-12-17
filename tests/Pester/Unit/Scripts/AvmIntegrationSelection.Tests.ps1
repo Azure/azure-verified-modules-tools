@@ -18,7 +18,7 @@ Describe 'Integration group selection' {
         $bicep | Should -Contain (Join-Path $path 'BicepTestSubscriptionSelection.Integration.Tests.ps1')
         $bicep | Should -Contain (Join-Path $path 'BicepMetadataPackaged.Integration.Tests.ps1')
         $bicep | Should -Contain (Join-Path $path 'BicepModuleMetadata.Integration.Tests.ps1')
-        $terraform.Count | Should -Be 3
+        $terraform.Count | Should -Be 2
         $terraform | Should -Contain (Join-Path $path 'TerraformDocsMonorepo.Integration.Tests.ps1')
         @($bicep | Where-Object { $_ -in $terraform }) | Should -HaveCount 0
         @(Compare-Object $all @($bicep + $terraform)) | Should -HaveCount 0
@@ -49,7 +49,7 @@ Describe 'Integration group selection' {
         $path = Join-Path $script:repositoryRoot 'tests' 'Pester' 'Qualification'
         $native = @(Get-ChildItem -LiteralPath (Join-Path $path 'Native') -Filter '*.Tests.ps1' -File)
         $package = @(Get-ChildItem -LiteralPath (Join-Path $path 'Package') -Filter '*.Tests.ps1' -File)
-        $native.Name | Should -Contain 'MapotfInspectionCache.Qualification.Tests.ps1'
+        $native.Name | Should -Contain 'MapotfModuleSources.Qualification.Tests.ps1'
         $native.Name | Should -Contain 'MapotfProviderSelection.Qualification.Tests.ps1'
         $package.Name | Should -Contain 'Http.Qualification.Tests.ps1'
         $package.Name | Should -Contain 'RuntimePrerequisites.Qualification.Tests.ps1'

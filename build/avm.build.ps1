@@ -505,8 +505,6 @@ task coverage {
     $componentCoverage = @(
         'TerraformCheckPolicy.Component.Tests.ps1'
         'TerraformTransform.Component.Tests.ps1'
-        'TerraformUnitTestMigration.Component.Tests.ps1'
-        'TerraformUtilityMigration.Component.Tests.ps1'
     )
     $componentFiles = @(Get-AvmScopedTestFile -Path (Join-Path $script:testsRoot 'Component') -Tier Component -Group $TestGroup |
         Where-Object Name -CIn $componentCoverage)
