@@ -53,7 +53,8 @@ function Test-AvmMetadataOnlyModuleChangesInternal {
         [Parameter(Mandatory)] [ValidatePattern('^[0-9a-f]{40}$')] [string] $HeadCommit,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $ChangedFiles,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $ModulePaths,
-        [Parameter(Mandatory)] [ValidateSet('bicep', 'terraform')] [string] $Ecosystem
+        [Parameter(Mandatory)] [ValidateSet('bicep', 'terraform')] [string] $Ecosystem,
+        [switch] $SkipScopeValidation
     )
 
     Set-StrictMode -Version 3.0
@@ -70,18 +71,23 @@ function Test-AvmMetadataOnlyModuleChangesInternal {
             continue
         }
 
-        $context = Get-AvmModuleContextInternal `
-            -Path (Join-Path $Root $modulePath) -Ecosystem $Ecosystem
-        $scopes = @(Get-AvmMetadataScope -Context $context)
+        $scopes = @()
+        if (-not $SkipScopeValidation) {
+            $context = Get-AvmModuleContextInternal `
+                -Path (Join-Path $Root $modulePath) -Ecosystem $Ecosystem
+            $scopes = @(Get-AvmMetadataScope -Context $context)
+        }
         $metadataOnly = $true
         foreach ($file in $files) {
-            $fullPath = [IO.Path]::GetFullPath((Join-Path $Root $file))
-            if (@($scopes | Where-Object {
-                        [IO.Path]::GetFullPath($_.Path) -ceq
-                        [IO.Path]::GetDirectoryName($fullPath)
-                    }).Count -ne 1) {
-                $metadataOnly = $false
-                break
+            if (-not $SkipScopeValidation) {
+                $fullPath = [IO.Path]::GetFullPath((Join-Path $Root $file))
+                if (@($scopes | Where-Object {
+                            [IO.Path]::GetFullPath($_.Path) -ceq
+                            [IO.Path]::GetDirectoryName($fullPath)
+                        }).Count -ne 1) {
+                    $metadataOnly = $false
+                    break
+                }
             }
 
             $baseJson = Read-AvmMetadataAtCommitInternal `

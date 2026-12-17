@@ -340,12 +340,12 @@ runs:
         $outputs = Initialize-AvmBicepWorkflowMatrix @parameters
         $metadataOnly = @()
         if ($env:EVENT_NAME -ceq 'pull_request') {
-          $diff = & (Get-Module Avm.Authoring) {
-            param($Root, $Base, $Target)
-            Invoke-AvmBicepWorkflowGit -Root $Root -Arguments @(
-              'diff', '--no-renames', '--name-only', '--diff-filter=ACMRTD', $Base, $Target, '--', 'avm')
-          } $env:GITHUB_WORKSPACE $outputs.BaseCommit $outputs.TargetCommit
-          $changed = @($diff.StdOut -split '\r?\n' | Where-Object { $_ })
+          $diff = @(& git -C $env:GITHUB_WORKSPACE diff --no-renames --name-only -z `
+              --diff-filter=ACMRTD $outputs.BaseCommit $env:PULL_REQUEST_HEAD_COMMIT -- 'avm')
+          if ($LASTEXITCODE -ne 0) {
+            throw 'The Bicep pull request base/head change set could not be read.'
+          }
+          $changed = @($diff -join "`n" -split "`0" | Where-Object { $_ })
           $toolsRoot = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_ACTION_PATH '..' '..' '..'))
           . (Join-Path $toolsRoot 'scripts' 'workflow-reporting' 'Get-AvmMetadataOnlyModules.ps1')
           $metadataOnly = @(Test-AvmWorkflowMetadataOnlyModules -ChangedFiles $changed `

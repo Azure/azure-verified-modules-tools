@@ -158,7 +158,7 @@ function Test-AvmTerraformReleaseTreeChanged {
     $changed = @($files.StdOut -split "`0" | Where-Object { $_ })
     return @(Test-AvmMetadataOnlyModuleChangesInternal -Root $Root `
             -BaseCommit $BaseCommit -HeadCommit $TargetCommit -ChangedFiles $changed `
-            -ModulePaths @($ModulePath) -Ecosystem terraform).Count -eq 0
+            -ModulePaths @($ModulePath) -Ecosystem terraform -SkipScopeValidation).Count -eq 0
 }
 
 function Assert-AvmTerraformReleaseTitle {
@@ -282,7 +282,8 @@ function Test-AvmTerraformReleaseCommitMetadataOnly {
     $changed = @($files.StdOut -split "`0" | Where-Object { $_ })
     return @(Test-AvmMetadataOnlyModuleChangesInternal -Root $Root `
             -BaseCommit $base -HeadCommit $Commit -ChangedFiles $changed `
-            -ModulePaths @($ModulePath) -Ecosystem terraform) -contains $ModulePath
+            -ModulePaths @($ModulePath) -Ecosystem terraform `
+            -SkipScopeValidation) -contains $ModulePath
 }
 
 function Get-AvmTerraformReleaseBump {

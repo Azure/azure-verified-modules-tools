@@ -191,7 +191,7 @@ console.log(JSON.stringify(outputs));
         $writer.StdErr | Should -Match 'upstream main advanced after approval'
     }
 
-    It 'rejects pre-release-notes runtimes before <Job> can plan or write a release' -ForEach @(
+    It 'rejects pre-metadata-only runtimes before <Job> can plan or write a release' -ForEach @(
         @{ Job = 'the selector'; Command = 'Initialize-AvmTerraformReleaseMatrix' }
         @{ Job = 'the writer'; Command = 'Set-AvmTerraformReleaseTags' }
     ) {
@@ -202,6 +202,31 @@ console.log(JSON.stringify(outputs));
         else { $script:writerScript }
         Mock Import-Module
         Mock Get-Module { @{ PrivateData = @{ AvmCapabilities = @{ TerraformMonorepoRelease = 7 } } } } `
+            -ParameterFilter { $Name -eq 'Avm.Authoring' }
+        Mock Initialize-AvmTerraformReleaseMatrix { throw 'Unexpected release planning.' }
+        Mock Set-AvmTerraformReleaseTags { throw 'Unexpected release writing.' }
+        $savedTemp = $env:RUNNER_TEMP
+        try {
+            $env:RUNNER_TEMP = $TestDrive
+            { & $step } | Should -Throw '*TerraformMonorepoRelease = 8*'
+            Should -Invoke $Command -Exactly 0
+        }
+        finally {
+            $env:RUNNER_TEMP = $savedTemp
+        }
+    }
+
+    It 'rejects pre-release-notes runtimes before <Job> can plan or write a release' -ForEach @(
+        @{ Job = 'the selector'; Command = 'Initialize-AvmTerraformReleaseMatrix' }
+        @{ Job = 'the writer'; Command = 'Set-AvmTerraformReleaseTags' }
+    ) {
+        $step = if ($Job -eq 'the selector') {
+            [scriptblock]::Create(($script:releaseDefinition.jobs.initialize.steps |
+                Where-Object name -EQ 'Select release requests').run)
+        }
+        else { $script:writerScript }
+        Mock Import-Module
+        Mock Get-Module { @{ PrivateData = @{ AvmCapabilities = @{ TerraformMonorepoRelease = 8 } } } } `
             -ParameterFilter { $Name -eq 'Avm.Authoring' }
         Mock Initialize-AvmTerraformReleaseMatrix { throw 'Unexpected release planning.' }
         Mock Set-AvmTerraformReleaseTags { throw 'Unexpected release writing.' }
@@ -225,7 +250,7 @@ console.log(JSON.stringify(outputs));
             @{
                 PrivateData = @{
                     AvmCapabilities = @{
-                        TerraformMonorepoRelease = 7
+                        TerraformMonorepoRelease = 8
                         TerraformMonorepoReleaseNotes = 1
                     }
                 }
@@ -253,7 +278,7 @@ console.log(JSON.stringify(outputs));
             @{
                 PrivateData = @{
                     AvmCapabilities = @{
-                        TerraformMonorepoRelease = 7
+                        TerraformMonorepoRelease = 8
                         TerraformMonorepoReleaseNotes = 1
                         TerraformMonorepoReleaseApprovalSummary = 1
                     }

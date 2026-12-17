@@ -329,17 +329,25 @@ Describe 'Terraform monorepo release planning' {
 
     It 'ignores a metadata-only merge while releasing a code merge in the same window' {
         $fixture = New-TerraformReleaseFixture
-        & git -C $fixture.Root switch --quiet -c metadata-window $fixture.Base
-        $metadataPath = Join-Path $fixture.Module 'metadata.json'
+        $childRoot = Join-Path $fixture.Module 'modules' 'helper'
+        New-Item -ItemType Directory -Path $childRoot -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $childRoot 'metadata.json') `
+            -Value '{"owners":["metadata-owner"]}' -Encoding utf8NoBOM
+        & git -C $fixture.Root add --all
+        & git -C $fixture.Root commit --quiet -m 'Add child metadata'
+        $baseline = (& git -C $fixture.Root rev-parse HEAD).Trim()
+        & git -C $fixture.Root switch --quiet -c metadata-window $baseline
+        $metadataPath = Join-Path $childRoot 'metadata.json'
         $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json -AsHashtable
-        $metadata.owners += 'metadata-owner'
+        $metadata.owners += 'second-owner'
         $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $metadataPath -Encoding utf8NoBOM
         & git -C $fixture.Root add --all
         & git -C $fixture.Root commit --quiet -m 'Metadata only'
-        & git -C $fixture.Root switch --quiet -c release-window $fixture.Base
+        & git -C $fixture.Root switch --quiet -c release-window $baseline
         & git -C $fixture.Root merge --quiet --no-ff metadata-window -m 'Merge metadata only'
         $metadataMerge = (& git -C $fixture.Root rev-parse HEAD).Trim()
         & git -C $fixture.Root switch --quiet -c code-window
+        Remove-Item -LiteralPath $childRoot -Recurse -Force
         Add-Content -LiteralPath (Join-Path $fixture.Module 'main.tf') `
             -Value '# releasable code' -Encoding utf8NoBOM
         & git -C $fixture.Root add --all
@@ -350,7 +358,7 @@ Describe 'Terraform monorepo release planning' {
 
         InModuleScope Avm.Authoring -Parameters @{
             F = $fixture
-            Base = $fixture.Base
+            Base = $baseline
             MetadataMerge = $metadataMerge
             CodeMerge = $codeMerge
         } {
