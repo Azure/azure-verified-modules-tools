@@ -43,13 +43,6 @@ resource "azapi_resource" "telemetry" {
   }
 }
 
-removed {
-  from = modtm_telemetry.telemetry
-  lifecycle {
-    destroy = false
-  }
-}
-
 resource "terraform_data" "telemetry" {
   count = var.enable_telemetry ? 1 : 0
 }
@@ -67,13 +60,6 @@ locals {
   )
   avm_metadata                = jsondecode(file("${path.module}/metadata.json"))
   avm_telemetry_manifest_path = "${path.root}/.terraform/modules/modules.json"
-}
-
-removed {
-  from = random_uuid.telemetry
-  lifecycle {
-    destroy = false
-  }
 }
 
 locals {
