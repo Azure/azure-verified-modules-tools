@@ -131,4 +131,23 @@ Describe 'Legacy Terraform tag and release body copy' {
         { Resolve-MigrationTagEntries -TagMap $newlineSha } |
             Should -Throw '*full lowercase 40-character SHA-1*'
     }
+
+    It 'restores Latest only for tags created by this migration run' {
+        $createdTags = @(
+            'tf/utl/network-ip-addresses/0.1.0'
+            'tf/utl/network-ip-addresses/0.1.1'
+        )
+
+        Test-MigrationLatestRestorationRequired `
+            -OriginalLatest 'tf/ptn/example-repo/0.2.0' `
+            -LatestAfter 'tf/utl/network-ip-addresses/0.1.1' `
+            -CreatedReleaseTags $createdTags |
+            Should -BeTrue
+
+        Test-MigrationLatestRestorationRequired `
+            -OriginalLatest 'tf/ptn/example-repo/0.2.0' `
+            -LatestAfter 'tf/ptn/writer-release/1.0.0' `
+            -CreatedReleaseTags $createdTags |
+            Should -BeFalse
+    }
 }
