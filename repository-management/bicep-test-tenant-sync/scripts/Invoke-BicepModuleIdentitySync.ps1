@@ -42,7 +42,7 @@ $backend = @{
     ContainerName = $env:ARM_BACKEND_STORAGE_CONTAINER_NAME
 }
 $configuration = ConvertFrom-AvmTestTenantJson -Json (
-    Get-Content -LiteralPath (Join-Path $repositoryRoot 'repository-management' 'bicep-config' 'config.json') -Raw -ErrorAction Stop
+    Get-Content -LiteralPath (Join-Path $repositoryRoot 'repository-management' 'repository-config' 'config.json') -Raw -ErrorAction Stop
 )
 $options = if ($PSCmdlet.ParameterSetName -ceq 'Apply') { @{ Apply = $Apply } } else { @{ PlanOnly = $PlanOnly } }
 Invoke-AvmBicepModuleIdentitySync -BicepRoot $BicepRoot -MappingPath $MappingPath -IdentityMigrationPath $IdentityMigrationPath `

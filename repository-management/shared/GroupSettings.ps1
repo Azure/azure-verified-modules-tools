@@ -31,6 +31,10 @@ function Get-AvmOrderedGroup {
             throw [System.ArgumentException]::new('Every group must have a nonempty name.')
         }
         $selectors = $group[$SelectorProperty]
+        if (($SelectorProperty -ceq 'repositories' -and -not $group.Contains('repositories') -and $group.Contains('modules')) -or
+            ($SelectorProperty -ceq 'modules' -and -not $group.Contains('modules') -and $group.Contains('repositories'))) {
+            continue
+        }
         if ($SelectorProperty -ceq 'repositories' -and $selectors -is [System.Collections.IList] -and $selectors.Count -eq 0) {
             continue
         }
@@ -45,7 +49,9 @@ function Get-AvmOrderedGroup {
             }
             $order = $group['order']
         }
-        if ($selectors -contains '*' -or $selectors -contains $Item) {
+        $rootSelector = if ($SelectorProperty -ceq 'modules' -and $Item.Contains('/')) { $Item.Split('/')[0] + '/*' }
+        if ($selectors -contains '*' -or $selectors -contains $Item -or
+            ($rootSelector -and $selectors -ccontains $rootSelector)) {
             [pscustomobject]@{ Group = $group; Order = $order; Index = $index }
         }
     }

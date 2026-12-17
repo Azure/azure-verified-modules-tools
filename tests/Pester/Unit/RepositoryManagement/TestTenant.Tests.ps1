@@ -31,6 +31,15 @@ Describe 'Central test tenant group resolution' {
         & (Join-Path $script:root 'repository-management' 'repository-sync' 'scripts' 'Test-RepositoryConfig.ps1')
     }
 
+    It 'rejects case-insensitive duplicate group names across selector domains' {
+        $groups = @(
+            @{ name = 'Example'; repositories = @('standalone') }
+            @{ name = 'example'; repositories = @(); modules = @('bp/*') }
+        )
+
+        { Assert-AvmRepositoryConfigGroup -Groups $groups } | Should -Throw "*Duplicate repository group name 'example'*"
+    }
+
     It 'validates the protected monorepo repository contract' {
         $settings = Resolve-RepositorySettings -repositoryConfig $script:config `
             -repoId 'unlisted-repository'

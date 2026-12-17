@@ -197,7 +197,7 @@ task 'test-tenant-terraform' {
                     $settings = Get-AvmBamiSettings -Values (New-AvmTestBamiSettings)
                     $repositoryConfig = Get-Content -LiteralPath (Join-Path $script:repoRoot 'repository-management' 'repository-config' 'config.json') -Raw | ConvertFrom-Json
                     $terraformJobWorkflowPath = (Resolve-RepositorySettings -repositoryConfig $repositoryConfig -repoId 'avm-ptn-example-repo').WorkloadIdentityFederationSubjectClaimOverrides['jobWorkflowPath']
-                    $bicepConfig = ConvertFrom-AvmTestTenantJson -Json (Get-Content -LiteralPath (Join-Path $script:repoRoot 'repository-management' 'bicep-config' 'config.json') -Raw)
+                    $bicepConfig = New-AvmTestBicepIdentityConfiguration
                     $bicepJobWorkflowPath = Resolve-AvmBicepModuleJobWorkflowPath -Configuration $bicepConfig
                     foreach ($ecosystem in @('terraform', 'bicep')) {
                         $plans = @($events | Where-Object {
@@ -296,7 +296,7 @@ task 'test-tenant-terraform' {
                     . (Join-Path $script:repoRoot 'repository-management' 'bicep-test-tenant-sync' 'scripts' 'lib' 'ModuleIdentitySync.ps1')
                     . (Join-Path $script:repoRoot 'tests' 'fixtures' 'TestTenant.ps1')
                     . (Join-Path $script:repoRoot 'tests' 'fixtures' 'BicepIdentities.ps1')
-                    $bicepConfig = ConvertFrom-AvmTestTenantJson -Json (Get-Content -LiteralPath (Join-Path $script:repoRoot 'repository-management' 'bicep-config' 'config.json') -Raw)
+                    $bicepConfig = New-AvmTestBicepIdentityConfiguration
                     $bicepJobWorkflowPath = Resolve-AvmBicepModuleJobWorkflowPath -Configuration $bicepConfig
                     $plans = @($events | Where-Object {
                         $_['type'] -ceq 'test_plan' -and $_['@testrun'] -ceq 'module_plan_binds_identities_groups_and_workflows'
@@ -316,10 +316,7 @@ task 'test-tenant-terraform' {
                         }
                         $candidatePlan = ConvertFrom-AvmTestTerraformPlan -Plan $candidatePlan -GroupContracts $groupContracts
                     }
-                    $configuration = ConvertFrom-AvmTestTenantJson -Json (
-                        Get-Content -LiteralPath (Join-Path $script:repoRoot 'repository-management' 'bicep-config' 'config.json') -Raw
-                    )
-                    $modules = Resolve-AvmBicepModuleSettings -ModulePaths @('avm/res/fabric/capacity', 'avm/res/storage/storage-account') -Configuration $configuration
+                    $modules = Resolve-AvmBicepModuleSettings -ModulePaths @('avm/res/fabric/capacity', 'avm/res/storage/storage-account') -Configuration $bicepConfig
                     $settings = Get-AvmBamiSettings -Values (New-AvmTestBamiSettings)
                     Assert-AvmBicepIdentityPlan -Plan $candidatePlan -Settings $settings -Modules $modules -Context (New-AvmTestBicepIdentityContext) -JobWorkflowPath $bicepJobWorkflowPath
                     $applied = @($events | Where-Object {

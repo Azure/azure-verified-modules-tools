@@ -48,7 +48,6 @@ Describe 'Bicep module identity entry points with real files and mocked services
         $script:publisherPath = Join-Path $script:toolsRoot 'repository-management' 'bicep-test-tenant-sync' 'scripts' 'Invoke-BicepTestTenantSync.ps1'
         foreach ($path in @(
             'repository-management\bicep-test-tenant-sync\scripts',
-            'repository-management\bicep-config',
             'repository-management\shared',
             'repository-management\repository-sync\scripts\lib',
             'src\Avm.Authoring\Private\Output'
@@ -58,6 +57,10 @@ Describe 'Bicep module identity entry points with real files and mocked services
             $null = New-Item -ItemType Directory -Path (Split-Path $destination) -Force
             Copy-Item -LiteralPath (Join-Path $script:root $relative) -Destination $destination -Recurse -Force
         }
+        $configDirectory = Join-Path $script:toolsRoot 'repository-management' 'repository-config'
+        $null = New-Item -ItemType Directory -Path $configDirectory
+        New-AvmTestBicepIdentityConfiguration | ConvertTo-Json -Depth 8 |
+            Set-Content -LiteralPath (Join-Path $configDirectory 'config.json') -Encoding utf8NoBOM
         $null = New-Item -ItemType Directory -Path $script:terraformRoot -Force
         foreach ($name in @('main.tf', 'locals.tf', 'outputs.tf', 'variables.tf', 'terraform.tf')) {
             Copy-Item -LiteralPath (Join-Path $script:root 'repository-management' 'bicep-test-tenant-sync' 'terraform' $name) -Destination $script:terraformRoot
@@ -68,7 +71,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
         foreach ($path in (New-AvmTestBicepIdentityModules).Keys) {
             $directory = Join-Path $script:sourceRoot ($path.Replace('/', [IO.Path]::DirectorySeparatorChar))
             $null = New-Item -ItemType Directory -Path $directory -Force
-            [IO.File]::WriteAllText((Join-Path $directory 'main.bicep'), "targetScope = 'resourceGroup'`n")
+            [IO.File]::WriteAllText((Join-Path $directory 'metadata.json'), "targetScope = 'resourceGroup'`n")
         }
         foreach ($name in $script:values.Keys) { [Environment]::SetEnvironmentVariable($name, $script:values[$name]) }
         foreach ($name in $script:backendValues.Keys) { [Environment]::SetEnvironmentVariable($name, $script:backendValues[$name]) }
@@ -98,7 +101,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
             PullRequestFiles = @{}
             SourceRoot = $script:sourceRoot
             SourceHead = 'a' * 40
-            SourceTree = "avm/res/fabric/capacity/main.bicep`navm/res/storage/storage-account/main.bicep"
+            SourceTree = "avm/res/fabric/capacity/metadata.json`navm/res/storage/storage-account/metadata.json"
             SourceRefCalls = 0
             MoveSourceAfterPlan = $false
             RequestPaths = [System.Collections.Generic.List[string]]::new()
@@ -166,6 +169,13 @@ Describe 'Bicep module identity entry points with real files and mocked services
                 }
                 elseif ($ArgumentList[-1] -match '^repos/Azure/bicep-registry-modules/pulls/([0-9]+)/files\?') {
                     $body = $state.PullRequestFiles[[int]$Matches[1]]
+                }
+                elseif ($ArgumentList[-1] -cmatch '/git/trees/[a-f0-9]{40}\?recursive=1$') {
+                    $body = @{ truncated = $false; tree = @(
+                        $state.PullRequestFiles.Values | ForEach-Object {
+                            @{ path = $_.filename; mode = '100644'; type = 'blob' }
+                        }
+                    ) }
                 }
                 elseif ($ArgumentList[-1] -match '^repos/Azure/bicep-registry-modules/pulls/([0-9]+)$') {
                     $body = $state.PullRequestDetails[[int]$Matches[1]]
@@ -309,7 +319,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
         )) {
             $directory = Join-Path $script:sourceRoot ($path.Replace('/', [IO.Path]::DirectorySeparatorChar))
             $null = New-Item -ItemType Directory -Path $directory -Force
-            [IO.File]::WriteAllText((Join-Path $directory 'main.bicep'), 'throw "source must never execute"')
+            [IO.File]::WriteAllText((Join-Path $directory 'metadata.json'), 'throw "source must never execute"')
         }
         $paths = Get-AvmBicepModulePath -BicepRoot $script:sourceRoot
         $paths | Should -Be @('avm/res/fabric/capacity', 'avm/res/storage/storage-account')
@@ -401,15 +411,15 @@ Describe 'Bicep module identity entry points with real files and mocked services
             name = 'VALIDATE_MODULE_CLIENT_IDS'; value = ConvertTo-AvmBicepModuleClientIdJson -ClientIds $oldMapping
             created_at = '2026-10-01T00:00:00Z'; updated_at = '2026-10-01T00:00:00Z'
         }
-        Remove-Item -LiteralPath (Join-Path $script:sourceRoot 'avm' 'res' 'storage' 'storage-account' 'main.bicep')
-        if (-not $Partial) { $script:state.SourceTree = 'avm/res/fabric/capacity/main.bicep' }
+        Remove-Item -LiteralPath (Join-Path $script:sourceRoot 'avm' 'res' 'storage' 'storage-account' 'metadata.json')
+        if (-not $Partial) { $script:state.SourceTree = 'avm/res/fabric/capacity/metadata.json' }
         $script:state.MoveSourceAfterPlan = $Moved
         if ($Reopened) {
             $head = @{ repo = @{ full_name = 'Azure/bicep-registry-modules'; id = '447791597'; fork = $false }; sha = 'a' * 40; ref = 'add-module' }
             $base = @{ repo = @{ full_name = 'Azure/bicep-registry-modules'; id = '447791597' }; sha = 'c' * 40 }
             $script:state.PullRequestsAfterPlan = @(@{ number = 21; state = 'open'; base = $base; head = $head })
             $script:state.PullRequestDetails[21] = @{ number = 21; state = 'open'; base = $base; head = $head; changed_files = 1 }
-            $script:state.PullRequestFiles[21] = @(@{ filename = "$removedPath/main.bicep"; status = 'added' })
+            $script:state.PullRequestFiles[21] = @(@{ filename = "$removedPath/metadata.json"; status = 'added' })
         }
 
         if ($Partial -or $Moved -or $Reopened) {
@@ -670,7 +680,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
         foreach ($path in $Paths) {
             $directory = Join-Path $script:sourceRoot ($path.Replace('/', [IO.Path]::DirectorySeparatorChar))
             $null = New-Item -ItemType Directory -Path $directory -Force
-            [IO.File]::WriteAllText((Join-Path $directory 'main.bicep'), "targetScope = 'resourceGroup'`n")
+            [IO.File]::WriteAllText((Join-Path $directory 'metadata.json'), "targetScope = 'resourceGroup'`n")
         }
         { & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -Apply } | Should -Throw $ExpectedError
         $script:state.Calls | Should -HaveCount 0
@@ -680,7 +690,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
         foreach ($path in (New-AvmTestSizedBicepClientIds -ByteCount 49153).Keys) {
             $directory = Join-Path $script:sourceRoot ($path.Replace('/', [IO.Path]::DirectorySeparatorChar))
             $null = New-Item -ItemType Directory -Path $directory -Force
-            [IO.File]::WriteAllText((Join-Path $directory 'main.bicep'), "targetScope = 'resourceGroup'`n")
+            [IO.File]::WriteAllText((Join-Path $directory 'metadata.json'), "targetScope = 'resourceGroup'`n")
         }
         { & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -Apply } |
             Should -Throw '*48 KB*'

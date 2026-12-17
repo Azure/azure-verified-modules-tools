@@ -5,9 +5,7 @@ BeforeAll {
     . (Join-Path $script:root 'repository-management' 'bicep-test-tenant-sync' 'scripts' 'lib' 'ModuleIdentitySync.ps1')
     . (Join-Path $script:root 'tests' 'fixtures' 'TestTenant.ps1')
     . (Join-Path $script:root 'tests' 'fixtures' 'BicepIdentities.ps1')
-    $script:configuration = ConvertFrom-AvmTestTenantJson -Json (
-        Get-Content -LiteralPath (Join-Path $script:root 'repository-management' 'bicep-config' 'config.json') -Raw
-    )
+    $script:configuration = New-AvmTestBicepIdentityConfiguration
 }
 
 Describe 'Bounded exact Bicep caller federation' {
@@ -167,33 +165,23 @@ Describe 'Bicep sync trusted run context' {
 }
 
 Describe 'Bicep module identity configuration' {
-    It 'uses exactly the Terraform defaults for every unlisted root, including Fabric and management-group modules' {
-        $terraform = Get-Content -LiteralPath (Join-Path $script:root 'repository-management' 'repository-config' 'config.json') -Raw | ConvertFrom-Json
-        $defaults = @($terraform.repositoryGroups | Where-Object name -CEQ 'default')[0].entraGroups
-        $paths = @(
-            'avm/res/new/service', 'avm/res/fabric/capacity', 'avm/res/management/management-group',
-            'avm/ptn/authorization/role-assignment', 'avm/res/managed-services/registration-definition',
-            'avm/ptn/subscription/service-health-alerts'
-        )
-        $selected = Resolve-AvmBicepModuleSettings -ModulePaths $paths -Configuration $script:configuration
-        foreach ($path in $paths) { $selected[$path] | Should -Be $defaults }
-    }
-
-    It 'selects explicit privileged-role and persistent-image permissions, including shared HCI dependencies' {
-        $paths = @(
-            'avm/res/storage/storage-account', 'avm/ptn/authorization/pim-role-assignment',
-            'avm/ptn/lz/sub-vending', 'avm/res/azure-stack-hci/marketplace-gallery-image',
-            'avm/res/hybrid-container-service/provisioned-cluster-instance', 'avm/res/azure-stack-hci/cluster'
-        )
-        $selected = Resolve-AvmBicepModuleSettings -ModulePaths $paths -Configuration $script:configuration
-        foreach ($path in $paths) {
-            $selected[$path] | Should -Contain 'avm-test-management-group-iam-admins'
-            $selected[$path] | Should -Contain 'avm-test-entra-readers'
-            $selected[$path] | Should -Contain 'avm-test-management-group-owners'
-        }
-        $selected[$paths[4]] | Should -Contain 'avm-test-subscription-persistent-readers'
-        $selected[$paths[5]] | Should -Contain 'avm-test-subscription-persistent-readers'
-        $selected[$paths[3]] | Should -Not -Contain 'avm-test-subscription-persistent-readers'
+    It 'maps logical module selectors without mixing repository, Bicep or Terraform defaults' {
+        $config = @{ repositoryGroups = @(
+            @{ name = 'legacy'; repositories = @('*'); testTenant = 'legacy'; entraGroups = @('Legacy') }
+            @{ name = 'terraform'; modules = @('tf/*'); entraGroups = @('Terraform') }
+            @{ name = 'bicep'; modules = @('bp/*'); testTenant = 'bami'; entraGroups = @('Bicep') }
+            @{ name = 'exact'; modules = @('bp/res/new/service'); entraGroups = @('Service') }
+        ) }
+        $path = 'avm/res/new/service'
+        (Resolve-AvmBicepModuleSettings -ModulePaths @($path) -Configuration $config)[$path] |
+            Should -Be @('Bicep', 'Service')
+        ConvertTo-AvmBicepModuleGroupPath -Path 'bp/res/new/service' -ToSource | Should -BeExactly $path
+        Resolve-AvmGroupEntraGroups -Groups $config.repositoryGroups -SelectorProperty modules -Item 'tf/res/new/service' |
+            Should -Be @('Terraform')
+        Resolve-AvmGroupEntraGroups -Groups $config.repositoryGroups -SelectorProperty repositories -Item 'standalone' |
+            Should -Be @('Legacy')
+        $config.repositoryGroups[-1].modules = @($path)
+        { Resolve-AvmBicepModuleSettings -ModulePaths @($path) -Configuration $config } | Should -Throw '*use bp/*'
     }
 
     It 'shares the bootstrap identity with placement without adding a second group owner' {
@@ -235,10 +223,8 @@ Describe 'Bicep module identity configuration' {
     }
 
     It 'publishes an empty billing scope map only when the vending selector is absent' {
-        $configuration = ConvertFrom-AvmTestTenantJson -Json (
-            Get-Content -LiteralPath (Join-Path $script:root 'repository-management' 'bicep-config' 'config.json') -Raw
-        )
-        $configuration['moduleGroups'] = @($configuration['moduleGroups'] | Where-Object { $_['name'] -cne 'subscription-vending-identity' })
+        $configuration = New-AvmTestBicepIdentityConfiguration
+        $configuration['repositoryGroups'] = @($configuration['repositoryGroups'] | Where-Object { $_['name'] -cne 'subscription-vending-identity-bicep-owner' })
         $scopes = Resolve-AvmBicepSubscriptionVendingBillingScopes -Configuration $configuration -Values (New-AvmTestBamiSettings)
         $scopes.Count | Should -Be 0
         ConvertTo-AvmBicepModuleBillingScopeJson -BillingScopes $scopes | Should -BeExactly '{}'
@@ -248,24 +234,24 @@ Describe 'Bicep module identity configuration' {
 
     It 'accumulates ordered names without replacing defaults and validates unmatched declarations' {
         $path = 'avm/res/fabric/capacity'
-        $config = @{ moduleGroups = @(
-            @{ name = 'last'; order = 10; modules = @($path); entraGroups = @('Extra', 'Readers') }
-            @{ name = 'default'; order = -1; modules = @('*'); entraGroups = @('Readers', 'Owners'); testTenant = 'bami' }
-            @{ name = 'first'; order = 5; modules = @($path); entraGroups = @('Early') }
+        $config = @{ repositoryGroups = @(
+            @{ name = 'last'; order = 10; modules = @('bp/res/fabric/capacity'); entraGroups = @('Extra', 'Readers') }
+            @{ name = 'default'; order = -1; modules = @('bp/*'); entraGroups = @('Readers', 'Owners'); testTenant = 'bami' }
+            @{ name = 'first'; order = 5; modules = @('bp/res/fabric/capacity'); entraGroups = @('Early') }
         ) }
         (Resolve-AvmBicepModuleSettings -ModulePaths @($path) -Configuration $config)[$path] |
             Should -Be @('Readers', 'Owners', 'Early', 'Extra')
-        $config.moduleGroups += @{ name = 'invalid'; modules = @('avm/res/new/service'); entraGroups = 'not-an-array' }
+        $config.repositoryGroups += @{ name = 'invalid'; modules = @('bp/res/new/service'); entraGroups = 'not-an-array' }
         { Resolve-AvmBicepModuleSettings -ModulePaths @($path) -Configuration $config } | Should -Throw
     }
 
     It 'rejects incomplete or ambiguous module configuration: <Case>' -ForEach @(
-        @{ Case = 'missing tenant'; Config = @{ moduleGroups = @(@{ name = 'default'; modules = @('*') }) }; Paths = @('avm/res/new/service') }
-        @{ Case = 'legacy tenant'; Config = @{ moduleGroups = @(@{ name = 'default'; modules = @('*'); testTenant = 'legacy' }) }; Paths = @('avm/res/new/service') }
-        @{ Case = 'selector glob'; Config = @{ moduleGroups = @(@{ name = 'default'; modules = @('avm/res/*'); testTenant = 'bami' }) }; Paths = @('avm/res/new/service') }
-        @{ Case = 'unknown setting'; Config = @{ moduleGroups = @(@{ name = 'default'; modules = @('*'); testTenant = 'bami'; entraGroup = @() }) }; Paths = @('avm/res/new/service') }
-        @{ Case = 'empty inventory'; Config = @{ moduleGroups = @(@{ name = 'default'; modules = @('*'); testTenant = 'bami' }) }; Paths = @() }
-        @{ Case = 'duplicate inventory'; Config = @{ moduleGroups = @(@{ name = 'default'; modules = @('*'); testTenant = 'bami' }) }; Paths = @('avm/res/new/service', 'avm/res/new/service') }
+        @{ Case = 'missing tenant'; Config = @{ repositoryGroups = @(@{ name = 'default'; modules = @('bp/*') }) }; Paths = @('avm/res/new/service') }
+        @{ Case = 'legacy tenant'; Config = @{ repositoryGroups = @(@{ name = 'default'; modules = @('bp/*'); testTenant = 'legacy' }) }; Paths = @('avm/res/new/service') }
+        @{ Case = 'selector glob'; Config = @{ repositoryGroups = @(@{ name = 'default'; modules = @('bp/res/*'); testTenant = 'bami' }) }; Paths = @('avm/res/new/service') }
+        @{ Case = 'unknown setting'; Config = @{ repositoryGroups = @(@{ name = 'default'; modules = @('bp/*'); testTenant = 'bami'; entraGroup = @() }) }; Paths = @('avm/res/new/service') }
+        @{ Case = 'empty inventory'; Config = @{ repositoryGroups = @(@{ name = 'default'; modules = @('bp/*'); testTenant = 'bami' }) }; Paths = @() }
+        @{ Case = 'duplicate inventory'; Config = @{ repositoryGroups = @(@{ name = 'default'; modules = @('bp/*'); testTenant = 'bami' }) }; Paths = @('avm/res/new/service', 'avm/res/new/service') }
     ) {
         { Resolve-AvmBicepModuleSettings -ModulePaths $Paths -Configuration $Config } | Should -Throw
     }
@@ -305,8 +291,8 @@ Describe 'Bicep retirement inventory verification' {
         }
         $directory = Join-Path $script:sourceRoot 'avm' 'res' 'storage' 'storage-account'
         $null = New-Item -ItemType Directory -Path $directory -Force
-        [IO.File]::WriteAllText((Join-Path $directory 'main.bicep'), '')
-        $script:tree = 'avm/res/storage/storage-account/main.bicep'
+        [IO.File]::WriteAllText((Join-Path $directory 'metadata.json'), '')
+        $script:tree = 'avm/res/storage/storage-account/metadata.json'
         $script:head = 'a' * 40
         $script:remoteHead = $script:head
         Mock Invoke-RepositoryGit {
@@ -331,7 +317,7 @@ Describe 'Bicep retirement inventory verification' {
     }
 
     It 'rejects a partial checkout before identity retirement' {
-        $script:tree += "`navm/res/missing/module/main.bicep"
+        $script:tree += "`navm/res/missing/module/metadata.json"
         { Assert-AvmBicepSourceInventory -BicepRoot $script:sourceRoot -MainModulePaths @('avm/res/storage/storage-account') } |
             Should -Throw '*complete trusted Git tree*'
     }
@@ -346,6 +332,18 @@ Describe 'Bicep retirement inventory verification' {
     }
 }
 
+Describe 'Monorepo metadata discovery' {
+    It 'recognizes Terraform roots but ignores nested example metadata and Bicep metadata' {
+        foreach ($path in @('tf/res/test/resource', 'tf/utl/tool', 'tf/utl/tool/examples/simple', 'avm/res/test/resource')) {
+            $directory = New-Item -ItemType Directory -Path (Join-Path $TestDrive $path) -Force
+            [IO.File]::WriteAllText((Join-Path $directory.FullName 'metadata.json'), '{}')
+        }
+
+        (Get-AvmMonorepoModuleMetadataPath -RepositoryRoot $TestDrive -ModuleRoot tf) |
+            Should -Be @('tf/res/test/resource', 'tf/utl/tool')
+    }
+}
+
 Describe 'Bicep module additions in open pull requests' {
     BeforeEach {
         $script:pullRequests = @()
@@ -353,12 +351,18 @@ Describe 'Bicep module additions in open pull requests' {
         $script:pullRequestDetails = @{}
         $script:detailCalls = 0
         $script:changedHead = $false
+        $script:metadataMode = '100644'
         $script:pullRequestApiCalls = [System.Collections.Generic.List[string]]::new()
         Mock Invoke-RepositoryGitHubApi {
             param($Endpoint)
             $script:pullRequestApiCalls.Add($Endpoint)
             if ($Endpoint -ceq 'repos/Azure/bicep-registry-modules/pulls?state=open&per_page=100&page=1') {
                 return ($script:pullRequests | ConvertTo-Json -Depth 20 | ConvertFrom-Json)
+            }
+            if ($Endpoint -cmatch '/git/trees/[a-f0-9]{40}\?recursive=1$') {
+                return [pscustomobject]@{ truncated = $false; tree = @(
+                    [pscustomobject]@{ path = 'avm/res/new/service/metadata.json'; mode = $script:metadataMode; type = 'blob' }
+                ) }
             }
             $detailMatch = [regex]::Match($Endpoint, 'pulls/([0-9]+)$')
             if ($detailMatch.Success) {
@@ -377,7 +381,11 @@ Describe 'Bicep module additions in open pull requests' {
         }
     }
 
-    It 'collects new module roots from open same-repository PRs and excludes forks and main modules' {
+    It 'collects new module roots from open same-repository PRs only for regular metadata (<Mode>)' -ForEach @(
+        @{ Mode = '100644'; Expected = @('12', '14') }
+        @{ Mode = '120000'; Expected = @() }
+    ) {
+        $script:metadataMode = $Mode
         $head = @{ repo = @{ full_name = 'Azure/bicep-registry-modules'; id = '447791597'; fork = $false }; sha = 'a' * 40; ref = 'add-module' }
         $base = @{ repo = @{ full_name = 'Azure/bicep-registry-modules'; id = '447791597' }; sha = 'c' * 40 }
         $script:pullRequests = @(
@@ -388,13 +396,13 @@ Describe 'Bicep module additions in open pull requests' {
         foreach ($number in @(12, 14)) {
             $script:pullRequestDetails[$number] = @{ number = $number; state = 'open'; base = $base; head = $head; changed_files = 1 }
         }
-        $script:pullRequestFiles[12] = @(@{ filename = 'avm/res/new/service/main.bicep'; status = 'added' })
-        $script:pullRequestFiles[14] = @(@{ filename = 'avm/res/new/service/main.bicep'; status = 'added' })
+        $script:pullRequestFiles[12] = @(@{ filename = 'avm/res/new/service/metadata.json'; status = 'added' })
+        $script:pullRequestFiles[14] = @(@{ filename = 'avm/res/new/service/metadata.json'; status = 'added' })
 
         $result = Get-AvmBicepOpenPullRequestModuleNumbers -MainModulePaths @('avm/res/storage/storage-account') -RepositoryId '447791597'
 
-        $result.Count | Should -Be 1
-        $result['avm/res/new/service'] | Should -Be @('12', '14')
+        $result.Count | Should -Be ([int]($Expected.Count -gt 0))
+        if ($Expected.Count) { $result['avm/res/new/service'] | Should -Be $Expected }
         @($script:pullRequestApiCalls | Where-Object { $_ -match '/pulls/15(?:/|$)' }) | Should -HaveCount 0
     }
 
@@ -405,7 +413,7 @@ Describe 'Bicep module additions in open pull requests' {
             @{ number = 21; state = 'open'; base = $base; head = $head }
         )
         $script:pullRequestDetails[21] = @{ number = 21; state = 'open'; base = $base; head = $head; changed_files = 2 }
-        $script:pullRequestFiles[21] = @(@{ filename = 'avm/res/new/service/main.bicep'; status = 'added' })
+        $script:pullRequestFiles[21] = @(@{ filename = 'avm/res/new/service/metadata.json'; status = 'added' })
         { Get-AvmBicepOpenPullRequestModuleNumbers -MainModulePaths @('avm/res/storage/storage-account') -RepositoryId '447791597' } |
             Should -Throw '*incomplete pull-request file list*'
     }
@@ -416,7 +424,7 @@ Describe 'Bicep module additions in open pull requests' {
         $base = @{ repo = @{ full_name = 'Azure/bicep-registry-modules'; id = '447791597' }; sha = 'c' * 40 }
         $script:pullRequests = @(@{ number = 21; state = 'open'; base = $base; head = $head })
         $script:pullRequestDetails[21] = @{ number = 21; state = 'open'; base = $base; head = $head; changed_files = 1 }
-        $script:pullRequestFiles[21] = @(@{ filename = 'avm/res/new/service/main.bicep'; status = 'added' })
+        $script:pullRequestFiles[21] = @(@{ filename = 'avm/res/new/service/metadata.json'; status = 'added' })
         { Get-AvmBicepOpenPullRequestModuleNumbers -MainModulePaths @('avm/res/storage/storage-account') -RepositoryId '447791597' } |
             Should -Throw '*changed pull-request metadata*'
     }

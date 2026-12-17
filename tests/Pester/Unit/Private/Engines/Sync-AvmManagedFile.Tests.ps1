@@ -926,6 +926,15 @@ Describe 'Resolve-AvmManagedFilesRepositorySetting file group ordering' {
         script:Resolve-FileGroups -Config $config -RepoId 'repo-x' | Should -HaveCount 0
     }
 
+    It 'ignores module-only groups when resolving a standalone repository' {
+        $config = script:New-TestConfig -Groups @(
+            @{ name = 'modules'; modules = @('bp/*'); repositories = @(); managedFiles = @('module-overlay') }
+            @{ name = 'default'; repositories = @('*'); managedFiles = @('root') }
+        )
+
+        script:Resolve-FileGroups -Config $config -RepoId 'repo-x' | Should -Be 'root'
+    }
+
     It 'counts declaration index across groups that declare no managed files' {
         # The middle group contributes no file group but must still advance the
         # tie-break index, so 'alpha' and 'beta' stay in declaration order.

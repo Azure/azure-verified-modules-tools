@@ -2,7 +2,7 @@
 
 The existing [Bicep Sync workflow](../../.github/workflows/repository-management-bicep-sync.yml)
 provisions one dedicated user-assigned managed identity per source-backed
-root Bicep module. It discovers `avm/{res,ptn,utl}/{namespace}/{module}/main.bicep`
+root Bicep module. It discovers `avm/{res,ptn,utl}/{namespace}/{module}/metadata.json`
 from the registry's trusted `main` checkout, including roots without their own
 workflow. It also inventories all open same-repository pull requests and
 provisions identities for added module roots not yet present on `main`; fork
@@ -47,9 +47,13 @@ Terraform checks complete credential names, including the `module-` and
 
 ## Group configuration
 
-[`bicep-config/config.json`](../bicep-config/config.json) mirrors Terraform's
-ordered group structure using `moduleGroups[].modules` selectors and flat
-`entraGroups` arrays. Selectors are exact canonical module paths or `*`.
+[`repository-config/config.json`](../repository-config/config.json) uses the
+shared `repositoryGroups[].modules` selectors and flat
+`entraGroups` arrays. Use `bp/*` or an exact `bp/` path for Bicep, and `tf/*`
+or an exact `tf/` path for Terraform. The Bicep prefix applies only to
+configuration; identity names, state and client-ID keys still use `avm/`.
+The `repositories` array targets standalone repositories independently of module
+selectors. Set it to `[]` for groups that only select module folders.
 Matching group lists accumulate and deduplicate; a later match cannot replace
 the defaults. New modules inherit Directory Readers and conditional Owner
 through `avm-test-entra-readers` and `avm-test-management-group-owners`.
@@ -241,7 +245,7 @@ modules share that entry. Existing opt-in labels and internal-fork controls
 remain unchanged, including generic pull-request runs.
 
 The `<identity>-fic-m-avm-validation` credential uses the flexible federation
-API. Its reusable workflow path comes from `bicep-config/config.json` without
+API. Its reusable workflow path comes from the shared `repository-config/config.json` without
 a Git ref; the `@*` pattern allows the caller's reviewed workflow pin while
 requiring that exact path:
 
