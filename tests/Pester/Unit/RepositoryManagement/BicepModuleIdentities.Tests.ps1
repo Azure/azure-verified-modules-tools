@@ -374,6 +374,17 @@ Describe 'Monorepo metadata discovery' {
         $resolved['tf/utl/tool'] | Should -Be @('base')
     }
 
+    It 'rejects Azure Local settings on Terraform folders instead of provisioning without them' {
+        $config = @{
+            repositoryGroups = @(
+                @{ name = 'terraform'; order = -1; modules = @('tf/*'); testTenant = 'bami' }
+                @{ name = 'fixture'; modules = @('tf/res/test/resource'); azureLocalEnvironment = 'consumer' }
+            )
+        }
+        { Resolve-AvmBicepModuleSettings -ModulePaths @('tf/res/test/resource') -Configuration $config } |
+            Should -Throw "*do not yet support azureLocalEnvironment for 'tf/res/test/resource'*"
+    }
+
     It 'does not truncate or ambiguously flatten Terraform identities' {
         Get-AvmTestIdentityName -ModulePath 'tf/ptn/example-repo' | Should -BeExactly 'id-test-terraform-tf-ptn-example-repo'
         { Get-AvmTestIdentityName -ModulePath ('tf/utl/' + ('a' * 66)) } | Should -Throw '*never truncated*'

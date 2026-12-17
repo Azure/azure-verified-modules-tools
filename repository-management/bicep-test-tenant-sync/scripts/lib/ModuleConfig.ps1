@@ -316,7 +316,10 @@ function Resolve-AvmBicepModuleSettings {
         if ((Resolve-AvmGroupTestTenant -Groups $groups -SelectorProperty 'modules' -Item $selectorPath) -cne 'bami') {
             throw [System.ArgumentException]::new('Every monorepo module identity must select the BAMI test tenant.')
         }
-        $null = Resolve-AvmGroupAzureLocalEnvironment -Groups $groups -SelectorProperty modules -Item $selectorPath
+        $azureLocal = Resolve-AvmGroupAzureLocalEnvironment -Groups $groups -SelectorProperty modules -Item $selectorPath
+        if ($path -clike 'tf/*' -and $null -ne $azureLocal) {
+            throw [ArgumentException]::new("Terraform monorepo identities do not yet support azureLocalEnvironment for '$path'.")
+        }
         $result[$path] = Resolve-AvmGroupEntraGroups -Groups $groups -SelectorProperty 'modules' -Item $selectorPath
     }
     return $result

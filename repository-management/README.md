@@ -378,7 +378,9 @@ Monorepo Identities retains the four-hour schedule from 02:33 UTC and
 publishes the Bicep module mapping after a successful apply. Its Terraform
 matrix entry uses a separate `terraform-module-identities.tfstate`
 blob on the same backend. It verifies tracked root `metadata.json` on protected
-Azure/avm `main` and additions in open same-repository PRs.
+Azure/avm `main` and additions in open same-repository PRs. Terraform folder
+groups cannot opt into `azureLocalEnvironment` until that identity path
+supports it.
 Bicep schedules apply from trusted Tools `main`
 and share a concurrency group, so their writes cannot overlap. Manual
 dispatch for each defaults `plan_only` to `true`; clear it only for an
