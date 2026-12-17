@@ -130,7 +130,38 @@ Describe 'Terraform monorepo test variable cutover preflight' {
             Mock Invoke-RepositoryGitHubApi { @{ workflow_runs = $null } }
             { Assert-AvmTerraformMonorepoCutoverDrained -Revision ('a' * 40) } | Should -Throw '*did not return a workflow run list*'
         }
+    It 'checks for older runs only on manually dispatched Terraform applies' {
+        $management = Join-Path $PSScriptRoot '..' '..' '..' '..' 'repository-management'
+        $entry = Join-Path $management 'bicep-test-tenant-sync' 'scripts' 'Invoke-BicepModuleIdentitySync.ps1'
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($entry, [ref]$null, [ref]$null)
+        $guard = $ast.Find({
+                param($node)
+                $node -is [System.Management.Automation.Language.IfStatementAst] -and
+                    $node.Extent.Text.Contains('Assert-AvmTerraformMonorepoApplyContext')
+            }, $true)
+        $check = [scriptblock]::Create($guard.Extent.Text)
+        Mock Assert-AvmTerraformMonorepoApplyContext {}
+        Mock Assert-AvmTerraformMonorepoCutoverDrained {}
+        $previousEvent = $env:GITHUB_EVENT_NAME
+        $previousSha = $env:GITHUB_SHA
+        try {
+            $env:GITHUB_SHA = 'a' * 40
+            $Apply = $true
+            $Repository = 'Azure/avm'
+            $env:GITHUB_EVENT_NAME = 'schedule'
+            & $check
+            Should -Invoke Assert-AvmTerraformMonorepoCutoverDrained -Times 0 -Exactly
+            $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
+            & $check
+            Should -Invoke Assert-AvmTerraformMonorepoCutoverDrained -Times 1 -Exactly
+            Should -Invoke Assert-AvmTerraformMonorepoApplyContext -Times 2 -Exactly
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('GITHUB_EVENT_NAME', ($previousEvent ?? [NullString]::Value))
+            [Environment]::SetEnvironmentVariable('GITHUB_SHA', ($previousSha ?? [NullString]::Value))
+        }
     }
+}
 
 Describe 'Terraform monorepo test variable consumers' {
     It 'reads the published set only through vars, which Dependabot-triggered runs receive' {
