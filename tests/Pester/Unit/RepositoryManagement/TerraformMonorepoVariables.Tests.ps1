@@ -95,6 +95,15 @@ Describe 'Terraform monorepo test variable publication' {
             [Environment]::SetEnvironmentVariable('GITHUB_REF_PROTECTED', ($previousProtection ?? [NullString]::Value))
             [Environment]::SetEnvironmentVariable('GITHUB_EVENT_NAME', ($previousEvent ?? [NullString]::Value))
         }
+    }
+}
+
+Describe 'Terraform monorepo test variable cutover preflight' {
+        BeforeAll {
+            $management = Join-Path $PSScriptRoot '..' '..' '..' '..' 'repository-management'
+            . (Join-Path $management 'repository-sync' 'scripts' 'lib' 'RetryHelpers.ps1')
+            . (Join-Path $management 'bicep-test-tenant-sync' 'scripts' 'lib' 'ModuleConfig.ps1')
+        }
 
         It 'blocks active runs from a different revision in either cutover workflow' {
             Mock Invoke-RepositoryGitHubApi {
@@ -122,7 +131,6 @@ Describe 'Terraform monorepo test variable publication' {
             { Assert-AvmTerraformMonorepoCutoverDrained -Revision ('a' * 40) } | Should -Throw '*did not return a workflow run list*'
         }
     }
-}
 
 Describe 'Terraform monorepo test variable consumers' {
     It 'reads the published set only through vars, which Dependabot-triggered runs receive' {
