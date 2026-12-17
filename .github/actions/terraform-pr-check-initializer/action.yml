@@ -179,6 +179,14 @@ runs:
                     $module
             }
         )
+        if ($env:EVENT_NAME -ceq 'pull_request') {
+            $toolsRoot = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_ACTION_PATH '..' '..' '..'))
+            . (Join-Path $toolsRoot 'scripts' 'workflow-reporting' 'Get-AvmMetadataOnlyModules.ps1')
+            $metadataOnly = @(Test-AvmWorkflowMetadataOnlyModules -ChangedFiles $changed `
+                -ModulePaths @($selected | ForEach-Object ModulePath) -Root $env:GITHUB_WORKSPACE `
+                -Ecosystem terraform -Authoring $authoring)
+            $selected = @($selected | Where-Object { $metadataOnly -cnotcontains $_.ModulePath })
+        }
         $labels = @()
         if ($env:EVENT_NAME -ceq 'pull_request') {
             $labels = @(ConvertFrom-Json -InputObject $env:PR_LABELS)

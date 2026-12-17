@@ -16,7 +16,8 @@ BeforeAll {
         $initialize.Substring($start, $end - $start) +
         "`n[pscustomobject]@{ modules = @(`$modules); hasRequired = `$hasRequiredModules; hasOptional = `$hasOptionalModules; errors = @(`$requiredErrors) }")
     $parametersStart = $initialize.IndexOf('$parameters = @{')
-    $configure = [scriptblock]::Create($initialize.Substring($parametersStart, $start - $parametersStart) + "`n`$outputs")
+    $metadataStart = $initialize.IndexOf('$metadataOnly = @()')
+    $configure = [scriptblock]::Create($initialize.Substring($parametersStart, $metadataStart - $parametersStart) + "`n`$outputs")
     $emit = [scriptblock]::Create($initialize.Substring($start))
 }
 
@@ -40,6 +41,7 @@ Describe 'Bicep PR scenario selection' {
         $env:EVENT_NAME = 'workflow_dispatch'
         $env:TARGET_COMMIT = 'a' * 40
         $env:GITHUB_OUTPUT = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $metadataOnly = @()
         $outputs = [pscustomobject]@{
             BaseCommit = 'fixture-base'
             TargetCommit = 'fixture-target'
@@ -108,6 +110,14 @@ Describe 'Bicep PR scenario selection' {
         $result.modules[1].e2eRoute | Should -BeExactly 'none'
         @($result.modules[0].moduleTestFilePaths | ConvertFrom-Json | ForEach-Object name) | Should -Be $Expected
         @($result.modules[0].psRuleModuleTestFilePaths | ConvertFrom-Json | ForEach-Object name) | Should -Be @('defaults')
+    }
+
+    It 'excludes validated metadata-only modules from the regular checks' {
+        $metadataOnly = @('avm/res/example/widget')
+        $result = & $selection
+        $result.modules | Should -HaveCount 1
+        $result.modules[0].modulePath | Should -BeExactly 'avm/utl/example/widget'
+        $result.hasRequired | Should -BeFalse
     }
 
     It 'treats default and defaults as aliases for required Bicep baseline scenarios: <Names>' -ForEach @(
@@ -310,6 +320,7 @@ Describe 'Bicep PR scenario selection' {
 
 Describe 'Bicep PR label admission' {
     BeforeEach {
+        $metadataOnly = @()
         $saved = @{}
         foreach ($name in @('EVENT_NAME', 'REPOSITORY', 'HEAD_REPOSITORY', 'EVENT_ACTION', 'EVENT_LABEL',
                 'PR_LABELS', 'DEPLOYMENT_VALIDATION', 'KEEP_RESOURCES', 'GITHUB_OUTPUT', 'FORK', 'REQUIRED', 'OPTIONAL')) {

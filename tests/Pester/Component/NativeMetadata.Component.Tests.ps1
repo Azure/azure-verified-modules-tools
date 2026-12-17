@@ -9,6 +9,7 @@ BeforeAll {
     }
     $script:metadataFixture = Join-Path $repoRoot 'tests' 'fixtures' 'modules' 'bicep-storage' `
         'avm' 'res' 'storage' 'storage-account' 'metadata.json'
+    . (Join-Path $repoRoot 'scripts' 'workflow-reporting' 'Get-AvmMetadataOnlyModules.ps1')
 }
 
 AfterAll {
@@ -16,6 +17,42 @@ AfterAll {
 }
 
 Describe 'Component: native shared metadata assertions' -Tag Component {
+    It 'validates a metadata-only module and rejects invalid metadata' {
+        $root = Join-Path $TestDrive 'metadata-routing'
+        $path = 'avm/res/storage/storage-account'
+        $folder = Join-Path $root $path
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        Copy-Item -LiteralPath $script:metadataFixture -Destination (Join-Path $folder 'metadata.json')
+        Copy-Item -LiteralPath (Join-Path (Split-Path $script:metadataFixture) 'main.bicep') -Destination $folder
+        $authoring = Get-Module Avm.Authoring
+        $parameters = @{
+            ChangedFiles = @("$path/metadata.json")
+            ModulePaths = @($path)
+            Root = $root
+            Ecosystem = 'bicep'
+            Authoring = $authoring
+        }
+        @(Test-AvmWorkflowMetadataOnlyModules @parameters) | Should -Be @($path)
+        Set-Content -LiteralPath (Join-Path $folder 'metadata.json') -Value '{}' -Encoding utf8NoBOM
+        { Test-AvmWorkflowMetadataOnlyModules @parameters } | Should -Throw '*Metadata validation failed*'
+    }
+
+    It 'validates Terraform monorepo metadata without running module checks' {
+        $root = Join-Path $TestDrive 'terraform-metadata-routing'
+        $path = 'tf/res/mock/mock'
+        $folder = Join-Path $root $path
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        $fixture = Join-Path $repoRoot 'tests' 'fixtures' 'modules' 'terraform-azurerm-avm-res-mock' 'metadata.json'
+        $metadata = Get-Content -LiteralPath $fixture -Raw | ConvertFrom-Json -AsHashtable
+        $metadata.moduleId = 'avm-res-mock'
+        $metadata.repository = 'Azure/terraform-azurerm-avm-res-mock'
+        $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $folder 'metadata.json') -Encoding utf8NoBOM
+        Set-Content -LiteralPath (Join-Path $folder 'main.tf') -Value 'terraform {}' -Encoding utf8NoBOM
+        @(Test-AvmWorkflowMetadataOnlyModules -ChangedFiles @("$path/metadata.json") `
+                -ModulePaths @($path) -Root $root -Ecosystem terraform -Authoring (Get-Module Avm.Authoring)) |
+            Should -Be @($path)
+    }
+
     It 'shows metadata assertions only with verbose output enabled: <Detailed>' -TestCases @(
         @{ Detailed = $false }
         @{ Detailed = $true }
