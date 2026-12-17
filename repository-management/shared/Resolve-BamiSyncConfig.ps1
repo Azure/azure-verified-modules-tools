@@ -6,6 +6,8 @@ param([switch] $ExportArmEnvironment)
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
+$repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..' '..'))
+Import-Module (Join-Path $repositoryRoot 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force -ErrorAction Stop
 . (Join-Path $PSScriptRoot 'BamiSyncSettings.ps1')
 
 foreach ($name in @('AVM_BAMI_AVM_VARIABLE_TOKEN', 'AVM_BAMI_BICEP_VARIABLE_TOKEN', 'GITHUB_ENV')) {

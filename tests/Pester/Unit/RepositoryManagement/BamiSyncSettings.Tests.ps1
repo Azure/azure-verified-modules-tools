@@ -151,4 +151,13 @@ Describe 'BAMI sync configuration reads' {
         Should -Invoke Invoke-RepositorySyncProcess -Times 3 -Exactly
         Should -Invoke Start-Sleep -Times 2 -Exactly
     }
+
+    It 'loads the shared process boundary before the workflow entry point can read variables' {
+        $entry = Get-Content -LiteralPath (
+            Join-Path $script:root 'repository-management' 'shared' 'Resolve-BamiSyncConfig.ps1'
+        ) -Raw
+        $entry.IndexOf('Import-Module') | Should -BeGreaterThan -1
+        $entry.IndexOf('Import-Module') |
+            Should -BeLessThan $entry.IndexOf('Get-AvmBamiSyncSettingsFromGitHub')
+    }
 }
