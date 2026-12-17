@@ -611,7 +611,6 @@ function Invoke-AvmBicepModuleIdentitySync {
                 -Backend $state -BlobName "$stateKey.tfstate" -Kind Bicep `
                 -Environment $environment -LockRecovery $lockRecovery
         }
-        if ($terraform -and -not $applying) { $lockRecovery = @{} }
         Invoke-RepositorySyncTerraform -Root $TerraformRoot -Environment $environment -LockRecovery $lockRecovery -Quiet -Arguments @(
             'plan', '-input=false', '-no-color', '-lock-timeout=5m', "-var-file=$inputPath", "-out=$planPath"
         )

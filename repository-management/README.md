@@ -379,7 +379,9 @@ publishes the Bicep module mapping after a successful apply. Its Terraform
 matrix entry plans against a separate `terraform-module-identities.tfstate`
 blob on the same backend. It verifies tracked root `metadata.json` on protected
 Azure/avm `main` and additions in open same-repository PRs. During rollout the
-Terraform entry is plan-only, and repository sync still owns `TEST_CLIENT_IDS`.
+Terraform entry is plan-only, with guarded stale lease recovery but no state
+rotation. Repository sync still owns `TEST_CLIENT_IDS`. Terraform folder groups
+cannot opt into `azureLocalEnvironment` until that identity path supports it.
 Bicep schedules apply from trusted Tools `main`
 and share a concurrency group, so their writes cannot overlap. Manual
 dispatch for each defaults `plan_only` to `true`; clear it only for an
