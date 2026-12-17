@@ -2,26 +2,101 @@
 #Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.5.0' }
 
 BeforeAll {
-    . (Join-Path $PSScriptRoot '..' '..' '..' '..' 'scripts' 'workflow-reporting' 'Get-AvmMetadataOnlyModules.ps1')
+    $root = Join-Path $PSScriptRoot '..' '..' '..' '..'
+    Import-Module (Join-Path $root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
+    . (Join-Path $root 'scripts' 'workflow-reporting' 'Get-AvmMetadataOnlyModules.ps1')
+}
+
+AfterAll {
+    Remove-Module Avm.Authoring -Force -ErrorAction SilentlyContinue
 }
 
 Describe 'Metadata-only module routing' {
-    It 'selects only modules whose own changes are exclusively metadata' {
-        $paths = @('avm/res/example/one', 'avm/res/example/two', 'avm/res/example/three')
-        $files = @(
-            'avm/res/example/one/metadata.json'
-            'avm/res/example/one/child/metadata.json'
-            'avm/res/example/two/metadata.json'
-            'avm/res/example/two/main.bicep'
-            'avm/res/example/three-other/metadata.json'
-        )
-        @(Get-AvmMetadataOnlyModules -ChangedFiles $files -ModulePaths $paths) |
-            Should -Be @('avm/res/example/one')
+    It 'allows formatting and unrelated metadata changes' {
+        InModuleScope Avm.Authoring {
+            $base = '{"moduleDisplayName":"Example","moduleDescription":"Example.","telemetryIdPrefix":"46d3xtrf.ptn.a1b2c3d","owners":["one"]}'
+            $head = @'
+{
+  "owners": ["one", "two"],
+  "telemetryIdPrefix": "46d3xtrf.ptn.a1b2c3d",
+  "moduleDescription": "Example.",
+  "moduleDisplayName": "Example",
+  "unrelated": true
+}
+'@
+            Test-AvmMetadataOnlyJsonInternal -BaseJson $base -HeadJson $head `
+                -Ecosystem terraform | Should -BeTrue
+        }
     }
 
-    It 'does not classify a differently cased metadata file as metadata-only' {
-        @(Get-AvmMetadataOnlyModules -ChangedFiles @('tf/ptn/example/Metadata.json') `
-                -ModulePaths @('tf/ptn/example')) | Should -BeNullOrEmpty
+    It 'requires full checks for <Field> in <Ecosystem>' -ForEach @(
+        @{ Ecosystem = 'bicep'; Field = 'telemetryIdPrefix'; Value = '46d3xbcp.res.a1b2c3d' }
+        @{ Ecosystem = 'bicep'; Field = 'moduleDisplayName'; Value = 'Renamed' }
+        @{ Ecosystem = 'bicep'; Field = 'moduleDescription'; Value = 'Renamed.' }
+        @{ Ecosystem = 'terraform'; Field = 'telemetryIdPrefix'; Value = '46d3xtrf.ptn.a1b2c3d' }
+        @{ Ecosystem = 'terraform'; Field = 'moduleDisplayName'; Value = 'Renamed' }
+        @{ Ecosystem = 'terraform'; Field = 'moduleDescription'; Value = 'Renamed.' }
+        @{ Ecosystem = 'terraform'; Field = 'moduleId'; Value = 'avm-ptn-renamed' }
+        @{ Ecosystem = 'terraform'; Field = 'repository'; Value = 'Azure/terraform-azurerm-avm-ptn-renamed' }
+    ) {
+        $base = @{
+            telemetryIdPrefix = '46d3xbcp.res.z9y8x7w'
+            moduleDisplayName = 'Example'
+            moduleDescription = 'Example.'
+            moduleId = 'avm-ptn-example'
+            repository = 'Azure/terraform-azurerm-avm-ptn-example'
+        }
+        $head = $base.Clone()
+        $head[$Field] = $Value
+        InModuleScope Avm.Authoring -Parameters @{
+            B = (ConvertTo-Json $base -Compress)
+            H = (ConvertTo-Json $head -Compress)
+            E = $Ecosystem
+        } {
+            param($B, $H, $E)
+            Test-AvmMetadataOnlyJsonInternal -BaseJson $B -HeadJson $H `
+                -Ecosystem $E | Should -BeFalse
+        }
+    }
+
+    It 'requires every changed metadata file to pre-exist and map to a recognized scope' {
+        InModuleScope Avm.Authoring -Parameters @{ Root = $TestDrive } {
+            param($Root)
+            $modulePath = 'tf/ptn/example'
+            Mock Get-AvmModuleContextInternal {
+                [pscustomobject]@{ Root = (Join-Path $Root $modulePath); Ecosystem = 'terraform' }
+            }
+            Mock Get-AvmMetadataScope {
+                [pscustomobject]@{ Path = (Join-Path $Root $modulePath) }
+            }
+            Mock Read-AvmMetadataAtCommitInternal {
+                if ($Commit -ceq 'b' * 40) { return $null }
+                return '{"moduleDisplayName":"Example"}'
+            }
+            @(Test-AvmMetadataOnlyModuleChangesInternal -Root $Root `
+                    -BaseCommit ('b' * 40) -HeadCommit ('a' * 40) `
+                    -ChangedFiles @("$modulePath/metadata.json") `
+                    -ModulePaths @($modulePath) -Ecosystem terraform) |
+                Should -BeNullOrEmpty
+        }
+    }
+
+    It 'keeps normal checks for an unrecognized metadata scope' {
+        InModuleScope Avm.Authoring -Parameters @{ Root = $TestDrive } {
+            param($Root)
+            $modulePath = 'tf/ptn/example'
+            Mock Get-AvmModuleContextInternal {
+                [pscustomobject]@{ Root = (Join-Path $Root $modulePath); Ecosystem = 'terraform' }
+            }
+            Mock Get-AvmMetadataScope {
+                [pscustomobject]@{ Path = (Join-Path $Root $modulePath) }
+            }
+            @(Test-AvmMetadataOnlyModuleChangesInternal -Root $Root `
+                    -BaseCommit ('b' * 40) -HeadCommit ('a' * 40) `
+                    -ChangedFiles @("$modulePath/tests/metadata.json") `
+                    -ModulePaths @($modulePath) -Ecosystem terraform) |
+                Should -BeNullOrEmpty
+        }
     }
 
     Context 'validation' {
@@ -32,49 +107,35 @@ Describe 'Metadata-only module routing' {
             New-Item -ItemType Directory -Path $folder -Force | Out-Null
             Set-Content -LiteralPath (Join-Path $folder 'metadata.json') -Value '{}' -Encoding utf8NoBOM
             $authoring = New-Module {
-                function Get-AvmModuleContextInternal {
-                    param($Path, $Ecosystem)
-                    [pscustomobject]@{ Root = $Path; Ecosystem = $Ecosystem }
+                function Test-AvmMetadataOnlyModule {
+                    param($Root, $BaseCommit, $HeadCommit, $ChangedFiles, $ModulePaths, $Ecosystem, [switch] $SkipModuleVersionCheck)
+                    $script:selected
                 }
-                function Get-AvmMetadataScope {
-                    param($Context)
-                    [pscustomobject]@{ Path = $Context.Root }
+                function Test-AvmModuleMetadataTree {
+                    param($Path, $Ecosystem, [switch] $SkipModuleVersionCheck)
+                    [pscustomobject]@{
+                        Status = $script:status
+                        Issues = @([pscustomobject]@{ File = 'metadata.json'; Message = 'invalid' })
+                    }
                 }
-                function Test-AvmMetadataModules {
-                    param($Context)
-                    [pscustomobject]@{ Status = $script:status; Issues = @([pscustomobject]@{ File = 'metadata.json'; Message = 'invalid' }) }
-                }
+                $script:selected = @('tf/ptn/example')
                 $script:status = 'pass'
             }
         }
 
-        It 'returns the validated module' {
+        It 'returns the module after the exported metadata check passes' {
             @(Test-AvmWorkflowMetadataOnlyModules -ChangedFiles @("$path/metadata.json") `
-                    -ModulePaths @($path) -Root $root -Ecosystem terraform -Authoring $authoring) |
+                    -ModulePaths @($path) -Root $root -Ecosystem terraform -Authoring $authoring `
+                    -BaseCommit ('b' * 40) -HeadCommit ('h' * 40)) |
                 Should -Be @($path)
         }
 
         It 'fails when metadata validation fails' {
             & $authoring { $script:status = 'fail' }
             { Test-AvmWorkflowMetadataOnlyModules -ChangedFiles @("$path/metadata.json") `
-                    -ModulePaths @($path) -Root $root -Ecosystem terraform -Authoring $authoring } |
+                    -ModulePaths @($path) -Root $root -Ecosystem terraform -Authoring $authoring `
+                    -BaseCommit ('b' * 40) -HeadCommit ('h' * 40) } |
                 Should -Throw '*Metadata validation failed*invalid*'
-        }
-
-        It 'fails when changed metadata is deleted' {
-            Remove-Item -LiteralPath (Join-Path $folder 'metadata.json')
-            { Test-AvmWorkflowMetadataOnlyModules -ChangedFiles @("$path/metadata.json") `
-                    -ModulePaths @($path) -Root $root -Ecosystem terraform -Authoring $authoring } |
-                Should -Throw '*is missing*'
-        }
-
-        It 'keeps normal checks for an unrecognized metadata scope' {
-            $child = Join-Path $folder 'tests'
-            New-Item -ItemType Directory -Path $child | Out-Null
-            Set-Content -LiteralPath (Join-Path $child 'metadata.json') -Value '{}' -Encoding utf8NoBOM
-            @(Test-AvmWorkflowMetadataOnlyModules -ChangedFiles @("$path/tests/metadata.json") `
-                    -ModulePaths @($path) -Root $root -Ecosystem terraform -Authoring $authoring) |
-                Should -BeNullOrEmpty
         }
     }
 }

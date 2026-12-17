@@ -614,7 +614,7 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
         & git switch --quiet -c metadata-only
         $metadataPath = Join-Path $script:fixtureRoot 'tf' 'ptn' 'example-repo' 'metadata.json'
         $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json -AsHashtable
-        $metadata.moduleDescription = 'Updated metadata.'
+        $metadata.owners += 'metadata-owner'
         $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $metadataPath -Encoding utf8NoBOM
         & git add -- 'tf/ptn/example-repo/metadata.json'
         & git commit --quiet -m 'Update metadata'

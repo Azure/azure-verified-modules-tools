@@ -184,7 +184,8 @@ runs:
             . (Join-Path $toolsRoot 'scripts' 'workflow-reporting' 'Get-AvmMetadataOnlyModules.ps1')
             $metadataOnly = @(Test-AvmWorkflowMetadataOnlyModules -ChangedFiles $changed `
                 -ModulePaths @($selected | ForEach-Object ModulePath) -Root $env:GITHUB_WORKSPACE `
-                -Ecosystem terraform -Authoring $authoring)
+                -Ecosystem terraform -Authoring $authoring -BaseCommit $env:PR_BASE `
+                -HeadCommit $env:PR_HEAD)
             $selected = @($selected | Where-Object { $metadataOnly -cnotcontains $_.ModulePath })
         }
         $labels = @()

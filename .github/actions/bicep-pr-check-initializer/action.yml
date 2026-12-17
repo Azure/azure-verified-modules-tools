@@ -320,6 +320,12 @@ runs:
         if ($capabilities.BicepWorkflowOrchestration -isnot [int] -or $capabilities.BicepWorkflowOrchestration -ne 1) {
           throw 'The installed Avm.Authoring package does not provide BicepWorkflowOrchestration = 1.'
         }
+        if ($capabilities.MetadataOnlyWorkflowRouting -isnot [int] -or
+            $capabilities.MetadataOnlyWorkflowRouting -ne 1 -or
+            -not (Get-Command Test-AvmMetadataOnlyModule -Module Avm.Authoring -ErrorAction SilentlyContinue) -or
+            -not (Get-Command Test-AvmModuleMetadataTree -Module Avm.Authoring -ErrorAction SilentlyContinue)) {
+          throw 'The installed Avm.Authoring package does not provide MetadataOnlyWorkflowRouting = 1.'
+        }
         $parameters = @{
           Root = $env:GITHUB_WORKSPACE
           EventName = $env:EVENT_NAME
@@ -344,7 +350,8 @@ runs:
           . (Join-Path $toolsRoot 'scripts' 'workflow-reporting' 'Get-AvmMetadataOnlyModules.ps1')
           $metadataOnly = @(Test-AvmWorkflowMetadataOnlyModules -ChangedFiles $changed `
               -ModulePaths @($outputs.ModuleMatrix.Include | ForEach-Object ModulePath) `
-              -Root $env:GITHUB_WORKSPACE -Ecosystem bicep -Authoring (Get-Module Avm.Authoring))
+              -Root $env:GITHUB_WORKSPACE -Ecosystem bicep -Authoring (Get-Module Avm.Authoring) `
+              -BaseCommit $outputs.BaseCommit -HeadCommit $env:PULL_REQUEST_HEAD_COMMIT)
         }
         $modules = [Collections.Generic.List[object]]::new()
         $hasRequiredModules = $false

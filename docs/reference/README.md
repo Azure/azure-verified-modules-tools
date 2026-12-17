@@ -52,4 +52,6 @@ This reference is generated from the comment-based help on the public PowerShell
 | [Select-AvmTestSubscription](Select-AvmTestSubscription.md) |  | Select a Bicep test subscription using the repository's exact reservation map. |
 | [Set-AvmBicepReleaseTags](Set-AvmBicepReleaseTags.md) |  | Create guarded Bicep module release tags from a checked-out target. |
 | [Set-AvmTerraformReleaseTags](Set-AvmTerraformReleaseTags.md) |  | Create one guarded Terraform AVM monorepo release tag. |
+| [Test-AvmMetadataOnlyModule](Test-AvmMetadataOnlyModule.md) |  | Select modules whose net metadata changes do not require generated-file checks. |
+| [Test-AvmModuleMetadataTree](Test-AvmModuleMetadataTree.md) |  | Validate every metadata scope in an AVM module. |
 | [Write-AvmError](Write-AvmError.md) |  | Report an error through the shared AVM diagnostic output. |

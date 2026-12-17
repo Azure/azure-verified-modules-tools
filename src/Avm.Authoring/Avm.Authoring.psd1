@@ -53,6 +53,8 @@
         'Select-AvmTestSubscription',
         'Set-AvmBicepReleaseTags',
         'Set-AvmTerraformReleaseTags',
+        'Test-AvmMetadataOnlyModule',
+        'Test-AvmModuleMetadataTree',
         'Test-AvmModuleMetadata',
         'Update-AvmAuthoring',
         'Write-AvmError'
@@ -73,6 +75,7 @@
             TerraformMonorepoReleaseApprovalSummary = 1
             BicepAzureDependencyInventory           = 1
             PublicProviderRegistration              = 1
+            MetadataOnlyWorkflowRouting             = 1
         }
         PSData          = @{
             Tags         = @('Azure', 'AVM', 'AzureVerifiedModules', 'Bicep', 'Terraform', 'Authoring', 'CLI', 'PSEdition_Core')

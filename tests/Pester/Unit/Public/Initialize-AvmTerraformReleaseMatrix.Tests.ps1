@@ -327,6 +327,61 @@ Describe 'Terraform monorepo release planning' {
         $plan | Should -HaveCount 0
     }
 
+    It 'ignores a metadata-only merge while releasing a code merge in the same window' {
+        $fixture = New-TerraformReleaseFixture
+        & git -C $fixture.Root switch --quiet -c metadata-window $fixture.Base
+        $metadataPath = Join-Path $fixture.Module 'metadata.json'
+        $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json -AsHashtable
+        $metadata.owners += 'metadata-owner'
+        $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $metadataPath -Encoding utf8NoBOM
+        & git -C $fixture.Root add --all
+        & git -C $fixture.Root commit --quiet -m 'Metadata only'
+        & git -C $fixture.Root switch --quiet -c release-window $fixture.Base
+        & git -C $fixture.Root merge --quiet --no-ff metadata-window -m 'Merge metadata only'
+        $metadataMerge = (& git -C $fixture.Root rev-parse HEAD).Trim()
+        & git -C $fixture.Root switch --quiet -c code-window
+        Add-Content -LiteralPath (Join-Path $fixture.Module 'main.tf') `
+            -Value '# releasable code' -Encoding utf8NoBOM
+        & git -C $fixture.Root add --all
+        & git -C $fixture.Root commit --quiet -m 'Code change'
+        & git -C $fixture.Root switch --quiet release-window
+        & git -C $fixture.Root merge --quiet --no-ff code-window -m 'Merge code'
+        $codeMerge = (& git -C $fixture.Root rev-parse HEAD).Trim()
+
+        InModuleScope Avm.Authoring -Parameters @{
+            F = $fixture
+            Base = $fixture.Base
+            MetadataMerge = $metadataMerge
+            CodeMerge = $codeMerge
+        } {
+            param($F, $Base, $MetadataMerge, $CodeMerge)
+            Mock Get-AvmReleaseRemoteTags {
+                @{ 'tf/ptn/example-repo/0.1.0' = @{ Commit = $Base } }
+            }
+            Mock Invoke-AvmGitHubApiCollection {
+                if ($Endpoint -cnotlike "*/commits/$CodeMerge/pulls") {
+                    throw "Unexpected PR lookup for metadata-only commit: $Endpoint"
+                }
+                @{
+                    number = 42
+                    title = 'fix(example): correct behavior'
+                    merged_at = '2026-12-03T00:00:00Z'
+                    merge_commit_sha = $CodeMerge
+                    labels = @(@{ name = 'patch' })
+                    body = ''
+                }
+            }
+            $plan = @(Initialize-AvmTerraformReleaseMatrix -Root $F.Root `
+                    -ModulePath 'tf/ptn/example-repo' -TargetCommit $CodeMerge `
+                    -SkipModuleVersionCheck)
+            $plan | Should -HaveCount 1
+            $plan[0].PullRequests | Should -Be @(42)
+            $plan[0].Bump | Should -BeExactly 'patch'
+            Should -Invoke Invoke-AvmGitHubApiCollection -Exactly 1
+            $MetadataMerge | Should -Not -BeNullOrEmpty
+        }
+    }
+
     It 'rejects edited PR notes after proposal approval before tag creation' {
         $fixture = New-TerraformReleaseFixture
         InModuleScope Avm.Authoring -Parameters @{
@@ -415,6 +470,10 @@ Describe the release if needed.
     }
 
     Describe 'Terraform release pull request discovery' {
+        BeforeEach {
+            Mock Test-AvmTerraformReleaseCommitMetadataOnly -ModuleName Avm.Authoring { $false }
+        }
+
         It 'maps squash commits to PRs and reads additional notes from the PR body' {
             InModuleScope Avm.Authoring {
                 $commit = 'd' * 40

@@ -150,7 +150,15 @@ function Test-AvmTerraformReleaseTreeChanged {
         throw [InvalidOperationException]::new(
             "Cannot determine the net release tree change for '$ModulePath': $($diff.StdErr)")
     }
-    return $diff.ExitCode -eq 1
+    if ($diff.ExitCode -eq 0) { return $false }
+    $files = Invoke-AvmReleaseGit -Root $Root -Arguments @(
+        'diff', '--no-renames', '--name-only', '-z', $BaseCommit, $TargetCommit,
+        '--', $ModulePath
+    )
+    $changed = @($files.StdOut -split "`0" | Where-Object { $_ })
+    return @(Test-AvmMetadataOnlyModuleChangesInternal -Root $Root `
+            -BaseCommit $BaseCommit -HeadCommit $TargetCommit -ChangedFiles $changed `
+            -ModulePaths @($ModulePath) -Ecosystem terraform).Count -eq 0
 }
 
 function Assert-AvmTerraformReleaseTitle {
@@ -226,6 +234,10 @@ function Get-AvmTerraformReleasePullRequest {
     $commits = @($history.StdOut -split '\r?\n' | Where-Object { $_ -ne '' })
     $requests = [Collections.Generic.SortedDictionary[long, object]]::new()
     foreach ($commit in $commits) {
+        if (Test-AvmTerraformReleaseCommitMetadataOnly `
+                -Root $Root -ModulePath $ModulePath -Commit $commit) {
+            continue
+        }
         $associated = @(Invoke-AvmGitHubApiCollection `
                 -Endpoint "repos/Azure/avm/commits/$commit/pulls")
         $matched = @($associated | Where-Object {
@@ -251,6 +263,26 @@ function Get-AvmTerraformReleasePullRequest {
             })
     }
     return @($requests.Values)
+}
+
+function Test-AvmTerraformReleaseCommitMetadataOnly {
+    param(
+        [Parameter(Mandatory)] [string] $Root,
+        [Parameter(Mandatory)] [string] $ModulePath,
+        [Parameter(Mandatory)] [string] $Commit
+    )
+
+    $parent = Invoke-AvmReleaseGit -Root $Root `
+        -Arguments @('rev-parse', "${Commit}^") -AllowFailure
+    if ($parent.ExitCode -ne 0) { return $false }
+    $base = $parent.StdOut.Trim()
+    $files = Invoke-AvmReleaseGit -Root $Root -Arguments @(
+        'diff', '--no-renames', '--name-only', '-z', $base, $Commit, '--', $ModulePath
+    )
+    $changed = @($files.StdOut -split "`0" | Where-Object { $_ })
+    return @(Test-AvmMetadataOnlyModuleChangesInternal -Root $Root `
+            -BaseCommit $base -HeadCommit $Commit -ChangedFiles $changed `
+            -ModulePaths @($ModulePath) -Ecosystem terraform) -contains $ModulePath
 }
 
 function Get-AvmTerraformReleaseBump {

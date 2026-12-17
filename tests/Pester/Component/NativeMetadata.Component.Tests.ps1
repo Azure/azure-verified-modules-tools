@@ -22,8 +22,21 @@ Describe 'Component: native shared metadata assertions' -Tag Component {
         $path = 'avm/res/storage/storage-account'
         $folder = Join-Path $root $path
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        & git -C $root init --quiet -b main
+        & git -C $root config user.name 'AVM Metadata Tests'
+        & git -C $root config user.email 'avm-metadata-tests@example.invalid'
         Copy-Item -LiteralPath $script:metadataFixture -Destination (Join-Path $folder 'metadata.json')
         Copy-Item -LiteralPath (Join-Path (Split-Path $script:metadataFixture) 'main.bicep') -Destination $folder
+        & git -C $root add --all
+        & git -C $root commit --quiet -m 'base'
+        $base = (& git -C $root rev-parse HEAD).Trim()
+        $metadata = Get-Content -LiteralPath (Join-Path $folder 'metadata.json') -Raw | ConvertFrom-Json -AsHashtable
+        $metadata.owners += 'metadata-owner'
+        $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $folder 'metadata.json') `
+            -Encoding utf8NoBOM
+        & git -C $root add --all
+        & git -C $root commit --quiet -m 'metadata update'
+        $head = (& git -C $root rev-parse HEAD).Trim()
         $authoring = Get-Module Avm.Authoring
         $parameters = @{
             ChangedFiles = @("$path/metadata.json")
@@ -31,10 +44,18 @@ Describe 'Component: native shared metadata assertions' -Tag Component {
             Root = $root
             Ecosystem = 'bicep'
             Authoring = $authoring
+            BaseCommit = $base
+            HeadCommit = $head
         }
         @(Test-AvmWorkflowMetadataOnlyModules @parameters) | Should -Be @($path)
-        Set-Content -LiteralPath (Join-Path $folder 'metadata.json') -Value '{}' -Encoding utf8NoBOM
-        { Test-AvmWorkflowMetadataOnlyModules @parameters } | Should -Throw '*Metadata validation failed*'
+        $metadata.owners += 'METADATA-OWNER'
+        $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $folder 'metadata.json') `
+            -Encoding utf8NoBOM
+        & git -C $root add --all
+        & git -C $root commit --quiet -m 'invalid metadata update'
+        $parameters.HeadCommit = (& git -C $root rev-parse HEAD).Trim()
+        { Test-AvmWorkflowMetadataOnlyModules @parameters } |
+            Should -Throw '*Metadata validation failed*'
     }
 
     It 'validates Terraform monorepo metadata without running module checks' {
@@ -48,8 +69,20 @@ Describe 'Component: native shared metadata assertions' -Tag Component {
         $metadata.repository = 'Azure/terraform-azurerm-avm-res-mock'
         $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $folder 'metadata.json') -Encoding utf8NoBOM
         Set-Content -LiteralPath (Join-Path $folder 'main.tf') -Value 'terraform {}' -Encoding utf8NoBOM
+        & git -C $root init --quiet -b main
+        & git -C $root config user.name 'AVM Metadata Tests'
+        & git -C $root config user.email 'avm-metadata-tests@example.invalid'
+        & git -C $root add --all
+        & git -C $root commit --quiet -m 'base'
+        $base = (& git -C $root rev-parse HEAD).Trim()
+        $metadata.owners += 'metadata-owner'
+        $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $folder 'metadata.json') `
+            -Encoding utf8NoBOM
+        & git -C $root add --all
+        & git -C $root commit --quiet -m 'metadata update'
         @(Test-AvmWorkflowMetadataOnlyModules -ChangedFiles @("$path/metadata.json") `
-                -ModulePaths @($path) -Root $root -Ecosystem terraform -Authoring (Get-Module Avm.Authoring)) |
+                -ModulePaths @($path) -Root $root -Ecosystem terraform -Authoring (Get-Module Avm.Authoring) `
+                -BaseCommit $base -HeadCommit ((& git -C $root rev-parse HEAD).Trim())) |
             Should -Be @($path)
     }
 
