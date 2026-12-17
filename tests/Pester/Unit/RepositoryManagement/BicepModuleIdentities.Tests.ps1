@@ -224,7 +224,7 @@ Describe 'Bicep module identity configuration' {
 
     It 'publishes an empty billing scope map only when the vending selector is absent' {
         $configuration = New-AvmTestBicepIdentityConfiguration
-        $configuration['repositoryGroups'] = @($configuration['repositoryGroups'] | Where-Object { $_['name'] -cne 'subscription-vending-identity' })
+        $configuration['repositoryGroups'] = @($configuration['repositoryGroups'] | Where-Object { $_['name'] -cne 'subscription-vending-identity-bicep-owner' })
         $scopes = Resolve-AvmBicepSubscriptionVendingBillingScopes -Configuration $configuration -Values (New-AvmTestBamiSettings)
         $scopes.Count | Should -Be 0
         ConvertTo-AvmBicepModuleBillingScopeJson -BillingScopes $scopes | Should -BeExactly '{}'

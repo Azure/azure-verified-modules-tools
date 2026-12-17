@@ -167,7 +167,7 @@
       ]
     },
     {
-      "name": "subscription-vending-identity",
+      "name": "subscription-vending-identity-terraform-consumer",
       "repositories": [
         "avm-ptn-alz-sub-vending"
       ],
@@ -231,7 +231,7 @@
       "modules": ["bp/*"]
     },
     {
-      "name": "subscription-vending-identity",
+      "name": "subscription-vending-identity-bicep-owner",
       "repositories": [],
       "entraGroups": [
         "avm-test-subscription-vending-owners"

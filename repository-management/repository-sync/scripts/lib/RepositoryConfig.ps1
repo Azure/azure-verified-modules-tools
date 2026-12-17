@@ -11,6 +11,25 @@
 
 . (Join-Path $PSScriptRoot '..' '..' '..' 'shared' 'GroupSettings.ps1')
 
+function Assert-AvmRepositoryConfigGroup {
+    param([Parameter(Mandatory)] [object[]] $Groups)
+
+    $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $Groups) {
+        $group = ConvertTo-AvmSettingDictionary -Value $entry
+        $name = $group['name']
+        if ($name -isnot [string] -or [string]::IsNullOrWhiteSpace($name)) {
+            throw [System.ArgumentException]::new('Every repository group must have a nonempty name.')
+        }
+        if (-not $names.Add($name)) {
+            throw [System.ArgumentException]::new("Duplicate repository group name '$name'.")
+        }
+        if ($group['repositories'] -isnot [System.Collections.IList]) {
+            throw [System.ArgumentException]::new("Group '$name' must declare a repositories array. Use an empty array for module-only groups.")
+        }
+    }
+}
+
 function Resolve-AvmTerraformMonorepoConfiguration {
     param([Parameter(Mandatory)] [object] $RepositoryConfig)
 

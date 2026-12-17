@@ -98,11 +98,7 @@ $actualConfigPath = [System.IO.Path]::Combine(
     "config.json"
 )
 $actualConfig = Get-Content -Path $actualConfigPath -Raw | ConvertFrom-Json
-foreach ($group in $actualConfig.repositoryGroups) {
-    if (-not $group.PSObject.Properties['repositories'] -or $group.repositories -isnot [System.Collections.IList]) {
-        throw "Group '$($group.name)' must declare a repositories array. Use an empty array for module-only groups."
-    }
-}
+Assert-AvmRepositoryConfigGroup -Groups $actualConfig.repositoryGroups
 $azureLocalRepositories = @(
     'avm-ptn-azure-local-migrate',
     'avm-ptn-hci-ad-provisioner',
