@@ -147,19 +147,18 @@ function Publish-RepositoryMonorepoTestConfiguration {
         if ($absent.Count -gt 0) {
             throw [InvalidOperationException]::new("TEST_CLIENT_IDS has no entry for $($absent -join ', '); run a full sync of every configured test module. Nothing was published.")
         }
-        if ((Get-RepositoryMonorepoVariable -Name 'ARM_TENANT_ID') -cne $tenants[0] -or
-            (Get-RepositoryMonorepoVariable -Name 'TEST_SUBSCRIPTION_IDS') -cne $pools[0]) {
-            throw [InvalidOperationException]::new('The test tenant or subscription pool changed; run a full sync of every configured test module to publish it. Nothing was published.')
-        }
+    }
+    if ((Get-RepositoryMonorepoVariable -Name 'ARM_TENANT_ID') -cne $tenants[0] -or
+        (Get-RepositoryMonorepoVariable -Name 'TEST_SUBSCRIPTION_IDS') -cne $pools[0]) {
+        throw [InvalidOperationException]::new(
+            'Verified identities disagree with the lifecycle-owned Azure/avm test tenant or subscription pool; nothing was published.'
+        )
     }
     foreach ($path in $identities.Keys) { $clients[$path] = $identities[$path]['clientId'] }
     $ordered = [ordered]@{}
     foreach ($path in $clients.Keys | Sort-Object -CaseSensitive) { $ordered[$path] = $clients[$path] }
-    # Tenant last: consumers keep the old tenant until the map and pool that match the new one are in place.
     $values = [ordered]@{
-        TEST_CLIENT_IDS       = ConvertTo-Json -InputObject $ordered -Compress
-        TEST_SUBSCRIPTION_IDS = $pools[0]
-        ARM_TENANT_ID         = $tenants[0]
+        TEST_CLIENT_IDS = ConvertTo-Json -InputObject $ordered -Compress
     }
     $null = Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $values.TEST_CLIENT_IDS -Terraform
     if ([Text.Encoding]::UTF8.GetByteCount($values.TEST_CLIENT_IDS) -gt 48KB) {

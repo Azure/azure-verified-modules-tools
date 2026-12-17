@@ -121,14 +121,6 @@ Describe "Repository management migration layout" {
             Join-Path $script:repoRoot ".github/workflows/repository-management-sync.yml"
         ) -Raw
         $environmentVariables = @(
-            "TEST_BAMI_TENANT_ID"
-            "TEST_BAMI_CONTROLLER_CLIENT_ID"
-            "TEST_BAMI_ADMIN_SUBSCRIPTION_ID"
-            "TEST_BAMI_SUBSCRIPTION_IDS"
-            "TEST_BAMI_MANAGEMENT_GROUP_ID"
-            "TEST_BAMI_IDENTITY_RESOURCE_GROUP_NAME"
-            "TEST_BAMI_BICEP_CLIENT_ID"
-            "TEST_BAMI_PERSISTENT_SUBSCRIPTION_ID"
             "ARM_BACKEND_CLIENT_ID"
             "ARM_BACKEND_SUBSCRIPTION_ID"
             "ARM_BACKEND_TENANT_ID"
@@ -140,6 +132,8 @@ Describe "Repository management migration layout" {
         foreach ($variable in $environmentVariables) {
             $workflow | Should -Match "\$\{\{\s*vars\.$variable\s*\}\}"
         }
+        $workflow | Should -Not -Match 'vars\.TEST_BAMI_'
+        $workflow | Should -Match 'Resolve-BamiSyncConfig.ps1'
 
         ([regex]::Matches($workflow, '(?m)^\s*environment:\s*avm\s*$')).Count |
             Should -Be 3

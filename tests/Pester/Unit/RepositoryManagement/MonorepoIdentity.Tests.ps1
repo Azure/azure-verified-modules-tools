@@ -53,7 +53,8 @@ Describe 'Terraform monorepo test variable publication' {
         $env:AVM_OFFLINE = $script:previousOffline
     }
 
-    It 'publishes the tenant change and the full map from every verified module together' {
+    It 'publishes the full map only after lifecycle-owned shared values match every module' {
+        $script:variables.ARM_TENANT_ID = $script:newTenant
         $files = @(
             New-IdentityFile 'tf/res/network/vnet' $script:vnetId
             New-IdentityFile 'tf/ptn/example-repo' $script:exampleId
@@ -63,12 +64,12 @@ Describe 'Terraform monorepo test variable publication' {
         $script:variables.TEST_SUBSCRIPTION_IDS | Should -BeExactly $script:pool
         $script:variables.TEST_CLIENT_IDS |
             Should -BeExactly ('{"tf/ptn/example-repo":"' + $script:exampleId + '","tf/res/network/vnet":"' + $script:vnetId + '"}')
-        $script:writes | Should -Be @('TEST_CLIENT_IDS', 'ARM_TENANT_ID')
-        Should -Invoke Invoke-RepositorySyncProcess -Times 2 -Exactly -ParameterFilter {
+        $script:writes | Should -Be @('TEST_CLIENT_IDS')
+        Should -Invoke Invoke-RepositorySyncProcess -Times 1 -Exactly -ParameterFilter {
             'PATCH' -in $Arguments -and $EnvVars.GH_TOKEN -ceq 'scoped-app-token'
         }
         Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -RunModuleIds $script:all -IdentityFiles $files
-        Should -Invoke Invoke-RepositorySyncProcess -Times 2 -Exactly -ParameterFilter { 'PATCH' -in $Arguments }
+        Should -Invoke Invoke-RepositorySyncProcess -Times 1 -Exactly -ParameterFilter { 'PATCH' -in $Arguments }
     }
 
     It 'publishes nothing when a module in this run was not verified' {
@@ -112,10 +113,10 @@ Describe 'Terraform monorepo test variable publication' {
         $script:writes | Should -HaveCount 0
     }
 
-    It 'requires a full run to change the tenant' {
+    It 'rejects identities that disagree with lifecycle-owned shared settings' {
         { Publish-RepositoryMonorepoTestConfiguration -ModulePaths $script:modulePaths -RunModuleIds @('avm-ptn-example-repo') `
                 -IdentityFiles @(New-IdentityFile 'tf/ptn/example-repo' $script:exampleId) } |
-            Should -Throw '*run a full sync*'
+            Should -Throw '*lifecycle-owned Azure/avm*'
         $script:writes | Should -HaveCount 0
     }
 
@@ -130,6 +131,7 @@ Describe 'Terraform monorepo test variable publication' {
     }
 
     It 'writes nothing in preview' {
+        $script:variables.ARM_TENANT_ID = $script:newTenant
         $files = @(
             New-IdentityFile 'tf/ptn/example-repo' $script:exampleId
             New-IdentityFile 'tf/res/network/vnet' $script:vnetId
@@ -139,6 +141,7 @@ Describe 'Terraform monorepo test variable publication' {
     }
 
     It 'creates an absent variable and reports an acknowledged write that never becomes visible' {
+        $script:variables.ARM_TENANT_ID = $script:newTenant
         $script:variables.Remove('TEST_CLIENT_IDS')
         $script:hiddenWrite = 'TEST_CLIENT_IDS'
         Mock Start-Sleep {}

@@ -148,6 +148,36 @@ jobs:
           private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
 
+      - name: Create Azure/avm BAMI Variables read token
+        id: bami-avm-variables-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        env:
+          INPUT_PERMISSION-ACTIONS-VARIABLES: read
+        with:
+          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+          owner: Azure
+          repositories: avm
+
+      - name: Create Bicep BAMI Variables read token
+        id: bami-bicep-variables-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        env:
+          INPUT_PERMISSION-ACTIONS-VARIABLES: read
+        with:
+          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+          owner: Azure
+          repositories: bicep-registry-modules
+
+      - name: Resolve BAMI sync configuration
+        id: bami-config
+        shell: pwsh
+        env:
+          AVM_BAMI_AVM_VARIABLE_TOKEN: ${{ steps.bami-avm-variables-token.outputs.token }}
+          AVM_BAMI_BICEP_VARIABLE_TOKEN: ${{ steps.bami-bicep-variables-token.outputs.token }}
+        run: ../shared/Resolve-BamiSyncConfig.ps1
+
       - name: Resolve state backend
         id: state-backend
         shell: pwsh
@@ -275,19 +305,6 @@ jobs:
           ARM_BACKEND_CLIENT_ID: ${{ steps.state-backend.outputs.client-id }}
           ARM_BACKEND_STORAGE_ACCOUNT_NAME: ${{ steps.state-backend.outputs.storage-account }}
           ARM_BACKEND_STORAGE_CONTAINER_NAME: ${{ steps.state-backend.outputs.container }}
-          TEST_BAMI_TENANT_ID: ${{ vars.TEST_BAMI_TENANT_ID }}
-          TEST_BAMI_CONTROLLER_CLIENT_ID: ${{ vars.TEST_BAMI_CONTROLLER_CLIENT_ID }}
-          TEST_BAMI_ADMIN_SUBSCRIPTION_ID: ${{ vars.TEST_BAMI_ADMIN_SUBSCRIPTION_ID }}
-          TEST_BAMI_SUBSCRIPTION_IDS: ${{ vars.TEST_BAMI_SUBSCRIPTION_IDS }}
-          TEST_BAMI_MANAGEMENT_GROUP_ID: ${{ vars.TEST_BAMI_MANAGEMENT_GROUP_ID }}
-          TEST_BAMI_IDENTITY_RESOURCE_GROUP_NAME: ${{ vars.TEST_BAMI_IDENTITY_RESOURCE_GROUP_NAME }}
-          TEST_BAMI_BICEP_CLIENT_ID: ${{ vars.TEST_BAMI_BICEP_CLIENT_ID }}
-          TEST_BAMI_PERSISTENT_SUBSCRIPTION_ID: ${{ vars.TEST_BAMI_PERSISTENT_SUBSCRIPTION_ID }}
-          TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_RESOURCE_ID: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_RESOURCE_ID }}
-          TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_CLIENT_ID: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_CLIENT_ID }}
-          TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_PRINCIPAL_ID: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_PRINCIPAL_ID }}
-          TEST_BAMI_SUBSCRIPTION_VENDING_MANAGEMENT_GROUP_ID: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_MANAGEMENT_GROUP_ID }}
-          TEST_BAMI_SUBSCRIPTION_VENDING_BILLING_SCOPE: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_BILLING_SCOPE }}
           AVM_AZURE_LOCAL_ENVIRONMENT_LOCK: ${{ vars.AVM_AZURE_LOCAL_ENVIRONMENT_LOCK }}
           AVM_AZURE_LOCAL_ENTRA_GROUPS: ${{ vars.AVM_AZURE_LOCAL_ENTRA_GROUPS }}
           REPO_META_DATA_JSON: ${{ toJson(matrix.repoMetaData) }}
@@ -543,7 +560,7 @@ jobs:
           owner: Azure
           repositories: avm
 
-      - name: Publish the complete Azure/avm test variable set
+      - name: Publish the Azure/avm module client-ID map
         shell: pwsh
         env:
           AVM_MONOREPO_VARIABLE_TOKEN: ${{ steps.monorepo-variable-token.outputs.token }}

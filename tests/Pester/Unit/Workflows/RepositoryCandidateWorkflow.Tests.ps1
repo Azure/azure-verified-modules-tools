@@ -92,6 +92,27 @@ Describe 'Repository sync candidate workflow' {
         }
     }
 
+    It 'scopes resolved controller ARM variables to the authoring integration job' {
+        $script:worker | Should -Match 'Resolve-BamiSyncConfig.ps1'
+        $script:worker | Should -Not -Match 'Resolve-BamiSyncConfig.ps1 -ExportArmEnvironment'
+        $authoring = Get-Content -LiteralPath (Join-Path $root '.github' 'workflows' 'ci-authoring.yml') -Raw
+        $authoring | Should -Match 'Resolve-BamiSyncConfig.ps1 -ExportArmEnvironment'
+    }
+
+    It 'reads BAMI variables through separate repo-scoped tokens before sync work' {
+        $script:worker | Should -Match 'id: bami-avm-variables-token'
+        $script:worker | Should -Match 'id: bami-bicep-variables-token'
+        $permissions = @([regex]::Matches(
+                $script:worker,
+                '(?m)^          INPUT_PERMISSION-ACTIONS-VARIABLES: (read|write)$'
+            ) | ForEach-Object { $_.Groups[1].Value })
+        $permissions | Should -Be @('read', 'read')
+        $script:worker | Should -Match '(?m)^          repositories: avm$'
+        $script:worker | Should -Match '(?m)^          repositories: bicep-registry-modules$'
+        $script:worker.IndexOf('Resolve BAMI sync configuration') |
+            Should -BeLessThan $script:worker.IndexOf('Run Terraform, reconcile repository settings')
+    }
+
     It 'uses one selected runtime and keeps forced file updates dispatch-only for <Scenario>' -TestCases @(
         @{ Scenario = 'schedule'; Event = 'schedule'; Runtime = 'gallery'; Compatible = $true; ForceInput = 'true'; ExpectedForce = $false }
         @{ Scenario = 'repository dispatch'; Event = 'repository_dispatch'; Runtime = 'gallery'; Compatible = $true; ForceInput = 'true'; ExpectedForce = $false }

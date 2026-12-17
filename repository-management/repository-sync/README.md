@@ -14,11 +14,12 @@ repo-sync state remains in the TME container.
 
 ## Authentication and configuration
 
-The identity and storage settings below are GitHub **`avm` environment variables**, not secrets.
+The state identity and storage settings below are GitHub **`avm` environment
+variables**, not secrets. BAMI inputs are read from the two consumer
+repositories and are not accepted from this environment.
 
 | Settings | Purpose |
 | --- | --- |
-| Eight `TEST_BAMI_*` values | BAMI identity provisioning and validated test settings |
 | `ARM_BACKEND_CLIENT_ID`, `ARM_BACKEND_TENANT_ID`, `ARM_BACKEND_SUBSCRIPTION_ID` | TME state-only identity |
 | `ARM_BACKEND_STORAGE_ACCOUNT_NAME`, `ARM_BACKEND_STORAGE_CONTAINER_NAME` | TME state location, selected with the state identity |
 
@@ -29,6 +30,14 @@ is required for normal BAMI sync. Direct calls to
 `Invoke-RepositorySync.ps1` must supply `stateTenantId`, `stateSubscriptionId`,
 `stateClientId`, `stateStorageAccountName`, and `stateContainerName`.
 Repository-creation mode continues to use a local backend without these values.
+
+Before OIDC or mutation, protected sync workflows mint read-only Actions
+Variables tokens scoped separately to `Azure/avm` and
+`Azure/bicep-registry-modules`. They read `TEST_BAMI_SYNC_CONFIG`, the shared
+`Azure/avm` tenant/pool variables, and the Bicep shared variables; exact keys,
+GUIDs, subscription pools, control bindings, and the derived HCI storage account
+are validated as one contract. Old Tools-environment `TEST_BAMI_*` values are
+not fallbacks.
 
 The sync script passes the complete backend configuration through `terraform init
 -backend-config`, together with Entra/OIDC authentication and disabled CLI/MSI
@@ -468,18 +477,19 @@ Do not turn it into an always-running migration framework.
    only the subject changes from `environment:tf-avm-ptn-example-repo` to
    `environment:avm-validation`. The Azure name, state address, and standalone
    trust must not change. After every module job in a protected-main apply, one
-   run-level job publishes `TEST_CLIENT_IDS`, `TEST_SUBSCRIPTION_IDS`, then
-   `ARM_TENANT_ID` in `Azure/avm` from the identities the module jobs verified,
-   and reads all three back. A partial run replaces only its modules' map
-   entries; a tenant or pool change requires a run covering every configured
-   test module. If a test module in the run was not verified, it publishes
+   run-level job publishes only `TEST_CLIENT_IDS` in `Azure/avm` from the
+   identities the module jobs verified and reads it back. The lifecycle-owned
+   `ARM_TENANT_ID` and `TEST_SUBSCRIPTION_IDS` must already match all verified
+   identities; sync never writes them. A partial run replaces only its modules'
+   map entries. If a test module in the run was not verified, it publishes
    nothing and fails. It skips publication when a newer apply covering the same
-   modules has started. Preview writes none of these.
+   modules has started. Preview writes nothing.
    Dependabot-triggered runs read these variables; only Actions secrets are
    withheld from them, so `Azure/avm` needs no Dependabot secret mirrors.
-   The AVM App must be installed on `Azure/avm` with Variables write access.
-   Create the shared `avm-validation` environment once if missing; do not set the
-   variables manually. Subsequent eligible sync applies carry tenant and pool refreshes.
+   The AVM App needs Actions Variables read and write on `Azure/avm`, plus
+   Actions Variables read on `Azure/bicep-registry-modules`.
+   Create the shared `avm-validation` environment once if missing; tenant and pool
+   refreshes belong to the BAMI lifecycle publication.
    Monorepo jobs require that pool variable without a secret fallback and reject
    `.env` overrides of workflow authentication.
    Keep the default OIDC template and `publish-approval` untouched. Pin the
@@ -640,8 +650,8 @@ The [ordinary root](terraform/main.tf) owns live BAMI objects at `module.bami[0]
 alongside `module.github`. GitHub repository/owner IDs feed federation, and
 the created identity's client ID feeds GitHub test settings through Terraform
 references. PowerShell and managed-file generation do not need to provision an
-identity first. The eight-field producer and five-field Bicep projection remain
-unchanged. This is not a shared state for all repositories.
+identity first. The control/shared projection remains validated as one contract. This is not a
+shared state for all repositories.
 The full BAMI input retains optional subscription tags. Actions test-pool
 variables and Dependabot secret mirrors receive only the ordered `General`
 projection, including legacy

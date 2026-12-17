@@ -343,9 +343,10 @@ Describe 'State identity wiring' {
             $workflow | Should -Match ('ARM_BACKEND_' + $name + '_ID: \$\{\{ vars\.ARM_BACKEND_' + $name + '_ID \}\}')
         }
         foreach ($name in @('TEST_BAMI_TENANT_ID', 'TEST_BAMI_CONTROLLER_CLIENT_ID', 'TEST_BAMI_ADMIN_SUBSCRIPTION_ID')) {
-            $syncStep | Should -Match ($name + ': \$\{\{ vars\.' + $name + ' \}\}')
             $syncStep | Should -Match ($name + '\s*=\s*\$env:' + $name + '\b')
         }
+        $worker | Should -Match 'Resolve-BamiSyncConfig.ps1'
+        $worker | Should -Not -Match 'vars\.TEST_BAMI_'
         $syncStep | Should -Match '-bamiSettings \$bamiSettings'
         $syncStep | Should -Not -Match '-(?:managementGroupId|testSubscriptionIds|identityResourceGroupName)\b'
         $worker | Should -Not -Match 'gh auth login'

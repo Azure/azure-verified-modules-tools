@@ -55,274 +55,25 @@ BeforeAll {
     }
 }
 
-Describe 'Bicep test tenant entry point with a synthetic bundle and mocked GitHub' -Tag Component {
-    BeforeEach {
-        foreach ($variableName in $script:sourceValues.Keys) {
-            [System.Environment]::SetEnvironmentVariable($variableName, $script:sourceValues[$variableName])
-        }
-        $env:GH_TOKEN = 'fixture-installation-token'
-        $env:AVM_OFFLINE = '0'
-        $env:AVM_APP_SLUG = 'azure-verified-modules'
-        $env:GITHUB_WORKSPACE = $script:root
-        $env:GITHUB_REPOSITORY = 'Azure/azure-verified-modules-tools'
-        $env:GITHUB_REF = 'refs/heads/main'
-        $env:GITHUB_EVENT_NAME = $null
-        $env:AVM_BAMI_TEST_TENANT_SYNC_ENABLED = $null
-        $env:PLAN_ONLY = $null
-        $env:BICEP_SYNC_PLAN_ONLY = $null
-        $script:entryState = @{
-            Variables = [ordered]@{
-                ARM_TENANT_ID = New-BicepEntryVariable -Name 'ARM_TENANT_ID' -Value 'legacy-value'
-                TEST_BAMI_CONTROLLER_CLIENT_ID = New-BicepEntryVariable -Name 'TEST_BAMI_CONTROLLER_CLIENT_ID' -Value 'existing-value-not-owned-by-this-sync'
-                TEST_BAMI_MODULE_PATHS = New-BicepEntryVariable -Name 'TEST_BAMI_MODULE_PATHS' -Value 'malformed-retired-selector'
-            }
-            WriteNames = [System.Collections.Generic.List[string]]::new()
-            LostExecutionResponse = $false
-            BlockedExecutable = Join-Path $TestDrive 'gh-must-never-start'
-        }
-        foreach ($name in @($script:sourceByTarget.Values) + @('TEST_SUBSCRIPTION_IDS', 'VALIDATE_SUBSCRIPTION_ID', 'ARM_MGMTGROUP_ID')) {
-            $script:entryState.Variables[$name] = New-BicepEntryVariable -Name $name -Value "old-$name"
-        }
-        $script:unmanagedNames = @($script:entryState.Variables.Keys)
-        $script:unmanagedBefore = @{}
-        foreach ($name in $script:unmanagedNames) {
-            $script:unmanagedBefore[$name] = $script:entryState.Variables[$name] | ConvertTo-Json -Compress
-        }
-        $entryState = $script:entryState
-        $newVariable = ${function:New-BicepEntryVariable}
-        Mock Import-Module {}
-        Mock Get-Command ({ [pscustomobject]@{ Source = $entryState.BlockedExecutable } }.GetNewClosure()) -ParameterFilter {
-            $Name -ceq 'gh' -and $CommandType -eq 'Application'
-        }
-        Mock Invoke-AvmProcess -ModuleName Avm.Authoring -MockWith ({
-            param($FilePath, $ArgumentList, $EnvVars, $StandardInputPath)
-            $FilePath | Should -BeExactly $entryState.BlockedExecutable
-            $ArgumentList[0] | Should -BeExactly 'api'
-            $ArgumentList[2] | Should -BeExactly 'github.com'
-            $EnvVars.GH_TOKEN | Should -BeExactly 'fixture-installation-token'
-            if ($ArgumentList[4] -ceq 'GET') {
-                $ArgumentList[11] | Should -BeExactly 'repos/Azure/bicep-registry-modules/actions/variables?per_page=100&page=1'
-                return [pscustomobject]@{
-                    ExitCode = 0
-                    StdOut = ConvertTo-Json -InputObject @{
-                        total_count = $entryState.Variables.Count
-                        variables = @($entryState.Variables.Values)
-                    } -Depth 10 -Compress
-                    StdErr = ''
-                }
-            }
-            $ArgumentList[4] | Should -BeIn @('POST', 'PATCH')
-            $ArgumentList[12] | Should -BeExactly '--raw-field'
-            $ArgumentList[13] | Should -Match '^name=(VALIDATE_|HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT$)'
-            $ArgumentList[14] | Should -BeExactly '--raw-field'
-            $ArgumentList[15] | Should -BeLike 'value=*'
-            $variableName = $ArgumentList[13].Substring(5)
-            $variableName | Should -BeIn @(
-                'VALIDATE_TENANT_ID', 'VALIDATE_CLIENT_ID', 'VALIDATE_SUBSCRIPTION_IDS',
-                'VALIDATE_MANAGEMENT_GROUP_ID', 'VALIDATE_PERSISTENT_SUBSCRIPTION_ID',
-                'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT',
-                'VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS', 'VALIDATE_MODULE_BILLING_SCOPES'
-            )
-            $entryState.WriteNames.Add($variableName)
-            $entryState.Variables[$variableName] = & $newVariable -Name $variableName `
-                -Value $ArgumentList[15].Substring(6) -Revision $entryState.WriteNames.Count
-            if ($entryState.LostExecutionResponse -and $variableName -ceq 'VALIDATE_SUBSCRIPTION_IDS') {
-                return [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'Response lost (HTTP 502)' }
-            }
-            [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
-        }.GetNewClosure())
-    }
+Describe 'Bicep module entry point contract' -Tag Component {
+    It 'accepts the resolved environment bundle and never exposes shared writes' {
+        $workflow = Get-Content -LiteralPath (Join-Path $script:root '.github' 'workflows' 'repository-management-bicep-sync.yml') -Raw
+        $entry = Get-Content -LiteralPath $script:entryPath -Raw
+        $adapter = Get-Content -LiteralPath (Join-Path $script:root 'repository-management' 'bicep-test-tenant-sync' 'scripts' 'lib' 'GitHubVariables.ps1') -Raw
 
-    AfterEach {
-        foreach ($variableName in $script:originalEnvironment.Keys) {
-            [System.Environment]::SetEnvironmentVariable($variableName, $script:originalEnvironment[$variableName])
-        }
-        foreach ($name in $script:unmanagedNames) {
-            @($script:entryState.WriteNames) | Should -Not -Contain $name
-            $script:entryState.Variables[$name] | ConvertTo-Json -Compress |
-                Should -BeExactly $script:unmanagedBefore[$name]
-        }
-    }
-
-    It 'plans <Mode> from any working directory without writing variables' -ForEach @(
-        @{ Mode = 'by default'; Options = @{} }
-        @{ Mode = 'with explicit PlanOnly'; Options = @{ PlanOnly = $true } }
-    ) {
-        Push-Location $TestDrive
-        try { $result = & $script:entryPath @Options | ConvertFrom-Json -AsHashtable }
-        finally { Pop-Location }
-        $result.Status | Should -BeExactly 'Planned'
-        $result.PlanOnly | Should -BeTrue
-        $result.ChangedNames | Should -HaveCount 8
-        $script:entryState.WriteNames | Should -HaveCount 0
-        Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter { $ArgumentList[4] -ceq 'GET' }
-    }
-
-    It 'publishes execution fields and the isolated cleanup target without touching unrelated variables' {
-        $result = & $script:entryPath -Apply | ConvertFrom-Json -AsHashtable
-        $result.Status | Should -BeExactly 'Published'
-        $script:entryState.WriteNames | Should -HaveCount 8
-        @($script:entryState.WriteNames) | Should -Not -Contain 'TEST_BAMI_MODULE_PATHS'
-        $script:entryState.Variables.TEST_BAMI_MODULE_PATHS.value |
-            Should -BeExactly 'malformed-retired-selector'
-        foreach ($variableName in @(
-            'VALIDATE_TENANT_ID', 'VALIDATE_CLIENT_ID',
-            'VALIDATE_MANAGEMENT_GROUP_ID', 'VALIDATE_PERSISTENT_SUBSCRIPTION_ID'
+        $workflow | Should -Match 'Resolve-BamiSyncConfig.ps1'
+        $workflow | Should -Not -Match 'vars\.TEST_BAMI_'
+        $entry | Should -Match 'TEST_BAMI_CONTROLLER_CLIENT_ID = \$env:TEST_BAMI_CONTROLLER_CLIENT_ID'
+        $adapter | Should -Not -Match "'VALIDATE_TENANT_ID'|'VALIDATE_SUBSCRIPTION_IDS'|'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT'"
+        foreach ($name in @(
+            'VALIDATE_MODULE_CLIENT_IDS',
+            'VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS',
+            'VALIDATE_MODULE_BILLING_SCOPES'
         )) {
-            $script:entryState.Variables[$variableName].value |
-                Should -BeExactly $script:sourceValues[$script:sourceByTarget[$variableName]]
+            $adapter | Should -Match ([regex]::Escape("'$name'"))
         }
-        $subscriptions = $script:entryState.Variables.VALIDATE_SUBSCRIPTION_IDS.value | ConvertFrom-Json -AsHashtable
-        $subscriptions | Should -HaveCount 28
-        @($subscriptions[0].Keys | Sort-Object) | Should -Be @('id', 'name', 'tag')
-        $script:entryState.Variables.HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT.value |
-            Should -Match '^sthcircp[0-9a-f]{13}$'
-        $script:entryState.Variables.ARM_TENANT_ID.value | Should -BeExactly 'legacy-value'
-        $script:entryState.Variables.TEST_BAMI_CONTROLLER_CLIENT_ID.value | Should -BeExactly 'existing-value-not-owned-by-this-sync'
-        $script:entryState.Variables.Contains('TEST_BAMI_ADMIN_SUBSCRIPTION_ID') | Should -BeFalse
-        $script:entryState.Variables.Contains('TEST_BAMI_IDENTITY_RESOURCE_GROUP_NAME') | Should -BeFalse
-        $result | ConvertTo-Json -Depth 5 | Should -Not -Match 'fixture-installation-token|11111111|22222222|33333333|rg-bami-test'
-    }
-
-    It 'makes no writes when execution values and the billing-scope variable already match' {
-        $null = & $script:entryPath -Apply
-        $script:entryState.WriteNames.Clear()
-        $script:entryState.Variables.TEST_BAMI_MODULE_PATHS.value = '[]'
-        $script:unmanagedBefore.TEST_BAMI_MODULE_PATHS =
-            $script:entryState.Variables.TEST_BAMI_MODULE_PATHS | ConvertTo-Json -Compress
-
-        $result = & $script:entryPath -Apply | ConvertFrom-Json -AsHashtable
-        $result.Status | Should -BeExactly 'NoChange'
-        $result.ChangedNames | Should -HaveCount 0
-        $script:entryState.WriteNames | Should -HaveCount 0
-        $script:entryState.Variables.TEST_BAMI_MODULE_PATHS.value | Should -BeExactly '[]'
-    }
-
-    It 'propagates tags from the real source environment through the workflow publication command' {
-        $null = & $script:entryPath -Apply
-        $script:entryState.WriteNames.Clear()
-        $pool = ConvertFrom-Json -InputObject $env:TEST_BAMI_SUBSCRIPTION_IDS -AsHashtable -NoEnumerate
-        $pool[0].tag = 'General'
-        $pool[1].tag = 'General'
-        $pool[2].tag = 'Azure Local'
-        $env:TEST_BAMI_SUBSCRIPTION_IDS = ConvertTo-Json -InputObject $pool -Depth 5 -Compress
-        $env:BICEP_SYNC_PLAN_ONLY = 'true'
-        $planned = & $script:workflowRun | ConvertFrom-Json -AsHashtable
-        $planned.Status | Should -BeExactly 'Planned'
-        $script:entryState.WriteNames | Should -HaveCount 0
-        $env:BICEP_SYNC_PLAN_ONLY = 'false'
-        $applied = & $script:workflowRun | ConvertFrom-Json -AsHashtable
-        $applied.Status | Should -BeExactly 'Published'
-        $applied.ChangedNames | Should -Be $planned.ChangedNames
-        @($applied.ChangedNames | Sort-Object) | Should -Be @(
-            'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT', 'VALIDATE_SUBSCRIPTION_IDS'
-        )
-        $script:entryState.WriteNames | Should -HaveCount 2
-        $published = ConvertFrom-Json -InputObject $script:entryState.Variables.VALIDATE_SUBSCRIPTION_IDS.value -AsHashtable -NoEnumerate
-        $published | Should -HaveCount 28
-        $published.id | Should -Be $pool.id
-        $published[0].tag | Should -BeExactly 'General'
-        $published[1].tag | Should -BeExactly 'General'
-        $published[2].tag | Should -BeExactly 'Azure Local'
-        $script:entryState.WriteNames.Clear()
-        (& $script:workflowRun | ConvertFrom-Json -AsHashtable).Status | Should -BeExactly 'NoChange'
-        $script:entryState.WriteNames | Should -HaveCount 0
-    }
-
-    It 'fills a missing execution field but refuses a conflicting present value without partial initialization' {
-        $script:entryState.Variables.VALIDATE_TENANT_ID = New-BicepEntryVariable `
-            -Name 'VALIDATE_TENANT_ID' -Value $script:sourceValues.TEST_BAMI_TENANT_ID
-        $result = & $script:entryPath -Apply | ConvertFrom-Json -AsHashtable
-        $result.Status | Should -BeExactly 'Published'
-        $script:entryState.WriteNames | Should -HaveCount 7
-        @($script:entryState.WriteNames) | Should -Not -Contain 'VALIDATE_TENANT_ID'
-
-        $script:entryState.WriteNames.Clear()
-        $script:entryState.Variables.Remove('VALIDATE_CLIENT_ID')
-        $script:entryState.Variables.VALIDATE_TENANT_ID.value = '77777777-7777-4777-8777-777777777777'
-        { & $script:entryPath -Apply } | Should -Throw '*Existing BAMI execution values cannot change*coordinated maintenance*'
-        $script:entryState.WriteNames | Should -HaveCount 0
-        $script:entryState.Variables.Contains('VALIDATE_CLIENT_ID') | Should -BeFalse
-    }
-
-    It 'publishes from the actual <EventName> workflow command with no inputs and retired flag <FlagState>' -ForEach @(
-        @{ EventName = 'schedule'; FlagState = 'absent'; LegacyFlag = $null }
-        @{ EventName = 'workflow_dispatch'; FlagState = 'absent'; LegacyFlag = $null }
-        @{ EventName = 'schedule'; FlagState = 'false'; LegacyFlag = 'false' }
-        @{ EventName = 'workflow_dispatch'; FlagState = 'false'; LegacyFlag = 'false' }
-    ) {
-        $env:GITHUB_EVENT_NAME = $EventName
-        $env:AVM_BAMI_TEST_TENANT_SYNC_ENABLED = $LegacyFlag
-        $env:PLAN_ONLY = if ($LegacyFlag) { 'true' } else { $null }
-        $result = & $script:workflowRun | ConvertFrom-Json -AsHashtable
-        $result.Status | Should -BeExactly 'Published'
-        $result.PlanOnly | Should -BeFalse
-        $result.Target | Should -BeExactly 'Azure/bicep-registry-modules'
-        $script:entryState.WriteNames | Should -HaveCount 8
-        @($script:entryState.WriteNames) | Should -Not -Contain 'TEST_BAMI_MODULE_PATHS'
-        $script:entryState.Variables.TEST_BAMI_MODULE_PATHS.value | Should -BeExactly 'malformed-retired-selector'
-        $script:entryState.Variables.ARM_TENANT_ID.value | Should -BeExactly 'legacy-value'
-        Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 19 -ParameterFilter { $ArgumentList[4] -ceq 'GET' }
-    }
-
-    It 'rejects an incorrect or missing App slug before the workflow can publish' -ForEach @(
-        'another-app', 'Azure-Verified-Modules', ''
-    ) {
-        $env:AVM_APP_SLUG = $_
-        { & $script:workflowRun } | Should -Throw '*not azure-verified-modules*'
-        Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-        $script:entryState.WriteNames | Should -HaveCount 0
-    }
-
-    It 'honors the actual workflow manual plan flag without initializing variables' {
-        $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
-        $env:BICEP_SYNC_PLAN_ONLY = 'true'
-        $result = & $script:workflowRun | ConvertFrom-Json -AsHashtable
-        $result.Status | Should -BeExactly 'Planned'
-        $result.PlanOnly | Should -BeTrue
-        $script:entryState.WriteNames | Should -HaveCount 0
-    }
-
-    It 'validates the workflow source bundle before reading or writing variables' {
-        $env:TEST_BAMI_TENANT_ID = 'invalid-tenant'
-        { & $script:workflowRun } | Should -Throw
-        Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-        $script:entryState.WriteNames | Should -HaveCount 0
-    }
-
-    It 'propagates WhatIf as a write-free preview' {
-        $result = & $script:entryPath -Apply -WhatIf | ConvertFrom-Json -AsHashtable
-        $result.Status | Should -BeExactly 'Preview'
-        $script:entryState.WriteNames | Should -HaveCount 0
-        Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter { $ArgumentList[4] -ceq 'GET' }
-    }
-
-    It 'validates all source values before any mocked API call at the entry point' {
-        $env:TEST_BAMI_CONTROLLER_CLIENT_ID = $env:TEST_BAMI_BICEP_CLIENT_ID
-        { & $script:entryPath -Apply } | Should -Throw
-        Should -Invoke Invoke-AvmProcess -ModuleName Avm.Authoring -Exactly 0
-        $script:entryState.WriteNames | Should -HaveCount 0
-    }
-
-    It 'does not turn a lost execution-variable response into a successful entry-point result' {
-        $script:entryState.LostExecutionResponse = $true
-        { & $script:entryPath -Apply } |
-            Should -Throw '*Readback confirms the requested execution value is present and other execution values are unchanged*'
-        $script:entryState.WriteNames | Should -HaveCount 5
-        $script:entryState.Variables.TEST_BAMI_MODULE_PATHS.value |
-            Should -BeExactly 'malformed-retired-selector'
-        $expectedSubscriptions = @(
-            $script:sourceValues.TEST_BAMI_SUBSCRIPTION_IDS | ConvertFrom-Json | ForEach-Object {
-                $entry = [ordered]@{ name = $_.name; id = $_.id }
-                if ($_.PSObject.Properties.Name -ccontains 'tag') { $entry.tag = $_.tag }
-                $entry
-            }
-        )
-        $script:entryState.Variables.VALIDATE_SUBSCRIPTION_IDS.value |
-            Should -BeExactly (ConvertTo-Json -InputObject $expectedSubscriptions -Compress)
     }
 }
-
 Describe 'Bicep variable readback across a real process boundary' -Tag Component {
     BeforeAll {
         . (Join-Path $script:root 'repository-management' 'repository-sync' 'scripts' 'lib' 'RetryHelpers.ps1')
@@ -364,16 +115,18 @@ if ($method -ceq 'GET') {
     $response = @{ total_count = $variables.Count; variables = $variables }
 }
 elseif ($method -cin @('POST', 'PATCH')) {
-    if ($method -ceq 'PATCH') { $endpoint += '/VALIDATE_SUBSCRIPTION_IDS' }
-    if ($arguments.Count -ne 16 -or $arguments[11] -cne $endpoint -or
-        $arguments[12] -cne '--raw-field' -or $arguments[13] -cne 'name=VALIDATE_SUBSCRIPTION_IDS' -or
-        $arguments[14] -cne '--raw-field' -or -not $arguments[15].StartsWith('value=')) { throw 'Unexpected write.' }
+    if ($method -ceq 'PATCH') { $endpoint += '/VALIDATE_MODULE_CLIENT_IDS' }
+    if ($arguments.Count -ne 14 -or $arguments[11] -cne $endpoint -or
+        $arguments[12] -cne '--input') { throw 'Unexpected write.' }
+    $request = Get-Content -LiteralPath $arguments[13] -Raw | ConvertFrom-Json -AsHashtable
+    if ($request.name -cne 'VALIDATE_MODULE_CLIENT_IDS') { throw 'Unexpected variable name.' }
     $state.Writes++
     $state.Request = $arguments
+    $state.RequestValue = $request.value
     $state.Previous = $state.Variable
     $state.Variable = @{
-        name = 'VALIDATE_SUBSCRIPTION_IDS'
-        value = $arguments[15].Substring(6)
+        name = 'VALIDATE_MODULE_CLIENT_IDS'
+        value = $request.value
         created_at = if ($null -ne $state.Previous) { $state.Previous.created_at } else { '2026-09-24T00:00:00Z' }
         updated_at = '2026-09-24T00:00:00Z'
     }
@@ -406,13 +159,13 @@ if ($method -ceq 'GET') { $response | ConvertTo-Json -Depth 10 -Compress }
         }
     }
 
-    It 'preserves all 28 JSON objects through a real <Method> process and delayed collection readback' -ForEach @(
+    It 'preserves the complete module map through a real <Method> process and delayed collection readback' -ForEach @(
         @{ Method = 'POST' }
         @{ Method = 'PATCH' }
     ) {
-        $value = $script:sourceValues.TEST_BAMI_SUBSCRIPTION_IDS
+        $value = '{"avm/res/fabric/capacity":"10000000-0000-4000-8000-000000000016"}'
         $state = @{
-            Variable = if ($Method -ceq 'PATCH') { New-BicepEntryVariable -Name 'VALIDATE_SUBSCRIPTION_IDS' -Value $value.Replace('bami-sub-1"', 'previous-sub-1"') } else { $null }
+            Variable = if ($Method -ceq 'PATCH') { New-BicepEntryVariable -Name 'VALIDATE_MODULE_CLIENT_IDS' -Value '{"avm/res/fabric/capacity":"10000000-0000-4000-8000-000000000006"}' } else { $null }
             Previous = $null
             Writes = 0
             Reads = 0
@@ -421,14 +174,14 @@ if ($method -ceq 'GET') { $response | ConvertTo-Json -Depth 10 -Compress }
         }
         $state | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:boundaryStatePath -Encoding utf8NoBOM
         $expected = Get-AvmBicepTestTenantSnapshot
-        $actual = Set-AvmBicepTestTenantVariable -Expected $expected -Name 'VALIDATE_SUBSCRIPTION_IDS' -Value $value
-        $actual.VALIDATE_SUBSCRIPTION_IDS.Value | Should -BeExactly $value
-        @($actual.VALIDATE_SUBSCRIPTION_IDS.Value | ConvertFrom-Json) | Should -HaveCount 28
-        $actual.Count | Should -Be 9
+        $actual = Set-AvmBicepTestTenantVariable -Expected $expected -Name 'VALIDATE_MODULE_CLIENT_IDS' -Value $value
+        $actual.VALIDATE_MODULE_CLIENT_IDS.Value | Should -BeExactly $value
+        ($actual.VALIDATE_MODULE_CLIENT_IDS.Value | ConvertFrom-Json -AsHashtable).Count | Should -Be 1
+        $actual.Count | Should -Be 3
         $actual.Contains('TEST_BAMI_MODULE_PATHS') | Should -BeFalse
         $state = Get-Content -LiteralPath $script:boundaryStatePath -Raw | ConvertFrom-Json -AsHashtable
         $state.Request[4] | Should -BeExactly $Method
-        $state.Request[15] | Should -BeExactly "value=$value"
+        $state.RequestValue | Should -BeExactly $value
         $state.Writes | Should -Be 1
         $state.Reads | Should -Be 4
         $state.Readbacks | Should -Be 2
