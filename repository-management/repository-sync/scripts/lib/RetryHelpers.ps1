@@ -180,8 +180,8 @@ function Clear-TerraformStateLock {
         }
         $workflow = '.github/workflows/repository-management-sync.yml'
     }
-    elseif ($blobName -ceq 'bicep-module-identities.tfstate' -and
-        $repository -ceq 'Azure/bicep-registry-modules') {
+    elseif (($blobName -ceq 'bicep-module-identities.tfstate' -and $repository -ceq 'Azure/bicep-registry-modules') -or
+        ($blobName -ceq 'terraform-module-identities.tfstate' -and $repository -ceq 'Azure/avm')) {
         $workflow = '.github/workflows/repository-management-monorepo-identities.yml'
     }
     else {

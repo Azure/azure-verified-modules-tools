@@ -230,6 +230,17 @@
       "modules": ["bp/*"]
     },
     {
+      "name": "terraform-monorepo-default",
+      "repositories": [],
+      "order": -1,
+      "testTenant": "bami",
+      "entraGroups": [
+        "avm-test-entra-readers",
+        "avm-test-management-group-owners"
+      ],
+      "modules": ["tf/*"]
+    },
+    {
       "name": "subscription-vending-identity-bicep-owner",
       "repositories": [],
       "entraGroups": [

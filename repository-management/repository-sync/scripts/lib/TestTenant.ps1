@@ -601,18 +601,32 @@ function Assert-AvmExternalFederatedCredential {
 
 function Get-AvmTerraformMonorepoFederation {
     param(
-        [Parameter(Mandatory)] [string] $ModuleId,
+        [Parameter(Mandatory, ParameterSetName = 'Legacy')] [string] $ModuleId,
+        [Parameter(Mandatory, ParameterSetName = 'Path')] [string] $ModulePath,
         [Parameter(Mandatory)] [string] $IdentityName,
         [Parameter(Mandatory)] [ValidatePattern('^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$')] [string] $Repository,
         [Parameter(Mandatory)] [string] $RepositoryId,
         [Parameter(Mandatory)] [string] $OwnerId
     )
 
-    if ($ModuleId -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$' -or
-        $RepositoryId -cnotmatch '^[1-9][0-9]*$' -or $OwnerId -cnotmatch '^[1-9][0-9]*$') {
+    if ($RepositoryId -cnotmatch '^[1-9][0-9]*$' -or $OwnerId -cnotmatch '^[1-9][0-9]*$') {
         throw [System.ArgumentException]::new('Monorepo federation requires the exact module and immutable GitHub IDs.')
     }
-    $credentialKey = "tf-$ModuleId"
+    if ($PSCmdlet.ParameterSetName -ceq 'Path') {
+        if ($Repository -cne 'Azure/avm' -or $ModulePath -cnotlike 'tf/*' -or
+            $IdentityName -cne (Get-AvmTestIdentityName -ModulePath $ModulePath)) {
+            throw [ArgumentException]::new('Terraform monorepo federation must bind the path-owned identity in Azure/avm.')
+        }
+        $credentialKey = 'avm-validation'
+        $moduleAddress = "module.bicep[`"$ModulePath`"]"
+    }
+    else {
+        if ($ModuleId -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$') {
+            throw [ArgumentException]::new('Monorepo federation requires the exact module and immutable GitHub IDs.')
+        }
+        $credentialKey = "tf-$ModuleId"
+        $moduleAddress = 'module.bami[0]'
+    }
     $name = "$IdentityName-fic-mm-$credentialKey"
     $owner, $repoName = $Repository.Split('/')
     $subject = "repo:$owner@$OwnerId/$repoName@${RepositoryId}:environment:avm-validation"
@@ -623,7 +637,7 @@ function Get-AvmTerraformMonorepoFederation {
         "claims['repository_owner_id'] eq '$OwnerId'"
     ) -join ' and '
     return @{
-        Address = "module.bami[0].azapi_resource.federated_credentials[`"monorepo-$credentialKey`"]"
+        Address = "$moduleAddress.azapi_resource.federated_credentials[`"monorepo-$credentialKey`"]"
         Kind = 'monorepo'
         Name = $name
         LegacyName = $name
@@ -644,7 +658,7 @@ function Assert-AvmBamiIdentityPlan {
         [Parameter(Mandatory)] [string] $RepositorySyncRepositoryId,
         [string] $JobWorkflowPath,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $EntraGroupNames,
-        [ValidatePattern('^module\.(azure|bami\[0\]|bicep\["avm/(res|ptn|utl)/[a-z0-9-]+/[a-z0-9-]+"\])$')]
+        [ValidatePattern('^module\.(?:azure|bami\[0\]|bicep\["(?:avm/(?:res|ptn|utl)/[a-z0-9-]+/[a-z0-9-]+|tf/(?:res/[a-z0-9-]+/|(?:ptn|utl)/)[a-z0-9-]+)"\])$')]
         [string] $ModuleAddress = 'module.azure',
         [string] $IdentityName,
         [string] $WorkflowRef,
@@ -659,6 +673,8 @@ function Assert-AvmBamiIdentityPlan {
 
     $Settings = Get-AvmBamiSettings -Values $Settings
     $EntraGroupNames = ConvertTo-AvmEntraGroupNames -Names $EntraGroupNames
+    $moduleMatch = [regex]::Match($ModuleAddress, '^module\.bicep\["([^"]+)"\]$')
+    $terraformPath = $moduleMatch.Success -and $moduleMatch.Groups[1].Value -clike 'tf/*'
     if ($IncludeMainWorkflow -and -not $JobWorkflowPath) {
         throw [System.ArgumentException]::new('Module federation requires a reusable workflow path.')
     }
@@ -666,6 +682,9 @@ function Assert-AvmBamiIdentityPlan {
         throw [System.ArgumentException]::new('Caller federation must bind the configured repository.')
     }
     if ($null -ne $ExistingIdentity) {
+        if ($terraformPath) {
+            throw [ArgumentException]::new('Terraform path identities cannot adopt an external identity.')
+        }
         if ($TerraformMonorepoFederation.Count -gt 0) {
             throw [System.ArgumentException]::new('Terraform monorepo federation requires a dedicated repository identity.')
         }
@@ -677,7 +696,15 @@ function Assert-AvmBamiIdentityPlan {
             -Environments ($IncludeMainWorkflow ? $Environments : @())
         return
     }
-    $moduleMatch = [regex]::Match($ModuleAddress, '^module\.bicep\["([^"]+)"\]$')
+    if ($terraformPath) {
+        if ($IncludeMainWorkflow -or $BicepRegistryFederation -or $TerraformMonorepoFederation.Count) {
+            throw [ArgumentException]::new('Terraform path identities accept only their dedicated monorepo federation.')
+        }
+        $path = $moduleMatch.Groups[1].Value
+        $TerraformMonorepoFederation = @(Get-AvmTerraformMonorepoFederation -ModulePath $path `
+                -IdentityName (Get-AvmTestIdentityName -ModulePath $path) -Repository $Repository `
+                -RepositoryId $RepositoryId -OwnerId $RepositoryOwnerId)
+    }
     if ($BicepRegistryFederation -and (-not $moduleMatch.Success -or $Repository -cne 'Azure/bicep-registry-modules' -or
         $Environments.Count -ne 1 -or $Environments[0] -cne 'avm-validation')) {
         throw [System.ArgumentException]::new('Registry environment federation is restricted to dedicated Bicep module identities in avm-validation.')
@@ -704,7 +731,8 @@ function Assert-AvmBamiIdentityPlan {
         $key = ConvertTo-Json -InputObject $groupName -Compress
         $membershipNames["$ModuleAddress.azuread_group_member.test_permissions[$key]"] = $groupName
     }
-    $allowed = @($identityAddress, $validationCredentialAddress)
+    $allowed = @($identityAddress)
+    if (-not $terraformPath) { $allowed += $validationCredentialAddress }
     $allowed += @($TerraformMonorepoFederation | ForEach-Object { $_.Address })
     if ($BicepRegistryFederation) { $allowed += @($registryCredentialAddress, $restrictedRegistryAddress) }
     if ($IncludeMainWorkflow) {
@@ -729,13 +757,13 @@ function Assert-AvmBamiIdentityPlan {
     }
     $nameArguments = @{ Repository = $Repository }
     if ($moduleMatch.Success) {
-        if ($Repository -cne 'Azure/bicep-registry-modules') {
+        if (-not $terraformPath -and $Repository -cne 'Azure/bicep-registry-modules') {
             throw [System.ArgumentException]::new('Bicep module identities must belong to the registry repository.')
         }
         $nameArguments = @{ ModulePath = $moduleMatch.Groups[1].Value }
     }
     $name = Get-AvmTestIdentityName @nameArguments
-    $previousName = Get-AvmTestIdentityName @nameArguments -Legacy
+    $previousName = if (-not $terraformPath) { Get-AvmTestIdentityName @nameArguments -Legacy }
     if ($IdentityName -and $IdentityName -cne $name) {
         throw [System.ArgumentException]::new('The identity override must match the computed dedicated test identity name.')
     }
@@ -925,16 +953,18 @@ function Assert-AvmBamiIdentityPlan {
             }
         }
     }
-    $federation[$validationCredentialAddress] = @{
-        Kind = 'validation'
-        Name = "$name-fic-v-avm-validation"
-        LegacyName = "$name-avm-validation"
-        Expression = Get-AvmBamiFederationExpression `
-            -SubjectPattern "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositorySyncRepositoryId}:environment:avm-validation" `
-            -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositorySyncRepositoryId
-        LegacySubjectPattern = '\A' + [regex]::Escape(
-            "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositorySyncRepositoryId}:environment:avm-validation"
-        ) + '\z'
+    if (-not $terraformPath) {
+        $federation[$validationCredentialAddress] = @{
+            Kind = 'validation'
+            Name = "$name-fic-v-avm-validation"
+            LegacyName = "$name-avm-validation"
+            Expression = Get-AvmBamiFederationExpression `
+                -SubjectPattern "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositorySyncRepositoryId}:environment:avm-validation" `
+                -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositorySyncRepositoryId
+            LegacySubjectPattern = '\A' + [regex]::Escape(
+                "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositorySyncRepositoryId}:environment:avm-validation"
+            ) + '\z'
+        }
     }
     if ($BicepRegistryFederation) {
         $registry = Get-AvmBicepRegistryFederation -IdentityName $name -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId
@@ -948,8 +978,10 @@ function Assert-AvmBamiIdentityPlan {
                 "$ModuleAddress.azapi_resource.federated_credentials[`"module-$environment`"]"
         }
     }
-    $legacyFederation["$ModuleAddress.azapi_resource.validation_federated_credential[0]"] = $validationCredentialAddress
-    $legacyFederation["$ModuleAddress.azapi_resource.validation_federated_credential"] = $validationCredentialAddress
+    if (-not $terraformPath) {
+        $legacyFederation["$ModuleAddress.azapi_resource.validation_federated_credential[0]"] = $validationCredentialAddress
+        $legacyFederation["$ModuleAddress.azapi_resource.validation_federated_credential"] = $validationCredentialAddress
+    }
     if ($BicepRegistryFederation) {
         $legacyFederation["$ModuleAddress.azapi_resource.bicep_registry_federated_credential[0]"] = $registryCredentialAddress
     }
@@ -993,7 +1025,7 @@ function Assert-AvmBamiIdentityPlan {
                 -AllowLegacy:($side.Previous -and $federation[$address].Kind -cnotin @('monorepo', 'registry-workflow'))
             if (-not $isValidModuleFederation -and $side.Previous -and
                 $federation[$address].Kind -ceq 'monorepo' -and
-                (@($credentialChange['actions']) -join ',') -ceq 'update') {
+                -not $terraformPath -and (@($credentialChange['actions']) -join ',') -ceq 'update') {
                 $isValidModuleFederation = Test-AvmBamiModuleFederation -Values $values `
                     -Expression $federation[$address].PreviousExpression
             }
@@ -1016,7 +1048,7 @@ function Assert-AvmBamiIdentityPlan {
     foreach ($change in $changes.Values) {
         $actions = @($change['change']['actions'])
         $before = $change['change']['before']
-        if ($moduleMatch.Success -and $null -ne $beforeIdentity -and
+        if ($moduleMatch.Success -and -not $terraformPath -and $null -ne $beforeIdentity -and
             (Test-AvmRetiredBicepFederationChange -Change $change -ModuleAddress $ModuleAddress `
                 -ModulePath $moduleMatch.Groups[1].Value -IdentityName ($renaming ? $previousName : $name) `
                 -IdentityId $previousIdentityId -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId)) { continue }

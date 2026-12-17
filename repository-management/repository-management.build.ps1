@@ -316,6 +316,22 @@ task 'test-tenant-terraform' {
                     $modules = Resolve-AvmBicepModuleSettings -ModulePaths @('avm/res/fabric/capacity', 'avm/res/storage/storage-account') -Configuration $bicepConfig
                     $settings = Get-AvmBamiSettings -Values (New-AvmTestBamiSettings)
                     Assert-AvmBicepIdentityPlan -Plan $candidatePlan -Settings $settings -Modules $modules -Context (New-AvmTestBicepIdentityContext)
+                    $terraformPlans = @($events | Where-Object {
+                            $_['type'] -ceq 'test_plan' -and $_['@testrun'] -ceq 'terraform_monorepo_uses_dedicated_path_federation'
+                        })
+                    if ($terraformPlans.Count -ne 1) {
+                        throw [IO.InvalidDataException]::new('Expected one mocked Terraform monorepo identity plan.')
+                    }
+                    $terraformPlan = $terraformPlans[0]['test_plan']
+                    $path = 'tf/utl/sample'
+                    if (-not $terraformPlan.Contains('planned_values')) {
+                        $contract = $terraformPlan['output_changes']['test_group_contract']['after'][$path]
+                        $terraformPlan = ConvertFrom-AvmTestTerraformPlan -Plan $terraformPlan `
+                            -GroupContracts @{ "module.bicep[`"$path`"]" = $contract }
+                    }
+                    $context = [pscustomobject]@{ RepositoryId = '123'; OrganizationId = '456'; ToolsRepositoryId = '789' }
+                    Assert-AvmBicepIdentityPlan -Plan $terraformPlan -Settings $settings -Modules @{ $path = @() } `
+                        -Context $context -Repository 'Azure/avm'
                     $applied = @($events | Where-Object {
                         $_['type'] -ceq 'test_state' -and $_['@testrun'] -ceq 'one_apply_returns_the_complete_module_mapping'
                     })

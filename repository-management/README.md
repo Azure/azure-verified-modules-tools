@@ -375,17 +375,23 @@ the Tools-controller credential as the Bicep execution identity.
 
 Bicep Sync reconciles the execution Variables every four hours from 02:18 UTC.
 Monorepo Identities retains the four-hour schedule from 02:33 UTC and
-provisions Bicep module identities only; it publishes their mapping after a
-successful apply. Both scheduled workflows apply from trusted Tools `main`
+publishes the Bicep module mapping after a successful apply. Its Terraform
+matrix entry plans against a separate `terraform-module-identities.tfstate`
+blob on the same backend. It verifies tracked root `metadata.json` on protected
+Azure/avm `main` and additions in open same-repository PRs. During rollout the
+Terraform entry is plan-only, with guarded stale lease recovery but no state
+rotation. Repository sync still owns `TEST_CLIENT_IDS`. Terraform folder groups
+cannot opt into `azureLocalEnvironment` until that identity path supports it.
+Bicep schedules apply from trusted Tools `main`
 and share a concurrency group, so their writes cannot overlap. Manual
 dispatch for each defaults `plan_only` to `true`; clear it only for an
-approved apply. No consumer cutover is performed.
+approved Bicep apply.
 The App must separately be approved for Actions Variables (`actions_variables: write`) on
 `Azure/bicep-registry-modules`. Its variable token has no content, secret,
 workflow, or pull-request write permission.
 The pinned action's [generic permission-input parser](https://github.com/actions/create-github-app-token/blob/bcd2ba49218906704ab6c1aa796996da409d3eb1/lib/get-permissions-from-inputs.js)
 maps the step-local `INPUT_PERMISSION-ACTIONS-VARIABLES: write` environment
-entry to `actions_variables: write`. Both token steps use this explicit path
+entry to `actions_variables: write`. These token steps use this explicit path
 because the pinned action's manifest omits the corresponding `with` input.
 This avoids unsupported-input warnings without granting general Actions write
 access or inheriting all App permissions. Preserve this parser behavior when

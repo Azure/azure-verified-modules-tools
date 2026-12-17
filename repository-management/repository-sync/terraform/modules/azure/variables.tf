@@ -43,7 +43,7 @@ variable "identity_resource_group_name" {
 
 variable "identity_name" {
   type        = string
-  description = "Optional dedicated Bicep module identity name; Terraform names use id-test-terraform- and the repository stem with reserved windows replaced by w5s."
+  description = "Explicit path-based monorepo identity name. Standalone Terraform falls back to its repository-based name."
   default     = null
 
   validation {
@@ -127,6 +127,13 @@ variable "github_repository_environment_names" {
     ])
     error_message = "Environment suffixes must keep canonical federated credential names within 120 characters and subject comparands within 128 characters."
   }
+}
+
+variable "validation_federation_enabled" {
+  type        = bool
+  description = "Allow the Tools repository validation environment to authenticate."
+  default     = true
+  nullable    = false
 }
 
 variable "github_monorepo_repository_id" {

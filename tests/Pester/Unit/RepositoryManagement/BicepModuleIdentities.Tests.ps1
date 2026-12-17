@@ -292,8 +292,8 @@ Describe 'Bicep retirement inventory verification' {
         $directory = Join-Path $script:sourceRoot 'avm' 'res' 'storage' 'storage-account'
         $null = New-Item -ItemType Directory -Path $directory -Force
         [IO.File]::WriteAllText((Join-Path $directory 'metadata.json'), '')
-        $script:tree = 'avm/res/storage/storage-account/metadata.json'
         $script:head = 'a' * 40
+        $script:tree = "100644 blob $script:head`tavm/res/storage/storage-account/metadata.json"
         $script:remoteHead = $script:head
         Mock Invoke-RepositoryGit {
             param($Arguments)
@@ -317,7 +317,7 @@ Describe 'Bicep retirement inventory verification' {
     }
 
     It 'rejects a partial checkout before identity retirement' {
-        $script:tree += "`navm/res/missing/module/metadata.json"
+        $script:tree += "`n100644 blob $script:head`tavm/res/missing/module/metadata.json"
         { Assert-AvmBicepSourceInventory -BicepRoot $script:sourceRoot -MainModulePaths @('avm/res/storage/storage-account') } |
             Should -Throw '*complete trusted Git tree*'
     }
@@ -329,6 +329,23 @@ Describe 'Bicep retirement inventory verification' {
         $script:remoteHead = $script:head
         { Assert-AvmBicepSourceInventory -BicepRoot $script:sourceRoot -MainModulePaths @('avm/res/new/module') } |
             Should -Throw '*complete trusted Git tree*'
+    }
+
+    It 'requires regular tracked Terraform metadata on protected main' {
+        $directory = New-Item -ItemType Directory -Path (Join-Path $script:sourceRoot 'tf' 'ptn' 'sample') -Force
+        [IO.File]::WriteAllText((Join-Path $directory.FullName 'metadata.json'), '{}')
+        $script:tree = "100644 blob $script:head`ttf/ptn/sample/metadata.json"
+        $script:protected = $true
+        Mock Invoke-RepositoryGitHubApi {
+            [pscustomobject]@{ name = 'main'; protected = $script:protected; commit = @{ sha = $script:head } }
+        } -ParameterFilter { $Endpoint -ceq 'repos/Azure/avm/branches/main' }
+        $parameters = @{ BicepRoot = $script:sourceRoot; MainModulePaths = @('tf/ptn/sample'); Repository = 'Azure/avm' }
+        { Assert-AvmBicepSourceInventory @parameters } | Should -Not -Throw
+        $script:protected = $false
+        { Assert-AvmBicepSourceInventory @parameters } | Should -Throw '*current trusted main commit*'
+        $script:protected = $true
+        $script:tree = $script:tree.Replace('100644', '120000')
+        { Assert-AvmBicepSourceInventory @parameters } | Should -Throw '*complete trusted Git tree*'
     }
 }
 
@@ -342,9 +359,81 @@ Describe 'Monorepo metadata discovery' {
         (Get-AvmMonorepoModuleMetadataPath -RepositoryRoot $TestDrive -ModuleRoot tf) |
             Should -Be @('tf/res/test/resource', 'tf/utl/tool')
     }
+
+    It 'uses Terraform folder groups without inheriting repository or Bicep groups' {
+        $config = @{
+            repositoryGroups = @(
+                @{ name = 'repository'; repositories = @('*'); entraGroups = @('standalone') }
+                @{ name = 'bicep'; modules = @('bp/*'); entraGroups = @('bicep-only') }
+                @{ name = 'terraform'; order = -1; modules = @('tf/*'); testTenant = 'bami'; entraGroups = @('base') }
+                @{ name = 'storage'; modules = @('tf/res/test/resource'); entraGroups = @('storage') }
+            )
+        }
+        $resolved = Resolve-AvmBicepModuleSettings -ModulePaths @('tf/res/test/resource', 'tf/utl/tool') -Configuration $config
+        $resolved['tf/res/test/resource'] | Should -Be @('base', 'storage')
+        $resolved['tf/utl/tool'] | Should -Be @('base')
+    }
+
+    It 'rejects Azure Local settings on Terraform folders instead of provisioning without them' {
+        $config = @{
+            repositoryGroups = @(
+                @{ name = 'terraform'; order = -1; modules = @('tf/*'); testTenant = 'bami' }
+                @{ name = 'fixture'; modules = @('tf/res/test/resource'); azureLocalEnvironment = 'consumer' }
+            )
+        }
+        { Resolve-AvmBicepModuleSettings -ModulePaths @('tf/res/test/resource') -Configuration $config } |
+            Should -Throw "*do not yet support azureLocalEnvironment for 'tf/res/test/resource'*"
+    }
+
+    It 'does not truncate or ambiguously flatten Terraform identities' {
+        Get-AvmTestIdentityName -ModulePath 'tf/ptn/example-repo' | Should -BeExactly 'id-test-terraform-tf-ptn-example-repo'
+        { Get-AvmTestIdentityName -ModulePath ('tf/utl/' + ('a' * 66)) } | Should -Throw '*never truncated*'
+        $config = @{ repositoryGroups = @(@{ name = 'terraform'; modules = @('tf/*'); testTenant = 'bami' }) }
+        { Resolve-AvmBicepModuleSettings -ModulePaths @('tf/res/a-b/c', 'tf/res/a/b-c') -Configuration $config } |
+            Should -Throw '*generated identity names must be unique*'
+    }
 }
 
-Describe 'Bicep module additions in open pull requests' {
+Describe 'Terraform monorepo identity plan guard' {
+    BeforeEach {
+        $script:path = 'tf/utl/sample'
+        $script:name = 'id-test-terraform-tf-utl-sample'
+        $script:address = "module.bicep[`"$script:path`"]"
+        $script:context = [pscustomobject]@{ RepositoryId = '123'; OrganizationId = '456'; ToolsRepositoryId = '789' }
+        $script:settings = New-AvmTestBamiSettings
+        $script:plan = New-AvmTestBamiPlan -KnownClient -ModuleAddress $script:address -IdentityName $script:name `
+            -RepositoryId '123' -RepositoryOwnerId '456' -RepositorySyncRepositoryId '789' -IncludeMainWorkflow:$false -GroupNames @()
+        $ficName = "$script:name-fic-mm-avm-validation"
+        $script:fic = (@($plan.resource_changes | Where-Object address -CLike '*federated_credentials*'))[0]
+        $ficResource = (@($plan.planned_values.root_module.child_modules[0].resources | Where-Object address -CEQ $fic.address))[0]
+        $fic.address = $ficResource.address = "$script:address.azapi_resource.federated_credentials[`"monorepo-avm-validation`"]"
+        foreach ($values in @($fic.change.before, $fic.change.after, $ficResource.values)) {
+            $values.name = $ficName
+            $values.id = "$($values.parent_id)/federatedIdentityCredentials/$ficName"
+            $values.body.properties.claimsMatchingExpression.value = "claims['sub'] eq 'repo:Azure@456/avm@123:environment:avm-validation' and claims['job_workflow_ref'] matches 'Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-*.yml@*' and claims['repository_id'] eq '123' and claims['repository_owner_id'] eq '456'"
+        }
+    }
+
+    It 'allows only the path identity and exact Terraform reusable-workflow federation' {
+        $inputs = @{ Plan = $plan; Settings = $settings; Modules = @{ $path = @() }; Context = $context; Repository = 'Azure/avm' }
+        { Assert-AvmBicepIdentityPlan @inputs } | Should -Not -Throw
+        $fic.change.after.body.properties.claimsMatchingExpression.value = $fic.change.after.body.properties.claimsMatchingExpression.value.Replace('terraform-monorepo-', '')
+        { Assert-AvmBicepIdentityPlan @inputs } | Should -Throw '*exact repository, environment, workflow, and identity binding*'
+    }
+
+    It 'validates the owned identity and its one exact federation before retiring a removed path' {
+        foreach ($resource in $plan.resource_changes) {
+            $resource.change.actions = @('delete')
+            $resource.change.after = $null
+        }
+        $inputs = @{ Plan = $plan; Settings = $settings; Modules = @{}; MainModulePaths = @(); Context = $context; Repository = 'Azure/avm' }
+        (Get-AvmBicepModuleRetirements @inputs).Keys | Should -Be $path
+        $fic.change.before.body.properties.claimsMatchingExpression.value = $fic.change.before.body.properties.claimsMatchingExpression.value.Replace('terraform-monorepo-', '')
+        { Get-AvmBicepModuleRetirements @inputs } | Should -Throw '*foreign or widened federation*'
+    }
+}
+
+Describe 'Monorepo module additions in open pull requests' {
     BeforeEach {
         $script:pullRequests = @()
         $script:pullRequestFiles = @{}
@@ -352,16 +441,18 @@ Describe 'Bicep module additions in open pull requests' {
         $script:detailCalls = 0
         $script:changedHead = $false
         $script:metadataMode = '100644'
+        $script:targetRepository = 'Azure/bicep-registry-modules'
+        $script:previewPath = 'avm/res/new/service'
         $script:pullRequestApiCalls = [System.Collections.Generic.List[string]]::new()
         Mock Invoke-RepositoryGitHubApi {
             param($Endpoint)
             $script:pullRequestApiCalls.Add($Endpoint)
-            if ($Endpoint -ceq 'repos/Azure/bicep-registry-modules/pulls?state=open&per_page=100&page=1') {
+            if ($Endpoint -ceq "repos/$script:targetRepository/pulls?state=open&per_page=100&page=1") {
                 return ($script:pullRequests | ConvertTo-Json -Depth 20 | ConvertFrom-Json)
             }
             if ($Endpoint -cmatch '/git/trees/[a-f0-9]{40}\?recursive=1$') {
                 return [pscustomobject]@{ truncated = $false; tree = @(
-                    [pscustomobject]@{ path = 'avm/res/new/service/metadata.json'; mode = $script:metadataMode; type = 'blob' }
+                    [pscustomobject]@{ path = "$script:previewPath/metadata.json"; mode = $script:metadataMode; type = 'blob' }
                 ) }
             }
             $detailMatch = [regex]::Match($Endpoint, 'pulls/([0-9]+)$')
@@ -381,13 +472,17 @@ Describe 'Bicep module additions in open pull requests' {
         }
     }
 
-    It 'collects new module roots from open same-repository PRs only for regular metadata (<Mode>)' -ForEach @(
-        @{ Mode = '100644'; Expected = @('12', '14') }
-        @{ Mode = '120000'; Expected = @() }
+    It 'collects same-repository PR roots for <Repository> only for regular metadata (<Mode>)' -ForEach @(
+        @{ Mode = '100644'; Expected = @('12', '14'); Repository = 'Azure/bicep-registry-modules'; MainPath = 'avm/res/storage/sample'; PreviewPath = 'avm/res/new/service' }
+        @{ Mode = '120000'; Expected = @(); Repository = 'Azure/bicep-registry-modules'; MainPath = 'avm/res/storage/sample'; PreviewPath = 'avm/res/new/service' }
+        @{ Mode = '100644'; Expected = @('12', '14'); Repository = 'Azure/avm'; MainPath = 'tf/res/test/resource'; PreviewPath = 'tf/utl/sample' }
+        @{ Mode = '120000'; Expected = @(); Repository = 'Azure/avm'; MainPath = 'tf/res/test/resource'; PreviewPath = 'tf/utl/sample' }
     ) {
         $script:metadataMode = $Mode
-        $head = @{ repo = @{ full_name = 'Azure/bicep-registry-modules'; id = '447791597'; fork = $false }; sha = 'a' * 40; ref = 'add-module' }
-        $base = @{ repo = @{ full_name = 'Azure/bicep-registry-modules'; id = '447791597' }; sha = 'c' * 40 }
+        $script:targetRepository = $Repository
+        $script:previewPath = $PreviewPath
+        $head = @{ repo = @{ full_name = $Repository; id = '123'; fork = $false }; sha = 'a' * 40; ref = 'add-module' }
+        $base = @{ repo = @{ full_name = $Repository; id = '123' }; sha = 'c' * 40 }
         $script:pullRequests = @(
             @{ number = 12; state = 'open'; base = $base; head = $head }
             @{ number = 14; state = 'open'; base = $base; head = $head; draft = $true }
@@ -396,13 +491,13 @@ Describe 'Bicep module additions in open pull requests' {
         foreach ($number in @(12, 14)) {
             $script:pullRequestDetails[$number] = @{ number = $number; state = 'open'; base = $base; head = $head; changed_files = 1 }
         }
-        $script:pullRequestFiles[12] = @(@{ filename = 'avm/res/new/service/metadata.json'; status = 'added' })
-        $script:pullRequestFiles[14] = @(@{ filename = 'avm/res/new/service/metadata.json'; status = 'added' })
+        $script:pullRequestFiles[12] = @(@{ filename = "$PreviewPath/metadata.json"; status = 'added' })
+        $script:pullRequestFiles[14] = @(@{ filename = "$PreviewPath/metadata.json"; status = 'added' })
 
-        $result = Get-AvmBicepOpenPullRequestModuleNumbers -MainModulePaths @('avm/res/storage/storage-account') -RepositoryId '447791597'
+        $result = Get-AvmBicepOpenPullRequestModuleNumbers -MainModulePaths @($MainPath) -RepositoryId '123' -Repository $Repository
 
         $result.Count | Should -Be ([int]($Expected.Count -gt 0))
-        if ($Expected.Count) { $result['avm/res/new/service'] | Should -Be $Expected }
+        if ($Expected.Count) { $result[$PreviewPath] | Should -Be $Expected }
         @($script:pullRequestApiCalls | Where-Object { $_ -match '/pulls/15(?:/|$)' }) | Should -HaveCount 0
     }
 
