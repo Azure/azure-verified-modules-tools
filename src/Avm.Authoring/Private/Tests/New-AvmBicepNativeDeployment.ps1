@@ -27,6 +27,10 @@ function New-AvmBicepNativeDeployment {
     if (-not $PSCmdlet.ShouldProcess($id, 'Record and submit Bicep test deployment')) {
         return [pscustomobject]@{ Status = 'skipped'; DeploymentName = $name; DeploymentId = $id; Outputs = @{} }
     }
+    if ($State.Contains('azureLocalConsumer')) {
+        Assert-AvmAzureLocalCleanupBoundary -State $State
+        Assert-AvmAzureLocalConsumer -Context $State['azureLocalConsumer'] -ProtectedResourceIds $State['protectedResourceIds']
+    }
     $inputOptions = $DeploymentInput.Clone()
     $inputOptions.DeploymentName = $name
     $observationOptions = @{}

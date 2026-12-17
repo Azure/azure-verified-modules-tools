@@ -136,6 +136,47 @@ Describe 'Azure Local environment lease transitions' {
         }
     }
 
+    It 'verifies a held consumer lease without acquiring or rewriting it' {
+        $script:snapshot = [pscustomobject]@{
+            Exists = $true
+            ETag = '"0xHELD"'
+            Record = New-AzureLocalLockRecord -State leased -OwnerHash $script:ownerHash -Generation $script:generation
+        }
+
+        Assert-AzureLocalEnvironmentLease @script:base -OwnerHash $script:ownerHash `
+            -ExpectedGeneration $script:generation
+
+        Should -Invoke Get-AzureLocalLockSnapshot -Exactly 1
+        Should -Invoke Set-AzureLocalLockSnapshot -Exactly 0
+    }
+
+    It 'refuses a <Case> consumer lease without changing ownership' -ForEach @(
+        @{ Case = 'missing' }
+        @{ Case = 'released' }
+        @{ Case = 'different-owner' }
+        @{ Case = 'stale-lease-generation' }
+        @{ Case = 'stale-fixture-generation' }
+        @{ Case = 'missing-fixture' }
+    ) {
+        $record = New-AzureLocalLockRecord -State leased -OwnerHash $script:ownerHash -Generation $script:generation
+        $script:snapshot = [pscustomobject]@{ Exists = $true; ETag = '"0xHELD"'; Record = $record }
+        switch ($Case) {
+            'missing' { $script:snapshot.Exists = $false; $script:snapshot.Record = $null }
+            'released' { $record.state = 'released' }
+            'different-owner' { $record.ownerHash = $script:otherOwnerHash }
+            'stale-lease-generation' { $record.generation = $script:newGeneration }
+            'stale-fixture-generation' { $script:fixtureGeneration = $script:newGeneration }
+            'missing-fixture' { $script:fixtureExists = $false }
+        }
+
+        {
+            Assert-AzureLocalEnvironmentLease @script:base -OwnerHash $script:ownerHash `
+                -ExpectedGeneration $script:generation
+        } | Should -Throw '*generation*'
+
+        Should -Invoke Set-AzureLocalLockSnapshot -Exactly 0
+    }
+
     It 'atomically initializes an absent lock after proving the fixture exists' {
         $result = Invoke-AzureLocalEnvironmentLease @script:base -Operation acquire -Mode consumer `
             -OwnerHash $script:ownerHash -ExpectedGeneration $script:generation
