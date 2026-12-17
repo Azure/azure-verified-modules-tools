@@ -1334,6 +1334,7 @@ Describe 'Terraform effective contract and state wiring' {
         }
         $monorepos = Get-Content -Raw (Join-Path $script:root 'repository-management' 'bicep-test-tenant-sync' 'terraform' 'main.tf')
         $monorepos | Should -Match 'github_module_federation_enabled\s*=\s*false'
+        $monorepos | Should -Not -Match 'github_job_workflow_path'
         $monorepos | Should -Match 'validation_federation_enabled\s*=\s*!local\.terraform_monorepo'
         $original | Should -Match 'parent_id\s*=\s*local.identity_resource_id'
         $original | Should -Match 'locks\s*=\s*\[local.identity_resource_id\]'

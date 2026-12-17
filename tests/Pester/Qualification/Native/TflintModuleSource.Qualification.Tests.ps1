@@ -44,7 +44,7 @@ AfterAll {
         Remove-Module -Name Avm.Authoring -Force -ErrorAction SilentlyContinue
     }
 
-It 'accepts generated telemetry-only locations with the released root and submodule lint profiles' {
+It 'accepts required locations with the released root and submodule lint profiles' {
         $root = Join-Path $TestDrive 'telemetry-location'
         $null = New-Item -ItemType Directory -Path $root
         [IO.File]::WriteAllText((Join-Path $root 'variables.tf'), @'
@@ -80,20 +80,14 @@ resource "azapi_resource" "telemetry" {
             )
             $variablesPath = Join-Path $Root 'variables.tf'
             $content = [IO.File]::ReadAllText($variablesPath)
-            $content | Should -Match 'default\s*=\s*null'
-            $content | Should -Match '!var.enable_telemetry \|\| var.location != null'
+            $location = [regex]::Match($content, '(?ms)^variable "location" \{.*?^\}').Value
+            $location | Should -Not -Match 'default\s*='
+            $location | Should -Match 'nullable\s*=\s*false'
             foreach ($config in @('avm.tflint.hcl', 'avm.tflint_module.hcl')) {
                 $arguments = @('--config', (Join-Path $ConfigDir $config), '--only=avm_interface_location', '--format=json')
                 $lint = Invoke-AvmProcess -FilePath $Tflint -WorkingDirectory $Root -ArgumentList $arguments -IgnoreExitCode
                 $lint.ExitCode | Should -Be 0 -Because ($lint.StdOut + $lint.StdErr)
             }
-            [IO.File]::WriteAllText($variablesPath, $content.Replace(
-                '!var.enable_telemetry || var.location != null', 'var.location == null || var.location != null'))
-            $invalid = Invoke-AvmProcess -FilePath $Tflint -WorkingDirectory $Root -IgnoreExitCode -ArgumentList @(
-                '--config', (Join-Path $ConfigDir 'avm.tflint.hcl'), '--only=avm_interface_location', '--format=json'
-            )
-            $invalid.ExitCode | Should -Not -Be 0
-            ($invalid.StdOut | ConvertFrom-Json).issues.rule.name | Should -Contain 'avm_interface_location'
         }
     }
 
