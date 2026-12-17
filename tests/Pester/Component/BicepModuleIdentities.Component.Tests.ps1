@@ -82,7 +82,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
         $env:GITHUB_RUN_ID = '123456789'
         $env:GITHUB_RUN_ATTEMPT = '1'
         $env:GITHUB_SHA = '0123456789012345678901234567890123456789'
-        $env:GITHUB_WORKFLOW_REF = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/main'
+        $env:GITHUB_WORKFLOW_REF = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/main'
         $env:GH_TOKEN = 'fixture-token'
         $env:AVM_OFFLINE = '0'
         $env:TF_CLI_ARGS = '-destroy'
@@ -354,7 +354,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
         $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
         $env:GITHUB_REF = 'refs/heads/jaredholgate-microsoft-subscription-vending-identity-sync'
         $env:GITHUB_WORKFLOW_REF =
-            'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/jaredholgate-microsoft-subscription-vending-identity-sync'
+            'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/jaredholgate-microsoft-subscription-vending-identity-sync'
 
         $result = & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath |
             ConvertFrom-Json -AsHashtable
@@ -597,7 +597,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
     It 'refuses naming receipts outside the trusted workflow run before invoking Terraform' {
         $env:GITHUB_RUN_ID = ''
         { & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -IdentityMigrationPath $script:migrationPath -Apply } |
-            Should -Throw '*current trusted Bicep Sync run*'
+            Should -Throw '*current trusted monorepo identities run*'
         $script:state.Calls | Should -HaveCount 0
     }
 

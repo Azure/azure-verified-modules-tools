@@ -373,12 +373,13 @@ the Tools-controller credential as the Bicep execution identity.
 
 ### Bicep variable publication
 
-Both jobs in Bicep Sync require trusted Tools `main`. Scheduled runs use
-`33 2-23/4 * * *` (02:33, 06:33, 10:33, 14:33, 18:33 and 22:33 UTC)
-and apply changes. Manual dispatch defaults `plan_only` to `true`; clear it
-only for an approved apply. The first job reconciles the six
-execution Variables. The second provisions module identities and, only after
-a successful apply, publishes their mapping. No consumer cutover is performed.
+Bicep Sync reconciles the execution Variables every four hours from 02:18 UTC.
+Monorepo Identities retains the four-hour schedule from 02:33 UTC and
+provisions Bicep module identities only; it publishes their mapping after a
+successful apply. Both scheduled workflows apply from trusted Tools `main`
+and share a concurrency group, so their writes cannot overlap. Manual
+dispatch for each defaults `plan_only` to `true`; clear it only for an
+approved apply. No consumer cutover is performed.
 The App must separately be approved for Actions Variables (`actions_variables: write`) on
 `Azure/bicep-registry-modules`. Its variable token has no content, secret,
 workflow, or pull-request write permission.

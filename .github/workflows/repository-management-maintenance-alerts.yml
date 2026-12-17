@@ -7,6 +7,7 @@ on:
       - 'Repos: Catalog Sync'
       - 'Repos: Terraform Sync'
       - 'Repos: Bicep Sync'
+      - 'Repos: Monorepo Identities'
       - 'Repos: Module List Sync'
       - 'Repos: Label Sync'
       - 'Repos: Issue Routing'
@@ -93,7 +94,7 @@ jobs:
           FAILURE_THRESHOLD: '3'
           REMINDER_INTERVAL_HOURS: '24'
           MONITORED_WORKFLOWS: >-
-            ["Repos: Catalog Sync", "Repos: Terraform Sync", "Repos: Bicep Sync",
+            ["Repos: Catalog Sync", "Repos: Terraform Sync", "Repos: Bicep Sync", "Repos: Monorepo Identities",
              "Repos: Module List Sync", "Repos: Label Sync", "Repos: Issue Routing",
              "Repos: PR Routing", "Repos: Workflow Failures", "Repos: Terraform Publish",
              "Authoring: Release"]

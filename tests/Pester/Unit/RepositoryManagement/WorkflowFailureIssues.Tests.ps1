@@ -761,12 +761,12 @@ Describe 'Workflow failure issue management workflow safety' {
             $script:alertTriggers = [regex]::Match($script:alertWorkflow, '(?ms)^on:\n(.*?)(?=^\S)').Groups[1].Value
         }
 
-        It 'monitors all ten workflows, including the release, Terraform publisher and the old monitor but not itself' {
+        It 'monitors both sync workflows, the release, Terraform publisher and the old monitor but not itself' {
             $json = [regex]::Match($script:alertWorkflow, '(?ms)MONITORED_WORKFLOWS: >-\n(.*?)\n        run:').Groups[1].Value
             $names = @($json | ConvertFrom-Json)
-            $names | Should -HaveCount 10
+            $names | Should -HaveCount 11
             $names | Should -Contain 'Repos: Workflow Failures'
-            foreach ($file in @('release.yml', 'terraform-publish.yml')) {
+            foreach ($file in @('release.yml', 'terraform-publish.yml', 'repository-management-bicep-sync.yml', 'repository-management-monorepo-identities.yml')) {
                 $workflow = Get-Content -Raw (Join-Path $root '.github' 'workflows' $file)
                 $workflowName = [regex]::Match($workflow, "(?m)^name: '([^']+)'\r?$").Groups[1].Value
                 $workflowName | Should -Not -BeNullOrEmpty
