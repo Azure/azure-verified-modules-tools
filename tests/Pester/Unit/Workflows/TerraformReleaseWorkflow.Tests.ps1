@@ -342,7 +342,7 @@ console.log(JSON.stringify(outputs));
         }
     }
 
-    It 'creates a release only when the exact tag has no existing Release: <Lookup>' -ForEach @(
+    It 'creates a latest release only when the exact tag has no existing Release: <Lookup>' -ForEach @(
         @{ Lookup = 'missing'; ExitCode = 0 }
         @{ Lookup = 'matching'; ExitCode = 0 }
         @{ Lookup = 'renamed'; ExitCode = 0 }
@@ -358,7 +358,7 @@ console.log(JSON.stringify(outputs));
             $release.tag_name | Should -BeExactly 'tf/ptn/example-repo/0.2.3'
             $release.name | Should -BeExactly $release.tag_name
             $release.body | Should -BeExactly "Release notes`n- #42"
-            $release.make_latest | Should -BeExactly 'false'
+            $release.make_latest | Should -BeExactly 'true'
         }
         elseif ($Lookup -in 'matching', 'renamed') {
             $result.StdOut.Trim() | Should -BeExactly '{}'

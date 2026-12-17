@@ -113,5 +113,5 @@ jobs:
               return;
             }
             await github.rest.repos.createRelease({
-              ...repo, tag_name: tag, name: tag, body, make_latest: 'false'
+              ...repo, tag_name: tag, name: tag, body, make_latest: 'true'
             });
