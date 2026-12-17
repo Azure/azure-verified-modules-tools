@@ -2,6 +2,25 @@ function New-AvmTestBicepIdentityContext {
     [pscustomobject]@{ RepositoryId = '447791597'; OrganizationId = '6844498'; ToolsRepositoryId = '1239632211' }
 }
 
+function New-AvmTestBicepIdentityConfiguration {
+    $external = @{
+        name = 'id-avm-subscription-vending'
+        resourceGroupName = 'rg-avm-managed-identities'
+        manageEntraGroups = $true
+    }
+    $placement = $external.Clone()
+    $placement.manageEntraGroups = $false
+    return @{
+        moduleJobWorkflowPath = 'Azure/bicep-registry-modules/.github/workflows/avm.template.module.deployment.yml'
+        repositoryGroups = @(
+            @{ name = 'bicep-default'; order = -1; modules = @('bp/*'); testTenant = 'bami'; entraGroups = @('avm-test-entra-readers', 'avm-test-management-group-owners') }
+            @{ name = 'test-role-assignment'; modules = @('bp/res/storage/storage-account'); entraGroups = @('avm-test-management-group-iam-admins') }
+            @{ name = 'subscription-vending-identity'; modules = @('bp/ptn/lz/sub-vending'); existingIdentity = $external }
+            @{ name = 'placement'; modules = @('bp/ptn/mgmt-groups/subscription-placement'); existingIdentity = $placement }
+        )
+    }
+}
+
 function New-AvmTestBicepIdentityModules {
     [ordered]@{
         'avm/res/fabric/capacity' = @('avm-test-entra-readers', 'avm-test-management-group-owners')

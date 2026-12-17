@@ -41,7 +41,7 @@ if ($IdentityMigrationPath) {
     $options.IdentityMigration = ConvertFrom-AvmTestTenantJson -Json (Get-Content -LiteralPath $IdentityMigrationPath -Raw -ErrorAction Stop)
 }
 $configuration = ConvertFrom-AvmTestTenantJson -Json (
-    Get-Content -LiteralPath (Join-Path $repositoryRoot 'repository-management' 'bicep-config' 'config.json') -Raw -ErrorAction Stop
+    Get-Content -LiteralPath (Join-Path $repositoryRoot 'repository-management' 'repository-config' 'config.json') -Raw -ErrorAction Stop
 )
 $options.BillingScopes = Resolve-AvmBicepSubscriptionVendingBillingScopes -Configuration $configuration -Values $values
 $options.SubscriptionCleanupManagementGroups = Resolve-AvmBicepSubscriptionCleanupManagementGroups -Configuration $configuration -Values $values

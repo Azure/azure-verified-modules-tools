@@ -139,7 +139,10 @@ function Resolve-RepositorySettings {
     # the former root-level blocks and the implicit "all" pseudo-group.
     $repositoryGroups = @(
         $repositoryConfig.repositoryGroups |
-            Where-Object { $_.repositories -contains '*' -or $_.repositories -contains $repoId }
+            Where-Object {
+                $selectors = (ConvertTo-AvmSettingDictionary -Value $_)['repositories']
+                $selectors -contains '*' -or $selectors -contains $repoId
+            }
     )
 
     $repositoryGroupNames = @($repositoryGroups | ForEach-Object { $_.name })

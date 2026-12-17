@@ -1395,7 +1395,7 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
 
     It 'uses the canonical Bicep selector with shared bundle validation and process helpers' {
         Test-Path -LiteralPath (Join-Path $script:root 'repository-management' 'bicep-test-tenant-config' 'config.json') | Should -BeFalse
-        $script:entry | Should -Match "'repository-management' 'bicep-config' 'config.json'"
+        $script:entry | Should -Match "'repository-management' 'repository-config' 'config.json'"
         $script:entry | Should -Match 'Resolve-AvmBicepSubscriptionVendingBillingScopes'
         $script:entry | Should -Not -Match 'TEST_BAMI_MODULE_PATHS'
         $script:entry | Should -Match "'repository-management' 'shared' 'TestTenant.ps1'"
@@ -1404,7 +1404,7 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
         $implementation = Get-Content -LiteralPath (Join-Path $script:syncScripts 'lib' 'TestTenantSync.ps1') -Raw
         $implementation | Should -Match 'Get-AvmBamiSettings -Values \$Values'
         $implementation | Should -Match 'Get-AvmBamiSettings -Values \$bundle -BicepOnly'
-        $implementation | Should -Not -Match 'Configuration|moduleGroups|TEST_BAMI_MODULE_PATHS|DeactivationOnly|DeferredValueNames'
+        $implementation | Should -Not -Match 'Configuration|repositoryGroups|TEST_BAMI_MODULE_PATHS|DeactivationOnly|DeferredValueNames'
         $implementation | Should -Not -Match 'function Get-AvmBamiSettings'
         $shared = Get-Content -LiteralPath (Join-Path $script:root 'repository-management' 'shared' 'TestTenant.ps1') -Raw
         $shared | Should -Not -Match 'Get-AvmBicepModulePath|Convert(To|From)-AvmBicepModulePaths'

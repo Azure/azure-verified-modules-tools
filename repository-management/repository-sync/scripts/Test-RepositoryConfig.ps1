@@ -128,6 +128,7 @@ $nonAzureLocal = Resolve-RepositorySettings -repositoryConfig $actualConfig -rep
 Assert-Equal $null $nonAzureLocal.AzureLocalEnvironment 'Azure Local inputs leaked to an unrelated repository.'
 $configuredRepositories = @(
     $actualConfig.repositoryGroups |
+        Where-Object { $_.PSObject.Properties['repositories'] } |
         ForEach-Object { $_.repositories } |
         Where-Object { $_ -ne "*" } |
         Select-Object -Unique
