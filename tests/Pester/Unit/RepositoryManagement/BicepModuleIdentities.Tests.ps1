@@ -113,7 +113,7 @@ Describe 'Bicep sync trusted run context' {
         $env:GITHUB_EVENT_NAME = 'schedule'
         $env:GITHUB_REF = 'refs/heads/main'
         $env:GITHUB_WORKFLOW_REF =
-            'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/main'
+            'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/main'
         $env:GITHUB_REPOSITORY_ID = '1239632211'
         $env:GITHUB_RUN_ID = '123456789'
         $env:GITHUB_RUN_ATTEMPT = '1'
@@ -135,7 +135,7 @@ Describe 'Bicep sync trusted run context' {
     It 'accepts scheduled main with exact workflow evidence' {
         $context = Resolve-AvmBicepSyncRunContext
         $context.WorkflowRef |
-            Should -BeExactly 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/main'
+            Should -BeExactly 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/main'
         $context.IsManualBranch | Should -BeFalse
     }
 
@@ -143,7 +143,7 @@ Describe 'Bicep sync trusted run context' {
         $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
         $env:GITHUB_REF = 'refs/heads/jaredholgate-microsoft-subscription-vending-identity-sync'
         $env:GITHUB_WORKFLOW_REF =
-            'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/jaredholgate-microsoft-subscription-vending-identity-sync'
+            'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/jaredholgate-microsoft-subscription-vending-identity-sync'
 
         $context = Resolve-AvmBicepSyncRunContext
         $context.IsManualBranch | Should -BeTrue
@@ -158,7 +158,7 @@ Describe 'Bicep sync trusted run context' {
         $env:GITHUB_EVENT_NAME = $Event
         $env:GITHUB_REF = $Ref
         $env:GITHUB_WORKFLOW_REF =
-            "Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@$WorkflowRef"
+            "Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@$WorkflowRef"
 
         { Resolve-AvmBicepSyncRunContext } | Should -Throw '*trusted Tools main or a manual trusted-repository branch*'
     }
@@ -613,7 +613,7 @@ Describe 'Bicep module identity rename evidence' {
         Mock Get-AvmBicepIdentityPublicationContext {
             [ordered]@{
                 repositoryId = '1239632211'
-                workflowRef = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/main'
+                workflowRef = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/main'
                 commit = '0123456789012345678901234567890123456789'
                 runId = '123456789'
                 runAttempt = '1'
@@ -664,7 +664,7 @@ Describe 'Bicep preview identity retirement evidence' {
         Mock Get-AvmBicepIdentityPublicationContext {
             [ordered]@{
                 repositoryId = '1239632211'
-                workflowRef = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/main'
+                workflowRef = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/main'
                 commit = '0123456789012345678901234567890123456789'
                 runId = '123456789'
                 runAttempt = '1'

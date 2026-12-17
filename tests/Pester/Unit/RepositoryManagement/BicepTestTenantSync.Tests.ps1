@@ -1233,32 +1233,30 @@ Describe 'Bicep variable adapter uses Invoke-AvmProcess without exposing credent
 Describe 'Bicep workflow isolation and trusted input boundary' {
     BeforeAll {
         $script:workflow = (Get-Content -LiteralPath (Join-Path $script:root '.github' 'workflows' 'repository-management-bicep-sync.yml') -Raw).Replace("`r`n", "`n")
+        $script:identityWorkflow = (Get-Content -LiteralPath (Join-Path $script:root '.github' 'workflows' 'repository-management-monorepo-identities.yml') -Raw).Replace("`r`n", "`n")
         $script:variablesJob = [regex]::Match($script:workflow, '(?ms)^  sync-test-tenant-variables:\n.*?(?=^  [a-z][a-z-]+:\n|\z)').Value
-        $script:identitiesJob = [regex]::Match($script:workflow, '(?ms)^  sync-module-identities:\n.*\z').Value
+        $script:identitiesJob = [regex]::Match($script:identityWorkflow, '(?ms)^  sync-module-identities:\n.*\z').Value
         $script:entry = Get-Content -LiteralPath (Join-Path $script:syncScripts 'Invoke-BicepTestTenantSync.ps1') -Raw
     }
 
-    It 'reuses the sync workflow for identities and variables without restoring CODEOWNERS publication' {
-        $jobs = @([regex]::Matches($script:workflow, '(?m)^  ([a-z][a-z-]+):\n    name:') |
-            ForEach-Object { $_.Groups[1].Value })
-        $jobs | Should -Be @('sync-test-tenant-variables', 'sync-module-identities')
-        $script:workflow | Should -Not -Match 'BicepCodeownersSync|bicep-codeowners-sync|Generate and synchronize CODEOWNERS'
+    It 'keeps variable publication separate and provisions only Bicep identities' {
+        $jobPattern = '(?m)^  ([a-z][a-z-]+):\n    name:'
+        @([regex]::Matches($script:workflow, $jobPattern) | ForEach-Object { $_.Groups[1].Value }) |
+            Should -Be 'sync-test-tenant-variables'
+        @([regex]::Matches($script:identityWorkflow, $jobPattern) | ForEach-Object { $_.Groups[1].Value }) |
+            Should -Be 'sync-module-identities'
+        $script:identityWorkflow | Should -Not -Match 'Azure/avm\b|TEST_CLIENT_IDS|Invoke-Terraform'
+        ($script:workflow + $script:identityWorkflow) | Should -Not -Match 'BicepCodeownersSync|bicep-codeowners-sync|Generate and synchronize CODEOWNERS'
         Test-Path -LiteralPath (Join-Path $script:root 'repository-management' 'bicep-codeowners-sync') | Should -BeFalse
     }
 
     It 'retains the schedule and defaults manual runs to a non-applying plan' {
-        $triggers = [regex]::Match($script:workflow, '(?ms)^on:\n(.*?)(?=^\S)').Groups[1].Value.TrimEnd()
-        $triggers | Should -BeExactly (@(
-            '  schedule:'
-            "    - cron: '33 2-23/4 * * *'"
-            '  workflow_dispatch:'
-            '    inputs:'
-            '      plan_only:'
-            '        description: Plan identity and variable changes without applying'
-            '        type: boolean'
-            '        default: true'
-        ) -join "`n")
-        $script:workflow | Should -Not -Match 'enable_test_tenant_sync|AVM_BAMI_TEST_TENANT_SYNC_ENABLED'
+        $script:workflow | Should -Match "(?m)^    - cron: '18 2-23/4 \* \* \*'$"
+        $script:identityWorkflow | Should -Match "(?m)^    - cron: '33 2-23/4 \* \* \*'$"
+        foreach ($workflow in @($script:workflow, $script:identityWorkflow)) {
+            $workflow | Should -Match '(?ms)^  workflow_dispatch:\n    inputs:\n      plan_only:\n        description: [^\n]+\n        type: boolean\n        default: true$'
+            $workflow | Should -Not -Match 'enable_test_tenant_sync|AVM_BAMI_TEST_TENANT_SYNC_ENABLED'
+        }
     }
 
     It 'keeps scheduled runs on main and permits only manual trusted-repository branch runs' {
@@ -1276,7 +1274,7 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
                 ')'
             ) -join ' ')
         }
-        @([regex]::Matches($script:workflow, '(?m)^    if:')) | Should -HaveCount 2
+        @([regex]::Matches(($script:workflow + $script:identityWorkflow), '(?m)^    if:')) | Should -HaveCount 2
     }
 
     It 'uses a separate target-only Variables token in avm without broadening default permissions' {
@@ -1317,7 +1315,20 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
         $permissionInputs[0].Groups[1].Value | Should -BeExactly 'INPUT_PERMISSION-ACTIONS-VARIABLES'
         $permissionInputs[0].Groups[2].Value | Should -BeExactly 'write'
         $token | Should -Not -Match '(?im)^\s+permission-|skip-token-revoke|ACTIONS_STEP_DEBUG|ACTIONS_RUNNER_DEBUG'
-        @([regex]::Matches($script:workflow, '(?m)^          INPUT_PERMISSION-')) | Should -HaveCount 2
+        @([regex]::Matches($jobText, '(?m)^          INPUT_PERMISSION-')) | Should -HaveCount 1
+    }
+
+    It 'requires a non-writing registry variable preflight before applying identity changes' {
+        $token = $script:identitiesJob.IndexOf('- name: Create target-scoped Variables token', [StringComparison]::Ordinal)
+        $preflight = $script:identitiesJob.IndexOf('- name: Preflight Bicep variable publication', [StringComparison]::Ordinal)
+        $provision = $script:identitiesJob.IndexOf('- name: Provision dedicated module identities', [StringComparison]::Ordinal)
+        $token | Should -BeGreaterThan -1
+        $preflight | Should -BeGreaterThan $token
+        $provision | Should -BeGreaterThan $preflight
+        $step = $script:identitiesJob.Substring($preflight, $provision - $preflight)
+        $step | Should -Match '(?m)^        if: github\.event_name != ''workflow_dispatch'' \|\| !inputs\.plan_only$'
+        $step | Should -Match 'GH_TOKEN: \$\{\{ steps\.variables-token\.outputs\.token \}\}'
+        $step | Should -Match "(?m)'Invoke-BicepTestTenantSync\.ps1'\) -PlanOnly$"
     }
 
     It 'pins both actions and checks out the immutable dispatched revision without persisted credentials' {
@@ -1325,7 +1336,7 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
         $references | Should -HaveCount 2
         foreach ($reference in $references) { $reference.Groups[2].Value | Should -Match '^[0-9a-f]{40}$' }
         $checkouts = @([regex]::Matches(
-                $script:workflow,
+                ($script:workflow + $script:identityWorkflow),
                 '(?s)uses: actions/checkout@[0-9a-f]{40}.*?ref: \$\{\{ github\.sha \}\}\n\s+persist-credentials: false'
             ))
         $checkouts | Should -HaveCount 2
@@ -1361,14 +1372,13 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
     }
 
     It 'limits OIDC to the identity job and publishes its mapping only after a successful apply' {
-        $script:identitiesJob | Should -Match '(?m)^    needs: sync-test-tenant-variables$'
         $script:identitiesJob | Should -Match '(?m)^      id-token: write'
         $script:variablesJob | Should -Not -Match 'id-token:'
         $script:identitiesJob | Should -Match 'repository: Azure/bicep-registry-modules'
         $script:identitiesJob | Should -Match "'Invoke-BicepModuleIdentitySync.ps1'"
         $script:identitiesJob | Should -Match '\-ModuleClientIdPath .* -Apply'
         @([regex]::Matches($script:identitiesJob, "(?m)^        if: github.event_name != 'workflow_dispatch' \|\| !inputs.plan_only$")) |
-            Should -HaveCount 3
+            Should -HaveCount 4
         $script:identitiesJob | Should -Not -Match 'permission-secrets|permission-contents|permission-workflows'
         $login = [regex]::Match($script:identitiesJob, '(?ms)^      - name: Sign in with the state backend identity\n.*?(?=^      - |\z)').Value
         $login | Should -Match 'uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c'
@@ -1412,6 +1422,7 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
 
     It 'retains serialized workflow writers without cancelling in-flight publication' {
         $script:workflow | Should -Match '(?m)^concurrency:\n  group: bicep-sync\n  cancel-in-progress: false$'
+        $script:identityWorkflow | Should -Match '(?m)^concurrency:\n  group: bicep-sync\n  cancel-in-progress: false$'
         $script:variablesJob | Should -Not -Match '(?m)^\s+concurrency:'
     }
 

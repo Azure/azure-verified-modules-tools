@@ -500,7 +500,7 @@ function Resolve-AvmBicepSyncRunContext {
     $branchRun = $env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch' -and
         $env:GITHUB_REF -cmatch '^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*$'
     $mainRun = $env:GITHUB_REF -ceq 'refs/heads/main'
-    $workflow = "Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@$($env:GITHUB_REF)"
+    $workflow = "Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@$($env:GITHUB_REF)"
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne 'Azure/azure-verified-modules-tools' -or
         (-not $mainRun -and -not $branchRun) -or $env:GITHUB_WORKFLOW_REF -cne $workflow) {
         throw [System.InvalidOperationException]::new(
@@ -523,7 +523,7 @@ function Get-AvmBicepIdentityPublicationContext {
         $env:GITHUB_REPOSITORY_ID -cnotmatch '^[1-9][0-9]*$' -or
         $env:GITHUB_RUN_ID -cnotmatch '^[1-9][0-9]*$' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]*$' -or
         $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$') {
-        throw [System.InvalidOperationException]::new('Identity rename publication requires the current trusted Bicep Sync run and attempt.')
+        throw [System.InvalidOperationException]::new('Identity rename publication requires the current trusted monorepo identities run and attempt.')
     }
     return [ordered]@{
         repositoryId = $env:GITHUB_REPOSITORY_ID

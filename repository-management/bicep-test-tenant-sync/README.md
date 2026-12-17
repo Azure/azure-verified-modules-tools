@@ -1,7 +1,7 @@
 # Bicep test identities
 
-The existing [Bicep Sync workflow](../../.github/workflows/repository-management-bicep-sync.yml)
-provisions one dedicated user-assigned managed identity per source-backed
+The [Monorepo Identities workflow](../../.github/workflows/repository-management-monorepo-identities.yml)
+currently provisions Bicep identities only. It creates one dedicated user-assigned managed identity per source-backed
 root Bicep module. It discovers `avm/{res,ptn,utl}/{namespace}/{module}/metadata.json`
 from the registry's trusted `main` checkout, including roots without their own
 workflow. It also inventories all open same-repository pull requests and
@@ -173,7 +173,7 @@ remain intact. Saved plan files, machine-readable plan/output JSON and raw
 state remain private. Before each plan and saved-plan apply, the identity job
 checks the exact state blob. A held lease is broken once, conditional on its
 observed ETag, and must be verified released before Terraform starts. The
-preflight requires the configured state backend identity and exact Bicep Sync
+preflight requires the configured state backend identity and exact Monorepo Identities
 workflow. Failures or uncertainty stop the operation; Terraform lock metadata
 and state contents are never downloaded or rewritten by the lock preflight,
 and native operations are not retried.
