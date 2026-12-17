@@ -29,6 +29,52 @@ AfterAll {
     }
 }
 
+Describe 'Component: Bicep Azure Local lock dependencies' -Tag Component {
+    AfterEach {
+        $copiedModuleBase = Join-Path $TestDrive 'azure-local' 'src' 'Avm.Authoring'
+        Get-Module Avm.Authoring | Where-Object ModuleBase -EQ $copiedModuleBase |
+            Remove-Module -Force -ErrorAction Stop
+        Import-Module (Join-Path $script:repoRoot 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force -ErrorAction Stop
+    }
+
+    It 'provides lock dependencies only for the <Route> checkout' -ForEach @(
+        @{ Route = 'azure-local'; NeedsLock = $true }
+        @{ Route = 'native'; NeedsLock = $false }
+    ) {
+        Import-Module -FullyQualifiedName @{ ModuleName = 'powershell-yaml'; RequiredVersion = '0.4.12' }
+        $workflow = ConvertFrom-Yaml (Get-Content -LiteralPath (
+                Join-Path $script:repoRoot '.github' 'workflows' 'bicep-module-runtime-deployment.yml') -Raw)
+        $checkout = $workflow.jobs.deploy.steps | Where-Object name -EQ 'Check out workflow support'
+        $conditionalPath = '${{ inputs.e2eRoute == ''azure-local'' && ''src/Avm.Authoring'' || '''' }}'
+        $sourcePath = if ($NeedsLock) { 'src/Avm.Authoring' } else { '' }
+        $paths = $checkout.with.'sparse-checkout'.Replace($conditionalPath, $sourcePath)
+        $paths | Should -Not -Match '\$\{\{'
+        $checkoutRoot = Join-Path $TestDrive $Route
+        foreach ($path in @($paths -split '\r?\n' | Where-Object { $_.Trim() })) {
+            $destination = Join-Path $checkoutRoot $path.Trim()
+            $null = New-Item -ItemType Directory -Path (Split-Path $destination -Parent) -Force
+            Copy-Item -LiteralPath (Join-Path $script:repoRoot $path.Trim()) -Destination $destination -Recurse
+        }
+        $manifest = Join-Path $checkoutRoot 'src' 'Avm.Authoring' 'Avm.Authoring.psd1'
+        Test-Path -LiteralPath $manifest | Should -Be $NeedsLock
+        if ($NeedsLock) {
+            . (Join-Path $checkoutRoot '.github' 'actions' 'azure-local-environment-lease' 'Invoke-AzureLocalEnvironmentLease.ps1')
+            $script:probePowerShell = (Get-Process -Id $PID).Path
+            Mock Get-Command { [pscustomobject]@{ Source = $script:probePowerShell } } -ParameterFilter { $Name -eq 'az' }
+            $result = Invoke-AzureLocalProcess -Arguments @('-NoProfile', '-Command', 'Write-Output lock-dependency-ready') -ReadOnly
+            $result.ExitCode | Should -Be 0
+            $result.StdOut.Trim() | Should -BeExactly 'lock-dependency-ready'
+        }
+        else {
+            @($paths -split '\r?\n' | Where-Object { $_.Trim() }) | Should -Be @(
+                '.github/actions/azure-local-environment-lease'
+                'scripts/bicep-workflows'
+                'repository-management/shared'
+            )
+        }
+    }
+}
+
 Describe 'Component: Bicep PR entrypoint admission and routing' -Tag Component {
     BeforeAll {
         Import-Module -FullyQualifiedName @{ ModuleName = 'powershell-yaml'; RequiredVersion = '0.4.12' }

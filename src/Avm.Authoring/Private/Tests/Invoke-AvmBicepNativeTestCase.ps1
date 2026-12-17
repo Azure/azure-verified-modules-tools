@@ -16,6 +16,7 @@ function Invoke-AvmBicepNativeTestCase {
         [string] $ResourceLocation,
         [string] $StatePath,
         [AllowEmptyCollection()] [string[]] $ProtectedResourceIds = @(),
+        [System.Collections.IDictionary] $AzureLocalConsumer,
         [ValidateSet('All', 'Deploy')] [string] $Phase = 'All',
         [ValidateRange(1, 3)] [int] $DeploymentRetryLimit = 3,
         [ValidateRange(1, 3)] [int] $ValidationRetryLimit = 3,
@@ -30,6 +31,14 @@ function Invoke-AvmBicepNativeTestCase {
             CleanupPending = @(); CleanupDeferred = $false; StatePath = ''
         }
     }
+    if ($null -ne $AzureLocalConsumer) {
+        if ($Item.Scope -cne 'sub' -or @($Item.AttemptInputs | Where-Object {
+                    $_.Parameters['resourceGroupName'] -cne $AzureLocalConsumer.testResourceGroupId.Split('/')[-1]
+                }).Count -gt 0) {
+            throw [AvmConfigurationException]::new('Azure Local execution requires the exact disposable group in a subscription-scoped case.')
+        }
+        Assert-AvmAzureLocalConsumer -Context $AzureLocalConsumer -ProtectedResourceIds $ProtectedResourceIds
+    }
     $executionOptions = @{
         Location                                 = $Location
         RepositoryRoot                           = $RepositoryRoot
@@ -42,6 +51,7 @@ function Invoke-AvmBicepNativeTestCase {
         SubscriptionCleanupManagementGroupId = $SubscriptionCleanupManagementGroupId
         ResourceLocation                         = $ResourceLocation; StatePath = $StatePath; Phase = $Phase
         ProtectedResourceIds                     = @($ProtectedResourceIds | Where-Object { $null -ne $_ })
+        AzureLocalConsumer                       = $AzureLocalConsumer
         DeploymentRetryLimit                     = $DeploymentRetryLimit; ValidationRetryLimit = $ValidationRetryLimit
         KeepResources                            = [bool]$KeepResources
         RecoveryDeadlineUtc                      = (Get-Date -AsUTC).AddSeconds($Item.RetryPolicy['observation']['coordinatorTimeoutSeconds'])
@@ -104,6 +114,10 @@ function Invoke-AvmBicepNativeTestCase {
             metadataLocation                     = $executionOptions.Location
             sourceHash                           = $Item.SourceHash
             completionStarted                    = $false
+        }
+        if ($null -ne $executionOptions.AzureLocalConsumer) {
+            $state['schemaVersion'] = 4
+            $state['azureLocalConsumer'] = $executionOptions.AzureLocalConsumer
         }
         Save-AvmBicepCleanupState -State $state -Path $handle.Path -Confirm:$false
         Write-AvmLog -Level Info -Message "Saved clean-up state for '$($Item.Case.RelativeDirectory)' at '$($handle.Path)'."

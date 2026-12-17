@@ -197,13 +197,14 @@ function Invoke-AvmBicepCheckConvention {
             Where-Object { $_.Name -ieq '.reserved-test-subscriptions.json' }).Count -gt 0
     $workflows = @(foreach ($scope in $scopes) {
             if ($scope.IsTopLevel) {
-                $required = $false
+                $subscriptionTag = 'General'
                 if ($reservationMap) {
-                    $required = (Get-AvmBicepTestSubscriptionTag -RepositoryRoot $repositoryRoot `
-                            -ModulePath $scope.ModuleRelativePath -AllowNonCanonicalModulePath) -cne 'General'
+                    $subscriptionTag = Get-AvmBicepTestSubscriptionTag -RepositoryRoot $repositoryRoot `
+                        -ModulePath $scope.ModuleRelativePath -AllowNonCanonicalModulePath
                 }
-                $workflowInput = Get-AvmBicepConventionWorkflowInput -Scope $scope -Required:$required
+                $workflowInput = Get-AvmBicepConventionWorkflowInput -Scope $scope -Required:($subscriptionTag -cne 'General')
                 if ($null -ne $workflowInput) {
+                    $workflowInput.SubscriptionTag = $subscriptionTag
                     [pscustomobject]@{ Scope = $scope; Input = $workflowInput }
                 }
             }

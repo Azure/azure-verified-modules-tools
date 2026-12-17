@@ -328,7 +328,7 @@ Describe 'Component: Bicep native reserved execution boundary' -Tag Component {
     ) {
         [IO.File]::WriteAllText($script:mapPath, (ConvertTo-Json -InputObject @{ $script:modulePath = 'Azure Local' } -Compress))
         { Invoke-AvmTestE2e @script:options -Phase $Phase } |
-            Should -Throw '*protected whole-lifecycle locking is not implemented*No registry fallback is invoked*'
+            Should -Throw '*verified whole-lifecycle lease context is required*No registry fallback is invoked*'
         $script:fixture.Calls | Should -HaveCount 0
         InModuleScope Avm.Authoring {
             Should -Invoke Resolve-AvmTool -Exactly 0
@@ -362,7 +362,7 @@ Describe 'Component: Bicep native reserved execution boundary' -Tag Component {
         [IO.File]::WriteAllText((Join-Path $directory 'main.test.bicep'), 'param name string')
         $script:options.Remove('CleanupStatePath')
         { Invoke-AvmTestE2e @script:options -Recurse } |
-            Should -Throw '*protected whole-lifecycle locking is not implemented*No registry fallback is invoked*'
+            Should -Throw '*verified whole-lifecycle lease context is required*No registry fallback is invoked*'
         $script:fixture.Calls | Should -HaveCount 0
     }
 
@@ -373,7 +373,122 @@ Describe 'Component: Bicep native reserved execution boundary' -Tag Component {
         $script:options.Remove('ResourceLocation')
         $script:options.Remove('ResourceGroupPrefix')
         { Invoke-AvmTestE2e @script:options -Phase Complete } |
-            Should -Throw '*protected whole-lifecycle locking is not implemented*No registry fallback is invoked*'
+            Should -Throw '*verified whole-lifecycle lease context is required*No registry fallback is invoked*'
         $script:fixture.Calls | Should -HaveCount 0
+    }
+
+    Describe 'Verified Azure Local consumer execution' {
+        BeforeEach {
+            $script:consumerEnvironment = @{}
+            foreach ($name in @('AVM_AZURE_LOCAL_CONSUMER_CONTEXT', 'AVM_CI_VARIABLES', 'AVM_CI_SECRETS')) {
+                $script:consumerEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
+                [Environment]::SetEnvironmentVariable($name, [NullString]::Value)
+            }
+            $script:consumer = New-NativeAzureLocalConsumerContext -ModulePath $script:modulePath
+            [IO.File]::WriteAllText($script:mapPath, (ConvertTo-Json -InputObject @{ $script:modulePath = 'Azure Local' }))
+            $env:AVM_AZURE_LOCAL_CONSUMER_CONTEXT = Join-Path $TestDrive 'consumer.json'
+            $script:consumer | ConvertTo-Json | Set-Content -LiteralPath $env:AVM_AZURE_LOCAL_CONSUMER_CONTEXT
+            $script:options.UseCiInputs = $true
+            $script:options.TestSubscriptionIds = '[{"id":"00000000-0000-0000-0000-000000000001","name":"reserved","tag":"Azure Local"}]'
+            $script:options.ProtectedResourceIds = @($script:consumer.fixtureResourceGroupId, $script:consumer.imageVersionResourceId)
+            $script:options.Parameters = @{ resourceGroupName = $script:consumer.testResourceGroupId.Split('/')[-1] }
+            $script:fixture.Parameters['resourceGroupName'] = @{ type = 'string' }
+            $script:fixture.Schema = 'subscriptionDeploymentTemplate'
+            $script:fixture.Resources = @()
+            $script:fixture.RootResourceType = 'Microsoft.Storage/storageAccounts'
+            $script:fixture.RootResourceId = "$($script:consumer.testResourceGroupId)/providers/Microsoft.Storage/storageAccounts/test"
+            $script:fixture.AdditionalRootResources = @($script:consumer.testResourceGroupId)
+            InModuleScope Avm.Authoring {
+                Mock Assert-AvmAzureLocalConsumer {}
+            }
+        }
+        AfterEach {
+            foreach ($name in $script:consumerEnvironment.Keys) {
+                [Environment]::SetEnvironmentVariable($name, $script:consumerEnvironment[$name])
+            }
+        }
+
+        It 'persists verified ownership in a new cleanup schema before submitting a reserved case' {
+            (Invoke-AvmTestE2e @script:options -Phase Deploy).Status | Should -Be 'pass'
+            $saved = Get-Content -LiteralPath $script:fixture.StatePath -Raw | ConvertFrom-Json -AsHashtable
+            $saved.schemaVersion | Should -Be 4
+            $saved.azureLocalConsumer.ownerHash | Should -BeExactly $script:consumer.ownerHash
+            InModuleScope Avm.Authoring {
+                Should -Invoke Assert-AvmAzureLocalConsumer -Exactly 3
+            }
+        }
+
+        It 'refuses a lost lease before compilation or deployment' {
+            InModuleScope Avm.Authoring {
+                Mock Assert-AvmAzureLocalConsumer { throw [InvalidOperationException]::new('Lease lost.') }
+            }
+            { Invoke-AvmTestE2e @script:options -Phase Deploy } | Should -Throw '*Lease lost*'
+            $script:fixture.Calls | Should -HaveCount 0
+        }
+
+        It 'does not inherit an unrelated CI management-group target when explicitly subscription-scoped' {
+            $env:AVM_CI_SECRETS = '{"VALIDATE_MANAGEMENT_GROUP_ID":"/providers/Microsoft.Management/managementGroups/other"}'
+            $parameterFile = Join-Path $TestDrive 'subscription-parameters.json'
+            @{ parameters = @{ resourceGroupName = @{ value = $script:options.Parameters.resourceGroupName } } } |
+                ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $parameterFile
+            $protected = ConvertTo-Json -InputObject $script:options.ProtectedResourceIds -Compress
+            $result = avm -SkipModuleVersionCheck test e2e --path $script:options.Path --ecosystem bicep `
+                --subscription-id $script:options.SubscriptionId --tenant-id $script:options.TenantId `
+                --location $script:options.Location --resource-location $script:options.ResourceLocation `
+                --resource-group-prefix $script:options.ResourceGroupPrefix `
+                --cleanup-state-path $script:options.CleanupStatePath --parameter-file $parameterFile `
+                --protected-resource-ids $protected --test-subscription-ids $script:options.TestSubscriptionIds `
+                --use-ci-inputs --management-group-id= --phase Deploy --confirm=false --passthru
+            $result.Status | Should -Be 'pass'
+            $saved = Get-Content -LiteralPath $script:fixture.StatePath -Raw | ConvertFrom-Json -AsHashtable
+            $saved.case.managementGroupId | Should -BeNullOrEmpty
+        }
+
+        It 'refuses a context for another selected case' {
+            $script:consumer.modulePath = 'avm/res/test/other'
+            $script:consumer | ConvertTo-Json | Set-Content -LiteralPath $env:AVM_AZURE_LOCAL_CONSUMER_CONTEXT
+            { Invoke-AvmTestE2e @script:options -Phase Deploy } | Should -Throw '*ownership does not match*'
+            $script:fixture.Calls | Should -HaveCount 0
+        }
+
+        It 'retains the guard for other reserved subscription tags' {
+            [IO.File]::WriteAllText($script:mapPath, (ConvertTo-Json -InputObject @{ $script:modulePath = 'Dedicated' }))
+            { Invoke-AvmTestE2e @script:options -Phase Deploy } | Should -Throw "*rejects reserved tag 'Dedicated'*"
+            $script:fixture.Calls | Should -HaveCount 0
+        }
+
+        It 'rejects a deployment override outside the consumer disposable group' {
+            $script:options.Parameters.resourceGroupName = 'foreign'
+            { Invoke-AvmTestE2e @script:options -Phase Deploy } | Should -Throw '*exact disposable group*'
+            $script:fixture.NativeInputs | Should -HaveCount 0
+        }
+
+        It 'revalidates persisted ownership before completion and cleanup (<LoseLease>)' -ForEach @(
+            @{ LoseLease = $false }
+            @{ LoseLease = $true }
+        ) {
+            (Invoke-AvmTestE2e @script:options -Phase Deploy).Status | Should -Be 'pass'
+            foreach ($name in @('UseCiInputs', 'TestSubscriptionIds', 'Parameters', 'ProtectedResourceIds',
+                    'ResourceLocation', 'ResourceGroupPrefix')) {
+                $script:options.Remove($name)
+            }
+            if ($LoseLease) {
+                InModuleScope Avm.Authoring {
+                    Mock Assert-AvmAzureLocalConsumer { throw [InvalidOperationException]::new('Lease lost.') }
+                }
+                { Invoke-AvmTestE2e @script:options -Phase Complete } | Should -Throw '*Lease lost*'
+                {
+                    Invoke-AvmTestCleanup -StatePath $script:fixture.StatePath `
+                        -SubscriptionId $script:options.SubscriptionId -TenantId $script:options.TenantId `
+                        -SkipModuleVersionCheck -Confirm:$false
+                } | Should -Throw '*Lease lost*'
+            }
+            else {
+                (Invoke-AvmTestE2e @script:options -Phase Complete).Status | Should -Be 'pass'
+                $saved = Get-Content -LiteralPath $script:fixture.StatePath -Raw | ConvertFrom-Json -AsHashtable
+                $saved.status | Should -BeExactly 'Complete'
+                $saved.azureLocalConsumer.ownerHash | Should -BeExactly $script:consumer.ownerHash
+            }
+        }
     }
 }

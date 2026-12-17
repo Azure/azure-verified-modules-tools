@@ -5,7 +5,8 @@ function Get-AvmBicepConventionWorkflowInput {
 
     .OUTPUTS
         pscustomobject with Path, FileName, Workflow (null when unusable), and
-        Issues describing a missing, linked, mis-cased or unparsable file.
+        SubscriptionTag and Issues describing a missing, linked, mis-cased or
+        unparsable file. Uses pr-check.yml when the per-module workflow is absent.
         Returns no input when an optional workflow is absent.
     #>
     [CmdletBinding()]
@@ -26,10 +27,11 @@ function Get-AvmBicepConventionWorkflowInput {
     $directory = Join-Path -Path $root -ChildPath '.github' -AdditionalChildPath 'workflows'
     $path = Join-Path $directory $fileName
     $result = [pscustomobject]@{
-        Path     = $path
-        FileName = $fileName
-        Workflow = $null
-        Issues   = @()
+        Path            = $path
+        FileName        = $fileName
+        Workflow        = $null
+        SubscriptionTag = 'General'
+        Issues          = @()
     }
 
     $parent = $root
@@ -51,6 +53,17 @@ function Get-AvmBicepConventionWorkflowInput {
     }
     $files = @(Get-ChildItem -LiteralPath $directory -Force |
             Where-Object { $_.Name -ieq $fileName })
+    if ($files.Count -eq 0) {
+        $shared = @(Get-ChildItem -LiteralPath $directory -Force |
+                Where-Object { $_.Name -ieq 'pr-check.yml' })
+        if ($shared.Count -gt 0) {
+            $fileName = 'pr-check.yml'
+            $path = Join-Path $directory $fileName
+            $result.Path = $path
+            $result.FileName = $fileName
+            $files = $shared
+        }
+    }
     if ($files.Count -eq 0 -and -not $Required) {
         return
     }

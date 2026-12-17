@@ -1,3 +1,38 @@
+function New-NativeAzureLocalConsumerContext {
+    param(
+        [string] $ModulePath = 'avm/res/test/widget',
+        [string] $SubscriptionId = '00000000-0000-0000-0000-000000000001',
+        [string] $TenantId = '00000000-0000-0000-0000-000000000002'
+    )
+
+    $runIdentity = 'Azure/bicep-registry-modules|123'
+    $testPath = 'tests/e2e/defaults/main.test.bicep'
+    $owner = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+            [Text.Encoding]::UTF8.GetBytes("$runIdentity|$ModulePath|$testPath")
+        )).ToLowerInvariant()
+    $key = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+            [Text.Encoding]::UTF8.GetBytes($SubscriptionId)
+        )).ToLowerInvariant()
+    $control = "/subscriptions/$SubscriptionId/resourceGroups/control"
+    return [ordered]@{
+        schemaVersion = 1
+        storageAccountResourceId = "$control/providers/Microsoft.Storage/storageAccounts/avmtest"
+        fixtureResourceGroupId = $control
+        containerName = 'avm-locks'
+        blobName = "avm-hci-$key"
+        subscriptionId = $SubscriptionId
+        tenantId = $TenantId
+        ownerHash = $owner
+        generation = 'd' * 32
+        runIdentity = $runIdentity
+        modulePath = $ModulePath
+        testPath = $testPath
+        testResourceGroupId = "/subscriptions/$SubscriptionId/resourceGroups/dep-avm-hci-$($owner.Substring(0, 20))"
+        imageVersionResourceId = "/subscriptions/$SubscriptionId/resourceGroups/image/providers/Microsoft.Compute/galleries/test/images/host/versions/1.0.0"
+        contractHash = 'c' * 64
+    }
+}
+
 function New-NativeBicepWorkflowFixture {
     param([string] $TestRoot)
 
@@ -13,7 +48,7 @@ function New-NativeBicepWorkflowFixture {
         Schema = 'deploymentTemplate'; Compiled = $null
         Parameters = @{ resourceLocation = @{ type = 'string' }; baseTime = @{ type = 'string' } }
         Definitions = @{}; Resources = @(@{ type = 'Microsoft.Storage/storageAccounts'; name = '#_namePrefix_#' })
-        RootResourceType = 'Microsoft.Authorization/policyDefinitions'
+        RootResourceType = 'Microsoft.Authorization/policyDefinitions'; RootResourceId = ''
         Groups = @{}; Deployments = @{}; OperationMap = @{}
         RemovalSubscriptions = @{}; AdditionalRootResources = @()
         Calls = [Collections.Generic.List[object]]::new()
@@ -188,6 +223,7 @@ function New-NativeBicepWorkflowFixture {
                 $id.Substring(0, $id.LastIndexOf('/providers/Microsoft.Resources/deployments/')) +
                 "/providers/$($state.RootResourceType)/$resourceName"
             }
+            if ($state.RootResourceId) { $target = $state.RootResourceId }
             if ($state.TransientResourceType) {
                 $targetGroup = if ($Scope -eq 'group') { $ResourceGroupName } else { "transient-$runId" }
                 $target = "/subscriptions/$($state.CurrentSubscription)/resourceGroups/$targetGroup/providers/$($state.TransientResourceType)/$resourceName"
