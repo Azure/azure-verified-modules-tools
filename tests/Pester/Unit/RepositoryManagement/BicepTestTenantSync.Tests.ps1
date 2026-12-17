@@ -1318,6 +1318,19 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
         @([regex]::Matches($jobText, '(?m)^          INPUT_PERMISSION-')) | Should -HaveCount 1
     }
 
+    It 'requires a non-writing registry variable preflight before applying identity changes' {
+        $token = $script:identitiesJob.IndexOf('- name: Create target-scoped Variables token', [StringComparison]::Ordinal)
+        $preflight = $script:identitiesJob.IndexOf('- name: Preflight Bicep variable publication', [StringComparison]::Ordinal)
+        $provision = $script:identitiesJob.IndexOf('- name: Provision dedicated module identities', [StringComparison]::Ordinal)
+        $token | Should -BeGreaterThan -1
+        $preflight | Should -BeGreaterThan $token
+        $provision | Should -BeGreaterThan $preflight
+        $step = $script:identitiesJob.Substring($preflight, $provision - $preflight)
+        $step | Should -Match '(?m)^        if: github\.event_name != ''workflow_dispatch'' \|\| !inputs\.plan_only$'
+        $step | Should -Match 'GH_TOKEN: \$\{\{ steps\.variables-token\.outputs\.token \}\}'
+        $step | Should -Match "(?m)'Invoke-BicepTestTenantSync\.ps1'\) -PlanOnly$"
+    }
+
     It 'pins both actions and checks out the immutable dispatched revision without persisted credentials' {
         $references = @([regex]::Matches($script:variablesJob, '(?m)^\s+uses: ([^@\s]+)@([^\s]+)'))
         $references | Should -HaveCount 2
@@ -1365,7 +1378,7 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
         $script:identitiesJob | Should -Match "'Invoke-BicepModuleIdentitySync.ps1'"
         $script:identitiesJob | Should -Match '\-ModuleClientIdPath .* -Apply'
         @([regex]::Matches($script:identitiesJob, "(?m)^        if: github.event_name != 'workflow_dispatch' \|\| !inputs.plan_only$")) |
-            Should -HaveCount 3
+            Should -HaveCount 4
         $script:identitiesJob | Should -Not -Match 'permission-secrets|permission-contents|permission-workflows'
         $login = [regex]::Match($script:identitiesJob, '(?ms)^      - name: Sign in with the state backend identity\n.*?(?=^      - |\z)').Value
         $login | Should -Match 'uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c'

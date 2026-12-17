@@ -79,6 +79,30 @@ jobs:
           subscription-id: ${{ vars.ARM_BACKEND_SUBSCRIPTION_ID }}
           client-id: ${{ vars.ARM_BACKEND_CLIENT_ID }}
 
+      - name: Create target-scoped Variables token
+        if: github.event_name != 'workflow_dispatch' || !inputs.plan_only
+        id: variables-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        env:
+          INPUT_PERMISSION-ACTIONS-VARIABLES: write
+        with:
+          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+          owner: Azure
+          repositories: bicep-registry-modules
+
+      - name: Preflight Bicep variable publication
+        if: github.event_name != 'workflow_dispatch' || !inputs.plan_only
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ steps.variables-token.outputs.token }}
+          AVM_APP_SLUG: ${{ steps.variables-token.outputs.app-slug }}
+        run: |
+          if ($env:AVM_APP_SLUG -cne 'azure-verified-modules') {
+            throw 'The configured GitHub App is not azure-verified-modules.'
+          }
+          & (Join-Path $env:GITHUB_WORKSPACE 'repository-management' 'bicep-test-tenant-sync' 'scripts' 'Invoke-BicepTestTenantSync.ps1') -PlanOnly
+
       - name: Provision dedicated module identities
         shell: pwsh
         env:
@@ -103,18 +127,6 @@ jobs:
           tenant-id: ${{ vars.TEST_BAMI_TENANT_ID }}
           subscription-id: ${{ vars.TEST_BAMI_ADMIN_SUBSCRIPTION_ID }}
           client-id: ${{ vars.TEST_BAMI_CONTROLLER_CLIENT_ID }}
-
-      - name: Create target-scoped Variables token
-        if: github.event_name != 'workflow_dispatch' || !inputs.plan_only
-        id: variables-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        env:
-          INPUT_PERMISSION-ACTIONS-VARIABLES: write
-        with:
-          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
-          owner: Azure
-          repositories: bicep-registry-modules
 
       - name: Publish nonsecret module client IDs
         if: github.event_name != 'workflow_dispatch' || !inputs.plan_only
