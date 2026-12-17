@@ -4,6 +4,8 @@
 param(
     [Parameter(Mandatory)] [string] $BicepRoot,
     [Parameter(Mandatory)] [string] $MappingPath,
+    [ValidateSet('Azure/bicep-registry-modules', 'Azure/avm', IgnoreCase = $false)]
+    [string] $Repository = 'Azure/bicep-registry-modules',
     [string] $IdentityMigrationPath,
     [Parameter(ParameterSetName = 'Plan')] [switch] $PlanOnly = $true,
     [Parameter(Mandatory, ParameterSetName = 'Apply')] [switch] $Apply
@@ -47,5 +49,5 @@ $configuration = ConvertFrom-AvmTestTenantJson -Json (
 $options = if ($PSCmdlet.ParameterSetName -ceq 'Apply') { @{ Apply = $Apply } } else { @{ PlanOnly = $PlanOnly } }
 Invoke-AvmBicepModuleIdentitySync -BicepRoot $BicepRoot -MappingPath $MappingPath -IdentityMigrationPath $IdentityMigrationPath `
     -TerraformRoot (Join-Path $PSScriptRoot '..' 'terraform') `
-    -Values $values -Backend $backend -Configuration $configuration @options | ConvertTo-Json -Depth 5
+    -Values $values -Backend $backend -Configuration $configuration -Repository $Repository @options | ConvertTo-Json -Depth 5
 $global:LASTEXITCODE = 0

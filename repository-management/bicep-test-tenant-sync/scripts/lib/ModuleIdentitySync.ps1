@@ -1,18 +1,26 @@
 function Resolve-AvmBicepIdentitySyncContext {
     [CmdletBinding()]
     [OutputType([pscustomobject])]
-    param()
+    param([string] $Repository = 'Azure/bicep-registry-modules', [System.Collections.IDictionary] $Configuration = @{})
 
     $null = Resolve-AvmBicepSyncRunContext
     $tools = Resolve-AvmRepositorySyncFederationContext
-    $repository = Invoke-RepositoryGitHubApi -Endpoint 'repos/Azure/bicep-registry-modules'
-    if ($null -eq $repository -or $repository.full_name -cne 'Azure/bicep-registry-modules' -or
-        $repository.fork -ne $false -or [string]$repository.id -cnotmatch '^[1-9][0-9]*$' -or
-        $repository.owner.login -cne 'Azure' -or [string]$repository.owner.id -cne $tools.OrganizationId) {
-        throw [System.InvalidOperationException]::new('GitHub did not confirm the expected Bicep repository and organization.')
+    $target = Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository"
+    if ($null -eq $target -or $target.full_name -cne $Repository -or
+        $target.fork -ne $false -or [string]$target.id -cnotmatch '^[1-9][0-9]*$' -or
+        $target.owner.login -cne 'Azure' -or [string]$target.owner.id -cne $tools.OrganizationId) {
+        throw [System.InvalidOperationException]::new('GitHub did not confirm the expected monorepo and organization.')
+    }
+    if ($Repository -ceq 'Azure/avm') {
+        $pinned = $Configuration['terraformMonorepo']
+        if ($pinned -isnot [System.Collections.IDictionary] -or $pinned['repository'] -cne $Repository -or
+            [string]$pinned['repositoryId'] -cne [string]$target.id -or [string]$pinned['ownerId'] -cne $tools.OrganizationId -or
+            $pinned['defaultBranch'] -cne 'main' -or $target.default_branch -cne 'main') {
+            throw [InvalidOperationException]::new('Terraform identity inventory must match the configured immutable repository, owner, and main branch.')
+        }
     }
     return [pscustomobject]@{
-        RepositoryId = [string]$repository.id
+        RepositoryId = [string]$target.id
         OrganizationId = $tools.OrganizationId
         ToolsRepositoryId = $tools.RepositoryId
     }
@@ -26,14 +34,17 @@ function Get-AvmBicepModuleRetirements {
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Settings,
         [Parameter(Mandatory)] [object] $Context,
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Modules,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $MainModulePaths
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $MainModulePaths,
+        [string] $Repository = 'Azure/bicep-registry-modules'
     )
 
+    $terraform = $Repository -ceq 'Azure/avm'
+    $pathPrefix = if ($terraform) { 'tf/' } else { 'avm/' }
     $currentPaths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($path in $Modules.Keys) { $null = $currentPaths.Add($path) }
     $mainPaths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($path in $MainModulePaths) {
-        Assert-AvmBicepModulePath -Path $path
+        $null = Get-AvmTestIdentityName -ModulePath $path
         if (-not $mainPaths.Add($path)) {
             throw [System.InvalidOperationException]::new('The Bicep main module inventory contains duplicate paths.')
         }
@@ -43,7 +54,7 @@ function Get-AvmBicepModuleRetirements {
         if ($change -isnot [System.Collections.IDictionary] -or $change['address'] -isnot [string]) {
             throw [System.InvalidOperationException]::new('Bicep plan resources must have explicit addresses.')
         }
-        $match = [regex]::Match($change['address'], '^module\.bicep\["(avm/(?:res|ptn|utl)/[a-z0-9-]+/[a-z0-9-]+)"\]\.')
+        $match = [regex]::Match($change['address'], '^module\.bicep\["(' + $pathPrefix + '[^"]+)"\]\.')
         if ($match.Success -and -not $currentPaths.Contains($match.Groups[1].Value)) {
             if ($mainPaths.Contains($match.Groups[1].Value)) {
                 throw [System.InvalidOperationException]::new('A Bicep main module cannot be retired from the identity inventory.')
@@ -57,8 +68,7 @@ function Get-AvmBicepModuleRetirements {
 
     $retirements = [ordered]@{}
     foreach ($path in $removed.Keys) {
-        Assert-AvmBicepModulePath -Path $path
-        $identityName = Get-AvmBicepModuleIdentityName -ModulePath $path
+        $identityName = Get-AvmTestIdentityName -ModulePath $path
         $moduleAddress = "module.bicep[`"$path`"]"
         $identityAddress = "$moduleAddress.azapi_resource.identity[0]"
         $identityChanges = @($removed[$path] | Where-Object address -CEQ $identityAddress)
@@ -96,6 +106,10 @@ function Get-AvmBicepModuleRetirements {
         $seenIdentity = $false
         $seenValidation = $false
         $seenRegistry = $false
+        $monorepo = if ($terraform) {
+            Get-AvmTerraformMonorepoFederation -ModulePath $path -IdentityName $identityName `
+                -Repository $Repository -RepositoryId $Context.RepositoryId -OwnerId $Context.OrganizationId
+        }
         foreach ($resourceChange in $removed[$path]) {
             $addressMatch = [regex]::Match($resourceChange['address'], '^' + [regex]::Escape($moduleAddress) + '\.(.+)$')
             if (-not $addressMatch.Success) {
@@ -130,17 +144,22 @@ function Get-AvmBicepModuleRetirements {
                 $resourceChange['provider_name'] -ceq 'registry.terraform.io/azure/azapi') {
                 $credentialName = $null
                 $expression = $null
-                if (Test-AvmRetiredBicepFederationChange -Change $resourceChange -ModuleAddress $moduleAddress `
+                if (-not $terraform -and (Test-AvmRetiredBicepFederationChange -Change $resourceChange -ModuleAddress $moduleAddress `
                         -ModulePath $path -IdentityName $identityName -IdentityId $identityId `
-                        -RepositoryId $Context.RepositoryId -RepositoryOwnerId $Context.OrganizationId) { continue }
-                if ($suffix -ceq 'azapi_resource.federated_credentials["validation"]') {
+                        -RepositoryId $Context.RepositoryId -RepositoryOwnerId $Context.OrganizationId)) { continue }
+                if ($terraform -and $resourceChange['address'] -ceq $monorepo.Address -and -not $seenRegistry) {
+                    $credentialName = $monorepo.Name
+                    $expression = $monorepo.Expression
+                    $seenRegistry = $true
+                }
+                elseif (-not $terraform -and $suffix -ceq 'azapi_resource.federated_credentials["validation"]') {
                     $credentialName = "$identityName-fic-v-avm-validation"
                     $seenValidation = $true
                     $expression = Get-AvmBamiFederationExpression `
                         -SubjectPattern "repository_owner_id:$($Context.OrganizationId):repository_id:$($Context.ToolsRepositoryId):environment:avm-validation" `
                         -RepositoryOwnerId $Context.OrganizationId -RepositoryId $Context.ToolsRepositoryId
                 }
-                elseif ($suffix -cmatch '^azapi_resource\.federated_credentials\["(bicep-registry(?:-workflow)?)"\]$') {
+                elseif (-not $terraform -and $suffix -cmatch '^azapi_resource\.federated_credentials\["(bicep-registry(?:-workflow)?)"\]$') {
                     $key = $Matches[1]
                     $registry = Get-AvmBicepRegistryFederation -IdentityName $identityName `
                         -RepositoryId $Context.RepositoryId -RepositoryOwnerId $Context.OrganizationId
@@ -170,7 +189,7 @@ function Get-AvmBicepModuleRetirements {
             }
             throw [System.InvalidOperationException]::new('Identity retirement contains an unsupported managed resource.')
         }
-        if (-not $seenIdentity -or -not $seenValidation -or -not $seenRegistry) {
+        if (-not $seenIdentity -or (-not $terraform -and -not $seenValidation) -or -not $seenRegistry) {
             throw [System.InvalidOperationException]::new('Identity retirement requires its full identity and module federation resource set.')
         }
         $retirements[$path] = $client.ToString()
@@ -188,9 +207,11 @@ function Assert-AvmBicepIdentityPlan {
         [Parameter(Mandatory)] [object] $Context,
         [AllowEmptyCollection()] [string[]] $MainModulePaths = @(),
         [AllowEmptyCollection()] [System.Collections.IDictionary] $PullRequestNumbers = @{},
+        [string] $Repository = 'Azure/bicep-registry-modules',
         [switch] $PassThru
     )
 
+    $terraform = $Repository -ceq 'Azure/avm'
     if ($Modules.Count -eq 0 -or ($Plan.Contains('errored') -and $Plan['errored'] -ne $false) -or
         ($Plan.Contains('complete') -and $Plan['complete'] -ne $true) -or
         $Plan['resource_changes'] -isnot [System.Collections.IList] -or
@@ -212,7 +233,9 @@ function Assert-AvmBicepIdentityPlan {
         }
     }
     foreach ($path in $Modules.Keys) {
-        Assert-AvmBicepModulePath -Path $path
+        if ($terraform -ne $path.StartsWith('tf/', [StringComparison]::Ordinal)) {
+            throw [ArgumentException]::new('Identity inventory paths must belong to the selected monorepo.')
+        }
         if ($ExistingIdentities.Contains($path)) {
             $binding = $ExistingIdentities[$path]
             $owner = if ($binding['resource_id']) { $existingOwners[$binding['resource_id']] }
@@ -227,10 +250,10 @@ function Assert-AvmBicepIdentityPlan {
         }
     }
     $retiredModules = Get-AvmBicepModuleRetirements -Plan $Plan -Settings $Settings -Context $Context `
-        -Modules $Modules -MainModulePaths $MainModulePaths
+        -Modules $Modules -MainModulePaths $MainModulePaths -Repository $Repository
     $mainPaths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($path in $MainModulePaths) {
-        Assert-AvmBicepModulePath -Path $path
+        $null = Get-AvmTestIdentityName -ModulePath $path
         if (-not $mainPaths.Add($path) -or -not $Modules.Contains($path)) {
             throw [System.InvalidOperationException]::new('Every main Bicep module must remain in the identity inventory.')
         }
@@ -258,7 +281,6 @@ function Assert-AvmBicepIdentityPlan {
     $rejectedPlanResources = [System.Collections.Generic.List[object]]::new()
     $rejectionSignatures = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($path in $Modules.Keys) {
-        Assert-AvmBicepModulePath -Path $path
         $null = $moduleAddresses.Add("module.bicep[`"$path`"]")
     }
     foreach ($resource in @($activePlan['resource_changes']) + $resources) {
@@ -277,7 +299,11 @@ function Assert-AvmBicepIdentityPlan {
             $suffix,
             '^azapi_resource\.federated_credentials\["module-avm-validation-pr-([1-9][0-9]{0,9})"\]$'
         )
-        if ($resource['mode'] -ceq 'managed' -and $resource['type'] -ceq 'azapi_resource' -and
+        if ($terraform -and $resource['mode'] -ceq 'managed' -and $resource['type'] -ceq 'azapi_resource' -and
+            $suffix -cin @('azapi_resource.identity[0]', 'azapi_resource.federated_credentials["monorepo-avm-validation"]')) {
+            $expectedProvider = 'registry.terraform.io/azure/azapi'
+        }
+        elseif (-not $terraform -and (($resource['mode'] -ceq 'managed' -and $resource['type'] -ceq 'azapi_resource' -and
             $suffix -cin @(
                 'azapi_resource.identity[0]', 'azapi_resource.federated_credentials["module-avm-validation"]',
                 'azapi_resource.federated_credentials["validation"]', 'azapi_resource.federated_credentials["bicep-registry"]',
@@ -285,7 +311,7 @@ function Assert-AvmBicepIdentityPlan {
                 'azapi_resource.identity_federated_credentials["avm-validation"]',
                 'azapi_resource.validation_federated_credential[0]', 'azapi_resource.validation_federated_credential',
                 'azapi_resource.bicep_registry_federated_credential[0]'
-            ) -or ($resource['mode'] -ceq 'managed' -and $resource['type'] -ceq 'azapi_resource' -and $pullRequestCredential.Success)) {
+            )) -or ($resource['mode'] -ceq 'managed' -and $resource['type'] -ceq 'azapi_resource' -and $pullRequestCredential.Success))) {
             $expectedProvider = 'registry.terraform.io/azure/azapi'
         }
         elseif ($resource['mode'] -ceq 'managed' -and $resource['type'] -ceq 'azuread_group_member' -and
@@ -305,7 +331,7 @@ function Assert-AvmBicepIdentityPlan {
                 ($resource['type'] -ceq 'azuread_group' -and $suffix -cmatch '^data\.azuread_group\.test_permissions\["(?:[^"\\]|\\.)+"\]$'))) {
             $expectedProvider = 'registry.terraform.io/hashicorp/azuread'
         }
-        $isIdentityStateMove = $resource['address'] -is [string] -and
+        $isIdentityStateMove = -not $terraform -and $resource['address'] -is [string] -and
             $resource['address'].EndsWith('.azapi_resource.identity[0]', [StringComparison]::Ordinal) -and
             $resource.Contains('previous_address') -and
             $resource['previous_address'] -ceq $resource['address'].Substring(0, $resource['address'].Length - 3) -and
@@ -432,12 +458,12 @@ function Assert-AvmBicepIdentityPlan {
                 }
             }
         }
-        $previous = Assert-AvmBamiIdentityPlan -Plan $slice -Settings $Settings -Repository 'Azure/bicep-registry-modules' `
+        $previous = Assert-AvmBamiIdentityPlan -Plan $slice -Settings $Settings -Repository $Repository `
             -RepositoryId $Context.RepositoryId -RepositoryOwnerId $Context.OrganizationId `
             -RepositorySyncRepositoryId $Context.ToolsRepositoryId -EntraGroupNames $Modules[$path] `
             -ModuleAddress $address -IdentityName $name -Environments @('avm-validation') `
             -IncludeMainWorkflow:$false -ExistingIdentity $existingIdentity `
-            -BicepRegistryFederation:($null -eq $existingIdentity -or $existingIdentity['manage_entra_groups']) -PassThru
+            -BicepRegistryFederation:(-not $terraform -and ($null -eq $existingIdentity -or $existingIdentity['manage_entra_groups'])) -PassThru
         if ($null -ne $previous) {
             $renames[$path] = $previous
             $identity = @($slice.resource_changes | Where-Object { $_['address'] -ceq "${prefix}azapi_resource.identity[0]" })[0]
@@ -475,6 +501,8 @@ function Invoke-AvmBicepModuleIdentitySync {
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Configuration,
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Values,
         [Parameter(Mandatory)] [hashtable] $Backend,
+        [ValidateSet('Azure/bicep-registry-modules', 'Azure/avm', IgnoreCase = $false)]
+        [string] $Repository = 'Azure/bicep-registry-modules',
         [Parameter(ParameterSetName = 'Plan')] [switch] $PlanOnly = $true,
         [Parameter(Mandatory, ParameterSetName = 'Apply')] [switch] $Apply
     )
@@ -492,7 +520,11 @@ function Invoke-AvmBicepModuleIdentitySync {
     if ($state.ClientId -in @($settings.TEST_BAMI_CONTROLLER_CLIENT_ID, $settings.TEST_BAMI_BICEP_CLIENT_ID)) {
         throw [System.ArgumentException]::new('The state backend identity must be separate from BAMI controller and execution identities.')
     }
-    $mainPaths = Get-AvmBicepModulePath -BicepRoot $BicepRoot
+    $terraform = $Repository -ceq 'Azure/avm'
+    $mainPaths = if ($terraform) {
+        Get-AvmMonorepoModuleMetadataPath -RepositoryRoot $BicepRoot -ModuleRoot tf
+    }
+    else { Get-AvmBicepModulePath -BicepRoot $BicepRoot }
     $modules = Resolve-AvmBicepModuleSettings -ModulePaths $mainPaths -Configuration $Configuration
     $configuredExistingIdentities = Resolve-AvmBicepModuleExistingIdentities -ModulePaths $mainPaths -Configuration $Configuration
     foreach ($path in $configuredExistingIdentities.Keys) {
@@ -511,14 +543,20 @@ function Invoke-AvmBicepModuleIdentitySync {
         return [pscustomobject]$result
     }
     $publicationContext = $null
+    if ($terraform -and $IdentityMigrationPath) {
+        throw [ArgumentException]::new('Terraform does not consume Bicep identity migration evidence.')
+    }
     if ($applying -and $IdentityMigrationPath) {
         $publicationContext = Get-AvmBicepIdentityPublicationContext
         if ([IO.Path]::GetFullPath($IdentityMigrationPath) -ieq [IO.Path]::GetFullPath($MappingPath)) {
             throw [System.ArgumentException]::new('Identity migration evidence and the client-ID mapping require different output paths.')
         }
     }
-    $context = Resolve-AvmBicepIdentitySyncContext
-    $pullRequestNumbers = Get-AvmBicepOpenPullRequestModuleNumbers -MainModulePaths $mainPaths -RepositoryId $context.RepositoryId
+    $context = Resolve-AvmBicepIdentitySyncContext -Repository $Repository -Configuration $Configuration
+    if ($terraform) {
+        Assert-AvmBicepSourceInventory -BicepRoot $BicepRoot -MainModulePaths $mainPaths -Repository $Repository
+    }
+    $pullRequestNumbers = Get-AvmBicepOpenPullRequestModuleNumbers -MainModulePaths $mainPaths -RepositoryId $context.RepositoryId -Repository $Repository
     $paths = @(@($mainPaths) + @($pullRequestNumbers.Keys) | Sort-Object -CaseSensitive -Unique)
     $modules = Resolve-AvmBicepModuleSettings -ModulePaths $paths -Configuration $Configuration
     $configuredExistingIdentities = Resolve-AvmBicepModuleExistingIdentities -ModulePaths $paths -Configuration $Configuration
@@ -540,14 +578,15 @@ function Invoke-AvmBicepModuleIdentitySync {
         }
     }
     $environment = Get-RepositorySyncTerraformEnvironment -Root $TerraformRoot -Settings $settings
+    $stateKey = if ($terraform) { 'terraform-module-identities' } else { 'bicep-module-identities' }
     $lockRecovery = @{
         storageAccountName = $state.StorageAccountName
         containerName = $state.ContainerName
         subscriptionId = $state.SubscriptionId
         tenantId = $state.TenantId
         clientId = $state.ClientId
-        blobName = 'bicep-module-identities.tfstate'
-        repository = 'Azure/bicep-registry-modules'
+        blobName = "$stateKey.tfstate"
+        repository = $Repository
     }
     $runId = [guid]::NewGuid().ToString('N')
     $inputPath = Join-Path $TerraformRoot "$runId.tfvars.json"
@@ -557,18 +596,22 @@ function Invoke-AvmBicepModuleIdentitySync {
         existing_identities = $existingIdentities
         bami_test_settings = ConvertTo-AvmRepositoryTerraformSettings -Settings $settings
         github_repository_id = $context.RepositoryId
+        github_repository_name = $Repository.Split('/')[1]
         github_organization_id = $context.OrganizationId
         repository_sync_repository_id = $context.ToolsRepositoryId
     }
     try {
         [IO.File]::WriteAllText($inputPath, (ConvertTo-Json -InputObject $parameters -Depth 10), [Text.UTF8Encoding]::new($false))
         $null = Invoke-TerraformInit -terraformModulePath $TerraformRoot -repositoryCreationModeEnabled $false `
-            -repoId 'bicep-module-identities' -stateStorageAccountName $state.StorageAccountName `
+            -repoId $stateKey -stateStorageAccountName $state.StorageAccountName `
             -stateContainerName $state.ContainerName -stateTenantId $state.TenantId `
             -stateSubscriptionId $state.SubscriptionId -stateClientId $state.ClientId -environment $environment
-        $null = Invoke-RepositorySyncBamiStateRotation -Root $TerraformRoot -Settings $settings `
-            -Backend $state -BlobName 'bicep-module-identities.tfstate' -Kind Bicep `
-            -Environment $environment -LockRecovery $lockRecovery
+        if ($applying -or -not $terraform) {
+            $null = Invoke-RepositorySyncBamiStateRotation -Root $TerraformRoot -Settings $settings `
+                -Backend $state -BlobName "$stateKey.tfstate" -Kind Bicep `
+                -Environment $environment -LockRecovery $lockRecovery
+        }
+        if ($terraform -and -not $applying) { $lockRecovery = @{} }
         Invoke-RepositorySyncTerraform -Root $TerraformRoot -Environment $environment -LockRecovery $lockRecovery -Quiet -Arguments @(
             'plan', '-input=false', '-no-color', '-lock-timeout=5m', "-var-file=$inputPath", "-out=$planPath"
         )
@@ -576,11 +619,11 @@ function Invoke-AvmBicepModuleIdentitySync {
             -Arguments @('show', '-json', $planPath) -Json
         $previousIdentities = Assert-AvmBicepIdentityPlan -Plan $plan -Settings $settings -Modules $modules `
             -ExistingIdentities $existingIdentities -Context $context `
-            -MainModulePaths $mainPaths -PullRequestNumbers $pullRequestNumbers -PassThru
+            -MainModulePaths $mainPaths -PullRequestNumbers $pullRequestNumbers -Repository $Repository -PassThru
         $retiredIdentities = Get-AvmBicepModuleRetirements -Plan $plan -Settings $settings -Context $context `
-            -Modules $modules -MainModulePaths $mainPaths
+            -Modules $modules -MainModulePaths $mainPaths -Repository $Repository
         if ($retiredIdentities.Count -gt 0) {
-            Assert-AvmBicepSourceInventory -BicepRoot $BicepRoot -MainModulePaths $mainPaths
+            Assert-AvmBicepSourceInventory -BicepRoot $BicepRoot -MainModulePaths $mainPaths -Repository $Repository
         }
         $changes = @($plan['resource_changes'] | Where-Object { $_['mode'] -ceq 'managed' })
         $creates = @($changes | Where-Object { $_['change']['actions'] -contains 'create' }).Count
@@ -590,7 +633,7 @@ function Invoke-AvmBicepModuleIdentitySync {
         Invoke-RepositorySyncTerraform -Root $TerraformRoot -Environment $environment -StreamOutput `
             -Arguments @('show', '-no-color', $planPath)
         if (-not $applying) { return [pscustomobject]$result }
-        if (($previousIdentities.Count -gt 0 -or $retiredIdentities.Count -gt 0) -and -not $IdentityMigrationPath) {
+        if (-not $terraform -and ($previousIdentities.Count -gt 0 -or $retiredIdentities.Count -gt 0) -and -not $IdentityMigrationPath) {
             throw [System.InvalidOperationException]::new('Identity changes require an IdentityMigrationPath for verified mapping publication before applying.')
         }
         if (-not $PSCmdlet.ShouldProcess('BAMI Bicep module identities', 'Apply the verified saved plan and write its client-ID mapping')) {
@@ -599,12 +642,15 @@ function Invoke-AvmBicepModuleIdentitySync {
             return [pscustomobject]$result
         }
         if ($retiredIdentities.Count -gt 0) {
-            Assert-AvmBicepSourceInventory -BicepRoot $BicepRoot -MainModulePaths $mainPaths
-            $currentPullRequests = Get-AvmBicepOpenPullRequestModuleNumbers -MainModulePaths $mainPaths -RepositoryId $context.RepositoryId
+            Assert-AvmBicepSourceInventory -BicepRoot $BicepRoot -MainModulePaths $mainPaths -Repository $Repository
+            $currentPullRequests = Get-AvmBicepOpenPullRequestModuleNumbers -MainModulePaths $mainPaths -RepositoryId $context.RepositoryId -Repository $Repository
             foreach ($path in $retiredIdentities.Keys) {
                 if ($currentPullRequests.Contains($path)) {
-                    throw [System.InvalidOperationException]::new('A retired Bicep module is now present in an open pull request; replan before applying.')
+                    throw [System.InvalidOperationException]::new('A retired module is now present in an open pull request; replan before applying.')
                 }
+            }
+            if ($terraform) {
+                Assert-AvmBicepSourceInventory -BicepRoot $BicepRoot -MainModulePaths $mainPaths -Repository $Repository
             }
         }
         Invoke-RepositorySyncTerraform -Root $TerraformRoot -Environment $environment -LockRecovery $lockRecovery -StreamOutput `
@@ -614,9 +660,7 @@ function Invoke-AvmBicepModuleIdentitySync {
         $mapping = ConvertTo-AvmBicepIdentityMapping -Identities $identities -ModulePaths $paths -Settings $settings -ExistingIdentities $existingIdentities
         $existingClients = @{}
         foreach ($path in $existingIdentities.Keys) { $existingClients[$path] = $existingIdentities[$path]['client_id'] }
-        $json = ConvertTo-AvmBicepModuleClientIdJson -ClientIds $mapping `
-            -ForbiddenClientIds @($settings.TEST_BAMI_CONTROLLER_CLIENT_ID, $settings.TEST_BAMI_BICEP_CLIENT_ID) `
-            -ExistingIdentityClientIds $existingClients
+        $json = ConvertTo-AvmMonorepoIdentityMappingJson -ClientIds $mapping -Settings $settings -ExistingClients $existingClients
         if ($IdentityMigrationPath) {
             $replacements = [ordered]@{}
             foreach ($path in $previousIdentities.Keys) { $replacements[$path] = $identities[$path] }

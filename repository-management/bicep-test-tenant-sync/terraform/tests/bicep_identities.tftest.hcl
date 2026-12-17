@@ -154,6 +154,39 @@ override_resource {
   }
 }
 
+run "terraform_monorepo_uses_dedicated_path_federation" {
+  command   = plan
+  state_key = "terraform-monorepo"
+
+  variables {
+    github_repository_name        = "avm"
+    github_repository_id          = "123"
+    github_organization_id        = "456"
+    repository_sync_repository_id = "789"
+    modules                       = { "tf/utl/sample" = [] }
+  }
+
+  override_resource {
+    target          = module.bicep["tf/utl/sample"].azapi_resource.identity
+    override_during = plan
+    values = {
+      id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-terraform-tf-utl-sample"
+      output = {
+        properties = {
+          principalId = "10000000-0000-4000-8000-000000000007"
+          clientId    = "10000000-0000-4000-8000-000000000006"
+          tenantId    = "10000000-0000-4000-8000-000000000001"
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = local.identity_names == { "tf/utl/sample" = "id-test-terraform-tf-utl-sample" }
+    error_message = "Terraform monorepo identities must use the complete module path, not the publishing repository."
+  }
+}
+
 run "module_plan_binds_identities_groups_and_workflows" {
   command = plan
 

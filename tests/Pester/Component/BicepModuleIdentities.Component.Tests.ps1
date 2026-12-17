@@ -101,7 +101,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
             PullRequestFiles = @{}
             SourceRoot = $script:sourceRoot
             SourceHead = 'a' * 40
-            SourceTree = "avm/res/fabric/capacity/metadata.json`navm/res/storage/storage-account/metadata.json"
+            SourceTree = "100644 blob $('a' * 40)`tavm/res/fabric/capacity/metadata.json`n100644 blob $('b' * 40)`tavm/res/storage/storage-account/metadata.json"
             SourceRefCalls = 0
             MoveSourceAfterPlan = $false
             RequestPaths = [System.Collections.Generic.List[string]]::new()
@@ -412,7 +412,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
             created_at = '2026-10-01T00:00:00Z'; updated_at = '2026-10-01T00:00:00Z'
         }
         Remove-Item -LiteralPath (Join-Path $script:sourceRoot 'avm' 'res' 'storage' 'storage-account' 'metadata.json')
-        if (-not $Partial) { $script:state.SourceTree = 'avm/res/fabric/capacity/metadata.json' }
+        if (-not $Partial) { $script:state.SourceTree = "100644 blob $('a' * 40)`tavm/res/fabric/capacity/metadata.json" }
         $script:state.MoveSourceAfterPlan = $Moved
         if ($Reopened) {
             $head = @{ repo = @{ full_name = 'Azure/bicep-registry-modules'; id = '447791597'; fork = $false }; sha = 'a' * 40; ref = 'add-module' }
