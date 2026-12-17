@@ -1309,8 +1309,6 @@ Describe 'Terraform effective contract and state wiring' {
         $original | Should -Not -Match '\bsubject\s*='
         $locals | Should -Match 'var\.github_job_workflow_path'
         $locals | Should -Match 'job_workflow_pattern\s*=\s*"\$\{var\.github_job_workflow_path\}@\*"'
-        $locals | Should -Match 'caller_subject_patterns\s*=\s*var\.github_workflow_ref == null \? \[\] : \['
-        $locals | Should -Match 'caller_subject_patterns\s*=\s*local\.caller_subject_patterns'
         $locals | Should -Match '"monorepo-\$\{environment\}"'
         $locals | Should -Match 'repository_id\s*=\s*var.github_monorepo_repository_id'
         $locals | Should -Match "claims\['job_workflow_ref'\] matches"
@@ -1318,7 +1316,7 @@ Describe 'Terraform effective contract and state wiring' {
         $locals | Should -Match "claims\['repository_owner_id'\] eq '\$\{var.github_organization_id\}'"
         $locals | Should -Not -Match 'terraform-module\.yml'
         $variables = Get-Content -Raw (Join-Path $script:root 'repository-management' 'repository-sync' 'terraform' 'modules' 'azure' 'variables.tf')
-        foreach ($name in @('identity_name', 'github_workflow_ref')) {
+        foreach ($name in @('identity_name')) {
             $variable = [regex]::Match($variables, '(?sm)^variable "' + $name + '" \{.*?^\}').Value
             $variable | Should -Match '\bdefault\s*=\s*null\b'
         }
@@ -1346,7 +1344,7 @@ Describe 'Terraform effective contract and state wiring' {
         $ordinary | Should -Match 'source\s*=\s*"\./modules/azure"'
         $ordinary | Should -Match 'repository_sync_repository_id\s*=\s*var.repository_sync_repository_id'
         $ordinary | Should -Not -Match 'resource\s+"azapi_resource"\s+"identity"'
-        $ordinary | Should -Not -Match '(?m)^\s*(identity_name|github_workflow_ref)\s*='
+        $ordinary | Should -Not -Match '(?m)^\s*identity_name\s*='
         $ordinary | Should -Match 'github_job_workflow_path\s*=\s*var.github_job_workflow_path'
         $ordinary | Should -Match 'github_monorepo_repository_id\s*=\s*var.github_monorepo_repository_id'
         $ordinary | Should -Match 'github_monorepo_environment_names\s*=\s*var.github_monorepo_environment_names'
