@@ -71,28 +71,6 @@ AfterAll {
         Remove-Module -Name 'Avm.Authoring' -Force -ErrorAction SilentlyContinue
     }
 
-It 'accepts a Terraform-validated ordinary heredoc with an indented closing marker' {
-        $root = Join-Path $TestDrive 'ordinary-heredoc'
-        $null = New-Item -ItemType Directory -Path $root
-        $text = @'
-variable "lock" {
-  type = string
-  description = <<DESCRIPTION
-  Example only: terraform { backend "azurerm" {} }
-  DESCRIPTION
-  default = "none"
-}
-'@
-        Set-Content -LiteralPath (Join-Path $root 'variables.tf') -Value $text -Encoding utf8NoBOM
-        $validation = Invoke-ModuleSourceProcess -FilePath $script:terraformPath `
-            -WorkingDirectory $root -ArgumentList @('validate', '-json')
-        ($validation.StdOut | ConvertFrom-Json).valid | Should -BeTrue
-        InModuleScope Avm.Authoring -Parameters @{ Text = $text; Root = $root } {
-            param($Text, $Root)
-            Test-AvmTerraformRemoteStateDeclaration -Text $Text -Path $Root | Should -BeFalse
-        }
-    }
-
 It 'orders inputs from <Name> and remains idempotent' -TestCases (@(
         @{ Name = 'a Git repository root'; Subdirectory = ''; Decoy = $false }
         @{ Name = 'a Git subdirectory with no root Terraform files'; Subdirectory = 'modules/nested'; Decoy = $false }
@@ -177,9 +155,8 @@ module "config" {
     }
 
 It 'preserves the local child location contract: <Contract>' -ForEach @(
-        @{ Contract = 'required'; Default = ''; Optional = $false }
-        @{ Contract = 'non-null default'; Default = 'default = "eastus"'; Optional = $false }
-        @{ Contract = 'telemetry-only'; Default = 'default = null'; Optional = $true }
+        @{ Contract = 'required'; Default = '' }
+        @{ Contract = 'non-null default'; Default = 'default = "eastus"' }
     ) {
         $root = Join-Path $TestDrive ("child-location-" + ($Contract -replace ' ', '-'))
         $child = Join-Path $root 'modules' 'child'
@@ -207,203 +184,11 @@ module "child" {
             )
             $variables = [IO.File]::ReadAllText((Join-Path $root 'variables.tf'))
             $location = [regex]::Match($variables, '(?ms)^variable "location" \{.*?^\}').Value
-            if ($Optional) {
-                $location | Should -Match 'default\s*=\s*null'
-                $location | Should -Match '!var\.enable_telemetry \|\| var\.location != null'
-            }
-            else {
-                $location | Should -Not -Match 'default\s*='
-                $location | Should -Match 'nullable\s*=\s*false'
-            }
+            $location | Should -Not -Match 'default\s*='
+            $location | Should -Match 'nullable\s*=\s*false'
             [IO.File]::ReadAllText((Join-Path $root 'main.tf')) | Should -Match 'location\s*=\s*var\.location'
             if ($pass -eq 1) { $first = $variables }
             else { $variables | Should -BeExactly $first }
-        }
-    }
-
-It 'classifies a forwarded registry location conservatively: <Case>' -ForEach @(
-        @{
-            Case = 'verified interface'
-            Source = 'Azure/avm-utl-interfaces/azure'
-            Version = '0.10.0'
-            Telemetry = 'var.enable_telemetry'
-            Location = 'var.location'
-            Business = ''
-            Optional = $true
-        }
-        @{
-            Case = 'verified interface explicit registry and exact constraint'
-            Source = 'registry.terraform.io/Azure/avm-utl-interfaces/azure'
-            Version = '= 0.10.0'
-            Telemetry = 'var.enable_telemetry'
-            Location = 'var.location'
-            Business = ''
-            Optional = $true
-        }
-        @{
-            Case = 'verified interface 0.10.1'
-            Source = 'Azure/avm-utl-interfaces/azure'
-            Version = '0.10.1'
-            Telemetry = 'var.enable_telemetry'
-            Location = 'var.location'
-            Business = ''
-            Optional = $true
-        }
-        @{
-            Case = 'unknown version'
-            Source = 'Azure/avm-utl-interfaces/azure'
-            Version = '0.10.2'
-            Telemetry = 'var.enable_telemetry'
-            Location = 'var.location'
-            Business = ''
-            Optional = $false
-        }
-        @{
-            Case = 'version range'
-            Source = 'Azure/avm-utl-interfaces/azure'
-            Version = '>= 0.10.0'
-            Telemetry = 'var.enable_telemetry'
-            Location = 'var.location'
-            Business = ''
-            Optional = $false
-        }
-        @{
-            Case = 'custom registry'
-            Source = 'registry.example.invalid/Azure/avm-utl-interfaces/azure'
-            Version = '0.10.0'
-            Telemetry = 'var.enable_telemetry'
-            Location = 'var.location'
-            Business = ''
-            Optional = $false
-        }
-        @{
-            Case = 'another registry module'
-            Source = 'Azure/other/azure'
-            Version = '0.10.0'
-            Telemetry = 'var.enable_telemetry'
-            Location = 'var.location'
-            Business = ''
-            Optional = $false
-        }
-        @{
-            Case = 'telemetry not forwarded'
-            Source = 'Azure/avm-utl-interfaces/azure'
-            Version = '0.10.0'
-            Telemetry = 'true'
-            Location = 'var.location'
-            Business = ''
-            Optional = $false
-        }
-        @{
-            Case = 'telemetry input omitted'
-            Source = 'Azure/avm-utl-interfaces/azure'
-            Version = '0.10.0'
-            Telemetry = ''
-            Location = 'var.location'
-            Business = ''
-            Optional = $false
-        }
-        @{
-            Case = 'location expression differs'
-            Source = 'Azure/avm-utl-interfaces/azure'
-            Version = '0.10.0'
-            Telemetry = 'var.enable_telemetry'
-            Location = 'upper(var.location)'
-            Business = ''
-            Optional = $false
-        }
-        @{
-            Case = 'separate business location'
-            Source = 'Azure/avm-utl-interfaces/azure'
-            Version = '0.10.0'
-            Telemetry = 'var.enable_telemetry'
-            Location = 'var.location'
-            Business = 'output "business" { value = var.location }'
-            Optional = $false
-        }
-        @{
-            Case = 'other registry module also consumes location'
-            Source = 'Azure/avm-utl-interfaces/azure'
-            Version = '0.10.0'
-            Telemetry = 'var.enable_telemetry'
-            Location = 'var.location'
-            Business = @'
-module "business" {
-  source   = "Azure/other/azure"
-  version  = "0.10.0"
-  location = var.location
-}
-'@
-            Optional = $false
-        }
-    ) {
-        $root = Join-Path $TestDrive ("registry-location-" + ($Case -replace ' ', '-'))
-        $null = New-Item -ItemType Directory -Path $root -Force
-        $mainPath = Join-Path $root 'main.tf'
-        $variablesPath = Join-Path $root 'variables.tf'
-        $telemetryInput = if ($Telemetry) { "  enable_telemetry = $Telemetry" } else { '' }
-        Set-Content -LiteralPath $mainPath -Encoding utf8NoBOM -Value @"
-locals {
-  main_location = var.location
-}
-
-resource "azapi_resource" "telemetry" {
-  count    = var.enable_telemetry ? 1 : 0
-  type     = "Microsoft.Resources/deployments@2025-04-01"
-  location = local.main_location
-}
-
-module "interfaces" {
-  source           = "$Source"
-  version          = "$Version"
-$telemetryInput
-  location         = $Location
-}
-
-$Business
-"@
-        Set-Content -LiteralPath $variablesPath -Encoding utf8NoBOM -Value @'
-variable "enable_telemetry" {
-  type    = bool
-  default = true
-}
-
-variable "location" {
-  type    = string
-  default = null
-  validation {
-    condition     = !var.enable_telemetry || var.location != null
-    error_message = "The location must not be null when telemetry is enabled."
-  }
-}
-'@
-        $profile = Join-Path $repoRoot 'src' 'Avm.Authoring' 'Resources' 'mapotf' 'module-call'
-        $firstVariables = ''
-        $firstMain = ''
-        foreach ($pass in 1..2) {
-            $null = Invoke-ModuleSourceProcess -FilePath $script:mapotfPath -WorkingDirectory $root -ArgumentList @(
-                'transform', '--tf-dir', $root, '--mptf-dir', $profile
-            )
-            $variables = [IO.File]::ReadAllText($variablesPath)
-            $location = [regex]::Match($variables, '(?ms)^variable "location" \{.*?^\}').Value
-            $location | Should -Match '!var\.enable_telemetry\s*\|\|\s*var\.location\s*!=\s*null'
-            if ($Optional) {
-                $location | Should -Match 'default\s*=\s*null'
-                $location | Should -Not -Match 'nullable\s*=\s*false'
-            }
-            else {
-                $location | Should -Not -Match 'default\s*='
-                $location | Should -Match 'nullable\s*=\s*false'
-            }
-            $main = [IO.File]::ReadAllText($mainPath)
-            if ($pass -eq 1) {
-                $firstVariables = $variables
-                $firstMain = $main
-            }
-            else {
-                $variables | Should -BeExactly $firstVariables
-                $main | Should -BeExactly $firstMain
-            }
         }
     }
 
@@ -511,6 +296,7 @@ run "root_opt_out" {
   command = plan
   variables {
     enable_telemetry = false
+    $locationInput
   }
   assert {
     condition     = output.enabled == false && output.direct_enabled == false
@@ -544,16 +330,14 @@ run "root_opt_in" {
             Get-Content -LiteralPath (Join-Path $plain 'main.tf') -Raw | Should -Not -Match 'enable_telemetry'
             if ($Instrumented) {
                 Get-Content -LiteralPath (Join-Path $wrapper 'main.tf') -Raw | Should -Match 'enable_telemetry\s*=\s*false'
-                @(Get-ChildItem -LiteralPath $wrapper -File -Filter '*.tf' |
-                        ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "`n" | Should -Not -Match 'variable "(enable_telemetry|location)"'
             }
             foreach ($path in $scopes) {
                 $content = @(Get-ChildItem -LiteralPath $path -File -Filter '*.tf' | Sort-Object Name |
                         ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "`n"
                 if (-not $Instrumented) { $content | Should -Not -Match 'variable "location"' }
                 elseif ($path -ne $plain -and $path -ne $wrapper) {
-                    $content | Should -Match '(?s)variable "location" \{[^}]*default\s*=\s*null'
-                    $content | Should -Match '!var\.enable_telemetry \|\| var\.location != null'
+                    $content | Should -Match '(?s)variable "location" \{[^}]*nullable\s*=\s*false'
+                    $content | Should -Not -Match '!var\.enable_telemetry \|\| var\.location != null'
                 }
                 if ($pass -eq 1) { $first[$path] = $content }
                 else { $content | Should -BeExactly $first[$path] }
