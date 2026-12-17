@@ -197,8 +197,6 @@ task 'test-tenant-terraform' {
                     $settings = Get-AvmBamiSettings -Values (New-AvmTestBamiSettings)
                     $repositoryConfig = Get-Content -LiteralPath (Join-Path $script:repoRoot 'repository-management' 'repository-config' 'config.json') -Raw | ConvertFrom-Json
                     $terraformJobWorkflowPath = (Resolve-RepositorySettings -repositoryConfig $repositoryConfig -repoId 'avm-ptn-example-repo').WorkloadIdentityFederationSubjectClaimOverrides['jobWorkflowPath']
-                    $bicepConfig = New-AvmTestBicepIdentityConfiguration
-                    $bicepJobWorkflowPath = Resolve-AvmBicepModuleJobWorkflowPath -Configuration $bicepConfig
                     foreach ($ecosystem in @('terraform', 'bicep')) {
                         $plans = @($events | Where-Object {
                             $_['type'] -ceq 'test_plan' -and $_['@testrun'] -ceq "rename_legacy_${ecosystem}_identity"
@@ -251,13 +249,13 @@ task 'test-tenant-terraform' {
                             }
                         }
                         if (@($candidatePlan.resource_changes | Where-Object { $_['change']['actions'] -contains 'delete' }).Count -ne
-                            $(if ($ecosystem -ceq 'bicep') { 5 } else { 7 })) {
+                            $(if ($ecosystem -ceq 'bicep') { 6 } else { 7 })) {
                             throw [System.IO.InvalidDataException]::new('A mocked naming migration must replace its identity, every credential and both individual memberships.')
                         }
                         if ($ecosystem -ceq 'bicep') {
                             $previous = Assert-AvmBicepIdentityPlan -Plan $candidatePlan -Settings $settings `
                                 -Modules @{ 'avm/res/fabric/capacity' = @('repository-readers', 'repository-owners') } `
-                                -Context (New-AvmTestBicepIdentityContext) -JobWorkflowPath $bicepJobWorkflowPath -PassThru
+                                -Context (New-AvmTestBicepIdentityContext) -PassThru
                             $previous = $previous['avm/res/fabric/capacity']
                         }
                         else {
@@ -297,7 +295,6 @@ task 'test-tenant-terraform' {
                     . (Join-Path $script:repoRoot 'tests' 'fixtures' 'TestTenant.ps1')
                     . (Join-Path $script:repoRoot 'tests' 'fixtures' 'BicepIdentities.ps1')
                     $bicepConfig = New-AvmTestBicepIdentityConfiguration
-                    $bicepJobWorkflowPath = Resolve-AvmBicepModuleJobWorkflowPath -Configuration $bicepConfig
                     $plans = @($events | Where-Object {
                         $_['type'] -ceq 'test_plan' -and $_['@testrun'] -ceq 'module_plan_binds_identities_groups_and_workflows'
                     })
@@ -318,7 +315,7 @@ task 'test-tenant-terraform' {
                     }
                     $modules = Resolve-AvmBicepModuleSettings -ModulePaths @('avm/res/fabric/capacity', 'avm/res/storage/storage-account') -Configuration $bicepConfig
                     $settings = Get-AvmBamiSettings -Values (New-AvmTestBamiSettings)
-                    Assert-AvmBicepIdentityPlan -Plan $candidatePlan -Settings $settings -Modules $modules -Context (New-AvmTestBicepIdentityContext) -JobWorkflowPath $bicepJobWorkflowPath
+                    Assert-AvmBicepIdentityPlan -Plan $candidatePlan -Settings $settings -Modules $modules -Context (New-AvmTestBicepIdentityContext)
                     $applied = @($events | Where-Object {
                         $_['type'] -ceq 'test_state' -and $_['@testrun'] -ceq 'one_apply_returns_the_complete_module_mapping'
                     })
@@ -340,7 +337,7 @@ task 'test-tenant-terraform' {
                         $groupContracts["module.bicep[`"$path`"]"] = $stable[0]['test_plan']['output_changes']['test_group_contract']['after'][$path]
                     }
                     $stablePlan = ConvertFrom-AvmTestTerraformPlan -Plan $stable[0]['test_plan'] -GroupContracts $groupContracts
-                    Assert-AvmBicepIdentityPlan -Plan $stablePlan -Settings $settings -Modules $modules -Context (New-AvmTestBicepIdentityContext) -JobWorkflowPath $bicepJobWorkflowPath
+                    Assert-AvmBicepIdentityPlan -Plan $stablePlan -Settings $settings -Modules $modules -Context (New-AvmTestBicepIdentityContext)
                     Write-Build Green '  Bicep mock plan passes the ownership guard; one apply produces the complete dedicated mapping'
                 }
             }

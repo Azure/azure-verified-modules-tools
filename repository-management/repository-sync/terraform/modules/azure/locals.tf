@@ -39,28 +39,6 @@ locals {
         job_workflow_pattern = "Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-*.yml@*"
         repository_id        = var.github_monorepo_repository_id
       }
-    },
-    {
-      for item in flatten([
-        for environment, subject_pattern in local.module_subject_patterns : [
-          for number in var.github_pull_request_numbers : {
-            key         = "module-${environment}-pr-${number}"
-            name        = "${local.federation_identity_name}-fic-m-${environment}-pr-${number}"
-            subject     = subject_pattern
-            environment = environment
-            number      = number
-          }
-        ]
-        ]) : item.key => {
-        name                 = item.name
-        subject_pattern      = item.subject
-        job_workflow_pattern = "${var.github_job_workflow_path}@*"
-        caller_subject_patterns = [
-          "*:workflow_ref:${var.github_repository_owner}/${var.github_repository_name}/.github/workflows/*",
-          "*:workflow_ref:*/${replace(try(split("/.github/workflows/", var.github_workflow_ref)[1], ""), "@refs/heads/main", "@refs/pull/${item.number}/merge")}",
-        ]
-        repository_id = var.github_repository_id
-      }
     }
   )
   validation_federated_credentials = var.existing_identity == null || var.existing_identity.manage_entra_groups ? {
@@ -72,9 +50,16 @@ locals {
   } : {}
   registry_federated_credentials = var.bicep_registry_federation_enabled ? {
     bicep-registry = {
-      name            = "${local.federation_identity_name}-fic-r-avm-validation"
-      subject_pattern = "repository_owner_id:${var.github_organization_id}:repository_id:${var.github_repository_id}:environment:avm-validation"
-      repository_id   = var.github_repository_id
+      name                 = "${local.federation_identity_name}-fic-r-avm-validation"
+      subject_pattern      = "repository_owner_id:${var.github_organization_id}:repository_id:${var.github_repository_id}:environment:avm-validation"
+      job_workflow_pattern = null
+      repository_id        = var.github_repository_id
+    }
+    bicep-registry-workflow = {
+      name                 = "${local.federation_identity_name}-fic-rw-avm-validation"
+      subject_pattern      = "repository_owner_id:${var.github_organization_id}:repository_id:${var.github_repository_id}:environment:avm-validation"
+      job_workflow_pattern = "Azure/azure-verified-modules-tools/.github/workflows/bicep-module-*.yml@*"
+      repository_id        = var.github_repository_id
     }
   } : {}
   federated_credentials = merge(

@@ -1324,7 +1324,8 @@ Describe 'Terraform effective contract and state wiring' {
         }
         $jobWorkflowPath = [regex]::Match($variables, '(?sm)^variable "github_job_workflow_path" \{.*?^\}').Value
         $jobWorkflowPath | Should -Match 'no Git ref'
-        $jobWorkflowPath | Should -Not -Match '\bdefault\s*='
+        $jobWorkflowPath | Should -Match '\bdefault\s*=\s*null\b'
+        $jobWorkflowPath | Should -Match 'var\.github_job_workflow_path == null \? !var\.github_module_federation_enabled'
         foreach ($name in @(
                 'github_monorepo_repository_id',
                 'github_monorepo_environment_names'
@@ -1332,7 +1333,8 @@ Describe 'Terraform effective contract and state wiring' {
             $variables | Should -Match ('variable "' + $name + '"')
         }
         $bicep = Get-Content -Raw (Join-Path $script:root 'repository-management' 'bicep-test-tenant-sync' 'terraform' 'main.tf')
-        $bicep | Should -Match 'github_job_workflow_path\s*=\s*var.github_job_workflow_path'
+        $bicep | Should -Match 'github_module_federation_enabled\s*=\s*false'
+        $bicep | Should -Not -Match 'github_job_workflow_path'
         $original | Should -Match 'parent_id\s*=\s*local.identity_resource_id'
         $original | Should -Match 'locks\s*=\s*\[local.identity_resource_id\]'
         $locals | Should -Match 'validation\s*=\s*\{'

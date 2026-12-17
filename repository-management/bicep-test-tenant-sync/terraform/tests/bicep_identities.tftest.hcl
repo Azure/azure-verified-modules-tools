@@ -107,7 +107,6 @@ variables {
   github_repository_id          = "447791597"
   github_organization_id        = "6844498"
   repository_sync_repository_id = "1239632211"
-  github_job_workflow_path      = "Azure/bicep-registry-modules/.github/workflows/avm.template.module.deployment.yml"
   bami_test_settings = {
     tenant_id                    = "10000000-0000-4000-8000-000000000001"
     controller_client_id         = "10000000-0000-4000-8000-000000000002"
@@ -118,9 +117,9 @@ variables {
 }
 
 override_resource {
-  target = module.bicep["avm/res/fabric/capacity"].azapi_resource.federated_credentials["module-avm-validation"]
+  target = module.bicep["avm/res/fabric/capacity"].azapi_resource.federated_credentials["bicep-registry-workflow"]
   values = {
-    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-bicep-avm-res-fabric-capacity/federatedIdentityCredentials/id-test-bicep-avm-res-fabric-capacity-fic-m-avm-validation"
+    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-bicep-avm-res-fabric-capacity/federatedIdentityCredentials/id-test-bicep-avm-res-fabric-capacity-fic-rw-avm-validation"
   }
 }
 override_resource {
@@ -130,9 +129,9 @@ override_resource {
   }
 }
 override_resource {
-  target = module.bicep["avm/res/storage/storage-account"].azapi_resource.federated_credentials["module-avm-validation"]
+  target = module.bicep["avm/res/storage/storage-account"].azapi_resource.federated_credentials["bicep-registry-workflow"]
   values = {
-    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-bicep-avm-res-storage-storage-account/federatedIdentityCredentials/id-test-bicep-avm-res-storage-storage-account-fic-m-avm-validation"
+    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-bicep-avm-res-storage-storage-account/federatedIdentityCredentials/id-test-bicep-avm-res-storage-storage-account-fic-rw-avm-validation"
   }
 }
 override_resource {
@@ -188,18 +187,6 @@ run "one_apply_returns_the_complete_module_mapping" {
     error_message = "One apply must produce both dedicated client IDs without changing the retained shared identity."
   }
 
-}
-
-run "invalid_pull_request_number_is_rejected" {
-  command = plan
-
-  variables {
-    pull_request_numbers = {
-      "avm/res/fabric/capacity" = ["0"]
-    }
-  }
-
-  expect_failures = [var.pull_request_numbers]
 }
 
 run "subsequent_plan_keeps_the_same_names_and_client_ids" {

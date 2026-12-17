@@ -29,22 +29,6 @@ variable "existing_identities" {
   default     = {}
 }
 
-variable "pull_request_numbers" {
-  type        = map(set(string))
-  description = "Open same-repository pull requests that add each preview module."
-  default     = {}
-
-  validation {
-    condition = alltrue([
-      for path, numbers in var.pull_request_numbers :
-      contains(keys(var.modules), path) &&
-      length(numbers) > 0 &&
-      alltrue([for number in numbers : can(regex("^[1-9][0-9]{0,9}$", number))])
-    ])
-    error_message = "Preview module metadata must reference configured modules and contain valid open pull request numbers."
-  }
-}
-
 variable "bami_test_settings" {
   type = object({
     tenant_id                    = string
@@ -69,16 +53,6 @@ variable "github_organization_id" {
 variable "repository_sync_repository_id" {
   type        = string
   description = "Verified immutable ID of the Tools repository."
-}
-
-variable "github_job_workflow_path" {
-  type        = string
-  description = "Configured Bicep reusable workflow path, excluding its mutable Git reference."
-
-  validation {
-    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/\\.github/workflows/[A-Za-z0-9][A-Za-z0-9_.-]*\\.ya?ml$", var.github_job_workflow_path))
-    error_message = "The Bicep reusable workflow path must be owner/repository/.github/workflows/name.yml with no Git ref."
-  }
 }
 
 variable "location" {

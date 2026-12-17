@@ -211,14 +211,16 @@ function Get-AvmBamiFederationExpression {
     param(
         [Parameter(Mandatory)] [string] $SubjectPattern,
         [Parameter(Mandatory)] [string] $RepositoryOwnerId,
-        [Parameter(Mandatory)] [string] $RepositoryId
+        [Parameter(Mandatory)] [string] $RepositoryId,
+        [string] $JobWorkflowPattern
     )
 
-    return @(
-        "claims['sub'] matches '$SubjectPattern'",
-        "claims['repository_id'] eq '$RepositoryId'",
+    return (@(
+        "claims['sub'] matches '$SubjectPattern'"
+        if ($JobWorkflowPattern) { "claims['job_workflow_ref'] matches '$JobWorkflowPattern'" }
+        "claims['repository_id'] eq '$RepositoryId'"
         "claims['repository_owner_id'] eq '$RepositoryOwnerId'"
-    ) -join ' and '
+    ) -join ' and ')
 }
 
 function Get-AvmBamiLegacyModuleSubjectPattern {
@@ -315,6 +317,69 @@ function Get-AvmBicepExistingIdentityFederationKey {
     return "bicep-$($hash.Substring(0, 24).ToLowerInvariant())"
 }
 
+function Get-AvmBicepRegistryFederation {
+    param([string] $IdentityName, [string] $RepositoryId, [string] $RepositoryOwnerId)
+
+    $subject = "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation"
+    $expression = Get-AvmBamiFederationExpression -SubjectPattern $subject `
+        -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositoryId
+    return @{
+        'bicep-registry' = @{
+            Kind = 'registry'
+            Name = "$IdentityName-fic-r-avm-validation"
+            LegacyName = "$IdentityName-registry-avm-validation"
+            Expression = $expression
+            LegacySubjectPattern = '\A' + [regex]::Escape($subject) + '\z'
+        }
+        'bicep-registry-workflow' = @{
+            Kind = 'registry-workflow'
+            Name = "$IdentityName-fic-rw-avm-validation"
+            LegacyName = "$IdentityName-fic-rw-avm-validation"
+            LegacySubjectPattern = ''
+            Expression = Get-AvmBamiFederationExpression -SubjectPattern $subject `
+                -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositoryId `
+                -JobWorkflowPattern 'Azure/azure-verified-modules-tools/.github/workflows/bicep-module-*.yml@*'
+        }
+    }
+}
+
+function Test-AvmRetiredBicepFederationChange {
+    param(
+        [System.Collections.IDictionary] $Change,
+        [string] $ModuleAddress,
+        [string] $ModulePath,
+        [string] $IdentityName,
+        [string] $IdentityId,
+        [string] $RepositoryId,
+        [string] $RepositoryOwnerId
+    )
+
+    $match = [regex]::Match($Change['address'], '^' + [regex]::Escape($ModuleAddress) +
+        '\.azapi_resource\.federated_credentials\["module-avm-validation(-pr-([1-9][0-9]{0,9}))?"\]\z')
+    $legacy = $Change['address'] -ceq "$ModuleAddress.azapi_resource.identity_federated_credentials[`"avm-validation`"]"
+    if ((-not $match.Success -and -not $legacy) -or $Change['mode'] -cne 'managed' -or
+        $Change['type'] -cne 'azapi_resource' -or $Change['provider_name'] -cne 'registry.terraform.io/azure/azapi' -or
+        (@($Change['change']['actions']) -join ',') -cne 'delete' -or $null -ne $Change['change']['after'] -or
+        $Change.Contains('previous_address') -or $null -ne $Change['change']['importing']) { return $false }
+
+    $before = $Change['change']['before']
+    $name = if ($legacy) { "$IdentityName-module-avm-validation" }
+    else { "$IdentityName-fic-m-avm-validation$($match.Groups[1].Value)" }
+    if ($before -isnot [System.Collections.IDictionary] -or $before['name'] -cne $name -or
+        $before['parent_id'] -ine $IdentityId -or $before['id'] -ine "$IdentityId/federatedIdentityCredentials/$name") {
+        return $false
+    }
+    $ref = if ($match.Groups[2].Success) { "refs/pull/$($match.Groups[2].Value)/merge" } else { 'refs/heads/main' }
+    $workflow = "Azure/bicep-registry-modules/.github/workflows/$($ModulePath.Replace('/', '.')).yml@$ref"
+    $historical = @{
+        RepositoryOwnerId = $RepositoryOwnerId; RepositoryId = $RepositoryId; Environment = 'avm-validation'
+        WorkflowRef = $workflow
+        JobWorkflowPath = 'Azure/bicep-registry-modules/.github/workflows/avm.template.module.deployment.yml'
+    }
+    return (Test-AvmBamiModuleFederation -Values $before -Expression (Get-AvmBamiModuleFederationExpression @historical) `
+        -WorkflowRef $workflow -AllowLegacy -LegacySubjectPattern (Get-AvmBamiLegacyModuleSubjectPattern @historical))
+}
+
 function Assert-AvmExternalBamiIdentityPlan {
     [CmdletBinding()]
     param(
@@ -326,7 +391,7 @@ function Assert-AvmExternalBamiIdentityPlan {
         [Parameter(Mandatory)] [string] $RepositorySyncRepositoryId,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $EntraGroupNames,
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Identity,
-        [Parameter(Mandatory)] [string] $JobWorkflowPath,
+        [string] $JobWorkflowPath,
         [string] $ModuleAddress = 'module.azure',
         [string] $WorkflowRef,
         [switch] $BicepRegistryFederation,
@@ -364,6 +429,9 @@ function Assert-AvmExternalBamiIdentityPlan {
     }
     else { 'terraform-sub-vending' }
     $federationName = "$($Identity['name'])-$federationKey"
+    $registry = if ($BicepRegistryFederation) {
+        Get-AvmBicepRegistryFederation -IdentityName $federationName -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId
+    } else { @{} }
     $resources = @(Get-AvmTerraformPlannedResource -Module $Plan['planned_values']['root_module'])
     $managed = @($resources | Where-Object { $_['mode'] -ceq 'managed' })
     $allowed = @()
@@ -373,8 +441,8 @@ function Assert-AvmExternalBamiIdentityPlan {
     foreach ($environment in $Environments) {
         $allowed += "$ModuleAddress.azapi_resource.federated_credentials[`"module-$environment`"]"
     }
-    if ($BicepRegistryFederation) {
-        $allowed += "$ModuleAddress.azapi_resource.federated_credentials[`"bicep-registry`"]"
+    foreach ($key in $registry.Keys) {
+        $allowed += "$ModuleAddress.azapi_resource.federated_credentials[`"$key`"]"
     }
     if ($Identity['manage_entra_groups']) {
         foreach ($group in $EntraGroupNames) {
@@ -443,13 +511,13 @@ function Assert-AvmExternalBamiIdentityPlan {
                 $_['address'] -ceq "$ModuleAddress.azapi_resource.federated_credentials[`"validation`"]"
             })[0] -Name "$federationName-fic-v-avm-validation" -ParentId $Identity['resource_id'] -Expression $validationExpression
     }
-    if ($BicepRegistryFederation) {
-        $registryExpression = Get-AvmBamiFederationExpression `
-            -SubjectPattern "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation" `
-            -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositoryId
+    foreach ($key in $registry.Keys) {
+        $address = "$ModuleAddress.azapi_resource.federated_credentials[`"$key`"]"
         Assert-AvmExternalFederatedCredential -Resource @($managed | Where-Object {
-                $_['address'] -ceq "$ModuleAddress.azapi_resource.federated_credentials[`"bicep-registry`"]"
-            })[0] -Name "$federationName-fic-r-avm-validation" -ParentId $Identity['resource_id'] -Expression $registryExpression
+                $_['address'] -ceq $address
+            })[0] -Name $registry[$key].Name -ParentId $Identity['resource_id'] -Expression $registry[$key].Expression
+        Assert-AvmExternalFederatedCredential -Resource @{ type = 'azapi_resource'; values = $changes[$address]['change']['after'] } `
+            -Name $registry[$key].Name -ParentId $Identity['resource_id'] -Expression $registry[$key].Expression
     }
 
     $legacyFederation = @{}
@@ -480,7 +548,7 @@ function Assert-AvmExternalBamiIdentityPlan {
             CurrentAddress       = "$ModuleAddress.azapi_resource.federated_credentials[`"bicep-registry`"]"
             Name                 = "$federationName-fic-r-avm-validation"
             LegacyName           = "$federationName-registry-avm-validation"
-            Expression           = $registryExpression
+            Expression           = $registry['bicep-registry'].Expression
             LegacySubjectPattern = '\A' + [regex]::Escape(
                 "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation"
             ) + '\z'
@@ -488,6 +556,9 @@ function Assert-AvmExternalBamiIdentityPlan {
     }
     foreach ($change in $changes.Values) {
         if ($change['address'] -cin $allowed) { continue }
+        if ($moduleMatch.Success -and (Test-AvmRetiredBicepFederationChange -Change $change -ModuleAddress $ModuleAddress `
+                -ModulePath $moduleMatch.Groups[1].Value -IdentityName $federationName -IdentityId $Identity['resource_id'] `
+                -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId)) { continue }
         if ($Environments -cnotcontains 'examples-test' -and
             (Test-AvmRetiredExamplesTestFederationChange -Change $change -ModuleAddress $ModuleAddress `
                 -IdentityName $federationName -IdentityId $Identity['resource_id'])) { continue }
@@ -571,13 +642,12 @@ function Assert-AvmBamiIdentityPlan {
         [Parameter(Mandatory)] [string] $RepositoryId,
         [Parameter(Mandatory)] [string] $RepositoryOwnerId,
         [Parameter(Mandatory)] [string] $RepositorySyncRepositoryId,
-        [Parameter(Mandatory)] [string] $JobWorkflowPath,
+        [string] $JobWorkflowPath,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $EntraGroupNames,
         [ValidatePattern('^module\.(azure|bami\[0\]|bicep\["avm/(res|ptn|utl)/[a-z0-9-]+/[a-z0-9-]+"\])$')]
         [string] $ModuleAddress = 'module.azure',
         [string] $IdentityName,
         [string] $WorkflowRef,
-        [AllowEmptyCollection()] [string[]] $PullRequestNumbers = @(),
         [switch] $IncludeMainWorkflow = $true,
         [switch] $BicepRegistryFederation,
         [AllowNull()] [System.Collections.IDictionary] $ExistingIdentity,
@@ -589,18 +659,11 @@ function Assert-AvmBamiIdentityPlan {
 
     $Settings = Get-AvmBamiSettings -Values $Settings
     $EntraGroupNames = ConvertTo-AvmEntraGroupNames -Names $EntraGroupNames
-    if ($null -eq $PullRequestNumbers) { $PullRequestNumbers = @() }
+    if ($IncludeMainWorkflow -and -not $JobWorkflowPath) {
+        throw [System.ArgumentException]::new('Module federation requires a reusable workflow path.')
+    }
     if ($WorkflowRef -and -not $WorkflowRef.StartsWith("$Repository/.github/workflows/", [System.StringComparison]::Ordinal)) {
         throw [System.ArgumentException]::new('Caller federation must bind the configured repository.')
-    }
-    if ($PullRequestNumbers.Count -gt 0 -and (
-        -not $BicepRegistryFederation -or $Repository -cne 'Azure/bicep-registry-modules' -or
-        $Environments.Count -ne 1 -or $Environments[0] -cne 'avm-validation' -or
-        $WorkflowRef -cnotmatch '@refs/heads/main$' -or
-        @($PullRequestNumbers | Where-Object { $_ -isnot [string] -or $_ -cnotmatch '^[1-9][0-9]{0,9}$' } | Select-Object -Unique).Count -gt 0 -or
-        @($PullRequestNumbers | Select-Object -Unique).Count -ne $PullRequestNumbers.Count
-    )) {
-        throw [System.ArgumentException]::new('Pull request federation is restricted to exact Bicep module workflows and positive pull request numbers.')
     }
     if ($null -ne $ExistingIdentity) {
         if ($TerraformMonorepoFederation.Count -gt 0) {
@@ -610,7 +673,8 @@ function Assert-AvmBamiIdentityPlan {
             -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId `
             -RepositorySyncRepositoryId $RepositorySyncRepositoryId -JobWorkflowPath $JobWorkflowPath `
             -EntraGroupNames $EntraGroupNames -ModuleAddress $ModuleAddress -Identity $ExistingIdentity `
-            -WorkflowRef $WorkflowRef -BicepRegistryFederation:$BicepRegistryFederation -Environments $Environments
+            -WorkflowRef $WorkflowRef -BicepRegistryFederation:$BicepRegistryFederation `
+            -Environments ($IncludeMainWorkflow ? $Environments : @())
         return
     }
     $moduleMatch = [regex]::Match($ModuleAddress, '^module\.bicep\["([^"]+)"\]$')
@@ -634,6 +698,7 @@ function Assert-AvmBamiIdentityPlan {
     $identityAddress = "$ModuleAddress.azapi_resource.identity[0]"
     $validationCredentialAddress = "$ModuleAddress.azapi_resource.federated_credentials[`"validation`"]"
     $registryCredentialAddress = "$ModuleAddress.azapi_resource.federated_credentials[`"bicep-registry`"]"
+    $restrictedRegistryAddress = "$ModuleAddress.azapi_resource.federated_credentials[`"bicep-registry-workflow`"]"
     $membershipNames = @{}
     foreach ($groupName in $EntraGroupNames) {
         $key = ConvertTo-Json -InputObject $groupName -Compress
@@ -641,15 +706,10 @@ function Assert-AvmBamiIdentityPlan {
     }
     $allowed = @($identityAddress, $validationCredentialAddress)
     $allowed += @($TerraformMonorepoFederation | ForEach-Object { $_.Address })
-    if ($BicepRegistryFederation) { $allowed += $registryCredentialAddress }
+    if ($BicepRegistryFederation) { $allowed += @($registryCredentialAddress, $restrictedRegistryAddress) }
     if ($IncludeMainWorkflow) {
         foreach ($environment in $Environments) {
             $allowed += "$ModuleAddress.azapi_resource.federated_credentials[`"module-$environment`"]"
-        }
-    }
-    foreach ($number in $PullRequestNumbers) {
-        foreach ($environment in $Environments) {
-            $allowed += "$ModuleAddress.azapi_resource.federated_credentials[`"module-$environment-pr-$number`"]"
         }
     }
     $allowed += @($membershipNames.Keys)
@@ -865,21 +925,6 @@ function Assert-AvmBamiIdentityPlan {
             }
         }
     }
-    foreach ($number in $PullRequestNumbers) {
-        $pullRequestWorkflowRef = [regex]::Replace($WorkflowRef, '@refs/heads/main$', "@refs/pull/$number/merge")
-        foreach ($environment in $Environments) {
-            $address = "$ModuleAddress.azapi_resource.federated_credentials[`"module-$environment-pr-$number`"]"
-            $federation[$address] = @{
-                Kind = 'module'
-                Name = "$name-fic-m-$environment-pr-$number"
-                LegacyName = "$name-fic-m-$environment-pr-$number"
-                Expression = Get-AvmBamiModuleFederationExpression -RepositoryOwnerId $RepositoryOwnerId `
-                    -RepositoryId $RepositoryId -Environment $environment -JobWorkflowPath $JobWorkflowPath -WorkflowRef $pullRequestWorkflowRef
-                LegacySubjectPattern = Get-AvmBamiLegacyModuleSubjectPattern -RepositoryOwnerId $RepositoryOwnerId `
-                    -RepositoryId $RepositoryId -Environment $environment -JobWorkflowPath $JobWorkflowPath -WorkflowRef $pullRequestWorkflowRef
-            }
-        }
-    }
     $federation[$validationCredentialAddress] = @{
         Kind = 'validation'
         Name = "$name-fic-v-avm-validation"
@@ -892,17 +937,9 @@ function Assert-AvmBamiIdentityPlan {
         ) + '\z'
     }
     if ($BicepRegistryFederation) {
-        $federation[$registryCredentialAddress] = @{
-            Kind = 'registry'
-            Name = "$name-fic-r-avm-validation"
-            LegacyName = "$name-registry-avm-validation"
-            Expression = Get-AvmBamiFederationExpression `
-                -SubjectPattern "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation" `
-                -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositoryId
-            LegacySubjectPattern = '\A' + [regex]::Escape(
-                "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation"
-            ) + '\z'
-        }
+        $registry = Get-AvmBicepRegistryFederation -IdentityName $name -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId
+        $federation[$registryCredentialAddress] = $registry['bicep-registry']
+        $federation[$restrictedRegistryAddress] = $registry['bicep-registry-workflow']
     }
     $legacyFederation = @{}
     if ($IncludeMainWorkflow) {
@@ -936,7 +973,7 @@ function Assert-AvmBamiIdentityPlan {
             @{ Values = $credentialChange['after']; Names = @($federation[$address].Name); Parent = $identityId; Previous = $false }
         )
         if ($null -ne $beforeCredential) {
-            if ($federation[$address].Kind -ceq 'module') { $previousModuleCredentials++ }
+            if ($federation[$address].Kind -cin @('module', 'registry')) { $previousModuleCredentials++ }
             $oldNames = if ($renaming) {
                 @(
                     $previousName + $federation[$address].Name.Substring($name.Length)
@@ -953,7 +990,7 @@ function Assert-AvmBamiIdentityPlan {
             $isValidModuleFederation = Test-AvmBamiModuleFederation -Values $values `
                 -Expression $federation[$address].Expression `
                 -LegacySubjectPattern $federation[$address].LegacySubjectPattern -WorkflowRef $WorkflowRef `
-                -AllowLegacy:($side.Previous -and $federation[$address].Kind -cne 'monorepo')
+                -AllowLegacy:($side.Previous -and $federation[$address].Kind -cnotin @('monorepo', 'registry-workflow'))
             if (-not $isValidModuleFederation -and $side.Previous -and
                 $federation[$address].Kind -ceq 'monorepo' -and
                 (@($credentialChange['actions']) -join ',') -ceq 'update') {
@@ -979,29 +1016,10 @@ function Assert-AvmBamiIdentityPlan {
     foreach ($change in $changes.Values) {
         $actions = @($change['change']['actions'])
         $before = $change['change']['before']
-        $retiredPullRequestMatch = [regex]::Match(
-            $change['address'],
-            ('^' + [regex]::Escape($ModuleAddress) + '\.azapi_resource\.federated_credentials\["module-avm-validation-pr-([1-9][0-9]{0,9})"\]$')
-        )
-        if ($retiredPullRequestMatch.Success -and
-            $retiredPullRequestMatch.Groups[1].Value -cnotin $PullRequestNumbers -and
-            ($actions -join ',') -ceq 'delete' -and $null -eq $change['change']['after'] -and
-            $change['mode'] -ceq 'managed' -and $change['type'] -ceq 'azapi_resource' -and
-            $change['provider_name'] -ceq 'registry.terraform.io/azure/azapi') {
-            $number = $retiredPullRequestMatch.Groups[1].Value
-            $workflowRef = [regex]::Replace($WorkflowRef, '@refs/heads/main$', "@refs/pull/$number/merge")
-            $credentialName = "$name-fic-m-avm-validation-pr-$number"
-            $expression = Get-AvmBamiModuleFederationExpression -RepositoryOwnerId $RepositoryOwnerId `
-                -RepositoryId $RepositoryId -Environment 'avm-validation' -JobWorkflowPath $JobWorkflowPath `
-                -WorkflowRef $workflowRef
-            if ($before -is [System.Collections.IDictionary] -and
-                $before['type'] -ceq 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2025-01-31-preview' -and
-                $before['name'] -ceq $credentialName -and $before['parent_id'] -ieq $identityId -and
-                $before['id'] -ieq "$identityId/federatedIdentityCredentials/$credentialName" -and
-                (Test-AvmBamiModuleFederation -Values $before -Expression $expression -WorkflowRef $workflowRef)) {
-                continue
-            }
-        }
+        if ($moduleMatch.Success -and $null -ne $beforeIdentity -and
+            (Test-AvmRetiredBicepFederationChange -Change $change -ModuleAddress $ModuleAddress `
+                -ModulePath $moduleMatch.Groups[1].Value -IdentityName ($renaming ? $previousName : $name) `
+                -IdentityId $previousIdentityId -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId)) { continue }
         if ($change['address'] -cin $allowed -and $change['type'] -cne 'azuread_group_member') { continue }
         if ($change['address'] -cin $allowed -and $actions -notcontains 'delete' -and
             $null -eq $change['change']['before']) { continue }
