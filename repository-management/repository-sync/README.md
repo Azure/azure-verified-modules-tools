@@ -311,7 +311,7 @@ jobs:
 
 #### `.github/workflows/release.yml`
 
-The selector and tag writer both require `TerraformMonorepoRelease = 7`
+The selector and tag writer both require `TerraformMonorepoRelease = 8`
 and `TerraformMonorepoReleaseNotes = 1`. Update the caller pins after a
 compatible Avm.Authoring package is available in the configured source.
 

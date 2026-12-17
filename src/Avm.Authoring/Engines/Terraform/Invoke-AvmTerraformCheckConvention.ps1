@@ -83,11 +83,16 @@ function Invoke-AvmTerraformCheckConvention {
 
     $rules = @(Read-AvmRuleSet -Path $Context.Root)
     $monorepoLegacyRuleId = 'avm.tf.monorepo-legacy-files-must-not-exist'
+    $monorepoMetadataRuleId = 'avm.tf.monorepo-metadata-files-must-be-in-scopes'
+    $rules = @($rules | Where-Object Id -CNE 'avm.bicep.metadata-files-must-be-in-scopes')
     if ($Context.PSObject.Properties['Kind']?.Value -ceq 'terraform-monorepo-module') {
         $rules = @($rules | Where-Object Id -CNE 'avm.tf.header-md-must-exist')
     }
     else {
-        $rules = @($rules | Where-Object Id -CNE $monorepoLegacyRuleId)
+        $rules = @($rules | Where-Object Id -CNotIn @(
+                $monorepoLegacyRuleId
+                $monorepoMetadataRuleId
+            ))
     }
     if ($FixableOnly) {
         $rules = @($rules | Where-Object { Test-AvmRuleFixable -Rule $_ })
@@ -98,7 +103,8 @@ function Invoke-AvmTerraformCheckConvention {
     foreach ($rule in $rules) {
         $targets = Get-AvmRuleTargetRoot -Rule $rule -ContextRoot $Context.Root
         foreach ($target in $targets) {
-            $result = Invoke-AvmRulePrimitive -Rule $rule -TargetRoot $target -Fix:$Fix
+            $result = Invoke-AvmRulePrimitive `
+                -Rule $rule -TargetRoot $target -Context $Context -Fix:$Fix
             if (-not $result.Issues -or $result.Issues.Count -eq 0) { continue }
 
             $relTarget = [System.IO.Path]::GetRelativePath($Context.Root, $target).Replace('\', '/')
@@ -188,6 +194,7 @@ function Invoke-AvmRulePrimitive {
     param(
         [Parameter(Mandatory)] $Rule,
         [Parameter(Mandatory)] [string] $TargetRoot,
+        $Context,
         [switch] $Fix
     )
 
@@ -206,6 +213,14 @@ function Invoke-AvmRulePrimitive {
         }
         'TerraformScopesMustBeDirectChildren' {
             Test-AvmRuleTerraformScopesMustBeDirectChildren -Rule $Rule -TargetRoot $TargetRoot -Fix:$Fix
+        }
+        'MetadataFilesMustBeInScopes' {
+            if ($null -eq $Context) {
+                throw [AvmConfigurationException]::new(
+                    "avm-rule '$($Rule.Id)': MetadataFilesMustBeInScopes requires a module context.")
+            }
+            Test-AvmRuleMetadataFilesMustBeInScopes `
+                -Rule $Rule -TargetRoot $TargetRoot -Context $Context
         }
         default {
             throw [AvmConfigurationException]::new(

@@ -156,6 +156,7 @@ function Test-AvmTerraformReleaseTreeChanged {
         '--', $ModulePath
     )
     $changed = @($files.StdOut -split "`0" | Where-Object { $_ })
+    # Depends on avm.tf.monorepo-metadata-files-must-be-in-scopes rejecting stray metadata before merge.
     return @(Test-AvmMetadataOnlyModuleChangesInternal -Root $Root `
             -BaseCommit $BaseCommit -HeadCommit $TargetCommit -ChangedFiles $changed `
             -ModulePaths @($ModulePath) -Ecosystem terraform -SkipScopeValidation).Count -eq 0
@@ -280,6 +281,7 @@ function Test-AvmTerraformReleaseCommitMetadataOnly {
         'diff', '--no-renames', '--name-only', '-z', $base, $Commit, '--', $ModulePath
     )
     $changed = @($files.StdOut -split "`0" | Where-Object { $_ })
+    # Depends on avm.tf.monorepo-metadata-files-must-be-in-scopes rejecting stray metadata before merge.
     return @(Test-AvmMetadataOnlyModuleChangesInternal -Root $Root `
             -BaseCommit $base -HeadCommit $Commit -ChangedFiles $changed `
             -ModulePaths @($ModulePath) -Ecosystem terraform `
