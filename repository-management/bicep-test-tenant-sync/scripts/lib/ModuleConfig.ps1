@@ -543,6 +543,14 @@ function Resolve-AvmBicepSyncRunContext {
     }
 }
 
+function Assert-AvmTerraformMonorepoApplyContext {
+    $run = Resolve-AvmBicepSyncRunContext
+    if ($run.IsManualBranch -or $env:GITHUB_REF_PROTECTED -cne 'true' -or
+        $env:GITHUB_EVENT_NAME -cnotin @('schedule', 'workflow_dispatch')) {
+        throw [InvalidOperationException]::new('Terraform monorepo identity apply requires a scheduled or dispatched reconciliation on protected Tools main.')
+    }
+}
+
 function Get-AvmBicepIdentityPublicationContext {
     [CmdletBinding()]
     [OutputType([System.Collections.IDictionary])]

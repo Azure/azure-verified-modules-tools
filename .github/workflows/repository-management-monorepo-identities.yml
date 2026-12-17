@@ -6,6 +6,11 @@ on:
     - cron: '33 2-23/4 * * *'
   workflow_dispatch:
     inputs:
+      ecosystem:
+        description: Select the monorepo to reconcile
+        type: choice
+        options: [Both, Bicep, Terraform]
+        default: Both
       plan_only:
         description: Plan module identity changes without applying
         type: boolean
@@ -36,16 +41,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - ecosystem: Bicep
-            repository: bicep-registry-modules
-          - ecosystem: Terraform
-            repository: avm
+        include: >-
+          ${{ fromJSON(case(
+            inputs.ecosystem == 'Bicep', '[{"ecosystem":"Bicep","repository":"bicep-registry-modules"}]',
+            inputs.ecosystem == 'Terraform', '[{"ecosystem":"Terraform","repository":"avm"}]',
+            '[{"ecosystem":"Bicep","repository":"bicep-registry-modules"},{"ecosystem":"Terraform","repository":"avm"}]'
+          )) }}
     permissions:
       contents: read
       pull-requests: read
       id-token: write # Authenticate the BAMI controller and separate state backend.
     env:
+      APPLY_IDENTITIES: >-
+        ${{ (matrix.ecosystem == 'Bicep' && (github.event_name != 'workflow_dispatch' || !inputs.plan_only)) ||
+            (matrix.ecosystem == 'Terraform' && github.ref == 'refs/heads/main' && github.ref_protected &&
+              ((github.event_name == 'workflow_dispatch' && !inputs.plan_only) ||
+               (github.event_name == 'schedule' && vars.AVM_TERRAFORM_MONOREPO_SCHEDULED_APPLY == 'true'))) }}
       TEST_BAMI_TENANT_ID: ${{ vars.TEST_BAMI_TENANT_ID }}
       TEST_BAMI_CONTROLLER_CLIENT_ID: ${{ vars.TEST_BAMI_CONTROLLER_CLIENT_ID }}
       TEST_BAMI_ADMIN_SUBSCRIPTION_ID: ${{ vars.TEST_BAMI_ADMIN_SUBSCRIPTION_ID }}
@@ -88,7 +99,7 @@ jobs:
           client-id: ${{ vars.ARM_BACKEND_CLIENT_ID }}
 
       - name: Create target-scoped Variables token
-        if: matrix.ecosystem == 'Bicep' && (github.event_name != 'workflow_dispatch' || !inputs.plan_only)
+        if: env.APPLY_IDENTITIES == 'true'
         id: variables-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         env:
@@ -99,23 +110,28 @@ jobs:
           owner: Azure
           repositories: ${{ matrix.repository }}
 
-      - name: Preflight Bicep variable publication
-        if: matrix.ecosystem == 'Bicep' && (github.event_name != 'workflow_dispatch' || !inputs.plan_only)
+      - name: Preflight variable publication
+        if: env.APPLY_IDENTITIES == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ steps.variables-token.outputs.token }}
           AVM_APP_SLUG: ${{ steps.variables-token.outputs.app-slug }}
+          MONOREPO_ECOSYSTEM: ${{ matrix.ecosystem }}
         run: |
           if ($env:AVM_APP_SLUG -cne 'azure-verified-modules') {
             throw 'The configured GitHub App is not azure-verified-modules.'
           }
-          & (Join-Path $env:GITHUB_WORKSPACE 'repository-management' 'bicep-test-tenant-sync' 'scripts' 'Invoke-BicepTestTenantSync.ps1') -PlanOnly
+          $scripts = Join-Path $env:GITHUB_WORKSPACE 'repository-management' 'bicep-test-tenant-sync' 'scripts'
+          if ($env:MONOREPO_ECOSYSTEM -ceq 'Terraform') {
+            & (Join-Path $scripts 'Publish-TerraformMonorepoTestVariables.ps1') -VerifyTarget
+          } else {
+            & (Join-Path $scripts 'Invoke-BicepTestTenantSync.ps1') -PlanOnly
+          }
 
       - name: Provision dedicated module identities
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          MONOREPO_SYNC_PLAN_ONLY: ${{ matrix.ecosystem == 'Terraform' || (github.event_name == 'workflow_dispatch' && inputs.plan_only) }}
           MONOREPO_REPOSITORY: Azure/${{ matrix.repository }}
           ARM_BACKEND_TENANT_ID: ${{ vars.ARM_BACKEND_TENANT_ID }}
           ARM_BACKEND_SUBSCRIPTION_ID: ${{ vars.ARM_BACKEND_SUBSCRIPTION_ID }}
@@ -123,7 +139,7 @@ jobs:
           ARM_BACKEND_STORAGE_ACCOUNT_NAME: ${{ vars.ARM_BACKEND_STORAGE_ACCOUNT_NAME }}
           ARM_BACKEND_STORAGE_CONTAINER_NAME: ${{ vars.ARM_BACKEND_STORAGE_CONTAINER_NAME }}
         run: |
-          $options = if ($env:MONOREPO_SYNC_PLAN_ONLY -ceq 'true') { @{ PlanOnly = $true } } else { @{ Apply = $true } }
+          $options = if ($env:APPLY_IDENTITIES -ceq 'true') { @{ Apply = $true } } else { @{ PlanOnly = $true } }
           if ($env:MONOREPO_REPOSITORY -ceq 'Azure/bicep-registry-modules') {
             $options.IdentityMigrationPath = Join-Path $env:RUNNER_TEMP 'bicep-module-identity-renames.json'
           }
@@ -132,7 +148,7 @@ jobs:
             -MappingPath (Join-Path $env:RUNNER_TEMP 'module-client-ids.json') @options
 
       - name: Sign in with the BAMI controller for mapping validation
-        if: matrix.ecosystem == 'Bicep' && (github.event_name != 'workflow_dispatch' || !inputs.plan_only)
+        if: matrix.ecosystem == 'Bicep' && env.APPLY_IDENTITIES == 'true'
         uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c # v3.0.2
         with:
           tenant-id: ${{ vars.TEST_BAMI_TENANT_ID }}
@@ -140,7 +156,7 @@ jobs:
           client-id: ${{ vars.TEST_BAMI_CONTROLLER_CLIENT_ID }}
 
       - name: Create fresh target-scoped Variables token
-        if: matrix.ecosystem == 'Bicep' && (github.event_name != 'workflow_dispatch' || !inputs.plan_only)
+        if: env.APPLY_IDENTITIES == 'true'
         id: publish-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         env:
@@ -152,15 +168,22 @@ jobs:
           repositories: ${{ matrix.repository }}
 
       - name: Publish nonsecret module client IDs
-        if: matrix.ecosystem == 'Bicep' && (github.event_name != 'workflow_dispatch' || !inputs.plan_only)
+        if: env.APPLY_IDENTITIES == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ steps.publish-token.outputs.token }}
           AVM_APP_SLUG: ${{ steps.publish-token.outputs.app-slug }}
+          MONOREPO_ECOSYSTEM: ${{ matrix.ecosystem }}
         run: |
           if ($env:AVM_APP_SLUG -cne 'azure-verified-modules') {
             throw 'The configured GitHub App is not azure-verified-modules.'
           }
-          & (Join-Path $env:GITHUB_WORKSPACE 'repository-management' 'bicep-test-tenant-sync' 'scripts' 'Invoke-BicepTestTenantSync.ps1') `
-            -IdentityMigrationPath (Join-Path $env:RUNNER_TEMP 'bicep-module-identity-renames.json') `
-            -ModuleClientIdPath (Join-Path $env:RUNNER_TEMP 'module-client-ids.json') -Apply
+          $scripts = Join-Path $env:GITHUB_WORKSPACE 'repository-management' 'bicep-test-tenant-sync' 'scripts'
+          $mapping = Join-Path $env:RUNNER_TEMP 'module-client-ids.json'
+          if ($env:MONOREPO_ECOSYSTEM -ceq 'Terraform') {
+            & (Join-Path $scripts 'Publish-TerraformMonorepoTestVariables.ps1') -MappingPath $mapping
+          } else {
+            & (Join-Path $scripts 'Invoke-BicepTestTenantSync.ps1') `
+              -IdentityMigrationPath (Join-Path $env:RUNNER_TEMP 'bicep-module-identity-renames.json') `
+              -ModuleClientIdPath $mapping -Apply
+          }

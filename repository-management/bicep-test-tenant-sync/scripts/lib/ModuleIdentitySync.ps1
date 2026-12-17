@@ -536,8 +536,9 @@ function Invoke-AvmBicepModuleIdentitySync {
         throw [System.InvalidOperationException]::new('The discovered module mapping would exceed the 48 KB Actions variable limit.')
     }
     $applying = $PSCmdlet.ParameterSetName -ceq 'Apply' -and $Apply.IsPresent
+    $ecosystem = if ($terraform) { 'Terraform' } else { 'Bicep' }
     $result = [ordered]@{ Status = 'Planned'; PlanOnly = -not $applying; ModuleCount = $mainPaths.Count }
-    if (-not $PSCmdlet.ShouldProcess('BAMI Bicep module identities', 'Prepare a verified saved Terraform plan')) {
+    if (-not $PSCmdlet.ShouldProcess("BAMI $ecosystem module identities", 'Prepare a verified saved Terraform plan')) {
         $result.Status = 'Preview'
         $result.PlanOnly = $true
         return [pscustomobject]$result
@@ -629,14 +630,14 @@ function Invoke-AvmBicepModuleIdentitySync {
         $creates = @($changes | Where-Object { $_['change']['actions'] -contains 'create' }).Count
         $updates = @($changes | Where-Object { $_['change']['actions'] -contains 'update' }).Count
         $removals = @($changes | Where-Object { $_['change']['actions'] -contains 'delete' }).Count
-        Write-Information "Verified Bicep identity plan: $($paths.Count) modules, $creates creates, $updates updates, $removals removals, $($previousIdentities.Count) identity renames." -InformationAction Continue
+        Write-Information "Verified $ecosystem identity plan: $($paths.Count) modules, $creates creates, $updates updates, $removals removals, $($previousIdentities.Count) identity renames." -InformationAction Continue
         Invoke-RepositorySyncTerraform -Root $TerraformRoot -Environment $environment -StreamOutput `
             -Arguments @('show', '-no-color', $planPath)
         if (-not $applying) { return [pscustomobject]$result }
         if (-not $terraform -and ($previousIdentities.Count -gt 0 -or $retiredIdentities.Count -gt 0) -and -not $IdentityMigrationPath) {
             throw [System.InvalidOperationException]::new('Identity changes require an IdentityMigrationPath for verified mapping publication before applying.')
         }
-        if (-not $PSCmdlet.ShouldProcess('BAMI Bicep module identities', 'Apply the verified saved plan and write its client-ID mapping')) {
+        if (-not $PSCmdlet.ShouldProcess("BAMI $ecosystem module identities", 'Apply the verified saved plan and write its client-ID mapping')) {
             $result.Status = 'Preview'
             $result.PlanOnly = $true
             return [pscustomobject]$result

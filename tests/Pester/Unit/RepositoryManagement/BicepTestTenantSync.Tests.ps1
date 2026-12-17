@@ -1245,8 +1245,7 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
             Should -Be 'sync-test-tenant-variables'
         @([regex]::Matches($script:identityWorkflow, $jobPattern) | ForEach-Object { $_.Groups[1].Value }) |
             Should -Be 'sync-module-identities'
-        $script:identityWorkflow | Should -Match '(?m)^          - ecosystem: Terraform\n            repository: avm$'
-        $script:identityWorkflow | Should -Match "MONOREPO_SYNC_PLAN_ONLY: .*matrix.ecosystem == 'Terraform'"
+        $script:identityWorkflow | Should -Match 'inputs.ecosystem == ''Terraform'', ''\[\{"ecosystem":"Terraform","repository":"avm"\}\]'''
         ($script:workflow + $script:identityWorkflow) | Should -Not -Match 'BicepCodeownersSync|bicep-codeowners-sync|Generate and synchronize CODEOWNERS'
         Test-Path -LiteralPath (Join-Path $script:root 'repository-management' 'bicep-codeowners-sync') | Should -BeFalse
     }
@@ -1255,7 +1254,7 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
         $script:workflow | Should -Match "(?m)^    - cron: '18 2-23/4 \* \* \*'$"
         $script:identityWorkflow | Should -Match "(?m)^    - cron: '33 2-23/4 \* \* \*'$"
         foreach ($workflow in @($script:workflow, $script:identityWorkflow)) {
-            $workflow | Should -Match '(?ms)^  workflow_dispatch:\n    inputs:\n      plan_only:\n        description: [^\n]+\n        type: boolean\n        default: true$'
+            $workflow | Should -Match '(?ms)^  workflow_dispatch:\n    inputs:\n(?:      ecosystem:\n(?:        [^\n]+\n)+)?      plan_only:\n        description: [^\n]+\n        type: boolean\n        default: true$'
             $workflow | Should -Not -Match 'enable_test_tenant_sync|AVM_BAMI_TEST_TENANT_SYNC_ENABLED'
         }
     }
@@ -1321,15 +1320,16 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
 
     It 'requires a non-writing registry variable preflight before applying identity changes' {
         $token = $script:identitiesJob.IndexOf('- name: Create target-scoped Variables token', [StringComparison]::Ordinal)
-        $preflight = $script:identitiesJob.IndexOf('- name: Preflight Bicep variable publication', [StringComparison]::Ordinal)
+        $preflight = $script:identitiesJob.IndexOf('- name: Preflight variable publication', [StringComparison]::Ordinal)
         $provision = $script:identitiesJob.IndexOf('- name: Provision dedicated module identities', [StringComparison]::Ordinal)
         $token | Should -BeGreaterThan -1
         $preflight | Should -BeGreaterThan $token
         $provision | Should -BeGreaterThan $preflight
         $step = $script:identitiesJob.Substring($preflight, $provision - $preflight)
-        $step | Should -Match '(?m)^        if: matrix.ecosystem == ''Bicep'' && \(github\.event_name != ''workflow_dispatch'' \|\| !inputs\.plan_only\)$'
+        $step | Should -Match "(?m)^        if: env.APPLY_IDENTITIES == 'true'$"
         $step | Should -Match 'GH_TOKEN: \$\{\{ steps\.variables-token\.outputs\.token \}\}'
         $step | Should -Match "(?m)'Invoke-BicepTestTenantSync\.ps1'\) -PlanOnly$"
+        $step | Should -Match "(?m)'Publish-TerraformMonorepoTestVariables\.ps1'\) -VerifyTarget$"
     }
 
     It 'pins both actions and checks out the immutable dispatched revision without persisted credentials' {
@@ -1393,7 +1393,10 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
         $mappingLogin | Should -Match 'tenant-id: \$\{\{ vars\.TEST_BAMI_TENANT_ID \}\}'
         $mappingLogin | Should -Match 'subscription-id: \$\{\{ vars\.TEST_BAMI_ADMIN_SUBSCRIPTION_ID \}\}'
         $mappingLogin | Should -Match 'client-id: \$\{\{ vars\.TEST_BAMI_CONTROLLER_CLIENT_ID \}\}'
-        $mappingLogin | Should -Match "(?m)^        if: matrix.ecosystem == 'Bicep' && \(github.event_name != 'workflow_dispatch' \|\| !inputs.plan_only\)$"
+        $mappingLogin | Should -Match "(?m)^        if: matrix.ecosystem == 'Bicep' && env.APPLY_IDENTITIES == 'true'$"
+        $script:identitiesJob | Should -Match "(?m)^            \(matrix.ecosystem == 'Terraform' && github.ref == 'refs/heads/main' && github.ref_protected &&$"
+        $script:identitiesJob | Should -Match "(?m)^               \(github.event_name == 'schedule' && vars.AVM_TERRAFORM_MONOREPO_SCHEDULED_APPLY == 'true'\)"
+        $script:identitiesJob | Should -Match '(?m)^      - name: Publish nonsecret module client IDs\n        if: env.APPLY_IDENTITIES == ''true''$'
         @([regex]::Matches($script:identitiesJob, '(?m)^\s+uses: azure/login@')) | Should -HaveCount 2
         foreach ($field in @('TENANT_ID', 'SUBSCRIPTION_ID', 'CLIENT_ID', 'STORAGE_ACCOUNT_NAME', 'STORAGE_CONTAINER_NAME')) {
             $script:identitiesJob | Should -Match "ARM_BACKEND_${field}:"

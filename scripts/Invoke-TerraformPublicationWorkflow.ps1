@@ -30,11 +30,10 @@ switch ($Phase) {
                 param($Source, $Selection, $WindowDays)
                 Get-AvmTerraformPublicationWork -SourceRoot $Source -Selection $Selection -WindowDays $WindowDays
             } $source $env:PUBLICATION_SELECTION ([int]$env:PUBLICATION_WINDOW_DAYS))
-        $config = Get-Content -LiteralPath (Join-Path $root 'repository-management/repository-config/config.json') -Raw | ConvertFrom-Json -AsHashtable
         $matrix = & $authoring {
-            param($Work, $TestModules)
-            ConvertTo-AvmTerraformPublicationMatrix -Work $Work -TestEnvironmentModules $TestModules
-        } $work @($config.terraformMonorepo.testEnvironmentModules.Keys)
+            param($Work)
+            ConvertTo-AvmTerraformPublicationMatrix -Work $Work
+        } $work
         Write-OutputValue 'matrix' $matrix
         Write-Host "Terraform modules with publication work: $($work.Count)"
     }

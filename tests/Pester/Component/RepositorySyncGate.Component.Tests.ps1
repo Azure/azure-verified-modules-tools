@@ -476,39 +476,11 @@ Describe 'Repository sync unified driver' -Tag Component {
         }
     }
 
-    It 'records the verified test identity for run-level publication on a trusted apply' {
-        $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
-        $script:arguments.planOnly = $false
-        $script:arguments.monorepoIdentityPath = Join-Path $TestDrive 'monorepo-identity.json'
-        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
-        $script:config.terraformMonorepo.testEnvironmentModules = @{ 'avm-ptn-example-repo' = 'tf/ptn/example-repo' }
-        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
-        Mock Invoke-RepositorySyncProcess { throw 'Module jobs must not write Azure/avm variables.' } -ParameterFilter {
-            $Arguments -like 'repos/Azure/avm/actions/variables*'
-        }
-
-        $null = & $script:driver @script:arguments
-
-        Should -Invoke Invoke-TerraformPlanAndApply -Exactly 1 -ParameterFilter { -not $planOnly }
-        $identity = Get-Content -LiteralPath $script:arguments.monorepoIdentityPath -Raw | ConvertFrom-Json -AsHashtable
-        $identity.modulePath | Should -BeExactly 'tf/ptn/example-repo'
-        $identity.clientId | Should -BeExactly '10000000-0000-4000-8000-000000000006'
-        $identity.tenantId | Should -BeExactly $script:arguments.bamiSettings.TEST_BAMI_TENANT_ID
-        $pool = $identity.subscriptionIds | ConvertFrom-Json
-        $planPool = $script:fixture.CandidatePlan.planned_values.outputs.test_settings.value.test_subscription_ids
-        $pool.id | Should -Be $planPool.id
-        $pool.name | Should -Be $planPool.name
-    }
-
     It 'keeps a paused monorepo bootstrap apply identity-only' {
         $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
         $script:arguments.planOnly = $false
-        $script:arguments.monorepoIdentityPath = Join-Path $TestDrive 'paused-monorepo-identity.json'
         $script:arguments.candidateOutputDirectory = Join-Path $TestDrive 'paused-candidate'
         $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
-        $script:config.terraformMonorepo.testEnvironmentModules = @{
-            'avm-ptn-example-repo' = 'tf/ptn/example-repo'
-        }
         $script:config.repositoryGroups += @{
             name = 'migration-paused'
             syncPaused = $true
@@ -534,17 +506,9 @@ Describe 'Repository sync unified driver' -Tag Component {
         Should -Invoke Remove-DirectCollaborators -Exactly 0
         Should -Invoke Remove-UnmanagedRepositoryTeams -Exactly 0
         Should -Invoke Invoke-AvmPreCommitForRepository -Exactly 0
-        Test-Path -LiteralPath $script:arguments.monorepoIdentityPath | Should -BeTrue
         $candidate = Get-Content -LiteralPath (Join-Path $script:arguments.candidateOutputDirectory 'candidate.json') -Raw |
             ConvertFrom-Json -AsHashtable
         $candidate.phase | Should -BeExactly 'skipped'
-    }
-
-    It 'refuses to record a monorepo identity from a plan' {
-        $script:arguments.planOnly = $true
-        $script:arguments.monorepoIdentityPath = Join-Path $TestDrive 'plan-identity.json'
-        { & $script:driver @script:arguments } | Should -Throw '*requires a normal repository sync apply*'
-        Test-Path -LiteralPath $script:arguments.monorepoIdentityPath | Should -BeFalse
     }
 
     It 'derives publishing-only behavior from matching monorepo metadata' {

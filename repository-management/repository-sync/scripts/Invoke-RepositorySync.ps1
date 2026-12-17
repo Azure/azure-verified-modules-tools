@@ -35,7 +35,6 @@ param(
     [AllowEmptyString()] [string]$azureLocalEntraGroups = $env:AVM_AZURE_LOCAL_ENTRA_GROUPS,
     [string]$candidateOutputDirectory = "",
     [string]$authoringModulePath = "",
-    [string]$monorepoIdentityPath = "",
     [string]$repositorySyncRepositoryId = $env:GITHUB_REPOSITORY_ID
 )
 
@@ -185,24 +184,6 @@ if ($monorepoModuleId) {
         throw [System.InvalidOperationException]::new('Monorepo federation requires protected Azure/avm configuration and a verified Terraform repository with a dedicated BAMI identity.')
     }
 }
-$publishIdentity = $false
-if ($monorepoIdentityPath) {
-    if ($planOnly -or $allowRepositoryBranchApply -or $repositoryCreationModeEnabled) {
-        throw [System.InvalidOperationException]::new('Monorepo identity publication requires a normal repository sync apply on Tools main.')
-    }
-    Assert-AvmBamiRepositorySyncRunContext -PlanOnly:$false
-    if ($monorepoModuleId) {
-        $testModules = $settings.TerraformMonorepo.TestModules
-        $monorepoModulePath = if ($null -ne $testModules -and $testModules.PSObject.Properties[$monorepoModuleId]) {
-            $testModules.PSObject.Properties[$monorepoModuleId].Value
-        }
-        if (-not $monorepoModulePath -or ($migration.Mode -ceq 'publishing-only' -and
-                $migration.ModulePath -cne $monorepoModulePath)) {
-            throw [System.InvalidOperationException]::new('Publication requires the module path in protected Tools configuration.')
-        }
-        $publishIdentity = $true
-    }
-}
 if ($migration.Mode -ceq 'publishing-only') {
     if ($null -eq $target -or $target.full_name -cne $migration.Repository -or $target.id -le 0) {
         throw [System.InvalidOperationException]::new('Publishing-only sync requires a verified target GitHub repository ID.')
@@ -319,7 +300,7 @@ $issueLog = @(Invoke-RepositorySyncLogGroup -Name 'Terraform repository configur
 Write-Information ($planOnly ? 'Terraform plan completed; nothing applied.' : 'Terraform apply completed.') -InformationAction Continue
 
 $candidatePlan = $null
-if ($publishIdentity -or (-not $repositoryCreationModeEnabled -and $candidateOutputDirectory -and $migration.Mode -ceq 'legacy')) {
+if (-not $repositoryCreationModeEnabled -and $candidateOutputDirectory -and $migration.Mode -ceq 'legacy') {
     $arguments = if ($planOnly) {
         @('show', '-json', (Join-Path $terraformModulePath "$repoId.tfplan"))
     }
@@ -359,15 +340,6 @@ if ($publishIdentity -or (-not $repositoryCreationModeEnabled -and $candidateOut
     $actual = ConvertTo-RepositorySyncTestSettings -Settings $outputs['test_settings']['value'] | ConvertTo-Json -Depth 6 -Compress
     if ($actual -cne $expected) {
         throw [System.InvalidOperationException]::new('Candidate test settings do not match the verified repository identity and configured test subscriptions.')
-    }
-    if ($publishIdentity) {
-        $identity = [ordered]@{
-            modulePath      = $monorepoModulePath
-            tenantId        = $validatedSettings.tenantId
-            clientId        = $validatedSettings.clientId
-            subscriptionIds = ConvertTo-Json -InputObject $validatedSettings.subscriptions -Compress
-        }
-        ConvertTo-Json -InputObject $identity -Compress | Set-Content -LiteralPath $monorepoIdentityPath -Encoding utf8NoBOM
     }
 }
 

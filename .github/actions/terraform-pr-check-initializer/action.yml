@@ -73,6 +73,7 @@ runs:
         PR_BASE: ${{ github.event.pull_request.base.sha }}
         PR_LABELS: ${{ steps.labels.outputs.names || '[]' }}
         CREDENTIALS_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.head.repo.fork }}
+        MODULE_CLIENT_IDS: ${{ vars.TEST_CLIENT_IDS }}
         TARGET_COMMIT: ${{ github.sha }}
         TOOLS_REF: ${{ inputs.tools-ref }}
         REPOSITORY_ID: ${{ github.repository_id }}
@@ -187,12 +188,16 @@ runs:
                     (($selected.ModulePath | Sort-Object) -join ', '))
             }
         }
-        $testEnvironments = $monorepo['testEnvironmentModules']
+        $mapping = if ($selected.Count -gt 0 -and $env:CREDENTIALS_ALLOWED -ceq 'true' -and $env:MODULE_CLIENT_IDS) {
+            & $authoring {
+                param($ClientIds)
+                Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $ClientIds -Terraform
+            } $env:MODULE_CLIENT_IDS
+        }
         $matrix = @(
             $selected | Sort-Object ModulePath | ForEach-Object {
                 $module = $_
-                $environment = if ($env:CREDENTIALS_ALLOWED -ceq 'true' -and
-                    $testEnvironments -and $testEnvironments[$module.ModuleId] -ceq $module.ModulePath) {
+                $environment = if ($mapping -and $mapping.Contains($module.ModulePath)) {
                     'avm-validation'
                 }
                 @{

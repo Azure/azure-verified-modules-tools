@@ -1,0 +1,112 @@
+Describe 'Terraform monorepo test variable publication' {
+    BeforeAll {
+        $root = Join-Path $PSScriptRoot '..' '..' '..' '..'
+        $management = Join-Path $root 'repository-management'
+        . (Join-Path $root 'tests' 'fixtures' 'TestTenant.ps1')
+        . (Join-Path $management 'shared' 'TestTenant.ps1')
+        . (Join-Path $management 'repository-sync' 'scripts' 'lib' 'RetryHelpers.ps1')
+        . (Join-Path $management 'bicep-test-tenant-sync' 'scripts' 'lib' 'TerraformTestVariables.ps1')
+        . (Join-Path $management 'bicep-test-tenant-sync' 'scripts' 'lib' 'ModuleConfig.ps1')
+        $script:settings = New-AvmTestBamiSettings
+        $script:settings.TEST_BAMI_SUBSCRIPTION_IDS[1].tag = 'Reserved'
+        $script:settings.TEST_BAMI_SUBSCRIPTION_IDS[2].tag = 'General'
+        $script:map = '{"tf/ptn/first":"20000000-0000-4000-8000-000000000001","tf/res/provider/new":"20000000-0000-4000-8000-000000000002"}'
+    }
+
+    BeforeEach {
+        $script:previousToken = $env:GH_TOKEN
+        $env:GH_TOKEN = 'mock-token'
+        $script:variables = @{
+            ARM_TENANT_ID = $script:settings.TEST_BAMI_TENANT_ID
+            TEST_CLIENT_IDS = '{"tf/ptn/retired":"20000000-0000-4000-8000-000000000003"}'
+        }
+        $script:writes = [System.Collections.Generic.List[string]]::new()
+        Mock Invoke-RepositorySyncProcess {
+            if ('GET' -cin $Arguments) {
+                $name = ($Arguments[-1] -split '/')[-1]
+                if ($name -ceq 'variables?per_page=1') { return @{ ExitCode = 0 } }
+                if (-not $script:variables.ContainsKey($name)) { return @{ ExitCode = 1; StdErr = 'HTTP 404' } }
+                return @{ ExitCode = 0; StdOut = (ConvertTo-Json -Compress @{ name = $name; value = $script:variables[$name] }) }
+            }
+            $request = Get-Content -LiteralPath $Arguments[-1] -Raw | ConvertFrom-Json
+            $script:writes.Add($request.name)
+            $script:variables[$request.name] = $request.value
+            return @{ ExitCode = 0 }
+        }
+    }
+
+    AfterEach {
+        [Environment]::SetEnvironmentVariable('GH_TOKEN', ($script:previousToken ?? [NullString]::Value))
+    }
+
+    It 'replaces rather than merges the verified map and preserves the ordered General pool contract' {
+        Publish-AvmTerraformMonorepoTestVariables -Settings $script:settings -ModuleClientIds $script:map
+        $script:variables.TEST_CLIENT_IDS | Should -BeExactly $script:map
+        $script:variables.ARM_TENANT_ID | Should -BeExactly $script:settings.TEST_BAMI_TENANT_ID
+        $pool = ConvertFrom-Json $script:variables.TEST_SUBSCRIPTION_IDS -AsHashtable -NoEnumerate
+        $pool.name | Should -Be @($script:settings.TEST_BAMI_SUBSCRIPTION_IDS.name | Where-Object { $_ -cne 'test-2' })
+        $pool[1].Keys | Should -Be @('name', 'id')
+        $script:writes.ToArray() | Should -Be @('TEST_SUBSCRIPTION_IDS', 'TEST_CLIENT_IDS')
+
+        Publish-AvmTerraformMonorepoTestVariables -Settings $script:settings -ModuleClientIds $script:map
+        $script:writes.Count | Should -Be 2
+    }
+
+    It 'rejects a malformed map or a different tenant before any write' {
+        { Publish-AvmTerraformMonorepoTestVariables -Settings $script:settings -ModuleClientIds '{"tf/ptn/new":"invalid"}' } |
+            Should -Throw '*nonempty client GUIDs*'
+        { Publish-AvmTerraformMonorepoTestVariables -Settings $script:settings -ModuleClientIds '{}' } |
+            Should -Throw '*nonempty verified module map*'
+        $script:variables.ARM_TENANT_ID = '20000000-0000-4000-8000-000000000004'
+        { Publish-AvmTerraformMonorepoTestVariables -Settings $script:settings -ModuleClientIds $script:map } |
+            Should -Throw '*does not confirm the configured BAMI tenant*'
+        $script:writes.Count | Should -Be 0
+    }
+
+    It 'creates the tenant variable if Azure/avm is accessible and the variable is missing' {
+        $script:variables.Remove('ARM_TENANT_ID')
+        Publish-AvmTerraformMonorepoTestVariables -Settings $script:settings -ModuleClientIds $script:map
+        $script:variables.ARM_TENANT_ID | Should -BeExactly $script:settings.TEST_BAMI_TENANT_ID
+        $script:writes.ToArray() | Should -Be @('ARM_TENANT_ID', 'TEST_SUBSCRIPTION_IDS', 'TEST_CLIENT_IDS')
+    }
+
+    It 'fails if a map write is acknowledged without changing the value' {
+        Mock Start-Sleep {}
+        Mock Invoke-RepositorySyncProcess { @{ ExitCode = 0 } } -ParameterFilter { 'PATCH' -cin $Arguments }
+        { Publish-AvmTerraformMonorepoTestVariables -Settings $script:settings -ModuleClientIds $script:map } |
+            Should -Throw '*TEST_CLIENT_IDS write was acknowledged but readback did not confirm it*'
+        Should -Invoke Invoke-RepositorySyncProcess -Times 1 -Exactly -ParameterFilter { 'PATCH' -cin $Arguments }
+    }
+
+    It 'allows Terraform apply only from protected main rather than a manual branch' {
+        Mock Resolve-AvmBicepSyncRunContext { [pscustomobject]@{ IsManualBranch = $false } }
+        $previousProtection = $env:GITHUB_REF_PROTECTED
+        $previousEvent = $env:GITHUB_EVENT_NAME
+        try {
+            $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
+            $env:GITHUB_REF_PROTECTED = 'false'
+            { Assert-AvmTerraformMonorepoApplyContext } | Should -Throw '*protected Tools main*'
+            $env:GITHUB_REF_PROTECTED = 'true'
+            { Assert-AvmTerraformMonorepoApplyContext } | Should -Not -Throw
+            Mock Resolve-AvmBicepSyncRunContext { [pscustomobject]@{ IsManualBranch = $true } }
+            { Assert-AvmTerraformMonorepoApplyContext } | Should -Throw '*protected Tools main*'
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('GITHUB_REF_PROTECTED', ($previousProtection ?? [NullString]::Value))
+            [Environment]::SetEnvironmentVariable('GITHUB_EVENT_NAME', ($previousEvent ?? [NullString]::Value))
+        }
+    }
+}
+
+Describe 'Terraform monorepo test variable consumers' {
+    It 'reads the published set only through vars, which Dependabot-triggered runs receive' {
+        $workflows = Join-Path $PSScriptRoot '..' '..' '..' '..' '.github' 'workflows'
+        foreach ($name in 'terraform-monorepo-module.yml', 'terraform-monorepo-e2e.yml') {
+            $text = Get-Content -LiteralPath (Join-Path $workflows $name) -Raw
+            $text | Should -Not -Match 'secrets\.(ARM_TENANT_ID|TEST_SUBSCRIPTION_IDS|TEST_CLIENT_IDS)\b' -Because $name
+            foreach ($variable in 'ARM_TENANT_ID', 'TEST_SUBSCRIPTION_IDS', 'TEST_CLIENT_IDS') {
+                $text | Should -Match "vars\.$variable\b" -Because "$name reads $variable"
+            }
+        }
+    }
+}

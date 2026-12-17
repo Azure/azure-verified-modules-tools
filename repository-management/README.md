@@ -376,10 +376,9 @@ the Tools-controller credential as the Bicep execution identity.
 Bicep Sync reconciles the execution Variables every four hours from 02:18 UTC.
 Monorepo Identities retains the four-hour schedule from 02:33 UTC and
 publishes the Bicep module mapping after a successful apply. Its Terraform
-matrix entry plans against a separate `terraform-module-identities.tfstate`
+matrix entry uses a separate `terraform-module-identities.tfstate`
 blob on the same backend. It verifies tracked root `metadata.json` on protected
-Azure/avm `main` and additions in open same-repository PRs. During rollout the
-Terraform entry is plan-only, and repository sync still owns `TEST_CLIENT_IDS`.
+Azure/avm `main` and additions in open same-repository PRs.
 Bicep schedules apply from trusted Tools `main`
 and share a concurrency group, so their writes cannot overlap. Manual
 dispatch for each defaults `plan_only` to `true`; clear it only for an
@@ -394,6 +393,29 @@ because the pinned action's manifest omits the corresponding `with` input.
 This avoids unsupported-input warnings without granting general Actions write
 access or inheriting all App permissions. Preserve this parser behavior when
 updating the action pin; do not use `permission-variables` or omit the scope.
+
+### Terraform monorepo variable publication
+
+The shared identity workflow is the only writer of Azure/avm `TEST_CLIENT_IDS`,
+`TEST_SUBSCRIPTION_IDS`, and `ARM_TENANT_ID`. On protected Tools `main`, it
+preflights the target-scoped Variables token and BAMI tenant, applies the
+verified saved plan, then replaces the entire path-keyed map and verifies all
+three variables by readback. The subscription pool contains only General
+entries in source order. The live inventory can retire paths absent from both
+protected main and qualifying open PRs; repo sync does not retire standalone
+identities at this stage.
+
+For cutover, drain old repo-sync and publication runs before merging and do
+not rerun their old revisions. Confirm the workflow and backend authorizations
+and the App's Azure/avm Actions Variables grant. Review a plan-only run, then
+with explicit approval dispatch on protected `main` with `ecosystem` set to
+`Terraform` and `plan_only` cleared.
+Verify the map and pool before bumping the Azure/avm Tools pin once and
+smoke-testing the replacement identities. Scheduled Terraform runs stay
+plan-only until `AVM_TERRAFORM_MONOREPO_SCHEDULED_APPLY` is set to `true` in
+Tools after cutover approval.
+
+### Bicep publication contracts
 
 The retired Bicep CODEOWNERS job and its merge behavior are not part of this
 workflow. BAMI-selected Terraform repositories also attempt preparation during

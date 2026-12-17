@@ -101,13 +101,13 @@ Describe 'Terraform publication JSON arrays' {
                     Tag = "v0.1.$_"; SourceTag = "tf/ptn/m$_/0.1.$_"
                 }
             })
-        $matrix = & $script:module { param($Items) ConvertTo-AvmTerraformPublicationMatrix -Work $Items -TestEnvironmentModules 'avm-ptn-m2' } $items
+        $matrix = & $script:module { param($Items) ConvertTo-AvmTerraformPublicationMatrix -Work $Items } $items
         $records = & $script:module { param($Items) ConvertTo-AvmTerraformPublicationRecord -Results $Items } $items
         foreach ($json in $matrix, $records) {
             $json | Should -Match '\A\[(?!\[)'
             (ConvertFrom-Json $json -NoEnumerate).Count | Should -Be $Count
         }
-        @(ConvertFrom-Json $matrix | ForEach-Object { $_.'concurrency-group' }) | Should -Be @(@('repository-sync-state-avm-ptn-m1', 'repository-sync-monorepo-test-identities') | Select-Object -First $Count)
+        @(ConvertFrom-Json $matrix | ForEach-Object { $_.'concurrency-group' }) | Should -Be @(@('repository-sync-state-avm-ptn-m1', 'repository-sync-state-avm-ptn-m2') | Select-Object -First $Count)
         @(ConvertFrom-Json $records | ForEach-Object { $_.Version }) | Should -Be @($items | ForEach-Object { $_.Version })
     }
 }
