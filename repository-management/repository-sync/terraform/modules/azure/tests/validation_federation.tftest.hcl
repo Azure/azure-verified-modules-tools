@@ -332,4 +332,3 @@ run "overlong_reusable_workflow_comparand_is_rejected" {
 
   expect_failures = [var.github_job_workflow_path]
 }
-
