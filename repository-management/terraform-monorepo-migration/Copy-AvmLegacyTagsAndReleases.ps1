@@ -113,6 +113,19 @@ function Get-MigrationLatestRelease {
     return ([string]$tag).Trim()
 }
 
+function Test-MigrationLatestRestorationRequired {
+    param(
+        [AllowEmptyString()] [string] $OriginalLatest,
+        [Parameter(Mandatory)] [string] $LatestAfter,
+        [Parameter(Mandatory)] [string[]] $CreatedReleaseTags
+    )
+
+    if ($LatestAfter -ceq $OriginalLatest) {
+        return $false
+    }
+    return $CreatedReleaseTags -ccontains $LatestAfter
+}
+
 function Get-MigrationReleaseBody {
     param([Parameter(Mandatory)] [string] $Repo, [Parameter(Mandatory)] [string] $Tag)
     $json = Get-MigrationGhJson -ArgumentList @(
@@ -271,6 +284,7 @@ $releaseCreationStarted = $false
 $applySucceeded = $false
 $failureMessage = $null
 $latestFailureMessage = $null
+$createdReleaseTags = @()
 
 try {
     $mapEntries = @(Resolve-MigrationTagEntries -TagMap $TagMap)
@@ -461,6 +475,7 @@ try {
                 throw [System.InvalidOperationException]::new("Failed to create release '$($row.'monorepo tag')': $($release.StdErr)")
             }
             $releaseCreationStarted = $true
+            $createdReleaseTags += [string]$row.'monorepo tag'
         }
     }
 
@@ -492,22 +507,31 @@ finally {
         try {
             $latestAfter = Get-MigrationLatestRelease
             if ($latestAfter -cne $currentLatest) {
-                if ([string]::IsNullOrWhiteSpace($currentLatest)) {
-                    throw [System.InvalidOperationException]::new(
-                        "Latest release moved from no previous Latest to '$latestAfter'.")
+                $restoreLatest = Test-MigrationLatestRestorationRequired `
+                    -OriginalLatest $currentLatest `
+                    -LatestAfter $latestAfter `
+                    -CreatedReleaseTags $createdReleaseTags
+                if ($restoreLatest) {
+                    if ([string]::IsNullOrWhiteSpace($currentLatest)) {
+                        throw [System.InvalidOperationException]::new(
+                            "Latest release moved from no previous Latest to '$latestAfter'.")
+                    }
+                    $restore = Invoke-MigrationProcess -FilePath 'gh' -ArgumentList @(
+                        'release', 'edit', $currentLatest, '--repo', $moduleRepo, '--latest'
+                    ) -Environment @{ GH_HOST = 'github.com'; GH_PROMPT_DISABLED = '1'; GITHUB_TOKEN = $null }
+                    if ($restore.ExitCode -ne 0) {
+                        throw [System.InvalidOperationException]::new(
+                            "Failed to restore Latest release '$currentLatest': $($restore.StdErr)")
+                    }
+                    if ((Get-MigrationLatestRelease) -cne $currentLatest) {
+                        throw [System.InvalidOperationException]::new(
+                            "Latest release could not be restored to '$currentLatest'.")
+                    }
+                    Write-Warning "Latest changed to '$latestAfter'; restored '$currentLatest'."
                 }
-                $restore = Invoke-MigrationProcess -FilePath 'gh' -ArgumentList @(
-                    'release', 'edit', $currentLatest, '--repo', $moduleRepo, '--latest'
-                ) -Environment @{ GH_HOST = 'github.com'; GH_PROMPT_DISABLED = '1'; GITHUB_TOKEN = $null }
-                if ($restore.ExitCode -ne 0) {
-                    throw [System.InvalidOperationException]::new(
-                        "Failed to restore Latest release '$currentLatest': $($restore.StdErr)")
+                else {
+                    Write-Host "Latest changed to '$latestAfter' by a release outside this migration; leaving it unchanged."
                 }
-                if ((Get-MigrationLatestRelease) -cne $currentLatest) {
-                    throw [System.InvalidOperationException]::new(
-                        "Latest release could not be restored to '$currentLatest'.")
-                }
-                Write-Warning "Latest changed to '$latestAfter'; restored '$currentLatest'."
             }
         }
         catch {
