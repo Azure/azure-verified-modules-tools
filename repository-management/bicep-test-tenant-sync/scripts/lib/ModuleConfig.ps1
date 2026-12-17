@@ -281,8 +281,8 @@ function Resolve-AvmBicepModuleSettings {
     foreach ($entry in $groups) {
         $group = ConvertTo-AvmSettingDictionary -Value $entry
         if (-not $group.Contains('modules') -and $group.Contains('repositories')) { continue }
-        if (-not $group.Contains('repositories') -and
-            @($group.Keys | Where-Object { $_ -cnotin @('name', 'order', 'modules', 'entraGroups', 'testTenant', 'existingIdentity', 'azureLocalEnvironment') }).Count -gt 0) {
+        if ((-not $group.Contains('repositories') -or $group['repositories'].Count -eq 0) -and
+            @($group.Keys | Where-Object { $_ -cnotin @('name', 'order', 'repositories', 'modules', 'entraGroups', 'testTenant', 'existingIdentity', 'azureLocalEnvironment') }).Count -gt 0) {
             throw [System.ArgumentException]::new('Bicep module groups contain unsupported settings.')
         }
         if ($group.Contains('existingIdentity')) {

@@ -221,6 +221,7 @@
     },
     {
       "name": "bicep-default",
+      "repositories": [],
       "order": -1,
       "testTenant": "bami",
       "entraGroups": [
@@ -231,6 +232,7 @@
     },
     {
       "name": "subscription-vending-identity",
+      "repositories": [],
       "entraGroups": [
         "avm-test-subscription-vending-owners"
       ],
@@ -245,6 +247,7 @@
     },
     {
       "name": "subscription-placement-vending-identity",
+      "repositories": [],
       "existingIdentity": {
         "name": "id-avm-subscription-vending",
         "resourceGroupName": "rg-avm-managed-identities",
@@ -254,6 +257,7 @@
     },
     {
       "name": "privileged-role-assignment-tests",
+      "repositories": [],
       "entraGroups": ["avm-test-management-group-iam-admins"],
       "modules": [
         "bp/ptn/authorization/pim-role-assignment",
@@ -396,6 +400,7 @@
     },
     {
       "name": "persistent-hci-images",
+      "repositories": [],
       "entraGroups": ["avm-test-subscription-persistent-readers"],
       "modules": [
         "bp/res/azure-stack-hci/cluster",

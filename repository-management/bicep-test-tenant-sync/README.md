@@ -52,8 +52,8 @@ shared `repositoryGroups[].modules` selectors and flat
 `entraGroups` arrays. Use `bp/*` or an exact `bp/` path for Bicep, and `tf/*`
 or an exact `tf/` path for Terraform. The Bicep prefix applies only to
 configuration; identity names, state and client-ID keys still use `avm/`.
-Groups can also specify `repositories` to target standalone repositories
-independently of their module-folder selectors.
+The `repositories` array targets standalone repositories independently of module
+selectors. Set it to `[]` for groups that only select module folders.
 Matching group lists accumulate and deduplicate; a later match cannot replace
 the defaults. New modules inherit Directory Readers and conditional Owner
 through `avm-test-entra-readers` and `avm-test-management-group-owners`.
