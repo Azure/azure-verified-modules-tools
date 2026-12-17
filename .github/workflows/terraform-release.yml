@@ -42,7 +42,6 @@ permissions: {}
 jobs:
   bootstrap:
     name: Prepare authoring runtime
-    if: github.repository == 'Azure/avm' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
       pull-requests: read

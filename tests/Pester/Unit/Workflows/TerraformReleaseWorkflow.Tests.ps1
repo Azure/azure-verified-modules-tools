@@ -118,8 +118,6 @@ console.log(JSON.stringify(outputs));
         $reusablePositions | Should -Be ($reusablePositions | Sort-Object)
         $script:releaseDefinition.on.workflow_call.inputs.initializeOnly.required |
             Should -BeTrue
-        $script:releaseDefinition.jobs.bootstrap['if'] |
-            Should -BeExactly "github.repository == 'Azure/avm' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'"
         $script:releaseDefinition.jobs.Contains('release') | Should -BeFalse
         $script:releaseDefinition.jobs.approval.environment |
             Should -BeExactly 'publish-approval'
@@ -164,7 +162,9 @@ console.log(JSON.stringify(outputs));
         ($result.StdOut | ConvertFrom-Json).sha | Should -BeExactly $dispatched
     }
 
-    It 'rejects an off-main release target visibly' {
+    It 'runs validation so an off-main dispatch fails instead of being skipped' {
+        $script:releaseDefinition.jobs.bootstrap.Contains('if') |
+            Should -BeFalse
         $result = Invoke-AvmReleaseWorkflowScript `
             -Script $script:targetScript -ContextSha ('a' * 40) -MainSha ('b' * 40) `
             -ContextRef 'refs/heads/feature'
