@@ -433,6 +433,7 @@ function New-AvmTestRepositorySyncPlan {
         $moduleTypeName = $moduleType -ceq 'res' ? 'Resource' : ($moduleType -ceq 'ptn' ? 'Pattern' : 'Utility')
         $description = "Terraform Azure Verified $moduleTypeName Module for $PublishingOnlyModuleName"
         if ($description.Length -gt 350) { $description = $description.Substring(0, 350) }
+        $description = $description.Trim()
         $withSource = "$description Source: $url"
         $github.values.description = $withSource.Length -le 350 ? $withSource : $description
         $github.values.homepage_url = "https://registry.terraform.io/modules/Azure/$PublishingOnlyModuleId"

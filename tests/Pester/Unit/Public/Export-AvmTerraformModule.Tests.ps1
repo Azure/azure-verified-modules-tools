@@ -98,12 +98,18 @@ module "child" {
     }
 
     It 'renders the module-specific contribution links for sync and publication' {
+        $moduleLinkPattern = '\[Azure/avm\]\(https://github\.com/Azure/avm/tree/main/tf/ptn/example-repo\)'
+        $guidePattern = 'contributing/terraform-monorepo/'
         foreach ($policy in @($script:projectionPolicy)) {
-            $policy.GeneratedFiles['CONTRIBUTING.md'] | Should -Match
-                '\[Azure/avm\]\(https://github\.com/Azure/avm/tree/main/tf/ptn/example-repo\)'
-            $policy.GeneratedFiles['CONTRIBUTING.md'] | Should -Match
-                'contributing/terraform-monorepo/'
+            $policy.GeneratedFiles['CONTRIBUTING.md'] | Should -Match $moduleLinkPattern
+            $policy.GeneratedFiles['CONTRIBUTING.md'] | Should -Match $guidePattern
             $policy.GeneratedFiles['CONTRIBUTING.md'] | Should -Not -Match '\{\{modulePath\}\}'
+            {
+                $policy.GeneratedFiles['CONTRIBUTING.md'].Replace(
+                    'https://github.com/Azure/avm/tree/main/tf/ptn/example-repo',
+                    'https://github.com/Azure/avm/tree/main/tf/ptn/incorrect'
+                ) | Should -Match $moduleLinkPattern
+            } | Should -Throw
         }
 
         $tools = Join-Path $TestDrive 'reviewed-tools'

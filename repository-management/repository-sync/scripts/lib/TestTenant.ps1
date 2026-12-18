@@ -1386,6 +1386,7 @@ function Assert-AvmRepositorySyncPlan {
         $moduleTypeName = $moduleType -ceq 'res' ? 'Resource' : ($moduleType -ceq 'ptn' ? 'Pattern' : 'Utility')
         $description = "Terraform Azure Verified $moduleTypeName Module for $PublishingOnlyModuleName"
         if ($description.Length -gt 350) { $description = $description.Substring(0, 350) }
+        $description = $description.Trim()
         $withSource = "$description Source: $url"
         $expected = @{
             description = $withSource.Length -le 350 ? $withSource : $description

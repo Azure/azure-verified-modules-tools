@@ -341,6 +341,10 @@ Describe 'Candidate plan and output safety' {
             Name = 'terraform-azurerm-avm-utl-network-ip-addresses'; ModuleId = 'avm-utl-network-ip-addresses'
             ModulePath = 'tf/utl/network-ip-addresses'; ModuleName = 'AVM Network IP Addresses'
         }
+        @{
+            Name = 'terraform-azurerm-avm-utl-sku-finder'; ModuleId = 'avm-utl-sku-finder'
+            ModulePath = 'tf/utl/sku-finder'; ModuleName = 'AVM SKU Finder '
+        }
     ) {
         $repository = [pscustomobject]@{
             name = $Name; full_name = "Azure/$Name"; id = $script:repository.id; owner = $script:repository.owner
@@ -397,7 +401,7 @@ Describe 'Candidate plan and output safety' {
         $repositoryChange.change.after.description |
             Should -BeExactly "Terraform Azure Verified $(
                 $ModuleId.Split('-')[1] -ceq 'utl' ? 'Utility' : 'Pattern'
-            ) Module for $ModuleName Source: $expectedSource"
+            ) Module for $($ModuleName.Trim()) Source: $expectedSource"
         $credential = $retiring[-1].change
         $credential.actions = @('delete', 'create')
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*only owned resource deletions*'
