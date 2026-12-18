@@ -515,12 +515,6 @@ run "seed_legacy_bicep_identity" {
     }
   }
   override_resource {
-    target = azapi_resource.federated_credentials["bicep-registry"]
-    values = {
-      id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-avm-bicep-avm-res-fabric-capacity-32f81a9a/federatedIdentityCredentials/id-avm-bicep-avm-res-fabric-capacity-32f81a9a-fic-r-avm-validation"
-    }
-  }
-  override_resource {
     target = azapi_resource.federated_credentials["bicep-registry-workflow"]
     values = {
       id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-avm-bicep-avm-res-fabric-capacity-32f81a9a/federatedIdentityCredentials/id-avm-bicep-avm-res-fabric-capacity-32f81a9a-fic-rw-avm-validation"
@@ -551,7 +545,6 @@ run "rename_legacy_bicep_identity" {
   plan_options {
     replace = [
       azapi_resource.identity[0],
-      azapi_resource.federated_credentials["bicep-registry"],
       azapi_resource.federated_credentials["bicep-registry-workflow"],
       azapi_resource.federated_credentials["validation"],
       azuread_group_member.test_permissions["repository-readers"],
@@ -579,10 +572,8 @@ run "rename_legacy_bicep_identity" {
       azapi_resource.identity[0].name == "id-test-bicep-avm-res-fabric-capacity" &&
       output.client_id == "10000000-0000-4000-8000-000000000006" &&
       azapi_resource.federated_credentials["bicep-registry-workflow"].name ==
-      "id-test-bicep-avm-res-fabric-capacity-fic-rw-avm-validation" &&
-      azapi_resource.federated_credentials["bicep-registry"].body.properties.claimsMatchingExpression.value ==
-      "claims['sub'] matches 'repository_owner_id:6844498:repository_id:447791597:environment:avm-validation' and claims['repository_id'] eq '447791597' and claims['repository_owner_id'] eq '6844498'"
+      "id-test-bicep-avm-res-fabric-capacity-fic-rw-avm-validation"
     )
-    error_message = "Renaming must preserve the broad and restricted registry credentials on the new identity."
+    error_message = "Renaming must preserve only the restricted registry credential on the new identity."
   }
 }

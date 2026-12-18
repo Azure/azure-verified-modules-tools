@@ -43,6 +43,16 @@ function Invoke-AvmBicepCheckConvention {
     }
 
     $issues = [System.Collections.Generic.List[object]]::new()
+    $metadataRule = @(Read-AvmRuleSet -Path $Context.Root |
+            Where-Object Id -CEQ 'avm.bicep.metadata-files-must-be-in-scopes' |
+            Select-Object -First 1)
+    if ($metadataRule.Count -eq 1) {
+        foreach ($issue in @((Invoke-AvmRulePrimitive `
+                        -Rule $metadataRule[0] -TargetRoot $Context.Root `
+                        -Context $Context).Issues)) {
+            $issues.Add($issue)
+        }
+    }
     $scopes = [System.Collections.Generic.List[object]]::new()
     $moduleScopes = @(if ($PSBoundParameters.ContainsKey('SelectedScope')) { $SelectedScope } else {
             Get-AvmMetadataScope -Context $Context -IncludeModuleDirectories

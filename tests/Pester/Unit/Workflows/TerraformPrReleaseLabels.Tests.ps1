@@ -16,8 +16,8 @@ const fixture = JSON.parse(process.env.AVM_FIXTURE);
 const script = process.env.AVM_SCRIPT;
 const { action, labels, files, count, fork, moved, body, title } = fixture;
 const calls = [];
-const base = { sha: 'b'.repeat(40) };
-const head = { sha: 'a'.repeat(40), repo: { fork } };
+const base = { sha: fixture.base };
+const head = { sha: fixture.head, repo: { fork } };
 const path = '.github/workflows/terraform-pr-release-labels.yml';
 const context = {
   repo: { owner: 'Azure', repo: 'avm' }, eventName: 'pull_request',
@@ -55,6 +55,94 @@ const github = {
 );
 '@
 
+        function New-ReleaseLabelRepository {
+            param([object[]] $Files)
+
+            $repository = Join-Path $TestDrive (
+                'terraform-label-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $repository -Force | Out-Null
+            & git -C $repository init --quiet -b main
+            & git -C $repository config user.name 'AVM Workflow Tests'
+            & git -C $repository config user.email 'avm-workflow-tests@example.invalid'
+            $paths = @(
+                foreach ($file in $Files) {
+                    $file.filename
+                    if ($file.PSObject.Properties.Name -contains 'previous_filename') {
+                        $file.previous_filename
+                    }
+                }
+            ) | Where-Object { $_ }
+            $component = '[a-z0-9]+(?:-[a-z0-9]+)*'
+            $rootPattern = "tf/(?:res/$component/$component|(?:ptn|utl)/$component)"
+            $modulePaths = @($paths | ForEach-Object {
+                    if ($_ -cmatch "^($rootPattern)(?:/|$)") { $Matches[1] }
+                } | Sort-Object -CaseSensitive -Unique)
+            foreach ($modulePath in $modulePaths) {
+                $moduleRoot = Join-Path $repository $modulePath
+                New-Item -ItemType Directory -Path $moduleRoot -Force | Out-Null
+                $segments = $modulePath -split '/'
+                @{
+                    '$schema' = 'https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/avm-module-metadata.schema.json'
+                    moduleId = "avm-$($segments[1])-$($segments[-1])"
+                    repository = "Azure/terraform-azurerm-avm-$($segments[1])-$($segments[-1])"
+                    moduleDisplayName = 'Example'
+                    moduleDescription = 'Example.'
+                    canonicalType = if ($segments[1] -ceq 'res') {
+                        'Microsoft.Resources/resourceGroups'
+                    } else {
+                        'example/repository'
+                    }
+                    telemetryIdPrefix = if ($segments[1] -ceq 'res') {
+                        '46d3xtrf.res.a1b2c3d'
+                    } else {
+                        '46d3xtrf.ptn.a1b2c3d'
+                    }
+                    owners = @()
+                } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (
+                    Join-Path $moduleRoot 'metadata.json') -Encoding utf8NoBOM
+                Set-Content -LiteralPath (Join-Path $moduleRoot 'main.tf') `
+                    -Value 'terraform {}' -Encoding utf8NoBOM
+            }
+            Set-Content -LiteralPath (Join-Path $repository 'README.md') `
+                -Value 'base' -Encoding utf8NoBOM
+            & git -C $repository add --all
+            & git -C $repository commit --quiet -m 'base'
+            $base = (& git -C $repository rev-parse HEAD).Trim()
+            foreach ($file in $Files) {
+                $previousName = if ($file.PSObject.Properties.Name -contains 'previous_filename') {
+                    $file.previous_filename
+                }
+                if ($previousName) {
+                    $previous = Join-Path $repository $previousName
+                    if (Test-Path -LiteralPath $previous) {
+                        Remove-Item -LiteralPath $previous
+                    }
+                }
+                $destination = Join-Path $repository $file.filename
+                New-Item -ItemType Directory -Path (Split-Path $destination -Parent) -Force | Out-Null
+                if ($file.filename.EndsWith('/metadata.json', [StringComparison]::Ordinal) -and
+                    (Test-Path -LiteralPath $destination -PathType Leaf)) {
+                    $metadata = Get-Content -LiteralPath $destination -Raw | ConvertFrom-Json -AsHashtable
+                    $metadata.owners += 'metadata-owner'
+                    $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $destination `
+                        -Encoding utf8NoBOM
+                }
+                elseif ($file.filename -cmatch '^tf/') {
+                    Set-Content -LiteralPath $destination -Value 'changed' -Encoding utf8NoBOM
+                }
+                else {
+                    Set-Content -LiteralPath $destination -Value 'changed' -Encoding utf8NoBOM
+                }
+            }
+            & git -C $repository add --all
+            & git -C $repository commit --quiet -m 'head'
+            [pscustomobject]@{
+                Root = $repository
+                Base = $base
+                Head = (& git -C $repository rev-parse HEAD).Trim()
+            }
+        }
+
         function Invoke-ReleaseLabelCheck {
             param(
                 [string] $Action,
@@ -66,12 +154,14 @@ const github = {
                 [switch] $Moved,
                 [int] $Count = $Files.Count
             )
+            $fixtureRepository = New-ReleaseLabelRepository -Files $Files
             $callerJob = $script:caller.jobs['release-labels']
             $fixture = @{
                 action = $Action; files = $Files; labels = $Labels; count = $Count; body = $Body; title = $Title
                 fork = $Fork.IsPresent; moved = $Moved.IsPresent
                 events = $script:caller.on.pull_request.types; workflow = $callerJob.uses
                 check = "$($callerJob.name) / $($script:job.name)"
+                base = $fixtureRepository.Base; head = $fixtureRepository.Head
             }
             $temp = New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid().ToString()))
             $result = & $script:module {
@@ -82,14 +172,30 @@ const github = {
             if ($result.ExitCode -eq 0) {
                 $runnerTemp = $env:RUNNER_TEMP
                 $toolsPath = $env:AVM_TOOLS_PATH
+                $workspace = $env:GITHUB_WORKSPACE
                 try {
                     $env:RUNNER_TEMP = $temp.FullName
                     $env:AVM_TOOLS_PATH = $script:root
-                    & ([scriptblock]::Create($script:job.steps[-1].run))
+                    $env:GITHUB_WORKSPACE = $fixtureRepository.Root
+                    try {
+                        & ([scriptblock]::Create($script:job.steps[-1].run))
+                    }
+                    catch {
+                        if ($_.Exception.Message -notmatch
+                            'exactly one major, minor, or patch label|cannot have a major, minor, or patch label') {
+                            throw
+                        }
+                        return [pscustomobject]@{
+                            ExitCode = 1
+                            StdOut = ''
+                            StdErr = $_.Exception.Message
+                        }
+                    }
                 }
                 finally {
                     $env:RUNNER_TEMP = $runnerTemp
                     $env:AVM_TOOLS_PATH = $toolsPath
+                    $env:GITHUB_WORKSPACE = $workspace
                 }
             }
             $result
@@ -133,11 +239,30 @@ const github = {
         $result.ExitCode | Should -Be $Exit -Because $result.StdErr
     }
 
+    It 'allows a metadata-only Terraform PR without a release label' {
+        $result = Invoke-ReleaseLabelCheck -Action synchronize -Labels @() -Files @(
+            @{ filename = 'tf/ptn/example/metadata.json' }
+        )
+        $result.ExitCode | Should -Be 0 -Because $result.StdErr
+    }
+
+    It 'still requires a release label when metadata-only and code changes are mixed' {
+        $files = @(
+            @{ filename = 'tf/ptn/example/metadata.json' }
+            @{ filename = 'tf/ptn/example/main.tf' }
+        )
+        $missing = Invoke-ReleaseLabelCheck -Action synchronize -Files $files
+        $missing.ExitCode | Should -Be 1
+        $missing.StdErr | Should -Match 'releasable Terraform changes'
+        $labelled = Invoke-ReleaseLabelCheck -Action synchronize -Files $files -Labels @('patch')
+        $labelled.ExitCode | Should -Be 0 -Because $labelled.StdErr
+    }
+
     It 'includes renamed-out paths and fails closed on an incomplete or moving diff' {
         $files = @(@{ filename = 'notes.md'; previous_filename = 'tf/ptn/example/main.tf' })
         $rename = Invoke-ReleaseLabelCheck -Action synchronize -Files $files
         $rename.ExitCode | Should -Be 1
-        $rename.StdErr | Should -Match 'changes tf/'
+        $rename.StdErr | Should -Match 'releasable Terraform changes'
         $incomplete = Invoke-ReleaseLabelCheck -Action reopened -Files $files -Count 2 -Labels @('patch')
         $incomplete.ExitCode | Should -Be 1
         $incomplete.StdErr | Should -Match 'returned 1 of 2 changed files'

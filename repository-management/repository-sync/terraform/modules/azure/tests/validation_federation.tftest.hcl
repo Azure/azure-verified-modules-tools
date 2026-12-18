@@ -102,7 +102,7 @@ run "monorepo_federation_shares_one_credential_without_changing_standalone_trust
   }
 }
 
-run "bicep_identity_adds_one_restricted_workflow_credential" {
+run "bicep_identity_uses_one_restricted_workflow_credential" {
   command = plan
 
   variables {
@@ -120,9 +120,9 @@ run "bicep_identity_adds_one_restricted_workflow_credential" {
   assert {
     condition = (
       toset(keys(azapi_resource.federated_credentials)) ==
-      toset(["validation", "bicep-registry", "bicep-registry-workflow"])
+      toset(["validation", "bicep-registry-workflow"])
     )
-    error_message = "Bicep must add one workflow-restricted federation alongside the existing rollout credentials."
+    error_message = "Bicep must keep validation and one workflow-restricted registry federation."
   }
 
   assert {

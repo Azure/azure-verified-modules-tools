@@ -45,19 +45,30 @@ jobs:
             }
 
             const isTerraform = path => path === 'tf' || path?.startsWith('tf/');
-            const changesTerraform = files.some(file => isTerraform(file.filename) || isTerraform(file.previous_filename));
+            const terraformFiles = files.flatMap(file => [file.filename, file.previous_filename])
+              .filter(isTerraform);
+            const changesTerraform = terraformFiles.length > 0;
             const bumpLabels = current.labels.filter(label => ['major', 'minor', 'patch'].includes(label.name));
-            if (changesTerraform ? bumpLabels.length !== 1 : bumpLabels.length !== 0) {
-              throw new Error(changesTerraform
-                ? 'A pull request that changes tf/ must have exactly one major, minor, or patch label.'
-                : 'A pull request without tf/ changes cannot have a major, minor, or patch label.');
+            if (bumpLabels.length > 1) {
+              throw new Error('A pull request cannot have more than one major, minor, or patch label.');
+            }
+            if (!changesTerraform && bumpLabels.length !== 0) {
+              throw new Error('A pull request without tf/ changes cannot have a major, minor, or patch label.');
             }
 
             const { writeFileSync } = require('node:fs');
             const { join } = require('node:path');
             writeFileSync(join(process.env.RUNNER_TEMP, 'avm-release-pr.json'), JSON.stringify({
-              number: eventPr.number, changesTerraform, title: current.title, body: current.body
+              number: eventPr.number, changesTerraform, files: terraformFiles,
+              labels: bumpLabels.map(label => label.name), base: before.base.sha, head: before.head.sha,
+              title: current.title, body: current.body
             }), { flag: 'wx' });
+      - name: Check out caller
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - name: Check out trusted Tools source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -73,10 +84,42 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $module = Import-Module (Join-Path $env:AVM_TOOLS_PATH 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -PassThru
           $pr = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'avm-release-pr.json') -Raw | ConvertFrom-Json -AsHashtable
+          $modulePaths = @()
+          $metadataOnly = @()
+          if ($pr.changesTerraform) {
+            $index = @(Get-AvmTerraformMonorepoModuleIndex `
+              -RepositoryRoot $env:GITHUB_WORKSPACE -SkipModuleVersionCheck)
+            $modulePaths = @($index | ForEach-Object ModulePath | Where-Object {
+              $candidate = $_
+              @($pr.files | Where-Object {
+                $_.StartsWith("$candidate/", [StringComparison]::Ordinal)
+              }).Count -gt 0
+            })
+            $metadataOnly = @(Test-AvmMetadataOnlyModule `
+              -Root $env:GITHUB_WORKSPACE -BaseCommit $pr.base -HeadCommit $pr.head `
+              -ChangedFiles $pr.files -ModulePaths $modulePaths `
+              -Ecosystem terraform -SkipModuleVersionCheck)
+          }
+          $releaseFiles = @($pr.files | Where-Object {
+            $file = $_
+            @($metadataOnly | Where-Object {
+              $file.StartsWith("$_/", [StringComparison]::Ordinal)
+            }).Count -eq 0
+          })
+          $requiresReleaseLabel = $releaseFiles.Count -gt 0
+          if ($requiresReleaseLabel ? @($pr.labels).Count -ne 1 : @($pr.labels).Count -ne 0) {
+            $message = if ($requiresReleaseLabel) {
+              'A pull request with releasable Terraform changes must have exactly one major, minor, or patch label.'
+            }
+            else {
+              'A metadata-only Terraform pull request cannot have a major, minor, or patch label.'
+            }
+            throw $message
+          }
           $null = & $module {
-            param($PullRequest)
-            if ($PullRequest.changesTerraform) {
+            param($PullRequest, $RequiresReleaseLabel)
+            if ($RequiresReleaseLabel) {
               Assert-AvmTerraformReleaseTitle -PullRequestNumber $PullRequest.number -Title ([string]$PullRequest.title)
             }
             Read-AvmTerraformReleaseAdditionalNote -Body ([string]$PullRequest.body)
-          } $pr
+          } $pr $requiresReleaseLabel

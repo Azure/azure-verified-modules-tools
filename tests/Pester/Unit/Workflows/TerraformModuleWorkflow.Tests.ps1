@@ -513,6 +513,7 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
             $env:EVENT_NAME = 'pull_request'
             $env:GITHUB_REPOSITORY = 'Azure/avm'
             $env:GITHUB_REPOSITORY_ID = '1480483029'
+            $env:GITHUB_ACTION_PATH = Join-Path $script:repoRoot '.github' 'actions' 'terraform-pr-check-initializer'
             $env:GITHUB_WORKSPACE = $script:fixtureRoot
             $env:GITHUB_OUTPUT = Join-Path $script:fixtureRoot 'github-output'
             $env:GITHUB_STEP_SUMMARY = Join-Path $script:fixtureRoot 'summary'
@@ -552,7 +553,7 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
 
         $script:previousEnvironment = @{}
         foreach ($name in @(
-                'EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID',
+                'EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID', 'GITHUB_ACTION_PATH',
                 'GITHUB_WORKSPACE', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY',
                 'MODULE_PATHS', 'PR_HEAD', 'PR_BASE', 'PR_LABELS', 'PR_TITLE',
                 'PR_BODY', 'TARGET_COMMIT', 'TOOLS_REF', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED', 'MODULE_CLIENT_IDS'
@@ -612,6 +613,27 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
         (ConvertFrom-Json $published.moduleMatrix).include | Should -HaveCount 0
         $published.targetCommit | Should -BeExactly ((& git rev-parse HEAD).Trim())
         $published.targetCommit | Should -Not -Be $env:PR_HEAD
+    }
+
+    It 'validates metadata-only changes without scheduling module checks' {
+        New-TerraformPrClassificationFixture -Files @('tf/ptn/example-repo/main.tf') -Labels @()
+        $env:PR_BASE = (& git rev-parse HEAD).Trim()
+        & git switch --quiet -c metadata-only
+        $metadataPath = Join-Path $script:fixtureRoot 'tf' 'ptn' 'example-repo' 'metadata.json'
+        $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json -AsHashtable
+        $metadata.owners += 'metadata-owner'
+        $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $metadataPath -Encoding utf8NoBOM
+        & git add -- 'tf/ptn/example-repo/metadata.json'
+        & git commit --quiet -m 'Update metadata'
+        $env:PR_HEAD = (& git rev-parse HEAD).Trim()
+        & git switch --quiet main
+        & git merge --quiet --no-ff metadata-only -m 'Merge metadata'
+        $env:TARGET_COMMIT = (& git rev-parse HEAD).Trim()
+
+        & $script:initializeScript
+        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+        $outputs.hasModules | Should -BeExactly 'false'
+        @((ConvertFrom-Json $outputs.moduleMatrix).include) | Should -BeNullOrEmpty
     }
 
     It 'expands <Count> changed module groups with one aggregate and named required and optional E2E checks' -ForEach @(

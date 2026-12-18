@@ -146,6 +146,10 @@ function Get-AvmBicepModuleRetirements {
                 $resourceChange['provider_name'] -ceq 'registry.terraform.io/azure/azapi') {
                 $credentialName = $null
                 $expression = $null
+                if (-not $terraform -and (Test-AvmRetiredBicepRegistryFederationChange `
+                        -Change $resourceChange -ModuleAddress $moduleAddress -IdentityName $identityName `
+                        -IdentityId $identityId -RepositoryId $Context.RepositoryId `
+                        -RepositoryOwnerId $Context.OrganizationId)) { continue }
                 if (-not $terraform -and (Test-AvmRetiredBicepFederationChange -Change $resourceChange -ModuleAddress $moduleAddress `
                         -ModulePath $path -IdentityName $identityName -IdentityId $identityId `
                         -RepositoryId $Context.RepositoryId -RepositoryOwnerId $Context.OrganizationId)) { continue }
@@ -161,13 +165,13 @@ function Get-AvmBicepModuleRetirements {
                         -SubjectPattern "repository_owner_id:$($Context.OrganizationId):repository_id:$($Context.ToolsRepositoryId):environment:avm-validation" `
                         -RepositoryOwnerId $Context.OrganizationId -RepositoryId $Context.ToolsRepositoryId
                 }
-                elseif (-not $terraform -and $suffix -cmatch '^azapi_resource\.federated_credentials\["(bicep-registry(?:-workflow)?)"\]$') {
-                    $key = $Matches[1]
+                elseif (-not $terraform -and $suffix -ceq 'azapi_resource.federated_credentials["bicep-registry-workflow"]') {
+                    $key = 'bicep-registry-workflow'
                     $registry = Get-AvmBicepRegistryFederation -IdentityName $identityName `
                         -RepositoryId $Context.RepositoryId -RepositoryOwnerId $Context.OrganizationId
                     $credentialName = $registry[$key].Name
                     $expression = $registry[$key].Expression
-                    if ($key -ceq 'bicep-registry') { $seenRegistry = $true }
+                    $seenRegistry = $true
                 }
                 if ($null -eq $credentialName -or $before['type'] -cne 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2025-01-31-preview' -or
                     $before['name'] -cne $credentialName -or $before['parent_id'] -ine $identityId -or
