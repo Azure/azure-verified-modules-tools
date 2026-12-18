@@ -17,12 +17,11 @@ module "bami" {
     var.github_repository_integration_test_environment_name,
     var.github_repository_examples_test_execution_environment_name,
   ]
-  location                      = var.location
-  github_job_workflow_path      = var.github_job_workflow_path
-  repository_sync_repository_id = var.repository_sync_repository_id
-  is_protected_repo             = var.is_protected_repo
-  entra_group_names             = var.entra_group_names
-  existing_identity             = var.existing_identity
+  location                 = var.location
+  github_job_workflow_path = var.github_job_workflow_path
+  is_protected_repo        = var.is_protected_repo
+  entra_group_names        = var.entra_group_names
+  existing_identity        = var.existing_identity
   expected_identity_context = {
     tenant_id            = var.bami_test_settings.tenant_id
     subscription_id      = var.bami_test_settings.admin_subscription_id

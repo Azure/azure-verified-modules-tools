@@ -402,7 +402,7 @@ Describe 'Terraform monorepo identity plan guard' {
         $script:context = [pscustomobject]@{ RepositoryId = '123'; OrganizationId = '456'; ToolsRepositoryId = '789' }
         $script:settings = New-AvmTestBamiSettings
         $script:plan = New-AvmTestBamiPlan -KnownClient -ModuleAddress $script:address -IdentityName $script:name `
-            -RepositoryId '123' -RepositoryOwnerId '456' -RepositorySyncRepositoryId '789' -IncludeMainWorkflow:$false -GroupNames @()
+            -RepositoryId '123' -RepositoryOwnerId '456' -Environments @('avm-validation') -GroupNames @()
         $ficName = "$script:name-fic-mm-avm-validation"
         $script:fic = (@($plan.resource_changes | Where-Object address -CLike '*federated_credentials*'))[0]
         $ficResource = (@($plan.planned_values.root_module.child_modules[0].resources | Where-Object address -CEQ $fic.address))[0]

@@ -833,14 +833,14 @@ Manual plan-only runs perform the same candidate checks without publishing.
 They use the authoring source from the selected workflow branch by default;
 set `use_workflow_authoring_source=false` to test the released Gallery module.
 Scheduled and manually requested apply runs continue to use Gallery.
-Plan-only does not provision a missing `avm-validation` federated credential;
-that federation is retained but is not used by the combined job. Authenticated
-candidate checks must not be restored without a compatible isolation and
-federation design. Sharing the `avm` environment and runner with module-owned
+Repo sync removes the unused Tools `fic-v` credential, not the standalone
+module workflow credentials. Authenticated candidate checks must not be
+restored without a compatible isolation and federation design. Sharing the
+`avm` environment and runner with module-owned
 checks removes the former validation isolation boundary and requires recorded
 SFI sign-off before merge. BAMI's
 trusted-main restriction remains in force for applies; a manually dispatched
-branch preview is plan-only. If its identity or validation federation is
+branch preview is plan-only. If changes to its identity resources are
 still pending, BAMI preparation stops and no module checks run for that
 repository. The validation step can run
 module-owned PowerShell hooks and Terraform unit-test apply blocks, so

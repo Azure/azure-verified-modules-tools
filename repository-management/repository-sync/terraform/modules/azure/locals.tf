@@ -36,13 +36,6 @@ locals {
       }
     }
   )
-  validation_federated_credentials = var.validation_federation_enabled && (var.existing_identity == null || var.existing_identity.manage_entra_groups) ? {
-    validation = {
-      name            = "${local.federation_identity_name}-fic-v-avm-validation"
-      subject_pattern = "repository_owner_id:${var.github_organization_id}:repository_id:${var.repository_sync_repository_id}:environment:avm-validation"
-      repository_id   = var.repository_sync_repository_id
-    }
-  } : {}
   registry_federated_credentials = var.bicep_registry_federation_enabled ? {
     bicep-registry-workflow = {
       name                 = "${local.federation_identity_name}-fic-rw-avm-validation"
@@ -53,7 +46,6 @@ locals {
   } : {}
   federated_credentials = merge(
     local.module_federated_credentials,
-    local.validation_federated_credentials,
     local.registry_federated_credentials,
   )
   federated_credential_claim_clauses = {

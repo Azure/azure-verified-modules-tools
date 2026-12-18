@@ -278,16 +278,6 @@ variable "is_protected_repo" {
   default     = true
 }
 
-variable "repository_sync_repository_id" {
-  type        = string
-  description = "Verified GitHub Actions repository ID for the tools repository; unused in repository creation mode."
-  default     = null
-
-  validation {
-    condition     = var.repository_creation_mode_enabled || can(regex("^[1-9][0-9]*$", var.repository_sync_repository_id))
-    error_message = "Normal sync requires the verified positive decimal GitHub ID of the tools repository."
-  }
-}
 
 variable "github_job_workflow_path" {
   type        = string

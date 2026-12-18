@@ -54,20 +54,7 @@ function New-AvmTestBicepIdentityPlan {
             -IdentityName (Get-AvmBicepModuleIdentityName -ModulePath $path) -Environments @('avm-validation') `
             -ClientId ('10000000-0000-4000-8000-{0:d12}' -f (6 + $number)) `
             -PrincipalId ('10000000-0000-4000-8000-{0:d12}' -f (7 + $number)) `
-            -IncludeMainWorkflow:$false -BicepRegistryFederation
-        $validationAddress = "module.bicep[`"$path`"].azapi_resource.federated_credentials[`"validation`"]"
-        $slice.planned_values.root_module.child_modules[0].resources = @(
-            $slice.planned_values.root_module.child_modules[0].resources | Where-Object address -CNE $validationAddress
-        )
-        if ($RetireValidation) {
-            $credential = $slice.resource_changes | Where-Object address -CEQ $validationAddress
-            $credential.change.before = $credential.change.after
-            $credential.change.after = $null
-            $credential.change.actions = @('delete')
-        }
-        else {
-            $slice.resource_changes = @($slice.resource_changes | Where-Object address -CNE $validationAddress)
-        }
+            -IncludeMainWorkflow:$false -BicepRegistryFederation -RetireValidation:$RetireValidation
         $plan.resource_changes += $slice.resource_changes
         $plan.planned_values.root_module.child_modules += $slice.planned_values.root_module.child_modules
         $plan.prior_state.values.root_module.child_modules += $slice.prior_state.values.root_module.child_modules

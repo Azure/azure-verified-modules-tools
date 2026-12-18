@@ -192,7 +192,7 @@ task 'test-tenant-terraform' {
                     $expected = @(
                         'module.bami[0].azapi_resource.identity[0]'
                         'module.bami[0].time_sleep.identity_propagation[0]'
-                        foreach ($key in 'module-pr-check', 'module-integration-test', 'module-examples-test-execution', 'validation') {
+                        foreach ($key in 'module-pr-check', 'module-integration-test', 'module-examples-test-execution') {
                             "module.bami[0].azapi_resource.federated_credentials[`"$key`"]"
                         }
                         foreach ($group in 'avm-test-entra-readers', 'avm-test-management-group-owners') {
@@ -242,31 +242,17 @@ task 'test-tenant-terraform' {
                                 $key = $credential.Groups['key'].Value
                                 $identityName = $identity.Groups['name'].Value
                                 $legacyName = $identity.Groups['credential'].Value
-                                $canonicalName = switch ($key) {
-                                    'validation' { "$identityName-fic-v-avm-validation" }
-                                    default {
-                                        if ($key.StartsWith('module-', [StringComparison]::Ordinal)) {
-                                            "$identityName-fic-m-$($key.Substring(7))"
-                                        }
-                                    }
-                                }
-                                $legacyNames = if ($key.StartsWith('module-', [StringComparison]::Ordinal)) {
+                                if ($key.StartsWith('module-', [StringComparison]::Ordinal)) {
                                     $environment = $key.Substring(7)
-                                    @("$identityName-$environment", "$identityName-module-$environment")
-                                }
-                                elseif ($key -ceq 'validation') {
-                                    @("$identityName-avm-validation")
-                                }
-                                else {
-                                    @()
-                                }
-                                if ($canonicalName -and $before['name'] -ceq $canonicalName -and $legacyName -cin $legacyNames) {
-                                    $before['name'] = $legacyName
+                                    if ($before['name'] -ceq "$identityName-fic-m-$environment" -and
+                                        $legacyName -cin @("$identityName-$environment", "$identityName-module-$environment")) {
+                                        $before['name'] = $legacyName
+                                    }
                                 }
                             }
                         }
                         $replacements = @($candidatePlan.resource_changes | Where-Object { $_['change']['actions'] -contains 'delete' })
-                        if ($replacements.Count -ne $(if ($ecosystem -ceq 'bicep') { 6 } else { 8 }) -or
+                        if ($replacements.Count -ne $(if ($ecosystem -ceq 'bicep') { 5 } else { 7 }) -or
                             @($replacements | Where-Object { $_['address'] -ceq "$address.time_sleep.identity_propagation[0]" -and
                                     $_['change']['actions'] -contains 'create' }).Count -ne 1) {
                             throw [System.IO.InvalidDataException]::new('A mocked naming migration must replace its identity, timer, credentials and both individual memberships.')
@@ -298,8 +284,8 @@ task 'test-tenant-terraform' {
                     $candidatePlan = ConvertFrom-AvmTestTerraformPlan -Plan $plan -AddressPrefix 'module.azure.' `
                         -GroupContracts @{ 'module.azure' = $plan['output_changes']['test_group_contract']['after'] }
                     $managed = @($candidatePlan.resource_changes | Where-Object { $_['mode'] -ceq 'managed' })
-                    if ($managed.Count -ne 8 -or @($managed | Where-Object { (@($_['change']['actions']) -join ',') -cne 'create' }).Count -gt 0) {
-                        throw [System.IO.InvalidDataException]::new('Recovery after legacy deletion must only create the seven missing identity resources and their propagation timer.')
+                    if ($managed.Count -ne 7 -or @($managed | Where-Object { (@($_['change']['actions']) -join ',') -cne 'create' }).Count -gt 0) {
+                        throw [System.IO.InvalidDataException]::new('Recovery after legacy deletion must only create the six missing identity resources and their propagation timer.')
                     }
                     Assert-AvmBamiIdentityPlan -Plan $candidatePlan -Settings $settings `
                         -Repository 'Azure/terraform-azurerm-avm-ptn-azuremonitorwindowsagent' -RepositoryId '1234' `

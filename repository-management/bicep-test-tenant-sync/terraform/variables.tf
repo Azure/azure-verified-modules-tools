@@ -68,11 +68,6 @@ variable "github_organization_id" {
   description = "Verified immutable ID of the Azure GitHub organization."
 }
 
-variable "repository_sync_repository_id" {
-  type        = string
-  description = "Verified immutable ID of the Tools repository."
-}
-
 variable "location" {
   type        = string
   description = "Region for dedicated Bicep module identities."

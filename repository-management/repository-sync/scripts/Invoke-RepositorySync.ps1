@@ -220,7 +220,6 @@ if ($null -ne $existingIdentity) {
     $terraformVariables["subscription_vending_billing_scope"] = $existingIdentity['billing_scope']
 }
 if ($null -ne $repositorySyncContext) {
-    $terraformVariables["repository_sync_repository_id"] = $repositorySyncContext.RepositoryId
 }
 if ($settings.WorkloadIdentityFederationSubjectClaimOverrides.ContainsKey("jobWorkflowPath")) {
     $terraformVariables["github_job_workflow_path"] = $settings.WorkloadIdentityFederationSubjectClaimOverrides["jobWorkflowPath"]

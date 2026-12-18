@@ -299,8 +299,7 @@ function Assert-AvmBicepIdentityPlan {
         elseif (-not $terraform -and $resource['mode'] -ceq 'managed' -and $resource['type'] -ceq 'azapi_resource' -and
             $suffix -cin @(
                 'azapi_resource.identity[0]', 'azapi_resource.federated_credentials["validation"]',
-                'azapi_resource.federated_credentials["bicep-registry-workflow"]',
-                'azapi_resource.validation_federated_credential[0]', 'azapi_resource.validation_federated_credential'
+                'azapi_resource.federated_credentials["bicep-registry-workflow"]'
             )) {
             $expectedProvider = 'registry.terraform.io/azure/azapi'
         }
@@ -593,7 +592,6 @@ function Invoke-AvmBicepModuleIdentitySync {
         github_repository_id = $context.RepositoryId
         github_repository_name = $Repository.Split('/')[1]
         github_organization_id = $context.OrganizationId
-        repository_sync_repository_id = $context.ToolsRepositoryId
     }
     try {
         [IO.File]::WriteAllText($inputPath, (ConvertTo-Json -InputObject $parameters -Depth 10), [Text.UTF8Encoding]::new($false))
