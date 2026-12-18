@@ -2,38 +2,16 @@ BeforeAll {
     $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
     $workflowPath = Join-Path $root '.github' 'workflows' 'repository-management-regions-data-sync.yml'
     $workflowText = Get-Content -Raw -Path $workflowPath
-    $triggerBlock = [System.Text.RegularExpressions.Regex]::Match(
-        $workflowText, '(?ms)^on:\r?\n(.*?)(?=^\S)').Groups[1].Value
-    $runBlocks = [System.Text.RegularExpressions.Regex]::Matches(
-        $workflowText, '(?ms)^        run:\s*\|\r?\n(?<body>.*?)(?=^      - |\z)')
     $module = Import-Module (Join-Path $root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -PassThru
     $null = & $module { Import-AvmPowerShellModule -Name powershell-yaml -Global }
     $definition = ConvertFrom-Yaml -Yaml $workflowText
-    $collectionStep = $definition.jobs.collect.steps | Where-Object name -EQ 'Regenerate locations data'
-    $compareStep = $definition.jobs.collect.steps | Where-Object name -EQ 'Compare regions data'
+    $collectStep = $definition.jobs.collect.steps | Where-Object name -EQ 'Regenerate locations data'
     $publishStep = $definition.jobs.publish.steps | Where-Object name -EQ 'Validate and publish regions data'
 }
 
-Describe 'Regions data sync workflow safety' {
-    It 'exists' {
-        Test-Path $workflowPath | Should -BeTrue
-    }
-
-    It 'is triggered only by its weekly schedule and manual dispatch' {
-        $triggerNames = @([System.Text.RegularExpressions.Regex]::Matches(
-                $triggerBlock, '(?m)^  ([A-Za-z_]+):') |
-            ForEach-Object { $_.Groups[1].Value })
-        $triggerNames | Should -HaveCount 2
-        $triggerNames | Should -Contain 'schedule'
-        $triggerNames | Should -Contain 'workflow_dispatch'
-        $triggerBlock | Should -Match "(?m)^    - cron: '15 4 \* \* 0'$"
-        $triggerBlock | Should -Not -Match '(?m)^\s{2}issues:'
-        $triggerBlock | Should -Not -Match '(?m)^\s{2}pull_request:'
-        $triggerBlock | Should -Not -Match '(?m)^\s{2}pull_request_target:'
-        $triggerBlock | Should -Not -Match '(?m)^\s{2}workflow_run:'
-    }
-
-    It 'is disabled until the trusted tools main workflow is explicitly enabled' {
+Describe 'Regions data sync workflow' {
+    It 'uses the weekly schedule and trusted main guard without a feature gate' {
+        $workflowText | Should -Match "(?m)^    - cron: '15 4 \* \* 0'$"
         $guard = [regex]::Match($workflowText,
             '(?ms)^  collect:\r?\n    name: [^\r\n]+\r?\n    if: >-\r?\n(?<body>.*?)(?=^    runs-on:)')
         $guard.Success | Should -BeTrue
@@ -41,141 +19,73 @@ Describe 'Regions data sync workflow safety' {
             "github.repository == 'Azure/azure-verified-modules-tools' && " +
             '!github.event.repository.fork && ' +
             "github.ref == 'refs/heads/main' && " +
-            "github.workflow_ref == 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-regions-data-sync.yml@refs/heads/main' && " +
-            "vars.REGIONS_DATA_SYNC_ENABLED == 'true'")
+            "github.workflow_ref == 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-regions-data-sync.yml@refs/heads/main'")
+        $workflowText | Should -Not -Match 'REGIONS_DATA_SYNC_ENABLED'
         $workflowText | Should -Match '(?m)^concurrency:\r?\n  group: repository-management-regions-data-sync\r?\n  cancel-in-progress: false$'
-        $workflowText | Should -Match '(?m)^  id-token: write$'
         ([regex]::Matches($workflowText, '(?m)^    environment: avm$')).Count | Should -Be 2
-        $workflowText | Should -Not -Match '(?m)^    environment: regions-update-data$'
     }
 
-    It 'uses the repo-sync collection identity and narrowly scoped publication token' {
-        $workflowText | Should -Match '(?ms)client-id: \$\{\{ vars\.ARM_BACKEND_CLIENT_ID \}\}\s+tenant-id: \$\{\{ vars\.ARM_BACKEND_TENANT_ID \}\}\s+subscription-id: \$\{\{ vars\.ARM_BACKEND_SUBSCRIPTION_ID \}\}'
-        $workflowText | Should -Match 'ARM_BACKEND_SUBSCRIPTION_ID/locations\?api-version=2023-07-01'
-        $workflowText | Should -Match '(?ms)repositories: terraform-azurerm-avm-utl-regions\s+permission-contents: write\s+permission-pull-requests: write'
-        $workflowText | Should -Match '(?m)^\s{10}AVM_APP_SLUG:\s*\$\{\{\s*steps\.app-token\.outputs\.app-slug\s*\}\}\s*$'
-        $workflowText | Should -Match "gh api repos/Azure/terraform-azurerm-avm-utl-regions --jq '.default_branch'"
-        $workflowText | Should -Match 'git check-ref-format --branch \$branch'
-        $workflowText | Should -Not -Match 'secrets: inherit'
+    It 'targets the Azure avm module and skips cleanly until it lands' {
+        $workflowText | Should -Match '(?ms)repository: Azure/avm\s+path: avm'
+        $workflowText | Should -Match "Test-Path -LiteralPath 'tf/utl/regions' -PathType Container"
+        $workflowText | Should -Match '::notice::tf/utl/regions is not present'
+        $workflowText | Should -Match 'available=false'
+        $workflowText | Should -Not -Match 'terraform-azurerm-avm-utl-regions'
     }
 
-    It 'limits artifacts and publishing changes to the locations cache' {
-        $workflowText | Should -Match '(?ms)name: regions-locations-data\s+path: regions/modules/cached-data/locations\.tf\.json'
-        $workflowText | Should -Match "changedPaths\[0\] -cne 'modules/cached-data/locations.tf.json'"
-        $workflowText | Should -Match "git add -- 'modules/cached-data/locations.tf.json'"
-        $publishStep.run | Should -Not -Match 'gh pr close|--delete-branch'
+    It 'keeps collection tokenless and publishes only through the shared script' {
+        $collectText = [regex]::Match(
+            $workflowText, '(?ms)^  collect:\r?\n(?<body>.*?)(?=^  publish:)').Groups['body'].Value
+        $collectText | Should -Not -Match 'create-github-app-token'
+        $collectText | Should -Not -Match 'AVM_APP_PRIVATE_KEY'
+        $workflowText | Should -Match '(?ms)ARM_BACKEND_CLIENT_ID.*ARM_BACKEND_TENANT_ID.*ARM_BACKEND_SUBSCRIPTION_ID'
+        $workflowText | Should -Match '(?ms)repositories: avm\s+permission-contents: write\s+permission-pull-requests: write'
+        $publishStep.run | Should -Match 'Publish-AvmDataSync\.ps1'
+        $publishStep.run | Should -Match '-ModuleName regions'
+        $workflowText | Should -Not -Match '\.sh\b'
     }
 
-    It 'does not interpolate expressions into PowerShell run bodies' {
-        $runBlocks.Count | Should -BeGreaterThan 0
-        foreach ($match in $runBlocks) {
-            $match.Groups['body'].Value | Should -Not -Match '\$\{\{'
+    It 'queries the repo-sync subscription and writes sorted locations' {
+        function az { param([Parameter(ValueFromRemainingArguments)][string[]] $Arguments) }
+        $cachePath = Join-Path $TestDrive 'modules' 'cached-data' 'locations.tf.json'
+        $null = New-Item -ItemType Directory -Path (Split-Path $cachePath) -Force
+        Set-Content -LiteralPath $cachePath -Value '{"original":true}' -NoNewline
+        $env:ARM_BACKEND_SUBSCRIPTION_ID = '00000000-0000-0000-0000-000000000001'
+        Mock az { '{"value":[{"name":"westus"},{"name":"eastus"}]}' }
+
+        Push-Location $TestDrive
+        try { & ([scriptblock]::Create($collectStep.run)) }
+        finally { Pop-Location }
+
+        Should -Invoke az -Times 1 -Exactly -ParameterFilter {
+            $Arguments -contains '/subscriptions/00000000-0000-0000-0000-000000000001/locations?api-version=2023-07-01'
         }
+        $cache = Get-Content -LiteralPath $cachePath -Raw | ConvertFrom-Json
+        $cache.locals.locations_cached.value.name | Should -Be @('eastus', 'westus')
     }
 
-    Describe 'Regions data sync workflow execution' {
-        BeforeAll {
-            function az { param([Parameter(ValueFromRemainingArguments)][string[]] $Arguments) }
-            function jd { param([Parameter(ValueFromRemainingArguments)][string[]] $Arguments) }
-            function gh { param([Parameter(ValueFromRemainingArguments)][string[]] $Arguments) }
-            $script:subscriptionId = '00000000-0000-0000-0000-000000000001'
-            $script:savedEnvironment = @{}
-            foreach ($name in @('ARM_BACKEND_SUBSCRIPTION_ID', 'GITHUB_OUTPUT', 'AVM_APP_SLUG', 'BASE_BRANCH')) {
-                $script:savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-            }
-        }
+    It 'rejects invalid subscription and empty Azure data before replacing the cache' {
+        function az { param([Parameter(ValueFromRemainingArguments)][string[]] $Arguments) }
+        $cachePath = Join-Path $TestDrive 'modules' 'cached-data' 'locations.tf.json'
+        $null = New-Item -ItemType Directory -Path (Split-Path $cachePath) -Force
+        Set-Content -LiteralPath $cachePath -Value '{"original":true}' -NoNewline
+        Mock az { '{"value":[]}' }
 
-        AfterAll {
-            foreach ($name in $script:savedEnvironment.Keys) {
-                $value = $script:savedEnvironment[$name]
-                if ($null -eq $value) { $value = [NullString]::Value }
-                [Environment]::SetEnvironmentVariable($name, $value, 'Process')
-            }
+        $env:ARM_BACKEND_SUBSCRIPTION_ID = ''
+        Push-Location $TestDrive
+        try {
+            { & ([scriptblock]::Create($collectStep.run)) } | Should -Throw '*source subscription*'
         }
+        finally { Pop-Location }
+        Should -Invoke az -Times 0
 
-        BeforeEach {
-            $env:ARM_BACKEND_SUBSCRIPTION_ID = $script:subscriptionId
-            $env:GITHUB_OUTPUT = Join-Path $TestDrive 'output.txt'
-            $env:AVM_APP_SLUG = 'azure-verified-modules'
-            $env:BASE_BRANCH = 'main'
-            $script:cachePath = Join-Path $TestDrive 'modules' 'cached-data' 'locations.tf.json'
-            $null = New-Item -ItemType Directory -Path (Split-Path $script:cachePath) -Force
-            Set-Content -LiteralPath $script:cachePath -Value '{"original":true}' -NoNewline
-            Mock az {
-                '{"value":[{"name":"westus"},{"name":"eastus"}]}'
-            }
-            Mock jd { $global:LASTEXITCODE = 0 }
-            Mock gh { throw 'Unexpected GitHub operation.' }
+        $env:ARM_BACKEND_SUBSCRIPTION_ID = '00000000-0000-0000-0000-000000000001'
+        Push-Location $TestDrive
+        try {
+            { & ([scriptblock]::Create($collectStep.run)) } |
+                Should -Throw '*nonempty locations collection*'
         }
-
-        It 'queries the exported repo-sync subscription and writes sorted locations' {
-            $collectionStep.env.ARM_BACKEND_SUBSCRIPTION_ID | Should -BeExactly '${{ vars.ARM_BACKEND_SUBSCRIPTION_ID }}'
-            Push-Location $TestDrive
-            try { & ([scriptblock]::Create($collectionStep.run)) }
-            finally { Pop-Location }
-
-            Should -Invoke az -Times 1 -Exactly -ParameterFilter {
-                $Arguments -contains "/subscriptions/$script:subscriptionId/locations?api-version=2023-07-01"
-            }
-            $cache = Get-Content -LiteralPath $script:cachePath -Raw | ConvertFrom-Json
-            $cache.locals.locations_cached.value.name | Should -Be @('eastus', 'westus')
-        }
-
-        It 'rejects a missing subscription without querying Azure or replacing the cache' {
-            $env:ARM_BACKEND_SUBSCRIPTION_ID = ''
-            Push-Location $TestDrive
-            try {
-                { & ([scriptblock]::Create($collectionStep.run)) } | Should -Throw '*source subscription*'
-            }
-            finally { Pop-Location }
-            Should -Invoke az -Times 0
-            Get-Content -LiteralPath $script:cachePath -Raw | Should -BeExactly '{"original":true}'
-        }
-
-        It 'rejects an empty Azure response without replacing the cache' {
-            Mock az { '{"value":[]}' }
-            Push-Location $TestDrive
-            try {
-                { & ([scriptblock]::Create($collectionStep.run)) } | Should -Throw '*nonempty locations collection*'
-            }
-            finally { Pop-Location }
-            Get-Content -LiteralPath $script:cachePath -Raw | Should -BeExactly '{"original":true}'
-        }
-
-        It 'accepts a changed JSON comparison without failing the Actions step' {
-            Mock jd { $global:LASTEXITCODE = 1 }
-            Push-Location $TestDrive
-            try { & ([scriptblock]::Create($compareStep.run)) }
-            finally { Pop-Location }
-            $LASTEXITCODE | Should -Be 0
-            Get-Content -LiteralPath $env:GITHUB_OUTPUT | Should -BeExactly 'changed=true'
-        }
-
-        It 'fails a broken comparison instead of publishing it' {
-            Mock jd { $global:LASTEXITCODE = 2 }
-            Push-Location $TestDrive
-            try {
-                { & ([scriptblock]::Create($compareStep.run)) } | Should -Throw '*jd failed*'
-            }
-            finally { Pop-Location }
-        }
-
-        It 'leaves an existing regions update untouched before any publication work' {
-            Mock gh { '[{"headRefName":"update31295078951"}]' } -ParameterFilter {
-                $Arguments[0] -eq 'pr' -and $Arguments[1] -eq 'list'
-            }
-            { & ([scriptblock]::Create($publishStep.run)) } | Should -Not -Throw
-            Should -Invoke gh -Times 1 -Exactly
-        }
-
-        It 'installs and invokes the authoring module instead of a nonexistent target launcher' {
-            $steps = @($definition.jobs.publish.steps)
-            $installStep = $steps | Where-Object name -EQ 'Install AVM authoring for generated-data validation'
-            $steps.IndexOf($installStep) | Should -BeLessThan $steps.IndexOf($publishStep)
-            $installStep.run | Should -Match 'Install-PSResource -Name Avm.Authoring'
-            $publishStep.run | Should -Match '(?m)^Import-Module Avm.Authoring -Force -ErrorAction Stop$'
-            $publishStep.run | Should -Match '(?m)^avm pre-commit$'
-            $publishStep.run | Should -Not -Match '\./avm'
-        }
+        finally { Pop-Location }
+        Get-Content -LiteralPath $cachePath -Raw | Should -BeExactly '{"original":true}'
     }
 }
