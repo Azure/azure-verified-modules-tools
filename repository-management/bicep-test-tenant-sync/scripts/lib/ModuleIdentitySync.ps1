@@ -659,7 +659,7 @@ function Invoke-AvmBicepModuleIdentitySync {
                 Assert-AvmBicepSourceInventory -BicepRoot $BicepRoot -MainModulePaths $mainPaths -Repository $Repository
             }
         }
-        Invoke-RepositorySyncTerraform -Root $TerraformRoot -Environment $environment -LockRecovery $lockRecovery -StreamOutput `
+        Invoke-RepositorySyncTerraform -Root $TerraformRoot -Environment $environment -LockRecovery $lockRecovery -StreamOutput -TimeoutSec 3600 `
             -Arguments @('apply', '-input=false', '-no-color', '-lock-timeout=5m', $planPath)
         $identities = Invoke-RepositorySyncTerraform -Root $TerraformRoot -Environment $environment `
             -Arguments @('output', '-json', 'test_identities') -Json
