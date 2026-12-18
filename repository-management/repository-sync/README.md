@@ -466,10 +466,6 @@ Do not turn it into an always-running migration framework.
    out of fleet matrices. Let its in-flight jobs finish and account for reruns from old
    workflow revisions before freezing. Snapshot repository settings, rulesets,
    Actions, environments, variables, default branch, HEAD, and tags.
-1. Use the shared monorepo identity workflow to reconcile the dedicated Azure/avm
-   identity for the imported path. Keep the default OIDC template and
-   `publish-approval` untouched. Do not import standalone state or set the
-   publishing-only marker manually.
 1. Apply the temporary branch and tag freeze. It must prevent create, update,
    and delete for ordinary identities without adding a broad bypass. Before
    using the intended rule JSON, verify in the live repository API that the
@@ -505,12 +501,19 @@ Do not turn it into an always-running migration framework.
    second run changes the generated docs.
 1. Rebuild docs and verify metadata, local source projection, tag ancestry,
    annotation bytes, release bodies, policy files, and the shared environment,
-   OIDC claims, and module map entry. A failed check stops the batch before merge.
+   OIDC claims. A failed check stops the batch before merge.
+1. Open the import pull request from an `Azure/avm` branch, not a fork. The
+   shared monorepo identity workflow scans `main` and open same-repository
+   pull requests for every `tf/` `metadata.json`. Wait for its four-hourly run
+   or use an approved protected-main dispatch with `ecosystem=Terraform` and
+   `plan_only=false`. Confirm `TEST_CLIENT_IDS` contains the expected module
+   path and client ID before relying on credentialed checks.
 1. Submit and merge the import only with approval. Repository sync then derives
    publishing-only from the merged metadata, writes the persistent migration
-   marker, synchronizes policy state, and republishes the `TEST_CLIENT_IDS`
-   map without editing monorepo environments or OIDC settings.
-   Confirm the existing FIC plans as a no-op.
+   marker, synchronizes policy state, and retires the legacy test identity and
+   its credentials. While still paused, run it with a single-repository
+   dispatch from Tools `main`: `repositories=<module-id>`, other toggles off,
+   `plan_only=true`, then `plan_only=false`.
 1. After the approved historical tags are pushed and verified, copy their
    Release notes to `Azure/avm` with separate approval. Use the reviewed
    version list and the authenticated GitHub CLI. Title each Release with
@@ -577,6 +580,12 @@ Do not turn it into an always-running migration framework.
    sync preserves temporary repository rulesets; retry any policy commit
    blocked by the freeze only after its approved removal. After handoff,
    remove the module from its paused group to return it to fleet sync.
+
+For permanent abandonment, close the import pull request, remove the temporary
+freeze, and restore Actions from the inventory snapshot. Then remove the module
+from `migration-paused`. The shared identity workflow retires the path identity
+after the path disappears from `main` and all open same-repository pull
+requests.
 
 GitHub repository environments, rule changes, Azure federated credentials, and
 workflow-disable/resume operations require their normal live authorization.
