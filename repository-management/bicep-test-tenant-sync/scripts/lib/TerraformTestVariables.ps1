@@ -74,15 +74,20 @@ function Get-AvmTerraformMonorepoVariableProjection {
     param([Parameter(Mandatory)] [System.Collections.IDictionary] $Settings)
 
     $settings = Get-AvmBamiSettings -Values $Settings
-    $pool = ConvertTo-Json -InputObject @(Get-AvmGeneralTestSubscription -Settings $settings) -Compress
-    if ([Text.Encoding]::UTF8.GetByteCount($pool) -gt 48KB) {
+    if ([Text.Encoding]::UTF8.GetByteCount($settings.TEST_BAMI_SUBSCRIPTION_IDS) -gt 48KB) {
         throw [InvalidOperationException]::new('TEST_SUBSCRIPTION_IDS exceeds the 48 KB Actions variable limit.')
     }
-    return [ordered]@{ ARM_TENANT_ID = $settings['TEST_BAMI_TENANT_ID']; TEST_SUBSCRIPTION_IDS = $pool }
+    return [ordered]@{
+        ARM_TENANT_ID = $settings.TEST_BAMI_TENANT_ID
+        TEST_SUBSCRIPTION_IDS = $settings.TEST_BAMI_SUBSCRIPTION_IDS
+    }
 }
 
 function Assert-AvmTerraformMonorepoVariableTarget {
-    param([Parameter(Mandatory)] [string] $TenantId)
+    param(
+        [Parameter(Mandatory)] [string] $TenantId,
+        [Parameter(Mandatory)] [string] $SubscriptionIds
+    )
 
     if ($env:AVM_OFFLINE -eq '1' -or [string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
         throw [InvalidOperationException]::new('Terraform monorepo publication requires an Azure/avm-scoped app token and online mode.')
@@ -94,8 +99,14 @@ function Assert-AvmTerraformMonorepoVariableTarget {
         throw [InvalidOperationException]::new("Cannot verify Azure/avm Variables access (gh exit $($response.ExitCode)).")
     }
     $currentTenant = Get-RepositoryMonorepoVariable -Name 'ARM_TENANT_ID'
-    if ($null -ne $currentTenant -and $currentTenant -ine $TenantId) {
+    if ($null -eq $currentTenant -or $currentTenant -ine $TenantId) {
         throw [InvalidOperationException]::new('Azure/avm ARM_TENANT_ID does not confirm the configured BAMI tenant; verify target access and tenant before applying.')
+    }
+    $currentPool = Get-RepositoryMonorepoVariable -Name 'TEST_SUBSCRIPTION_IDS'
+    if ($null -eq $currentPool -or $currentPool -cne $SubscriptionIds) {
+        throw [InvalidOperationException]::new(
+            'Azure/avm TEST_SUBSCRIPTION_IDS does not confirm the lifecycle-owned BAMI pool; verify publication before applying.'
+        )
     }
 }
 
@@ -113,12 +124,12 @@ function Publish-AvmTerraformMonorepoTestVariables {
     if ([Text.Encoding]::UTF8.GetByteCount($ModuleClientIds) -gt 48KB) {
         throw [InvalidOperationException]::new('TEST_CLIENT_IDS exceeds the 48 KB Actions variable limit; nothing was published.')
     }
-    $values = Get-AvmTerraformMonorepoVariableProjection -Settings $Settings
-    $values['TEST_CLIENT_IDS'] = $ModuleClientIds
+    $projection = Get-AvmTerraformMonorepoVariableProjection -Settings $Settings
     if (-not $PSCmdlet.ShouldProcess('Azure/avm', 'Publish Terraform monorepo test variables')) { return }
-    Assert-AvmTerraformMonorepoVariableTarget -TenantId $values['ARM_TENANT_ID']
-    foreach ($name in $values.Keys) { Publish-RepositoryMonorepoVariable -Name $name -Value $values[$name] }
-    $drift = @($values.Keys | Where-Object { (Get-RepositoryMonorepoVariable -Name $_) -cne $values[$_] })
+    Assert-AvmTerraformMonorepoVariableTarget `
+        -TenantId $projection.ARM_TENANT_ID -SubscriptionIds $projection.TEST_SUBSCRIPTION_IDS
+    Publish-RepositoryMonorepoVariable -Name 'TEST_CLIENT_IDS' -Value $ModuleClientIds
+    $drift = @('TEST_CLIENT_IDS' | Where-Object { (Get-RepositoryMonorepoVariable -Name $_) -cne $ModuleClientIds })
     if ($drift.Count -gt 0) {
         throw [InvalidOperationException]::new("Final readback does not match $($drift -join ', '); the next full sync reconverges.")
     }

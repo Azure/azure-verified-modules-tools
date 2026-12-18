@@ -14,9 +14,10 @@ Identity resources and individual Entra membership edges use the same
 [Azure Terraform module](../repository-sync/terraform/modules/azure) as Terraform
 repository sync. Bicep has one state key, `bicep-module-identities.tfstate`, in
 the existing backend. The job uses the five `ARM_BACKEND_*` settings for the
-state-only identity and the existing eight-field BAMI bundle for provisioning.
-Only the identity job can request OpenID Connect (OIDC) tokens; the mapping
-publisher uses a separate, target-scoped Actions Variables token.
+state-only identity and resolves the BAMI control plus shared variables from
+`Azure/avm` and `Azure/bicep-registry-modules` before OIDC. Only the identity
+job can request OpenID Connect (OIDC) tokens; the mapping publisher uses a
+separate, target-scoped Actions Variables write token.
 
 Preview and main identities use the same registry environment federation.
 Multiple open pull requests adding the same module share one identity. When the last
@@ -159,6 +160,11 @@ The normal plan guard then permits the resulting pure BAMI creates, and apply
 publishes the new `VALIDATE_MODULE_CLIENT_IDS` mapping. Mixed current/previous
 or multiple-previous-tenant evidence fails closed. The backup and old variables
 remain the rollback evidence while old-tenant resources await separate cleanup.
+
+The Bicep job writes only `VALIDATE_MODULE_CLIENT_IDS`,
+`VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS`, and
+`VALIDATE_MODULE_BILLING_SCOPES`. The BAMI lifecycle pipeline owns the shared
+execution variables and HCI storage binding.
 
 After verification, `terraform show -no-color`
 displays the saved plan's resource actions and attribute differences in the

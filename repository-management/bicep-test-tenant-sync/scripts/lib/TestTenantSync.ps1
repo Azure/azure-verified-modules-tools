@@ -48,7 +48,7 @@ function Set-AvmBicepTestTenantVariable {
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
     if ($Name -cnotin @(Get-AvmBicepTestTenantVariableNames)) {
-        throw [System.ArgumentException]::new('Only managed Bicep execution and module mapping variables may be written.')
+        throw [System.ArgumentException]::new('Only managed Bicep module mapping variables may be written.')
     }
     if (-not $PSCmdlet.ShouldProcess("Azure/bicep-registry-modules/$Name", 'Publish a nonsecret Actions variable')) {
         throw [System.OperationCanceledException]::new('The nonsecret variable write was not approved.')
@@ -110,69 +110,6 @@ function Set-AvmBicepTestTenantVariable {
     }
 }
 
-function Get-AvmHciImageReceiptStorageAccount {
-    [CmdletBinding()]
-    [OutputType([string])]
-    param([Parameter(Mandatory)] [System.Collections.IDictionary] $Settings)
-
-    $bundle = Get-AvmBamiSettings -Values $Settings
-    $subscriptions = ConvertFrom-AvmTestTenantJson -Json $bundle.TEST_BAMI_SUBSCRIPTION_IDS
-    $azureLocal = @(
-        $subscriptions | Where-Object {
-            $_.Contains('tag') -and $_['tag'] -ceq 'Azure Local'
-        }
-    )
-    if ($azureLocal.Count -ne 1) {
-        throw [System.ArgumentException]::new(
-            'TEST_BAMI_SUBSCRIPTION_IDS must contain exactly one subscription tagged Azure Local for HCI receipt storage.'
-        )
-    }
-
-    $tenant = ([guid]$bundle.TEST_BAMI_TENANT_ID).ToString('D')
-    $subscription = ([guid]$azureLocal[0]['id']).ToString('D')
-    $digest = [Convert]::ToHexString(
-        [Security.Cryptography.SHA256]::HashData(
-            [Text.Encoding]::UTF8.GetBytes("$tenant|$subscription")
-        )
-    ).ToLowerInvariant()
-    return 'sthcircp' + $digest.Substring(0, 13)
-}
-
-function Resolve-AvmBicepSubscriptionPoolPublication {
-    [CmdletBinding()]
-    [OutputType([string])]
-    param(
-        [Parameter(Mandatory)] [string] $ExistingJson,
-        [Parameter(Mandatory)] [System.Collections.IDictionary] $Settings
-    )
-
-    $existingSettings = [ordered]@{}
-    foreach ($name in $Settings.Keys) { $existingSettings[$name] = $Settings[$name] }
-    $existingSettings['TEST_BAMI_SUBSCRIPTION_IDS'] = $ExistingJson
-    $existing = ConvertFrom-AvmTestTenantJson -Json (Get-AvmBamiSettings -Values $existingSettings).TEST_BAMI_SUBSCRIPTION_IDS
-    $requested = ConvertFrom-AvmTestTenantJson -Json $Settings['TEST_BAMI_SUBSCRIPTION_IDS']
-    $changed = $false
-    for ($index = 0; $index -lt $existing.Count; $index++) {
-        $before = $existing[$index]
-        $after = $requested[$index]
-        if ($before['id'] -cne $after['id'] -or $before['name'] -cne $after['name']) {
-            throw [System.InvalidOperationException]::new(
-                'Existing BAMI execution values cannot change: VALIDATE_SUBSCRIPTION_IDS. Only tags on the same ordered subscription identities and names may change; retargeting requires coordinated maintenance.'
-            )
-        }
-        $previousTag = if ($before.Contains('tag')) { $before['tag'] } else { 'General' }
-        if ($previousTag -cne 'General' -and -not $after.Contains('tag')) {
-            throw [System.InvalidOperationException]::new(
-                'An untagged source cannot erase an existing subscription reservation. Resolve this maintenance conflict with an explicit tag before publication.'
-            )
-        }
-        $requestedTag = if ($after.Contains('tag')) { $after['tag'] } else { 'General' }
-        if ($previousTag -cne $requestedTag) { $changed = $true }
-    }
-    if (-not $changed) { return $ExistingJson }
-    return $Settings['TEST_BAMI_SUBSCRIPTION_IDS']
-}
-
 function Invoke-AvmBicepTestTenantSync {
     [CmdletBinding(SupportsShouldProcess, DefaultParameterSetName = 'Plan')]
     [OutputType([pscustomobject])]
@@ -192,21 +129,8 @@ function Invoke-AvmBicepTestTenantSync {
     if ($PSCmdlet.ParameterSetName -ceq 'Plan' -and -not $PlanOnly) {
         throw [System.ArgumentException]::new('Use -Apply explicitly to publish; -PlanOnly:$false is not an apply flag.')
     }
-    if ($Values.Contains('HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT')) {
-        throw [System.ArgumentException]::new(
-            'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT is derived from the BAMI bundle and must not be supplied as a source value.'
-        )
-    }
     $bundle = Get-AvmBamiSettings -Values $Values
-    $execution = Get-AvmBamiSettings -Values $bundle -BicepOnly
-    $projection = [ordered]@{
-        VALIDATE_TENANT_ID = $execution.TEST_BAMI_TENANT_ID
-        VALIDATE_CLIENT_ID = $execution.TEST_BAMI_BICEP_CLIENT_ID
-        VALIDATE_PERSISTENT_SUBSCRIPTION_ID = $execution.TEST_BAMI_PERSISTENT_SUBSCRIPTION_ID
-        VALIDATE_MANAGEMENT_GROUP_ID = $execution.TEST_BAMI_MANAGEMENT_GROUP_ID
-        VALIDATE_SUBSCRIPTION_IDS = $execution.TEST_BAMI_SUBSCRIPTION_IDS
-        HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT = Get-AvmHciImageReceiptStorageAccount -Settings $bundle
-    }
+    $projection = [ordered]@{}
     $moduleJson = $null
     $forbidden = @($bundle.TEST_BAMI_CONTROLLER_CLIENT_ID, $bundle.TEST_BAMI_BICEP_CLIENT_ID)
     if ($PSBoundParameters.ContainsKey('ModuleClientIds')) {
@@ -227,30 +151,6 @@ function Invoke-AvmBicepTestTenantSync {
             ConvertTo-AvmBicepModuleSubscriptionCleanupManagementGroupJson -ManagementGroups $SubscriptionCleanupManagementGroups
     }
     $snapshot = Get-AvmBicepTestTenantSnapshot
-    $retargetedNames = @(
-        foreach ($name in $projection.Keys) {
-            if ($null -ne $snapshot[$name] -and $snapshot[$name].Value -cne $projection[$name]) { $name }
-        }
-    )
-    if (@($retargetedNames | Where-Object {
-                $_ -cnotin @(
-                    'VALIDATE_SUBSCRIPTION_IDS', 'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT',
-                    'VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS', 'VALIDATE_MODULE_BILLING_SCOPES'
-                )
-            }).Count -gt 0) {
-        throw [System.InvalidOperationException]::new(
-            "Existing BAMI execution values cannot change: $($retargetedNames -join ', '). Retargeting requires coordinated maintenance; routine publication cannot overwrite present values."
-        )
-    }
-    if ($retargetedNames -ccontains 'VALIDATE_SUBSCRIPTION_IDS') {
-        if (@($projection.Keys | Where-Object {
-                    $_ -cnotin @('VALIDATE_MODULE_CLIENT_IDS', 'VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS', 'VALIDATE_MODULE_BILLING_SCOPES') -and $null -eq $snapshot[$_]
-                }).Count -gt 0 -or [string]::IsNullOrEmpty($snapshot['VALIDATE_SUBSCRIPTION_IDS'].Value)) {
-            throw [System.InvalidOperationException]::new('Existing BAMI execution values cannot change: VALIDATE_SUBSCRIPTION_IDS. Tag updates require the complete matching Bicep execution bundle; missing or empty values require coordinated maintenance.')
-        }
-        $projection['VALIDATE_SUBSCRIPTION_IDS'] = Resolve-AvmBicepSubscriptionPoolPublication `
-            -ExistingJson $snapshot['VALIDATE_SUBSCRIPTION_IDS'].Value -Settings $bundle
-    }
     if ($PSBoundParameters.ContainsKey('ModuleClientIds')) {
         $projection['VALIDATE_MODULE_CLIENT_IDS'] = $moduleJson
         $existingMapping = if ($null -ne $snapshot['VALIDATE_MODULE_CLIENT_IDS']) {
@@ -273,10 +173,7 @@ function Invoke-AvmBicepTestTenantSync {
     $changes = @(
         foreach ($name in $projection.Keys) {
             if ($null -eq $snapshot[$name] -or
-                ($name -cin @('VALIDATE_MODULE_CLIENT_IDS', 'VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS', 'VALIDATE_SUBSCRIPTION_IDS', 'VALIDATE_MODULE_BILLING_SCOPES') -and
-                    $snapshot[$name].Value -cne $projection[$name]) -or
-                ($name -ceq 'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT' -and
-                    $snapshot[$name].Value -cne $projection[$name])) { $name }
+                $snapshot[$name].Value -cne $projection[$name]) { $name }
         }
     )
     $publishing = $PSCmdlet.ParameterSetName -ceq 'Apply' -and $Apply.IsPresent
@@ -312,7 +209,7 @@ function Invoke-AvmBicepTestTenantSync {
     }
     catch {
         throw [System.InvalidOperationException]::new(
-            "Bicep variable synchronization stopped. Partial execution values or outside edits may remain; publication is unverified. No automatic rollback or write retry was performed. $($_.Exception.Message)",
+            "Bicep module variable synchronization stopped. Partial module maps or outside edits may remain; publication is unverified. No automatic rollback or write retry was performed. $($_.Exception.Message)",
             $_.Exception
         )
     }

@@ -211,6 +211,34 @@ function Get-AvmBamiSettings {
     return $result
 }
 
+function Get-AvmHciImageReceiptStorageAccount {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [System.Collections.IDictionary] $Settings)
+
+    $bundle = Get-AvmBamiSettings -Values $Settings
+    $subscriptions = ConvertFrom-AvmTestTenantJson -Json $bundle.TEST_BAMI_SUBSCRIPTION_IDS
+    $azureLocal = @(
+        $subscriptions | Where-Object {
+            $_.Contains('tag') -and $_['tag'] -ceq 'Azure Local'
+        }
+    )
+    if ($azureLocal.Count -ne 1) {
+        throw [System.ArgumentException]::new(
+            'TEST_BAMI_SUBSCRIPTION_IDS must contain exactly one subscription tagged Azure Local for HCI receipt storage.'
+        )
+    }
+
+    $tenant = ([guid]$bundle.TEST_BAMI_TENANT_ID).ToString('D')
+    $subscription = ([guid]$azureLocal[0]['id']).ToString('D')
+    $digest = [Convert]::ToHexString(
+        [Security.Cryptography.SHA256]::HashData(
+            [Text.Encoding]::UTF8.GetBytes("$tenant|$subscription")
+        )
+    ).ToLowerInvariant()
+    return 'sthcircp' + $digest.Substring(0, 13)
+}
+
 function Resolve-AvmSubscriptionVendingIdentity {
     [CmdletBinding()]
     [OutputType([System.Collections.IDictionary])]

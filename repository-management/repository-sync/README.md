@@ -14,11 +14,12 @@ repo-sync state remains in the TME container.
 
 ## Authentication and configuration
 
-The identity and storage settings below are GitHub **`avm` environment variables**, not secrets.
+The state identity and storage settings below are GitHub **`avm` environment
+variables**, not secrets. BAMI inputs are read from the two consumer
+repositories and are not accepted from this environment.
 
 | Settings | Purpose |
 | --- | --- |
-| Eight `TEST_BAMI_*` values | BAMI identity provisioning and validated test settings |
 | `ARM_BACKEND_CLIENT_ID`, `ARM_BACKEND_TENANT_ID`, `ARM_BACKEND_SUBSCRIPTION_ID` | TME state-only identity |
 | `ARM_BACKEND_STORAGE_ACCOUNT_NAME`, `ARM_BACKEND_STORAGE_CONTAINER_NAME` | TME state location, selected with the state identity |
 
@@ -29,6 +30,14 @@ is required for normal BAMI sync. Direct calls to
 `Invoke-RepositorySync.ps1` must supply `stateTenantId`, `stateSubscriptionId`,
 `stateClientId`, `stateStorageAccountName`, and `stateContainerName`.
 Repository-creation mode continues to use a local backend without these values.
+
+Before OIDC or mutation, protected sync workflows mint read-only Actions
+Variables tokens scoped separately to `Azure/avm` and
+`Azure/bicep-registry-modules`. They read `TEST_BAMI_SYNC_CONFIG`, the shared
+`Azure/avm` tenant/pool variables, and the Bicep shared variables; exact keys,
+GUIDs, subscription pools, control bindings, and the derived HCI storage account
+are validated as one contract. Old Tools-environment `TEST_BAMI_*` values are
+not fallbacks.
 
 The sync script passes the complete backend configuration through `terraform init
 -backend-config`, together with Entra/OIDC authentication and disabled CLI/MSI
@@ -459,8 +468,9 @@ Do not turn it into an always-running migration framework.
    Actions, environments, variables, default branch, HEAD, and tags.
 1. Use the shared monorepo identity workflow to reconcile the dedicated Azure/avm
    identity for the imported path. Keep the default OIDC template and
-   `publish-approval` untouched. Do not import standalone state or set the
-   publishing-only marker manually.
+   `publish-approval` untouched. Pin the Azure/avm callers to the reviewed Tools
+   revision. Do not import standalone state or set the publishing-only marker
+   manually.
 1. Apply the temporary branch and tag freeze. It must prevent create, update,
    and delete for ordinary identities without adding a broad bypass. Before
    using the intended rule JSON, verify in the live repository API that the
@@ -590,8 +600,8 @@ The [ordinary root](terraform/main.tf) owns live BAMI objects at `module.bami[0]
 alongside `module.github`. GitHub repository/owner IDs feed federation, and
 the created identity's client ID feeds GitHub test settings through Terraform
 references. PowerShell and managed-file generation do not need to provision an
-identity first. The eight-field producer and five-field Bicep projection remain
-unchanged. This is not a shared state for all repositories.
+identity first. The control/shared projection remains validated as one contract. This is not a
+shared state for all repositories.
 The full BAMI input retains optional subscription tags. Actions test-pool
 variables and Dependabot secret mirrors receive only the ordered `General`
 projection, including legacy

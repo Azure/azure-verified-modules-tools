@@ -20,7 +20,8 @@ $settings = @{}
 foreach ($variable in Get-ChildItem Env:TEST_BAMI_*) { $settings[$variable.Name] = $variable.Value }
 if ($VerifyTarget) {
     $projection = Get-AvmTerraformMonorepoVariableProjection -Settings $settings
-    Assert-AvmTerraformMonorepoVariableTarget -TenantId $projection['ARM_TENANT_ID']
+    Assert-AvmTerraformMonorepoVariableTarget `
+        -TenantId $projection.ARM_TENANT_ID -SubscriptionIds $projection.TEST_SUBSCRIPTION_IDS
 }
 else {
     Publish-AvmTerraformMonorepoTestVariables -Settings $settings -ModuleClientIds ([IO.File]::ReadAllText($MappingPath))
