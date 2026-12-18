@@ -74,7 +74,7 @@ jobs:
 
       - name: Create Azure/avm BAMI Variables read token
         id: bami-avm-variables-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         env:
           INPUT_PERMISSION-ACTIONS-VARIABLES: read
         with:
@@ -85,7 +85,7 @@ jobs:
 
       - name: Create Bicep BAMI Variables read token
         id: bami-bicep-variables-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         env:
           INPUT_PERMISSION-ACTIONS-VARIABLES: read
         with:
@@ -118,7 +118,7 @@ jobs:
       - name: Create target-scoped Variables token
         if: matrix.ecosystem == 'Terraform' && env.APPLY_IDENTITIES == 'true'
         id: variables-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         env:
           INPUT_PERMISSION-ACTIONS-VARIABLES: write
         with:
@@ -171,7 +171,7 @@ jobs:
       - name: Create fresh target-scoped Variables token
         if: env.APPLY_IDENTITIES == 'true'
         id: publish-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         env:
           INPUT_PERMISSION-ACTIONS-VARIABLES: write
         with:
