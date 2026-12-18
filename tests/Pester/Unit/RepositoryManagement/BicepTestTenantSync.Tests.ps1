@@ -1395,7 +1395,7 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
         $mappingLogin | Should -Match 'client-id: \$\{\{ vars\.TEST_BAMI_CONTROLLER_CLIENT_ID \}\}'
         $mappingLogin | Should -Match "(?m)^        if: matrix.ecosystem == 'Bicep' && env.APPLY_IDENTITIES == 'true'$"
         $script:identitiesJob | Should -Match "(?m)^            \(matrix.ecosystem == 'Terraform' && github.ref == 'refs/heads/main' && github.ref_protected &&$"
-        $script:identitiesJob | Should -Match "(?m)^               \(github.event_name == 'schedule' && vars.AVM_TERRAFORM_MONOREPO_SCHEDULED_APPLY == 'true'\)"
+        $script:identitiesJob | Should -Match "(?m)^              \(\(github.event_name == 'workflow_dispatch' && !inputs.plan_only\) \|\|\n               github.event_name == 'schedule'\)\) \}\}$"
         $script:identitiesJob | Should -Match '(?m)^      - name: Publish nonsecret module client IDs\n        if: env.APPLY_IDENTITIES == ''true''$'
         @([regex]::Matches($script:identitiesJob, '(?m)^\s+uses: azure/login@')) | Should -HaveCount 2
         foreach ($field in @('TENANT_ID', 'SUBSCRIPTION_ID', 'CLIENT_ID', 'STORAGE_ACCOUNT_NAME', 'STORAGE_CONTAINER_NAME')) {
