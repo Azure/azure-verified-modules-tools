@@ -177,7 +177,16 @@ task 'test-tenant-terraform' {
                     if ($cutover.Count -ne 1) {
                         throw [System.IO.InvalidDataException]::new('Expected one actual mocked-provider publishing-only cutover plan.')
                     }
-                    $deletes = @($cutover[0]['test_plan']['resource_changes'] | Where-Object {
+                    $cutoverPlan = $cutover[0]['test_plan']
+                    if (-not $cutoverPlan.Contains('planned_values')) {
+                        $cutoverPlan = ConvertFrom-AvmTestTerraformPlan -Plan $cutoverPlan -GroupContracts @{
+                            'module.bami[0]' = $cutoverPlan['output_changes']['test_group_contract']['before']
+                        }
+                    }
+                    Assert-AvmRepositorySyncPlan -Plan $cutoverPlan -Settings (Get-AvmBamiSettings -Values (New-AvmTestBamiSettings)) `
+                        -Repository $repository -PublishingOnlyModuleId 'avm-ptn-example-repo' -EntraGroupNames $groupNames `
+                        -JobWorkflowPath $repositorySettings.WorkloadIdentityFederationSubjectClaimOverrides['jobWorkflowPath']
+                    $deletes = @($cutoverPlan['resource_changes'] | Where-Object {
                             ($_['change']['actions'] -join ',') -ceq 'delete'
                         } | ForEach-Object { $_['address'] })
                     $expected = @(
@@ -197,7 +206,7 @@ task 'test-tenant-terraform' {
                     if ($deletes.Count -ne $expected.Count -or @($expected | Where-Object { $_ -cnotin $deletes }).Count -gt 0) {
                         throw [System.IO.InvalidDataException]::new('Publishing-only cutover must only delete the dedicated identity, its edges and timer, and six test settings.')
                     }
-                    Write-Build Green "  publishing-only fixture: $($deletes.Count) exact managed deletes"
+                    Write-Build Green "  publishing-only fixture passes the ownership guard: $($deletes.Count) exact managed deletes"
                     Write-Build Green '  unified plan passes the ownership guard; one apply resolves GitHub and identity dependencies'
                 }
                 if ($directoryName -ceq 'terraform-modules-azure') {

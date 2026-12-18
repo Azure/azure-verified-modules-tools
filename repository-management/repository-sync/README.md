@@ -468,9 +468,8 @@ Do not turn it into an always-running migration framework.
    Actions, environments, variables, default branch, HEAD, and tags.
 1. Use the shared monorepo identity workflow to reconcile the dedicated Azure/avm
    identity for the imported path. Keep the default OIDC template and
-   `publish-approval` untouched. Pin the Azure/avm callers to the reviewed Tools
-   revision. Do not import standalone state or set the publishing-only marker
-   manually.
+   `publish-approval` untouched. Do not import standalone state or set the
+   publishing-only marker manually.
 1. Apply the temporary branch and tag freeze. It must prevent create, update,
    and delete for ordinary identities without adding a broad bypass. Before
    using the intended rule JSON, verify in the live repository API that the

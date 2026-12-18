@@ -1227,6 +1227,11 @@ function Assert-AvmPublishingOnlyIdentityRetirement {
     $module = 'module.bami[0]'
     $identityAddress = "$module.azapi_resource.identity[0]"
     $identities = @($Changes | Where-Object address -CEQ $identityAddress)
+    if ($identities.Count -eq 0 -and $Changes.Count -eq 1 -and
+        -not $Changes[0].Contains('previous_address') -and
+        (Test-AvmIdentityPropagationDelayChange -Change $Changes[0] -ModuleAddress $module -Retiring)) {
+        return
+    }
     if ($identities.Count -ne 1) {
         throw [InvalidOperationException]::new('Publishing-only retirement requires the dedicated identity in state.')
     }

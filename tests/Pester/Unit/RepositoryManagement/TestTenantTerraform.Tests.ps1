@@ -384,6 +384,14 @@ Describe 'Candidate plan and output safety' {
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*unexpected resource or ownership binding*'
         $plan['resource_changes'] = @($plan['resource_changes'] | Where-Object { -not $_['address'].StartsWith('module.bami[0].') })
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
+        $plan['resource_changes'] += @{
+            address = 'module.bami[0].time_sleep.identity_propagation[0]'
+            mode = 'managed'; type = 'time_sleep'; provider_name = 'registry.terraform.io/hashicorp/time'
+            change = @{ actions = @('delete'); before = @{ create_duration = '60s' }; after = $null }
+        }
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
+        $plan['resource_changes'] += $member
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*requires the dedicated identity in state*'
     }
 
     It 'matches both monorepo workflows but not unrelated workflows, repositories or environments' {

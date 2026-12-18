@@ -98,6 +98,48 @@ override_resource {
   }
 }
 
+override_resource {
+  target = module.bami[0].azapi_resource.federated_credentials["module-pr-check"]
+  values = {
+    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-terraform-azurerm-avm-ptn-example-repo/federatedIdentityCredentials/id-test-terraform-azurerm-avm-ptn-example-repo-fic-m-pr-check"
+  }
+}
+
+override_resource {
+  target = module.bami[0].azapi_resource.federated_credentials["module-integration-test"]
+  values = {
+    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-terraform-azurerm-avm-ptn-example-repo/federatedIdentityCredentials/id-test-terraform-azurerm-avm-ptn-example-repo-fic-m-integration-test"
+  }
+}
+
+override_resource {
+  target = module.bami[0].azapi_resource.federated_credentials["module-examples-test-execution"]
+  values = {
+    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-terraform-azurerm-avm-ptn-example-repo/federatedIdentityCredentials/id-test-terraform-azurerm-avm-ptn-example-repo-fic-m-examples-test-execution"
+  }
+}
+
+override_resource {
+  target = module.bami[0].azapi_resource.federated_credentials["validation"]
+  values = {
+    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-terraform-azurerm-avm-ptn-example-repo/federatedIdentityCredentials/id-test-terraform-azurerm-avm-ptn-example-repo-fic-v-avm-validation"
+  }
+}
+
+override_resource {
+  target = module.bami[0].azuread_group_member.test_permissions["avm-test-entra-readers"]
+  values = {
+    id = "10000000-0000-4000-8000-000000000008/member/10000000-0000-4000-8000-000000000007"
+  }
+}
+
+override_resource {
+  target = module.bami[0].azuread_group_member.test_permissions["avm-test-management-group-owners"]
+  values = {
+    id = "10000000-0000-4000-8000-000000000009/member/10000000-0000-4000-8000-000000000007"
+  }
+}
+
 variables {
   entra_group_names             = ["avm-test-entra-readers", "avm-test-management-group-owners"]
   github_repository_name        = "terraform-azurerm-avm-ptn-example-repo"
