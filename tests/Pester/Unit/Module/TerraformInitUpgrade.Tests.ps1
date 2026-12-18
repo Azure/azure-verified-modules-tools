@@ -29,6 +29,9 @@ Describe 'Terraform init upgrade guard' {
                         $node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
                         $node.Value -eq 'init'
                     }, $true)) {
+                if ($literal.Parent -is [System.Management.Automation.Language.BinaryExpressionAst]) {
+                    continue
+                }
                 $command = $literal.Parent
                 while ($null -ne $command -and
                     $command -isnot [System.Management.Automation.Language.CommandAst] -and

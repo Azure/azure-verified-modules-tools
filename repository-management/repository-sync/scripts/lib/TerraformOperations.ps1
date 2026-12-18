@@ -170,21 +170,64 @@ function Invoke-RepositorySyncTerraform {
             throw [System.InvalidOperationException]::new("State-lock preflight failed; Terraform $($Arguments[0]) was not started. $detail")
         }
     }
-    try {
-        $result = Invoke-RepositorySyncProcess -Command terraform -Arguments $Arguments `
-            -WorkingDirectory $Root -EnvVars $Environment -TimeoutSec $TimeoutSec @options
-    }
-    catch [System.TimeoutException] {
-        $message = "Terraform $($Arguments[0]) timed out; the child process was stopped. Inspect state ownership before retrying an interrupted apply."
-        if (-not $Json -and -not $Capture -and -not $Quiet) {
-            $message += "`n" + (Protect-RepositorySyncLogText -Text (@(
-                $_.Exception.Data['StdOut'], $_.Exception.Data['StdErr']
-            ) -join "`n") -Environment $Environment)
+    $attempt = 1
+    $retryAttempts = 0
+    $isInit = $Arguments[0] -ceq 'init'
+    while ($true) {
+        try {
+            $result = Invoke-RepositorySyncProcess -Command terraform -Arguments $Arguments `
+                -WorkingDirectory $Root -EnvVars $Environment -TimeoutSec $TimeoutSec @options
         }
-        throw [System.TimeoutException]::new($message)
+        catch [System.TimeoutException] {
+            $message = "Terraform $($Arguments[0]) timed out; the child process was stopped. Inspect state ownership before retrying an interrupted apply."
+            if (-not $Json -and -not $Capture -and -not $Quiet) {
+                $message += "`n" + (Protect-RepositorySyncLogText -Text (@(
+                    $_.Exception.Data['StdOut'], $_.Exception.Data['StdErr']
+                ) -join "`n") -Environment $Environment)
+            }
+            throw [System.TimeoutException]::new($message)
+        }
+        if ($result.ExitCode -eq 0) {
+            break
+        }
+        if (-not $isInit -or $attempt -ge 3) {
+            break
+        }
+        $errorOutput = @($result.StdOut, $result.StdErr)
+        $flattenedError = ConvertTo-FlatErrorText -text $errorOutput
+        $matchedPattern = $null
+        foreach ($pattern in Get-GitHubTransientRetryPatterns) {
+            $matchedPattern = Get-ErrorOutputMatch -errorOutput $errorOutput -flattenedError $flattenedError -pattern $pattern
+            if ($matchedPattern) {
+                break
+            }
+        }
+        if (-not $matchedPattern) {
+            break
+        }
+        $retryAttempts++
+        $attempt++
+        Start-Sleep -Seconds 2
     }
     if ($result.ExitCode -ne 0) {
-        $message = "Terraform $($Arguments[0]) failed (exit code $($result.ExitCode)); no automatic retry was attempted."
+        $finalErrorOutput = @($result.StdOut, $result.StdErr)
+        $finalFlattenedError = ConvertTo-FlatErrorText -text $finalErrorOutput
+        $finalMatchesTransientPattern = $false
+        foreach ($pattern in Get-GitHubTransientRetryPatterns) {
+            if (Get-ErrorOutputMatch -errorOutput $finalErrorOutput -flattenedError $finalFlattenedError -pattern $pattern) {
+                $finalMatchesTransientPattern = $true
+                break
+            }
+        }
+        if ($retryAttempts -gt 0 -and $attempt -ge 3 -and $finalMatchesTransientPattern) {
+            $message = "Terraform $($Arguments[0]) failed (exit code $($result.ExitCode)); transient error retry exhausted after 3 attempts."
+        }
+        elseif ($retryAttempts -gt 0) {
+            $message = "Terraform $($Arguments[0]) failed (exit code $($result.ExitCode)); retry stopped because the final error was not transient."
+        }
+        else {
+            $message = "Terraform $($Arguments[0]) failed (exit code $($result.ExitCode)); no automatic retry was attempted."
+        }
         if (-not $Json -and -not $Capture) {
             $message += "`n" + (Protect-RepositorySyncLogText -Text (@($result.StdOut, $result.StdErr) -join "`n") -Environment $Environment)
         }

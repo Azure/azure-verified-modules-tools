@@ -1,4 +1,9 @@
 BeforeAll {
+    function Protect-RepositorySyncLogText {
+        param([string] $Text, [hashtable] $Environment)
+        return $Text
+    }
+
     $script:repoRoot = (Resolve-Path (
         Join-Path $PSScriptRoot '..' '..' '..' '..'
     )).Path
@@ -23,6 +28,59 @@ Describe 'Invoke-RepositorySyncTerraform' {
         Should -Invoke Invoke-RepositorySyncProcess -Exactly 1 -ParameterFilter {
             $Arguments[0] -eq 'plan' -and $TimeoutSec -eq 1800
         }
+    }
+
+    It 'retries only transient init failures and stops after three attempts' {
+        $script:initCall = 0
+        $script:planCall = 0
+        $script:permanentInitCall = 0
+        Mock Start-Sleep {}
+        Mock Invoke-RepositorySyncProcess {
+            if ($Arguments[0] -ceq 'init' -and $Arguments -contains '-upgrade') {
+                $script:initCall++
+                if ($script:initCall -le 2) {
+                    return @{ ExitCode = 1; StdOut = ''; StdErr = 'net/http: TLS handshake timeout' }
+                }
+                return @{ ExitCode = 0; StdOut = ''; StdErr = '' }
+            }
+            if ($Arguments[0] -ceq 'init') {
+                $script:permanentInitCall++
+                return @{ ExitCode = 1; StdOut = ''; StdErr = 'Error: Invalid backend configuration' }
+            }
+            if ($Arguments[0] -ceq 'plan') {
+                $script:planCall++
+                return @{ ExitCode = 1; StdOut = ''; StdErr = 'net/http: TLS handshake timeout' }
+            }
+            throw 'Unexpected Terraform command'
+        }
+
+        Invoke-RepositorySyncTerraform -Root $TestDrive -Arguments @('init', '-upgrade') -Quiet
+        $script:initCall | Should -Be 3
+        Should -Invoke Start-Sleep -Exactly 2 -ParameterFilter { $Seconds -eq 2 }
+
+        { Invoke-RepositorySyncTerraform -Root $TestDrive -Arguments @('plan') -Quiet } |
+            Should -Throw '*no automatic retry was attempted*'
+        $script:planCall | Should -Be 1
+
+        { Invoke-RepositorySyncTerraform -Root $TestDrive -Arguments @('init', '-reconfigure') -Quiet } |
+            Should -Throw '*no automatic retry was attempted*'
+        $script:permanentInitCall | Should -Be 1
+    }
+
+    It 'reports retry exhaustion after exactly three transient init attempts' {
+        $script:initCall = 0
+        Mock Start-Sleep {}
+        Mock Invoke-RepositorySyncProcess {
+            $script:initCall++
+            @{ ExitCode = 1; StdOut = ''; StdErr = 'net/http: TLS handshake timeout' }
+        }
+
+        {
+            Invoke-RepositorySyncTerraform -Root $TestDrive -Arguments @('init', '-upgrade') -Quiet
+        } | Should -Throw '*transient error retry exhausted after 3 attempts*'
+
+        $script:initCall | Should -Be 3
+        Should -Invoke Start-Sleep -Exactly 2 -ParameterFilter { $Seconds -eq 2 }
     }
 }
 
