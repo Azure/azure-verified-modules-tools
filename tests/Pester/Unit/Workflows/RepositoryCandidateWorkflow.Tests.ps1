@@ -42,7 +42,7 @@ Describe 'Repository sync candidate workflow' {
         }
         $jobs = [regex]::Match($script:workflow, '(?ms)^jobs:\r?\n(?<body>.*)\z').Groups['body'].Value
         @([regex]::Matches($jobs, '(?m)^  ([a-z][a-z-]*):\r?$') |
-            ForEach-Object { $_.Groups[1].Value }) | Should -Be @('generate-matrix', 'sync-repository', 'publish-monorepo-variables')
+            ForEach-Object { $_.Groups[1].Value }) | Should -Be @('generate-matrix', 'sync-repository')
         $script:worker | Should -Match ([regex]::Escape('name: ''Manage repository and update files: ${{ matrix.repoName }}'''))
         $script:worker | Should -Match '(?m)^    environment: avm\r?$'
         $script:worker | Should -Match '(?m)^      cancel-in-progress: false\r?$'
@@ -53,23 +53,8 @@ Describe 'Repository sync candidate workflow' {
         @($ids | Sort-Object -Unique).Count | Should -Be $ids.Count
     }
 
-    It 'publishes Azure/avm test variables once per protected-main apply from verified module identities' {
-        $script:worker | Should -Not -Match 'AVM_MONOREPO_VARIABLE_TOKEN|monorepo-variable-token'
-        $script:worker | Should -Match ([regex]::Escape('SYNC_RECORD_MONOREPO_IDENTITY: ${{ github.ref == ''refs/heads/main'' && !inputs.plan_only && !inputs.allow_repository_branch_apply && matrix.monorepoTestIdentity }}'))
-        $publisher = [regex]::Match($script:workflow, '(?ms)^  publish-monorepo-variables:\r?\n.*\z').Value
-        $publisher | Should -Match '(?m)^    needs: \[generate-matrix, sync-repository\]\r?$'
-        $publisher | Should -Match ([regex]::Escape('if: always() && needs.generate-matrix.result == ''success'' && github.ref == ''refs/heads/main'' && github.ref_protected && !inputs.plan_only && !inputs.allow_repository_branch_apply'))
-        $publisher | Should -Match 'pattern: monorepo-identity-\*'
-        $publisher | Should -Match '(?m)^          Import-Module Avm\.Authoring -ErrorAction Stop\r?$'
-        $publisher | Should -Match 'Test-RepositoryMonorepoPublicationSuperseded -RunId \$env:GITHUB_RUN_ID'
-        $script:workflow | Should -Match '(?m)^run-name: .*inputs\.plan_only && ''plan'' \|\| ''apply''.*inputs\.repositories \|\| ''All'''
-        $publisher | Should -Match 'Publish-RepositoryMonorepoTestConfiguration -ModulePaths \$config\.terraformMonorepo\.testEnvironmentModules'
-        $publisher | Should -Match 'Resolve-RepositorySyncPaused -Groups \$config\.repositoryGroups -RepoId \$repoId'
-        $publisher | Should -Match '-PausedModulePaths \$pausedModulePaths'
-        $publisher | Should -Not -Match 'outputs\.matrix\b'
-        $publisher | Should -Match ([regex]::Escape("needs.generate-matrix.outputs.monorepoModules != '[]'"))
-        $publisher | Should -Match ([regex]::Escape('MONOREPO_MODULES: ${{ needs.generate-matrix.outputs.monorepoModules }}'))
-        $script:workflow | Should -Match ([regex]::Escape('monorepoModules: ${{ steps.matrix.outputs.monorepoModules }}'))
+    It 'leaves Azure/avm variables to the shared identity workflow' {
+        $script:workflow | Should -Not -Match 'AVM_MONOREPO_VARIABLE_TOKEN|monorepo-identity\.json|publish-monorepo-variables'
     }
 
     It 'keeps the phases ordered with separate Tools and monorepo checkouts' {

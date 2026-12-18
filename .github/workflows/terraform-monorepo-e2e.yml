@@ -148,16 +148,20 @@ jobs:
               throw 'Protected Tools configuration does not describe this monorepo and aggregate check.'
           }
           if ($env:CREDENTIALS_ALLOWED -cne 'true') { return }
-          $testEnvironments = $monorepo['testEnvironmentModules']
-          if (-not $testEnvironments -or $testEnvironments[$metadata.ModuleId] -cne $metadata.ModulePath -or
-              $env:ENVIRONMENT_NAME -cne 'avm-validation') {
-              throw "Missing or mismatched protected test-environment configuration for '$($metadata.ModulePath)'."
-          }
           $identity = & $authoring {
               param($ModuleClientIds, $ModulePath, $TenantId)
+              if ([string]::IsNullOrWhiteSpace($ModuleClientIds)) {
+                  throw 'TEST_CLIENT_IDS is not published; sync Terraform monorepo identities and rerun.'
+              }
               $mapping = Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $ModuleClientIds -Terraform
+              if (-not $mapping.Contains($ModulePath)) {
+                  throw "TEST_CLIENT_IDS has no entry for '$ModulePath'; sync Terraform monorepo identities and rerun."
+              }
               Get-AvmWorkflowModuleIdentityFromMap -Mapping $mapping -ModulePath $ModulePath -TenantId $TenantId
           } $env:MODULE_CLIENT_IDS $metadata.ModulePath $env:TENANT_ID
+          if ($env:ENVIRONMENT_NAME -cne 'avm-validation') {
+              throw 'Azure/avm credentialed checks require the avm-validation environment.'
+          }
           "clientId=$($identity.ClientId)`ntenantId=$($identity.TenantId)" |
               Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 

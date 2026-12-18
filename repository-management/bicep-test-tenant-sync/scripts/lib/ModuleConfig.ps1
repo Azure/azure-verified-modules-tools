@@ -546,6 +546,40 @@ function Resolve-AvmBicepSyncRunContext {
     }
 }
 
+function Assert-AvmTerraformMonorepoApplyContext {
+    $run = Resolve-AvmBicepSyncRunContext
+    if ($run.IsManualBranch -or $env:GITHUB_REF_PROTECTED -cne 'true' -or
+        $env:GITHUB_EVENT_NAME -cnotin @('schedule', 'workflow_dispatch')) {
+        throw [InvalidOperationException]::new('Terraform monorepo identity apply requires a scheduled or dispatched reconciliation on protected Tools main.')
+    }
+}
+
+function Assert-AvmTerraformMonorepoCutoverDrained {
+    param([Parameter(Mandatory)] [ValidatePattern('^[0-9a-f]{40}$')] [string] $Revision)
+
+    foreach ($workflow in 'repository-management-sync.yml', 'terraform-publish.yml') {
+        foreach ($status in 'queued', 'in_progress', 'requested', 'waiting', 'pending') {
+            for ($page = 1; ; $page++) {
+                $endpoint = "repos/Azure/azure-verified-modules-tools/actions/workflows/$workflow/runs?status=$status&per_page=100&page=$page"
+                $result = Invoke-RepositoryGitHubApi -Endpoint $endpoint
+                if ($result.workflow_runs -isnot [array]) {
+                    throw [InvalidOperationException]::new("GitHub did not return a workflow run list for $workflow ($status).")
+                }
+                foreach ($run in $result.workflow_runs) {
+                    if ($run.head_sha -cne $Revision) {
+                        throw [InvalidOperationException]::new(
+                            "$workflow has an active run from a different Tools revision (run $($run.id), $status). Drain it before applying Terraform monorepo identities.")
+                    }
+                }
+                if ($result.workflow_runs.Count -lt 100) { break }
+                if ($page -eq 10) {
+                    throw [InvalidOperationException]::new("Cannot verify all active $workflow runs within the GitHub search limit.")
+                }
+            }
+        }
+    }
+}
+
 function Get-AvmBicepIdentityPublicationContext {
     [CmdletBinding()]
     [OutputType([System.Collections.IDictionary])]

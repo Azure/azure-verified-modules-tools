@@ -591,30 +591,16 @@ Describe 'Terraform publisher activation boundary' {
         $publish.strategy.matrix.include | Should -BeExactly '${{ fromJSON(needs.select.outputs.matrix) }}'
         $publish.concurrency.group | Should -BeExactly '${{ matrix.concurrency-group }}'
         $publish.concurrency.'cancel-in-progress' | Should -BeFalse
-        $repoSync | Should -Match "matrix\.monorepoTestIdentity && 'repository-sync-monorepo-test-identities'"
     }
 
     It 'computes the same lock as repo sync for <ModuleId>' -ForEach @(
         @{ ModuleId = 'avm-ptn-example-repo' }
         @{ ModuleId = 'avm-res-not-a-test-module' }
     ) {
-        $testModules = @{
-            'avm-ptn-example-repo' = 'tf/ptn/example-repo'
-        }
-        $config = @{
-            terraformMonorepo = @{
-                testEnvironmentModules = $testModules
-            }
-        }
-        $repoSyncGroup = if ($null -ne $testModules -and $testModules.Contains($ModuleId)) {
-            'repository-sync-monorepo-test-identities'
-        }
-        else { "repository-sync-state-$ModuleId" }
-        $publisher -cmatch '(?m)^\s+\} \$work (?<argument>.+)\r?$' | Should -BeTrue
-        $argument = & ([scriptblock]::Create('param($config) ' + $Matches.argument)) $config
-        $matrix = & $authoring { param($Id, $Modules) ConvertTo-AvmTerraformPublicationMatrix -Work @([pscustomobject]@{ ModuleId = $Id; Selection = 'tf/ptn/x'; RepositoryId = 1; DefaultBranch = 'main' }) -TestEnvironmentModules $Modules } $ModuleId $argument
-        (ConvertFrom-Json $matrix -NoEnumerate)[0].'concurrency-group' | Should -BeExactly $repoSyncGroup
-        $repoSync | Should -Match ([regex]::Escape("matrix.monorepoTestIdentity && 'repository-sync-monorepo-test-identities' || format('repository-sync-state-{0}', matrix.repoId)"))
+        $matrix = & $authoring { param($Id) ConvertTo-AvmTerraformPublicationMatrix -Work @([pscustomobject]@{ ModuleId = $Id; Selection = 'tf/ptn/x'; RepositoryId = 1; DefaultBranch = 'main' }) } $ModuleId
+        (ConvertFrom-Json $matrix -NoEnumerate)[0].'concurrency-group' | Should -BeExactly "repository-sync-state-$ModuleId"
+        $repoSync | Should -Match ([regex]::Escape('group: ${{ format(''repository-sync-state-{0}'', matrix.repoId) }}'))
+        $publisher | Should -Not -Match 'testEnvironmentModules'
     }
 
     It 'checks the Registry for every publication without credentials, and warns when the step times out' {
