@@ -158,6 +158,34 @@ Describe 'Invoke-AvmTerraformCheckConvention engine' {
         $result.Status | Should -Be 'pass'
     }
 
+    It 'rejects Terraform metadata outside monorepo metadata scopes' {
+        $root = script:NewBaselineRoot
+        foreach ($path in @(
+                'examples/demo/metadata.json'
+                'tests/unit/metadata.json'
+                'files/metadata.json'
+            )) {
+            $file = Join-Path $root $path
+            New-Item -ItemType Directory -Path (Split-Path -Parent $file) -Force | Out-Null
+            [IO.File]::WriteAllText($file, '{}', [Text.UTF8Encoding]::new($false))
+        }
+
+        $ctx = script:NewTerraformContext $root -Kind 'terraform-monorepo-module'
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ C = $ctx } {
+            param($C)
+            Invoke-AvmTerraformCheckConvention -Context $C
+        }
+
+        @($result.Issues |
+                Where-Object Code -EQ 'avm.tf.monorepo-metadata-files-must-be-in-scopes' |
+                ForEach-Object File | Sort-Object) | Should -Be @(
+                    'examples/demo/metadata.json'
+                    'files/metadata.json'
+                    'tests/unit/metadata.json'
+                )
+        $result.Status | Should -Be 'fail'
+    }
+
     It 'does not apply monorepo legacy-file rules to standalone modules' {
         $root = script:NewBaselineRoot
         [System.IO.File]::WriteAllText(

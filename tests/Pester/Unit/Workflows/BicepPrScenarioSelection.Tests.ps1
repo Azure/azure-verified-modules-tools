@@ -16,7 +16,8 @@ BeforeAll {
         $initialize.Substring($start, $end - $start) +
         "`n[pscustomobject]@{ modules = @(`$modules); hasRequired = `$hasRequiredModules; hasOptional = `$hasOptionalModules; errors = @(`$requiredErrors) }")
     $parametersStart = $initialize.IndexOf('$parameters = @{')
-    $configure = [scriptblock]::Create($initialize.Substring($parametersStart, $start - $parametersStart) + "`n`$outputs")
+    $metadataStart = $initialize.IndexOf('$metadataOnly = @()')
+    $configure = [scriptblock]::Create($initialize.Substring($parametersStart, $metadataStart - $parametersStart) + "`n`$outputs")
     $emit = [scriptblock]::Create($initialize.Substring($start))
 }
 
@@ -27,8 +28,10 @@ AfterAll {
 Describe 'Bicep PR scenario selection' {
     BeforeEach {
         $saved = @{}
-        foreach ($name in @('FORK', 'REQUIRED', 'OPTIONAL', 'ARTIFACT', 'GITHUB_OUTPUT', 'KEEP_RESOURCES',
-                'GITHUB_WORKSPACE', 'EVENT_NAME', 'TARGET_COMMIT')) {
+        foreach ($name in @(
+                'ADMITTED', 'FORK', 'REQUIRED', 'OPTIONAL', 'ARTIFACT', 'GITHUB_OUTPUT',
+                'KEEP_RESOURCES', 'GITHUB_WORKSPACE', 'GITHUB_ACTION_PATH', 'EVENT_NAME',
+                'TARGET_COMMIT', 'PULL_REQUEST_HEAD_COMMIT', 'MODULE_PATHS', 'RUNNER_TEMP')) {
             $saved[$name] = [Environment]::GetEnvironmentVariable($name)
         }
         $env:FORK = 'false'
@@ -40,6 +43,7 @@ Describe 'Bicep PR scenario selection' {
         $env:EVENT_NAME = 'workflow_dispatch'
         $env:TARGET_COMMIT = 'a' * 40
         $env:GITHUB_OUTPUT = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $metadataOnly = @()
         $outputs = [pscustomobject]@{
             BaseCommit = 'fixture-base'
             TargetCommit = 'fixture-target'
@@ -108,6 +112,85 @@ Describe 'Bicep PR scenario selection' {
         $result.modules[1].e2eRoute | Should -BeExactly 'none'
         @($result.modules[0].moduleTestFilePaths | ConvertFrom-Json | ForEach-Object name) | Should -Be $Expected
         @($result.modules[0].psRuleModuleTestFilePaths | ConvertFrom-Json | ForEach-Object name) | Should -Be @('defaults')
+    }
+
+    It 'excludes validated metadata-only modules from the regular checks' {
+        $metadataOnly = @('avm/res/example/widget')
+        $result = & $selection
+        $result.modules | Should -HaveCount 1
+        $result.modules[0].modulePath | Should -BeExactly 'avm/utl/example/widget'
+        $result.hasRequired | Should -BeFalse
+    }
+
+    It 'runs the initializer metadata-only route on a pull request merge commit' {
+        $fixture = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $modulePath = 'avm/res/storage/storage-account'
+        $moduleRoot = Join-Path $fixture $modulePath
+        New-Item -ItemType Directory -Path $moduleRoot -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $root 'tests' 'fixtures' 'modules' 'bicep-storage' `
+                $modulePath 'metadata.json') -Destination $moduleRoot
+        Copy-Item -LiteralPath (Join-Path $root 'tests' 'fixtures' 'modules' 'bicep-storage' `
+                $modulePath 'main.bicep') -Destination $moduleRoot
+        & git -C $fixture init --quiet -b main
+        & git -C $fixture config user.name 'AVM Workflow Tests'
+        & git -C $fixture config user.email 'avm-workflow-tests@example.invalid'
+        & git -C $fixture add --all
+        & git -C $fixture commit --quiet -m 'base'
+        $base = (& git -C $fixture rev-parse HEAD).Trim()
+        & git -C $fixture switch --quiet -c metadata
+        $metadata = Get-Content -LiteralPath (Join-Path $moduleRoot 'metadata.json') -Raw |
+            ConvertFrom-Json -AsHashtable
+        $metadata.owners += 'metadata-owner'
+        $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (
+            Join-Path $moduleRoot 'metadata.json') -Encoding utf8NoBOM
+        & git -C $fixture add --all
+        & git -C $fixture commit --quiet -m 'metadata update'
+        $head = (& git -C $fixture rev-parse HEAD).Trim()
+        & git -C $fixture switch --quiet main
+        & git -C $fixture merge --quiet --no-ff metadata -m 'merge metadata'
+        $target = (& git -C $fixture rev-parse HEAD).Trim()
+
+        $env:RUNNER_TEMP = Join-Path $TestDrive 'runner'
+        $package = Join-Path $env:RUNNER_TEMP 'avm-package'
+        New-Item -ItemType Directory -Path $package -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $root 'src' 'Avm.Authoring') `
+            -Destination (Join-Path $package 'Avm.Authoring') -Recurse -Force
+        Remove-Module Avm.Authoring -Force
+        Import-Module (Join-Path $package 'Avm.Authoring' 'Avm.Authoring.psd1') `
+            -Force -ErrorAction Stop
+        $env:ADMITTED = 'true'
+        $env:GITHUB_WORKSPACE = $fixture
+        $env:GITHUB_ACTION_PATH = Join-Path $root '.github' 'actions' 'bicep-pr-check-initializer'
+        $env:EVENT_NAME = 'pull_request'
+        $env:TARGET_COMMIT = $target
+        $env:PULL_REQUEST_HEAD_COMMIT = $head
+        $env:MODULE_PATHS = ''
+        $env:GITHUB_OUTPUT = Join-Path $fixture 'github-output'
+        $moduleMatrix = @{
+            Include = @([pscustomobject]@{
+                    ModulePath = $modulePath
+                    TestFiles = @()
+                    PolicyTestFiles = @()
+                })
+        }
+        Mock Initialize-AvmBicepWorkflowMatrix {
+            [pscustomobject]@{
+                BaseCommit = $base
+                TargetCommit = $target
+                WorkflowInput = @{ deploymentValidation = 'false' }
+                ModuleMatrix = $moduleMatrix
+            }
+        }
+        Mock Test-AvmModuleMetadataTree -ModuleName Avm.Authoring {
+            [pscustomobject]@{ Status = 'pass'; Issues = @() }
+        }
+
+        & ([scriptblock]::Create($initialize))
+        $output = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+        $output.hasModules | Should -BeExactly 'false'
+        @((ConvertFrom-Json $output.moduleMatrix).include) | Should -BeNullOrEmpty
+        Should -Invoke Initialize-AvmBicepWorkflowMatrix -Exactly 1
+        Should -Invoke Test-AvmModuleMetadataTree -ModuleName Avm.Authoring -Exactly 1
     }
 
     It 'treats default and defaults as aliases for required Bicep baseline scenarios: <Names>' -ForEach @(
@@ -310,6 +393,7 @@ Describe 'Bicep PR scenario selection' {
 
 Describe 'Bicep PR label admission' {
     BeforeEach {
+        $metadataOnly = @()
         $saved = @{}
         foreach ($name in @('EVENT_NAME', 'REPOSITORY', 'HEAD_REPOSITORY', 'EVENT_ACTION', 'EVENT_LABEL',
                 'PR_LABELS', 'DEPLOYMENT_VALIDATION', 'KEEP_RESOURCES', 'GITHUB_OUTPUT', 'FORK', 'REQUIRED', 'OPTIONAL')) {

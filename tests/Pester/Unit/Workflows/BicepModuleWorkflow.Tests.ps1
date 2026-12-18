@@ -732,6 +732,8 @@ Describe 'Bicep reusable workflow ownership and syntax' {
         $text = Get-Content -LiteralPath (Join-Path $script:root '.github' 'actions' 'bicep-pr-check-initializer' 'action.yml') -Raw
         $text | Should -Match 'Initialize-AvmBicepWorkflowMatrix'
         $text | Should -Match 'BicepWorkflowOrchestration'
+        $text | Should -Match 'git -C \$env:GITHUB_WORKSPACE diff'
+        $text | Should -Not -Match 'Invoke-AvmBicepWorkflowGit'
         $text | Should -Match 'actions/upload-artifact@[0-9a-f]{40}'
         $text | Should -Match 'deploymentValidation must be exactly true or false'
         $text | Should -Match '\$required = if \(\$manual\)'

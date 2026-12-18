@@ -297,7 +297,7 @@ digest and confirms that the target is still upstream main immediately before
 creating a tag. A blank target uses the dispatched commit and fails if main has
 moved. The workflow creates the annotated monorepo tag and its GitHub Release.
 
-Both release jobs require `Avm.Authoring` with `TerraformMonorepoRelease = 7`,
+Both release jobs require `Avm.Authoring` with `TerraformMonorepoRelease = 8`,
 `TerraformMonorepoReleaseNotes = 1`, and
 `TerraformMonorepoReleaseApprovalSummary = 1`. Publish a compatible package
 before updating the Azure/avm caller pins; older packages cannot produce the
