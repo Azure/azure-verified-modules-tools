@@ -427,9 +427,8 @@ with explicit approval dispatch on protected `main` with `ecosystem` set to
 Verify the map and pool before bumping the Azure/avm Tools pin once, passing
 `module-client-ids: ${{ vars.TEST_CLIENT_IDS }}` to the initializer in the same
 caller change, and smoke-testing the replacement identities. Re-enable repo sync
-and publication on the new Tools revision. Scheduled Terraform runs stay
-plan-only until `AVM_TERRAFORM_MONOREPO_SCHEDULED_APPLY` is set to `true` in
-Tools after cutover approval.
+and publication on the new Tools revision. Scheduled Terraform runs apply on
+protected Tools `main`.
 
 ### Bicep publication contracts
 

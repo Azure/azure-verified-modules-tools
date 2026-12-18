@@ -57,7 +57,7 @@ jobs:
         ${{ (matrix.ecosystem == 'Bicep' && (github.event_name != 'workflow_dispatch' || !inputs.plan_only)) ||
             (matrix.ecosystem == 'Terraform' && github.ref == 'refs/heads/main' && github.ref_protected &&
               ((github.event_name == 'workflow_dispatch' && !inputs.plan_only) ||
-               (github.event_name == 'schedule' && vars.AVM_TERRAFORM_MONOREPO_SCHEDULED_APPLY == 'true'))) }}
+               github.event_name == 'schedule')) }}
       TEST_BAMI_TENANT_ID: ${{ vars.TEST_BAMI_TENANT_ID }}
       TEST_BAMI_CONTROLLER_CLIENT_ID: ${{ vars.TEST_BAMI_CONTROLLER_CLIENT_ID }}
       TEST_BAMI_ADMIN_SUBSCRIPTION_ID: ${{ vars.TEST_BAMI_ADMIN_SUBSCRIPTION_ID }}

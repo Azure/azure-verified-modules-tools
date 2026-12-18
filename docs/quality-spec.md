@@ -31,6 +31,9 @@ boundary.
   `Azure/bicep-registry-modules`, respectively.
 - Add abstractions, dependencies, configuration, and public options only when a
   demonstrated need justifies their ongoing cost.
+- Keep architecture and code as simple as possible; avoid technical debt that
+  maintainers will struggle to understand. Get explicit maintainer approval
+  before adding feature flags, opt-in switches, gates, or other extra controls.
 - Do not hard-code tool versions or supported-version constraints, including
   minimums and allowlists, in executable code or regular expressions. Define
   them in versioned, schema-validated configuration.
