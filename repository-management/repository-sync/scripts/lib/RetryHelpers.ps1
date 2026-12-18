@@ -10,6 +10,8 @@ function Get-GitHubTransientRetryPatterns {
 
     $patterns = @(
         "API rate limit exceeded",
+        "TLS handshake timeout",
+        "i/o timeout",
         "tls: failed to verify certificate",
         "x509: certificate is not valid for any names",
         "x509: certificate signed by unknown authority",

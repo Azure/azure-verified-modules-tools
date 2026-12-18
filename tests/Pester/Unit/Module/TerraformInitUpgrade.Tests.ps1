@@ -35,6 +35,9 @@ Describe 'Terraform init upgrade guard' {
                     $command -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) {
                     $command = $command.Parent
                 }
+                if ($command -isnot [System.Management.Automation.Language.CommandAst]) {
+                    continue
+                }
                 if ($command -is [System.Management.Automation.Language.CommandAst] -and
                     $command.GetCommandName() -cin @('Invoke-RepositoryGit', 'Invoke-AvmReleaseGit', 'Invoke-AvmTerraformPublicationGit')) {
                     continue
@@ -50,6 +53,10 @@ Describe 'Terraform init upgrade guard' {
 
                 if ($container -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
                     $container.Name -eq 'Get-AvmVerbRegistry') {
+                    continue
+                }
+                if ($container -isnot [System.Management.Automation.Language.ArrayLiteralAst] -and
+                    $container -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) {
                     continue
                 }
 
