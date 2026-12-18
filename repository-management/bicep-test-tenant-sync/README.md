@@ -246,9 +246,9 @@ select the canonical root's client for both Azure CLI and PowerShell; child
 modules share that entry. Existing opt-in labels and internal-fork controls
 remain unchanged, including generic pull-request runs.
 
-The distinct `<identity>-fic-v-avm-validation` credential still binds the Tools
-repository ID, not the registry, and cannot substitute for registry
-authentication. The producer leaves `VALIDATE_CLIENT_ID`, the shared
+Bicep module identities use only registry federation. Reconciliation removes
+the former Tools-only `<identity>-fic-v-avm-validation` credential. The producer
+leaves `VALIDATE_CLIENT_ID`, the shared
 `id-avm-bicep` identity, its federation and permissions untouched.
 
 Source qualification and branch publication do not apply these credentials or
