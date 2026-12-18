@@ -523,8 +523,7 @@ run "seed_legacy_bicep_identity" {
   override_resource {
     target = azapi_resource.federated_credentials["validation"]
     values = {
-      name = "id-avm-bicep-avm-res-fabric-capacity-32f81a9a-avm-validation"
-      id   = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-avm-bicep-avm-res-fabric-capacity-32f81a9a/federatedIdentityCredentials/id-avm-bicep-avm-res-fabric-capacity-32f81a9a-avm-validation"
+      id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-avm-bicep-avm-res-fabric-capacity-32f81a9a/federatedIdentityCredentials/id-avm-bicep-avm-res-fabric-capacity-32f81a9a-fic-v-avm-validation"
     }
   }
 }
@@ -540,13 +539,13 @@ run "rename_legacy_bicep_identity" {
     github_repository_id                = "447791597"
     github_repository_environment_names = ["avm-validation"]
     github_module_federation_enabled    = false
+    validation_federation_enabled       = false
   }
 
   plan_options {
     replace = [
       azapi_resource.identity[0],
       azapi_resource.federated_credentials["bicep-registry-workflow"],
-      azapi_resource.federated_credentials["validation"],
       azuread_group_member.test_permissions["repository-readers"],
       azuread_group_member.test_permissions["repository-owners"]
     ]

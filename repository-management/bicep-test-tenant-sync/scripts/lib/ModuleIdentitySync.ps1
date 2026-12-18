@@ -104,7 +104,6 @@ function Get-AvmBicepModuleRetirements {
         }
 
         $seenIdentity = $false
-        $seenValidation = $false
         $seenRegistry = $false
         $monorepo = if ($terraform) {
             Get-AvmTerraformMonorepoFederation -ModulePath $path -IdentityName $identityName `
@@ -153,7 +152,6 @@ function Get-AvmBicepModuleRetirements {
                 }
                 elseif (-not $terraform -and $suffix -ceq 'azapi_resource.federated_credentials["validation"]') {
                     $credentialName = "$identityName-fic-v-avm-validation"
-                    $seenValidation = $true
                     $expression = Get-AvmBamiFederationExpression `
                         -SubjectPattern "repository_owner_id:$($Context.OrganizationId):repository_id:$($Context.ToolsRepositoryId):environment:avm-validation" `
                         -RepositoryOwnerId $Context.OrganizationId -RepositoryId $Context.ToolsRepositoryId
@@ -188,7 +186,7 @@ function Get-AvmBicepModuleRetirements {
             }
             throw [System.InvalidOperationException]::new('Identity retirement contains an unsupported managed resource.')
         }
-        if (-not $seenIdentity -or (-not $terraform -and -not $seenValidation) -or -not $seenRegistry) {
+        if (-not $seenIdentity -or -not $seenRegistry) {
             throw [System.InvalidOperationException]::new('Identity retirement requires its full identity and module federation resource set.')
         }
         $retirements[$path] = $client.ToString()

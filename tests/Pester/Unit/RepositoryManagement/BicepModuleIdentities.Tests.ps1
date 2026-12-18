@@ -890,6 +890,15 @@ Describe 'Bicep identity saved-plan ownership guard' {
             )
         }
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
+        $validationAddress = "module.bicep[`"$($paths[0])`"].azapi_resource.federated_credentials[`"validation`"]"
+        $retired = (New-AvmTestBicepIdentityPlan -KnownClient -RetireValidation).resource_changes |
+            Where-Object address -CEQ $validationAddress
+        $ownerKey = Get-AvmBicepExistingIdentityFederationKey -ModulePath $paths[0] -ManageEntraGroups $true
+        $retired.change.before.name = "$($bootstrap.name)-$ownerKey-fic-v-avm-validation"
+        $retired.change.before.parent_id = $bootstrap.resource_id
+        $retired.change.before.id = "$($bootstrap.resource_id)/federatedIdentityCredentials/$($retired.change.before.name)"
+        $script:plan.resource_changes += $retired
+        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
         $script:guard.ExistingIdentities[$paths[1]].manage_entra_groups = $true
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw '*exactly one group owner*'
     }
@@ -1040,11 +1049,10 @@ Describe 'Bicep identity saved-plan ownership guard' {
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw '*unique identity names*'
     }
 
-    It 'retains only one restricted registry credential alongside validation' {
+    It 'retains only the restricted registry credential' {
         foreach ($module in $script:plan.planned_values.root_module.child_modules) {
-            $path = [regex]::Match($module.address, '^module\.bicep\["([^"]+)"\]$').Groups[1].Value
             $credentials = @($module.resources | Where-Object { $_.values['type'] -like '*/federatedIdentityCredentials@*' })
-            @($credentials.values.name | Select-Object -Unique) | Should -HaveCount 2
+            $credentials | Should -HaveCount 1
             $staged = @($credentials | Where-Object { $_.address.EndsWith('.azapi_resource.federated_credentials["bicep-registry-workflow"]') })[0]
             $staged.values.type |
                 Should -BeExactly 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2025-01-31-preview'
@@ -1055,12 +1063,18 @@ Describe 'Bicep identity saved-plan ownership guard' {
                 "claims['job_workflow_ref'] matches 'Azure/azure-verified-modules-tools/.github/workflows/bicep-module-*.yml@*' and " +
                 "claims['repository_id'] eq '447791597' and claims['repository_owner_id'] eq '6844498'"
             )
-            $tools = @($credentials | Where-Object { $_.address.EndsWith('.azapi_resource.federated_credentials["validation"]') })[0]
-            $tools.values.body.properties.claimsMatchingExpression.value |
-                Should -BeExactly "claims['sub'] matches 'repository_owner_id:6844498:repository_id:1239632211:environment:avm-validation' and claims['repository_id'] eq '1239632211' and claims['repository_owner_id'] eq '6844498'"
             @($credentials | Where-Object { $_.address.EndsWith('.azapi_resource.federated_credentials["bicep-registry"]') }) |
                 Should -HaveCount 0
         }
+    }
+
+    It 'accepts only exact Tools validation credential deletes from active Bicep identities' {
+        $script:guard.Plan = New-AvmTestBicepIdentityPlan -KnownClient -RetireValidation
+        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
+        $deletes = @($script:guard.Plan.resource_changes | Where-Object { $_.change.actions -contains 'delete' })
+        $deletes | Should -HaveCount 2
+        $deletes[0].change.before.id += '-foreign'
+        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw '*exact owned delete*'
     }
 
     It 'accepts adding only registry federation without replacing existing identities, memberships or credentials' {
@@ -1112,7 +1126,7 @@ Describe 'Bicep identity saved-plan ownership guard' {
     }
 
     It 'requires every desired credential: <_>' -ForEach @(
-        'federated_credentials["bicep-registry-workflow"]', 'federated_credentials["validation"]'
+        'federated_credentials["bicep-registry-workflow"]'
     ) {
         $address = 'module.bicep["avm/res/fabric/capacity"].azapi_resource.' + $_
         $script:plan.resource_changes = @($script:plan.resource_changes | Where-Object address -CNE $address)
@@ -1187,7 +1201,12 @@ Describe 'Bicep identity saved-plan ownership guard' {
         @{ Case = 'foreign existing state'; Edit = { param($p) $p.resource_changes[0].change.before.id = '/shared/identity' } }
         @{ Case = 'foreign provider'; Edit = { param($p) $p.resource_changes[0].provider_name = 'registry.terraform.io/example/azapi' } }
         @{ Case = 'import'; Edit = { param($p) $p.resource_changes[0].change.importing = @{ id = '/foreign/identity' } } }
-        @{ Case = 'unrestricted federation'; Edit = { param($p) $p.planned_values.root_module.child_modules[0].resources[-2].values.body.properties.claimsMatchingExpression.value = "claims['sub'] matches '*'" } }
+        @{ Case = 'unrestricted federation'; Edit = {
+                param($p)
+                $credential = $p.planned_values.root_module.child_modules[0].resources |
+                    Where-Object { $_.address.EndsWith('["bicep-registry-workflow"]', [StringComparison]::Ordinal) }
+                $credential.values.body.properties.claimsMatchingExpression.value = "claims['sub'] matches '*'"
+            } }
         @{ Case = 'foreign workflow family'; Edit = {
                 param($p)
                 $credential = $p.planned_values.root_module.child_modules[0].resources |

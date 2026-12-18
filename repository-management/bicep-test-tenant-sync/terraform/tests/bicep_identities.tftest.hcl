@@ -125,24 +125,11 @@ override_resource {
   }
 }
 override_resource {
-  target = module.bicep["avm/res/fabric/capacity"].azapi_resource.federated_credentials["validation"]
-  values = {
-    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-bicep-avm-res-fabric-capacity/federatedIdentityCredentials/id-test-bicep-avm-res-fabric-capacity-fic-v-avm-validation"
-  }
-}
-override_resource {
   target = module.bicep["avm/res/storage/storage-account"].azapi_resource.federated_credentials["bicep-registry-workflow"]
   values = {
     id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-bicep-avm-res-storage-storage-account/federatedIdentityCredentials/id-test-bicep-avm-res-storage-storage-account-fic-rw-avm-validation"
   }
 }
-override_resource {
-  target = module.bicep["avm/res/storage/storage-account"].azapi_resource.federated_credentials["validation"]
-  values = {
-    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-bicep-avm-res-storage-storage-account/federatedIdentityCredentials/id-test-bicep-avm-res-storage-storage-account-fic-v-avm-validation"
-  }
-}
-
 run "terraform_monorepo_uses_dedicated_path_federation" {
   command   = plan
   state_key = "terraform-monorepo"
