@@ -16,11 +16,19 @@ function Get-AvmTestIdentityName {
     [OutputType([string])]
     param(
         [Parameter(Mandatory, ParameterSetName = 'Terraform')] [string] $Repository,
-        [Parameter(Mandatory, ParameterSetName = 'Bicep')] [string] $ModulePath,
+        [Parameter(Mandatory, ParameterSetName = 'Monorepo')] [string] $ModulePath,
         [switch] $Legacy
     )
 
-    if ($PSCmdlet.ParameterSetName -ceq 'Bicep') {
+    if ($PSCmdlet.ParameterSetName -ceq 'Monorepo' -and $ModulePath.StartsWith('tf/', [StringComparison]::Ordinal)) {
+        $segment = '[a-z0-9]+(?:-[a-z0-9]+)*'
+        if ($Legacy -or $ModulePath -cnotmatch "\Atf/(?:res/$segment/$segment|(?:ptn|utl)/$segment)\z") {
+            throw [ArgumentException]::new('Terraform monorepo identities require a canonical root path and have no legacy name.')
+        }
+        $stem = $ModulePath.Replace('/', '-')
+        $prefix = 'id-test-terraform-'
+    }
+    elseif ($PSCmdlet.ParameterSetName -ceq 'Monorepo') {
         Assert-AvmBicepModulePath -Path $ModulePath
         $source = $ModulePath
         $stem = $source.Replace('/', '-')

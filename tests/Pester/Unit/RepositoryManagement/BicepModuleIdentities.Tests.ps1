@@ -5,9 +5,7 @@ BeforeAll {
     . (Join-Path $script:root 'repository-management' 'bicep-test-tenant-sync' 'scripts' 'lib' 'ModuleIdentitySync.ps1')
     . (Join-Path $script:root 'tests' 'fixtures' 'TestTenant.ps1')
     . (Join-Path $script:root 'tests' 'fixtures' 'BicepIdentities.ps1')
-    $script:configuration = ConvertFrom-AvmTestTenantJson -Json (
-        Get-Content -LiteralPath (Join-Path $script:root 'repository-management' 'bicep-config' 'config.json') -Raw
-    )
+    $script:configuration = New-AvmTestBicepIdentityConfiguration
 }
 
 Describe 'Bounded exact Bicep caller federation' {
@@ -34,7 +32,7 @@ Describe 'Bounded exact Bicep caller federation' {
     It 'accepts a 128-character caller comparand and rejects 129 without truncating the filename' {
         $arguments = @{
             RepositoryOwnerId = '6844498'; RepositoryId = '447791597'; Environment = 'avm-validation'
-            JobWorkflowPath = 'Azure/bicep-registry-modules/.github/workflows/avm.template.module.deployment.yml'
+            JobWorkflowPath = 'Azure/tools/.github/workflows/bicep.yml'
         }
         $workflow = 'Azure/bicep-registry-modules/.github/workflows/' + ('a' * 73) + '.yml@refs/heads/main'
         $expression = Get-AvmBamiModuleFederationExpression @arguments -WorkflowRef $workflow
@@ -115,7 +113,7 @@ Describe 'Bicep sync trusted run context' {
         $env:GITHUB_EVENT_NAME = 'schedule'
         $env:GITHUB_REF = 'refs/heads/main'
         $env:GITHUB_WORKFLOW_REF =
-            'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/main'
+            'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/main'
         $env:GITHUB_REPOSITORY_ID = '1239632211'
         $env:GITHUB_RUN_ID = '123456789'
         $env:GITHUB_RUN_ATTEMPT = '1'
@@ -137,7 +135,7 @@ Describe 'Bicep sync trusted run context' {
     It 'accepts scheduled main with exact workflow evidence' {
         $context = Resolve-AvmBicepSyncRunContext
         $context.WorkflowRef |
-            Should -BeExactly 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/main'
+            Should -BeExactly 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/main'
         $context.IsManualBranch | Should -BeFalse
     }
 
@@ -145,7 +143,7 @@ Describe 'Bicep sync trusted run context' {
         $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
         $env:GITHUB_REF = 'refs/heads/jaredholgate-microsoft-subscription-vending-identity-sync'
         $env:GITHUB_WORKFLOW_REF =
-            'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/jaredholgate-microsoft-subscription-vending-identity-sync'
+            'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/jaredholgate-microsoft-subscription-vending-identity-sync'
 
         $context = Resolve-AvmBicepSyncRunContext
         $context.IsManualBranch | Should -BeTrue
@@ -160,40 +158,30 @@ Describe 'Bicep sync trusted run context' {
         $env:GITHUB_EVENT_NAME = $Event
         $env:GITHUB_REF = $Ref
         $env:GITHUB_WORKFLOW_REF =
-            "Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@$WorkflowRef"
+            "Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@$WorkflowRef"
 
         { Resolve-AvmBicepSyncRunContext } | Should -Throw '*trusted Tools main or a manual trusted-repository branch*'
     }
 }
 
 Describe 'Bicep module identity configuration' {
-    It 'uses exactly the Terraform defaults for every unlisted root, including Fabric and management-group modules' {
-        $terraform = Get-Content -LiteralPath (Join-Path $script:root 'repository-management' 'repository-config' 'config.json') -Raw | ConvertFrom-Json
-        $defaults = @($terraform.repositoryGroups | Where-Object name -CEQ 'default')[0].entraGroups
-        $paths = @(
-            'avm/res/new/service', 'avm/res/fabric/capacity', 'avm/res/management/management-group',
-            'avm/ptn/authorization/role-assignment', 'avm/res/managed-services/registration-definition',
-            'avm/ptn/subscription/service-health-alerts'
-        )
-        $selected = Resolve-AvmBicepModuleSettings -ModulePaths $paths -Configuration $script:configuration
-        foreach ($path in $paths) { $selected[$path] | Should -Be $defaults }
-    }
-
-    It 'selects explicit privileged-role and persistent-image permissions, including shared HCI dependencies' {
-        $paths = @(
-            'avm/res/storage/storage-account', 'avm/ptn/authorization/pim-role-assignment',
-            'avm/ptn/lz/sub-vending', 'avm/res/azure-stack-hci/marketplace-gallery-image',
-            'avm/res/hybrid-container-service/provisioned-cluster-instance', 'avm/res/azure-stack-hci/cluster'
-        )
-        $selected = Resolve-AvmBicepModuleSettings -ModulePaths $paths -Configuration $script:configuration
-        foreach ($path in $paths) {
-            $selected[$path] | Should -Contain 'avm-test-management-group-iam-admins'
-            $selected[$path] | Should -Contain 'avm-test-entra-readers'
-            $selected[$path] | Should -Contain 'avm-test-management-group-owners'
-        }
-        $selected[$paths[4]] | Should -Contain 'avm-test-subscription-persistent-readers'
-        $selected[$paths[5]] | Should -Contain 'avm-test-subscription-persistent-readers'
-        $selected[$paths[3]] | Should -Not -Contain 'avm-test-subscription-persistent-readers'
+    It 'maps logical module selectors without mixing repository, Bicep or Terraform defaults' {
+        $config = @{ repositoryGroups = @(
+            @{ name = 'legacy'; repositories = @('*'); testTenant = 'legacy'; entraGroups = @('Legacy') }
+            @{ name = 'terraform'; modules = @('tf/*'); entraGroups = @('Terraform') }
+            @{ name = 'bicep'; modules = @('bp/*'); testTenant = 'bami'; entraGroups = @('Bicep') }
+            @{ name = 'exact'; modules = @('bp/res/new/service'); entraGroups = @('Service') }
+        ) }
+        $path = 'avm/res/new/service'
+        (Resolve-AvmBicepModuleSettings -ModulePaths @($path) -Configuration $config)[$path] |
+            Should -Be @('Bicep', 'Service')
+        ConvertTo-AvmBicepModuleGroupPath -Path 'bp/res/new/service' -ToSource | Should -BeExactly $path
+        Resolve-AvmGroupEntraGroups -Groups $config.repositoryGroups -SelectorProperty modules -Item 'tf/res/new/service' |
+            Should -Be @('Terraform')
+        Resolve-AvmGroupEntraGroups -Groups $config.repositoryGroups -SelectorProperty repositories -Item 'standalone' |
+            Should -Be @('Legacy')
+        $config.repositoryGroups[-1].modules = @($path)
+        { Resolve-AvmBicepModuleSettings -ModulePaths @($path) -Configuration $config } | Should -Throw '*use bp/*'
     }
 
     It 'shares the bootstrap identity with placement without adding a second group owner' {
@@ -235,10 +223,8 @@ Describe 'Bicep module identity configuration' {
     }
 
     It 'publishes an empty billing scope map only when the vending selector is absent' {
-        $configuration = ConvertFrom-AvmTestTenantJson -Json (
-            Get-Content -LiteralPath (Join-Path $script:root 'repository-management' 'bicep-config' 'config.json') -Raw
-        )
-        $configuration['moduleGroups'] = @($configuration['moduleGroups'] | Where-Object { $_['name'] -cne 'subscription-vending-identity' })
+        $configuration = New-AvmTestBicepIdentityConfiguration
+        $configuration['repositoryGroups'] = @($configuration['repositoryGroups'] | Where-Object { $_['name'] -cne 'subscription-vending-identity-bicep-owner' })
         $scopes = Resolve-AvmBicepSubscriptionVendingBillingScopes -Configuration $configuration -Values (New-AvmTestBamiSettings)
         $scopes.Count | Should -Be 0
         ConvertTo-AvmBicepModuleBillingScopeJson -BillingScopes $scopes | Should -BeExactly '{}'
@@ -248,24 +234,24 @@ Describe 'Bicep module identity configuration' {
 
     It 'accumulates ordered names without replacing defaults and validates unmatched declarations' {
         $path = 'avm/res/fabric/capacity'
-        $config = @{ moduleGroups = @(
-            @{ name = 'last'; order = 10; modules = @($path); entraGroups = @('Extra', 'Readers') }
-            @{ name = 'default'; order = -1; modules = @('*'); entraGroups = @('Readers', 'Owners'); testTenant = 'bami' }
-            @{ name = 'first'; order = 5; modules = @($path); entraGroups = @('Early') }
+        $config = @{ repositoryGroups = @(
+            @{ name = 'last'; order = 10; modules = @('bp/res/fabric/capacity'); entraGroups = @('Extra', 'Readers') }
+            @{ name = 'default'; order = -1; modules = @('bp/*'); entraGroups = @('Readers', 'Owners'); testTenant = 'bami' }
+            @{ name = 'first'; order = 5; modules = @('bp/res/fabric/capacity'); entraGroups = @('Early') }
         ) }
         (Resolve-AvmBicepModuleSettings -ModulePaths @($path) -Configuration $config)[$path] |
             Should -Be @('Readers', 'Owners', 'Early', 'Extra')
-        $config.moduleGroups += @{ name = 'invalid'; modules = @('avm/res/new/service'); entraGroups = 'not-an-array' }
+        $config.repositoryGroups += @{ name = 'invalid'; modules = @('bp/res/new/service'); entraGroups = 'not-an-array' }
         { Resolve-AvmBicepModuleSettings -ModulePaths @($path) -Configuration $config } | Should -Throw
     }
 
     It 'rejects incomplete or ambiguous module configuration: <Case>' -ForEach @(
-        @{ Case = 'missing tenant'; Config = @{ moduleGroups = @(@{ name = 'default'; modules = @('*') }) }; Paths = @('avm/res/new/service') }
-        @{ Case = 'legacy tenant'; Config = @{ moduleGroups = @(@{ name = 'default'; modules = @('*'); testTenant = 'legacy' }) }; Paths = @('avm/res/new/service') }
-        @{ Case = 'selector glob'; Config = @{ moduleGroups = @(@{ name = 'default'; modules = @('avm/res/*'); testTenant = 'bami' }) }; Paths = @('avm/res/new/service') }
-        @{ Case = 'unknown setting'; Config = @{ moduleGroups = @(@{ name = 'default'; modules = @('*'); testTenant = 'bami'; entraGroup = @() }) }; Paths = @('avm/res/new/service') }
-        @{ Case = 'empty inventory'; Config = @{ moduleGroups = @(@{ name = 'default'; modules = @('*'); testTenant = 'bami' }) }; Paths = @() }
-        @{ Case = 'duplicate inventory'; Config = @{ moduleGroups = @(@{ name = 'default'; modules = @('*'); testTenant = 'bami' }) }; Paths = @('avm/res/new/service', 'avm/res/new/service') }
+        @{ Case = 'missing tenant'; Config = @{ repositoryGroups = @(@{ name = 'default'; modules = @('bp/*') }) }; Paths = @('avm/res/new/service') }
+        @{ Case = 'legacy tenant'; Config = @{ repositoryGroups = @(@{ name = 'default'; modules = @('bp/*'); testTenant = 'legacy' }) }; Paths = @('avm/res/new/service') }
+        @{ Case = 'selector glob'; Config = @{ repositoryGroups = @(@{ name = 'default'; modules = @('bp/res/*'); testTenant = 'bami' }) }; Paths = @('avm/res/new/service') }
+        @{ Case = 'unknown setting'; Config = @{ repositoryGroups = @(@{ name = 'default'; modules = @('bp/*'); testTenant = 'bami'; entraGroup = @() }) }; Paths = @('avm/res/new/service') }
+        @{ Case = 'empty inventory'; Config = @{ repositoryGroups = @(@{ name = 'default'; modules = @('bp/*'); testTenant = 'bami' }) }; Paths = @() }
+        @{ Case = 'duplicate inventory'; Config = @{ repositoryGroups = @(@{ name = 'default'; modules = @('bp/*'); testTenant = 'bami' }) }; Paths = @('avm/res/new/service', 'avm/res/new/service') }
     ) {
         { Resolve-AvmBicepModuleSettings -ModulePaths $Paths -Configuration $Config } | Should -Throw
     }
@@ -305,9 +291,9 @@ Describe 'Bicep retirement inventory verification' {
         }
         $directory = Join-Path $script:sourceRoot 'avm' 'res' 'storage' 'storage-account'
         $null = New-Item -ItemType Directory -Path $directory -Force
-        [IO.File]::WriteAllText((Join-Path $directory 'main.bicep'), '')
-        $script:tree = 'avm/res/storage/storage-account/main.bicep'
+        [IO.File]::WriteAllText((Join-Path $directory 'metadata.json'), '')
         $script:head = 'a' * 40
+        $script:tree = "100644 blob $script:head`tavm/res/storage/storage-account/metadata.json"
         $script:remoteHead = $script:head
         Mock Invoke-RepositoryGit {
             param($Arguments)
@@ -331,7 +317,7 @@ Describe 'Bicep retirement inventory verification' {
     }
 
     It 'rejects a partial checkout before identity retirement' {
-        $script:tree += "`navm/res/missing/module/main.bicep"
+        $script:tree += "`n100644 blob $script:head`tavm/res/missing/module/metadata.json"
         { Assert-AvmBicepSourceInventory -BicepRoot $script:sourceRoot -MainModulePaths @('avm/res/storage/storage-account') } |
             Should -Throw '*complete trusted Git tree*'
     }
@@ -344,21 +330,130 @@ Describe 'Bicep retirement inventory verification' {
         { Assert-AvmBicepSourceInventory -BicepRoot $script:sourceRoot -MainModulePaths @('avm/res/new/module') } |
             Should -Throw '*complete trusted Git tree*'
     }
+
+    It 'requires regular tracked Terraform metadata on protected main' {
+        $directory = New-Item -ItemType Directory -Path (Join-Path $script:sourceRoot 'tf' 'ptn' 'sample') -Force
+        [IO.File]::WriteAllText((Join-Path $directory.FullName 'metadata.json'), '{}')
+        $script:tree = "100644 blob $script:head`ttf/ptn/sample/metadata.json"
+        $script:protected = $true
+        Mock Invoke-RepositoryGitHubApi {
+            [pscustomobject]@{ name = 'main'; protected = $script:protected; commit = @{ sha = $script:head } }
+        } -ParameterFilter { $Endpoint -ceq 'repos/Azure/avm/branches/main' }
+        $parameters = @{ BicepRoot = $script:sourceRoot; MainModulePaths = @('tf/ptn/sample'); Repository = 'Azure/avm' }
+        { Assert-AvmBicepSourceInventory @parameters } | Should -Not -Throw
+        $script:protected = $false
+        { Assert-AvmBicepSourceInventory @parameters } | Should -Throw '*current trusted main commit*'
+        $script:protected = $true
+        $script:tree = $script:tree.Replace('100644', '120000')
+        { Assert-AvmBicepSourceInventory @parameters } | Should -Throw '*complete trusted Git tree*'
+    }
 }
 
-Describe 'Bicep module additions in open pull requests' {
+Describe 'Monorepo metadata discovery' {
+    It 'recognizes Terraform roots but ignores nested example metadata and Bicep metadata' {
+        foreach ($path in @('tf/res/test/resource', 'tf/utl/tool', 'tf/utl/tool/examples/simple', 'avm/res/test/resource')) {
+            $directory = New-Item -ItemType Directory -Path (Join-Path $TestDrive $path) -Force
+            [IO.File]::WriteAllText((Join-Path $directory.FullName 'metadata.json'), '{}')
+        }
+
+        (Get-AvmMonorepoModuleMetadataPath -RepositoryRoot $TestDrive -ModuleRoot tf) |
+            Should -Be @('tf/res/test/resource', 'tf/utl/tool')
+    }
+
+    It 'uses Terraform folder groups without inheriting repository or Bicep groups' {
+        $config = @{
+            repositoryGroups = @(
+                @{ name = 'repository'; repositories = @('*'); entraGroups = @('standalone') }
+                @{ name = 'bicep'; modules = @('bp/*'); entraGroups = @('bicep-only') }
+                @{ name = 'terraform'; order = -1; modules = @('tf/*'); testTenant = 'bami'; entraGroups = @('base') }
+                @{ name = 'storage'; modules = @('tf/res/test/resource'); entraGroups = @('storage') }
+            )
+        }
+        $resolved = Resolve-AvmBicepModuleSettings -ModulePaths @('tf/res/test/resource', 'tf/utl/tool') -Configuration $config
+        $resolved['tf/res/test/resource'] | Should -Be @('base', 'storage')
+        $resolved['tf/utl/tool'] | Should -Be @('base')
+    }
+
+    It 'rejects Azure Local settings on Terraform folders instead of provisioning without them' {
+        $config = @{
+            repositoryGroups = @(
+                @{ name = 'terraform'; order = -1; modules = @('tf/*'); testTenant = 'bami' }
+                @{ name = 'fixture'; modules = @('tf/res/test/resource'); azureLocalEnvironment = 'consumer' }
+            )
+        }
+        { Resolve-AvmBicepModuleSettings -ModulePaths @('tf/res/test/resource') -Configuration $config } |
+            Should -Throw "*do not yet support azureLocalEnvironment for 'tf/res/test/resource'*"
+    }
+
+    It 'does not truncate or ambiguously flatten Terraform identities' {
+        Get-AvmTestIdentityName -ModulePath 'tf/ptn/example-repo' | Should -BeExactly 'id-test-terraform-tf-ptn-example-repo'
+        { Get-AvmTestIdentityName -ModulePath ('tf/utl/' + ('a' * 66)) } | Should -Throw '*never truncated*'
+        $config = @{ repositoryGroups = @(@{ name = 'terraform'; modules = @('tf/*'); testTenant = 'bami' }) }
+        { Resolve-AvmBicepModuleSettings -ModulePaths @('tf/res/a-b/c', 'tf/res/a/b-c') -Configuration $config } |
+            Should -Throw '*generated identity names must be unique*'
+    }
+}
+
+Describe 'Terraform monorepo identity plan guard' {
+    BeforeEach {
+        $script:path = 'tf/utl/sample'
+        $script:name = 'id-test-terraform-tf-utl-sample'
+        $script:address = "module.bicep[`"$script:path`"]"
+        $script:context = [pscustomobject]@{ RepositoryId = '123'; OrganizationId = '456'; ToolsRepositoryId = '789' }
+        $script:settings = New-AvmTestBamiSettings
+        $script:plan = New-AvmTestBamiPlan -KnownClient -ModuleAddress $script:address -IdentityName $script:name `
+            -RepositoryId '123' -RepositoryOwnerId '456' -RepositorySyncRepositoryId '789' -IncludeMainWorkflow:$false -GroupNames @()
+        $ficName = "$script:name-fic-mm-avm-validation"
+        $script:fic = (@($plan.resource_changes | Where-Object address -CLike '*federated_credentials*'))[0]
+        $ficResource = (@($plan.planned_values.root_module.child_modules[0].resources | Where-Object address -CEQ $fic.address))[0]
+        $fic.address = $ficResource.address = "$script:address.azapi_resource.federated_credentials[`"monorepo-avm-validation`"]"
+        foreach ($values in @($fic.change.before, $fic.change.after, $ficResource.values)) {
+            $values.name = $ficName
+            $values.id = "$($values.parent_id)/federatedIdentityCredentials/$ficName"
+            $values.body.properties.claimsMatchingExpression.value = "claims['sub'] eq 'repo:Azure@456/avm@123:environment:avm-validation' and claims['job_workflow_ref'] matches 'Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-*.yml@*' and claims['repository_id'] eq '123' and claims['repository_owner_id'] eq '456'"
+        }
+    }
+
+    It 'allows only the path identity and exact Terraform reusable-workflow federation' {
+        $inputs = @{ Plan = $plan; Settings = $settings; Modules = @{ $path = @() }; Context = $context; Repository = 'Azure/avm' }
+        { Assert-AvmBicepIdentityPlan @inputs } | Should -Not -Throw
+        $fic.change.after.body.properties.claimsMatchingExpression.value = $fic.change.after.body.properties.claimsMatchingExpression.value.Replace('terraform-monorepo-', '')
+        { Assert-AvmBicepIdentityPlan @inputs } | Should -Throw '*exact repository, environment, workflow, and identity binding*'
+    }
+
+    It 'validates the owned identity and its one exact federation before retiring a removed path' {
+        foreach ($resource in $plan.resource_changes) {
+            $resource.change.actions = @('delete')
+            $resource.change.after = $null
+        }
+        $inputs = @{ Plan = $plan; Settings = $settings; Modules = @{}; MainModulePaths = @(); Context = $context; Repository = 'Azure/avm' }
+        (Get-AvmBicepModuleRetirements @inputs).Keys | Should -Be $path
+        $fic.change.before.body.properties.claimsMatchingExpression.value = $fic.change.before.body.properties.claimsMatchingExpression.value.Replace('terraform-monorepo-', '')
+        { Get-AvmBicepModuleRetirements @inputs } | Should -Throw '*foreign or widened federation*'
+    }
+}
+
+Describe 'Monorepo module additions in open pull requests' {
     BeforeEach {
         $script:pullRequests = @()
         $script:pullRequestFiles = @{}
         $script:pullRequestDetails = @{}
         $script:detailCalls = 0
         $script:changedHead = $false
+        $script:metadataMode = '100644'
+        $script:targetRepository = 'Azure/bicep-registry-modules'
+        $script:previewPath = 'avm/res/new/service'
         $script:pullRequestApiCalls = [System.Collections.Generic.List[string]]::new()
         Mock Invoke-RepositoryGitHubApi {
             param($Endpoint)
             $script:pullRequestApiCalls.Add($Endpoint)
-            if ($Endpoint -ceq 'repos/Azure/bicep-registry-modules/pulls?state=open&per_page=100&page=1') {
+            if ($Endpoint -ceq "repos/$script:targetRepository/pulls?state=open&per_page=100&page=1") {
                 return ($script:pullRequests | ConvertTo-Json -Depth 20 | ConvertFrom-Json)
+            }
+            if ($Endpoint -cmatch '/git/trees/[a-f0-9]{40}\?recursive=1$') {
+                return [pscustomobject]@{ truncated = $false; tree = @(
+                    [pscustomobject]@{ path = "$script:previewPath/metadata.json"; mode = $script:metadataMode; type = 'blob' }
+                ) }
             }
             $detailMatch = [regex]::Match($Endpoint, 'pulls/([0-9]+)$')
             if ($detailMatch.Success) {
@@ -377,9 +472,17 @@ Describe 'Bicep module additions in open pull requests' {
         }
     }
 
-    It 'collects new module roots from open same-repository PRs and excludes forks and main modules' {
-        $head = @{ repo = @{ full_name = 'Azure/bicep-registry-modules'; id = '447791597'; fork = $false }; sha = 'a' * 40; ref = 'add-module' }
-        $base = @{ repo = @{ full_name = 'Azure/bicep-registry-modules'; id = '447791597' }; sha = 'c' * 40 }
+    It 'collects same-repository PR roots for <Repository> only for regular metadata (<Mode>)' -ForEach @(
+        @{ Mode = '100644'; Expected = @('12', '14'); Repository = 'Azure/bicep-registry-modules'; MainPath = 'avm/res/storage/sample'; PreviewPath = 'avm/res/new/service' }
+        @{ Mode = '120000'; Expected = @(); Repository = 'Azure/bicep-registry-modules'; MainPath = 'avm/res/storage/sample'; PreviewPath = 'avm/res/new/service' }
+        @{ Mode = '100644'; Expected = @('12', '14'); Repository = 'Azure/avm'; MainPath = 'tf/res/test/resource'; PreviewPath = 'tf/utl/sample' }
+        @{ Mode = '120000'; Expected = @(); Repository = 'Azure/avm'; MainPath = 'tf/res/test/resource'; PreviewPath = 'tf/utl/sample' }
+    ) {
+        $script:metadataMode = $Mode
+        $script:targetRepository = $Repository
+        $script:previewPath = $PreviewPath
+        $head = @{ repo = @{ full_name = $Repository; id = '123'; fork = $false }; sha = 'a' * 40; ref = 'add-module' }
+        $base = @{ repo = @{ full_name = $Repository; id = '123' }; sha = 'c' * 40 }
         $script:pullRequests = @(
             @{ number = 12; state = 'open'; base = $base; head = $head }
             @{ number = 14; state = 'open'; base = $base; head = $head; draft = $true }
@@ -388,13 +491,13 @@ Describe 'Bicep module additions in open pull requests' {
         foreach ($number in @(12, 14)) {
             $script:pullRequestDetails[$number] = @{ number = $number; state = 'open'; base = $base; head = $head; changed_files = 1 }
         }
-        $script:pullRequestFiles[12] = @(@{ filename = 'avm/res/new/service/main.bicep'; status = 'added' })
-        $script:pullRequestFiles[14] = @(@{ filename = 'avm/res/new/service/main.bicep'; status = 'added' })
+        $script:pullRequestFiles[12] = @(@{ filename = "$PreviewPath/metadata.json"; status = 'added' })
+        $script:pullRequestFiles[14] = @(@{ filename = "$PreviewPath/metadata.json"; status = 'added' })
 
-        $result = Get-AvmBicepOpenPullRequestModuleNumbers -MainModulePaths @('avm/res/storage/storage-account') -RepositoryId '447791597'
+        $result = Get-AvmBicepOpenPullRequestModuleNumbers -MainModulePaths @($MainPath) -RepositoryId '123' -Repository $Repository
 
-        $result.Count | Should -Be 1
-        $result['avm/res/new/service'] | Should -Be @('12', '14')
+        $result.Count | Should -Be ([int]($Expected.Count -gt 0))
+        if ($Expected.Count) { $result[$PreviewPath] | Should -Be $Expected }
         @($script:pullRequestApiCalls | Where-Object { $_ -match '/pulls/15(?:/|$)' }) | Should -HaveCount 0
     }
 
@@ -405,7 +508,7 @@ Describe 'Bicep module additions in open pull requests' {
             @{ number = 21; state = 'open'; base = $base; head = $head }
         )
         $script:pullRequestDetails[21] = @{ number = 21; state = 'open'; base = $base; head = $head; changed_files = 2 }
-        $script:pullRequestFiles[21] = @(@{ filename = 'avm/res/new/service/main.bicep'; status = 'added' })
+        $script:pullRequestFiles[21] = @(@{ filename = 'avm/res/new/service/metadata.json'; status = 'added' })
         { Get-AvmBicepOpenPullRequestModuleNumbers -MainModulePaths @('avm/res/storage/storage-account') -RepositoryId '447791597' } |
             Should -Throw '*incomplete pull-request file list*'
     }
@@ -416,7 +519,7 @@ Describe 'Bicep module additions in open pull requests' {
         $base = @{ repo = @{ full_name = 'Azure/bicep-registry-modules'; id = '447791597' }; sha = 'c' * 40 }
         $script:pullRequests = @(@{ number = 21; state = 'open'; base = $base; head = $head })
         $script:pullRequestDetails[21] = @{ number = 21; state = 'open'; base = $base; head = $head; changed_files = 1 }
-        $script:pullRequestFiles[21] = @(@{ filename = 'avm/res/new/service/main.bicep'; status = 'added' })
+        $script:pullRequestFiles[21] = @(@{ filename = 'avm/res/new/service/metadata.json'; status = 'added' })
         { Get-AvmBicepOpenPullRequestModuleNumbers -MainModulePaths @('avm/res/storage/storage-account') -RepositoryId '447791597' } |
             Should -Throw '*changed pull-request metadata*'
     }
@@ -605,7 +708,7 @@ Describe 'Bicep module identity rename evidence' {
         Mock Get-AvmBicepIdentityPublicationContext {
             [ordered]@{
                 repositoryId = '1239632211'
-                workflowRef = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/main'
+                workflowRef = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/main'
                 commit = '0123456789012345678901234567890123456789'
                 runId = '123456789'
                 runAttempt = '1'
@@ -656,7 +759,7 @@ Describe 'Bicep preview identity retirement evidence' {
         Mock Get-AvmBicepIdentityPublicationContext {
             [ordered]@{
                 repositoryId = '1239632211'
-                workflowRef = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/main'
+                workflowRef = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/main'
                 commit = '0123456789012345678901234567890123456789'
                 runId = '123456789'
                 runAttempt = '1'
@@ -714,7 +817,6 @@ Describe 'Bicep identity saved-plan ownership guard' {
         $script:plan = New-AvmTestBicepIdentityPlan -KnownClient
         $script:guard = @{
             Plan = $script:plan; Settings = $script:settings; Modules = $script:modules; Context = $script:context
-            JobWorkflowPath = 'Azure/bicep-registry-modules/.github/workflows/avm.template.module.deployment.yml'
         }
     }
 
@@ -751,8 +853,7 @@ Describe 'Bicep identity saved-plan ownership guard' {
                 foreach ($resource in $module.resources) {
                     $change = @($script:plan.resource_changes | Where-Object address -CEQ $resource.address)[0]
                     $old = $change.change.after
-                    $isWorkflow = $resource.address.EndsWith('["module-avm-validation"]', [StringComparison]::Ordinal)
-                    if ($resource.address.EndsWith('.identity[0]', [StringComparison]::Ordinal) -or ($i -eq 1 -and -not $isWorkflow)) {
+                    if ($i -eq 1 -or $resource.address.EndsWith('.identity[0]', [StringComparison]::Ordinal)) {
                         if ($i -eq 0) {
                             $script:plan.resource_changes = @($script:plan.resource_changes | Where-Object address -CNE $resource.address)
                         }
@@ -777,12 +878,21 @@ Describe 'Bicep identity saved-plan ownership guard' {
                 }
             )
         }
+        $ownerPath = $paths[0]
+        $ownerAddress = "module.bicep[`"$ownerPath`"]"
+        $ownerFederationName = "$($bootstrap.name)-$(Get-AvmBicepExistingIdentityFederationKey -ModulePath $ownerPath -ManageEntraGroups $true)"
+        $retiredRegistry = New-AvmTestRetiredBicepRegistryFederationChange -ModuleAddress $ownerAddress `
+            -IdentityName $ownerFederationName -IdentityId $bootstrap.resource_id
+        $script:plan.resource_changes += $retiredRegistry
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
+        $retiredRegistry.change.before.parent_id = '/foreign/identity'
+        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw
+        $retiredRegistry.change.before.parent_id = $bootstrap.resource_id
         $script:guard.ExistingIdentities[$paths[1]].manage_entra_groups = $true
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw '*exactly one group owner*'
     }
 
-    It 'accepts a preview identity with only its exact pull-request workflow federation' {
+    It 'accepts a preview identity using the same workflow family as main' {
         $previewPath = 'avm/res/new/service'
         $modules = [ordered]@{}
         foreach ($path in $script:modules.Keys) { $modules[$path] = $script:modules[$path] }
@@ -791,18 +901,18 @@ Describe 'Bicep identity saved-plan ownership guard' {
         $script:guard.Modules = $modules
         $script:guard.MainModulePaths = @($script:modules.Keys)
         $script:guard.PullRequestNumbers = $pullRequestNumbers
-        $script:guard.Plan = New-AvmTestBicepIdentityPlan -KnownClient -Modules $modules -PullRequestNumbers $pullRequestNumbers
+        $script:guard.Plan = New-AvmTestBicepIdentityPlan -KnownClient -Modules $modules
 
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
 
         $credential = @($script:guard.Plan.resource_changes | Where-Object {
-                $_.address -ceq "module.bicep[`"$previewPath`"].azapi_resource.federated_credentials[`"module-avm-validation-pr-120`"]"
+                $_.address -ceq "module.bicep[`"$previewPath`"].azapi_resource.federated_credentials[`"bicep-registry-workflow`"]"
             })[0]
         $credential.change.after.body.properties.claimsMatchingExpression.value |
-            Should -Match ([regex]::Escape("@refs/pull/120/merge"))
+            Should -Match ([regex]::Escape('bicep-module-*.yml@*'))
     }
 
-    It 'rejects unexpected identity tags and a broadened pull-request workflow reference' {
+    It 'rejects unexpected identity tags and a broadened reusable workflow pattern' {
         $previewPath = 'avm/res/new/service'
         $modules = [ordered]@{}
         foreach ($path in $script:modules.Keys) { $modules[$path] = $script:modules[$path] }
@@ -811,7 +921,7 @@ Describe 'Bicep identity saved-plan ownership guard' {
         $script:guard.Modules = $modules
         $script:guard.MainModulePaths = @($script:modules.Keys)
         $script:guard.PullRequestNumbers = $pullRequestNumbers
-        $script:guard.Plan = New-AvmTestBicepIdentityPlan -KnownClient -Modules $modules -PullRequestNumbers $pullRequestNumbers
+        $script:guard.Plan = New-AvmTestBicepIdentityPlan -KnownClient -Modules $modules
         $previewAddress = "module.bicep[`"$previewPath`"]"
         $identity = @($script:guard.Plan.planned_values.root_module.child_modules |
             Where-Object address -CEQ $previewAddress)[0].resources |
@@ -819,12 +929,12 @@ Describe 'Bicep identity saved-plan ownership guard' {
         $identity.values.body.tags = @{ foreign = 'tag' }
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw '*identity tags*'
 
-        $script:guard.Plan = New-AvmTestBicepIdentityPlan -KnownClient -Modules $modules -PullRequestNumbers $pullRequestNumbers
+        $script:guard.Plan = New-AvmTestBicepIdentityPlan -KnownClient -Modules $modules
         $credential = @($script:guard.Plan.resource_changes | Where-Object {
-                $_.address -ceq "$previewAddress.azapi_resource.federated_credentials[`"module-avm-validation-pr-120`"]"
+                $_.address -ceq "$previewAddress.azapi_resource.federated_credentials[`"bicep-registry-workflow`"]"
             })[0]
         $credential.change.after.body.properties.claimsMatchingExpression.value =
-            $credential.change.after.body.properties.claimsMatchingExpression.value.Replace('@refs/pull/120/merge', '@refs/pull/121/merge')
+            $credential.change.after.body.properties.claimsMatchingExpression.value.Replace('bicep-module-*.yml', '*.yml')
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw '*Candidate federation*'
     }
 
@@ -836,7 +946,7 @@ Describe 'Bicep identity saved-plan ownership guard' {
         $script:guard.Modules = $modules
         $script:guard.MainModulePaths = @($script:modules.Keys)
         $script:guard.PullRequestNumbers = @{ $previewPath = @('120') }
-        $script:guard.Plan = New-AvmTestBicepIdentityPlan -KnownClient -Modules $modules -PullRequestNumbers $script:guard.PullRequestNumbers
+        $script:guard.Plan = New-AvmTestBicepIdentityPlan -KnownClient -Modules $modules
         $address = "module.bicep[`"$previewPath`"].azapi_resource.identity[0]"
         $change = @($script:guard.Plan.resource_changes | Where-Object address -CEQ $address)[0]
         $change.change.before = $change.change.after | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
@@ -846,17 +956,29 @@ Describe 'Bicep identity saved-plan ownership guard' {
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
     }
 
-    It 'retires a removed <Kind> module only with its exact identity and federation' -ForEach @(
-        @{ Kind = 'main'; PullRequests = @{} }
-        @{ Kind = 'preview'; PullRequests = @{ 'avm/res/new/service' = @('120') } }
+    It 'retires a removed module with its exact identity and federation <When>' -ForEach @(
+        @{ When = 'before restricted rollout'; Restricted = $false; Broad = $true; Expected = $false }
+        @{ When = 'after restricted rollout'; Restricted = $true; Broad = $false; Expected = $true }
+        @{ When = 'during rollout'; Restricted = $true; Broad = $true; Expected = $true }
     ) {
         $previewPath = 'avm/res/new/service'
         $modules = [ordered]@{}
         foreach ($path in $script:modules.Keys) { $modules[$path] = $script:modules[$path] }
         $modules[$previewPath] = @('avm-test-entra-readers')
-        $plan = New-AvmTestBicepIdentityPlan -KnownClient -Modules $modules -PullRequestNumbers $PullRequests
+        $plan = New-AvmTestBicepIdentityPlan -KnownClient -Modules $modules
         $previewAddress = "module.bicep[`"$previewPath`"]"
+        if (-not $Restricted) {
+            $plan.resource_changes = @($plan.resource_changes | Where-Object address -CNE "$previewAddress.azapi_resource.federated_credentials[`"bicep-registry-workflow`"]")
+        }
+        if ($Broad) {
+            $identity = @($plan.planned_values.root_module.child_modules |
+                Where-Object address -CEQ $previewAddress)[0].resources |
+                Where-Object address -CEQ "$previewAddress.azapi_resource.identity[0]"
+            $plan.resource_changes += New-AvmTestRetiredBicepRegistryFederationChange -ModuleAddress $previewAddress `
+                -IdentityName $identity.values.name -IdentityId $identity.values.id
+        }
         foreach ($change in $plan.resource_changes | Where-Object { $_.address.StartsWith("$previewAddress.", [StringComparison]::Ordinal) }) {
+            if ((@($change.change.actions) -join ',') -ceq 'delete') { continue }
             $change.change.before = $change.change.after
             $change.change.after = $null
             $change.change.actions = @('delete')
@@ -869,23 +991,30 @@ Describe 'Bicep identity saved-plan ownership guard' {
         $script:guard.MainModulePaths = @($script:modules.Keys)
         $script:guard.PullRequestNumbers = @{}
 
-        $retired = Get-AvmBicepModuleRetirements -Plan $plan -Settings $script:settings -Context $script:context `
-            -JobWorkflowPath $script:guard.JobWorkflowPath -Modules $script:modules -MainModulePaths $script:guard.MainModulePaths
+        $retire = {
+            Get-AvmBicepModuleRetirements -Plan $plan -Settings $script:settings -Context $script:context `
+                -Modules $script:modules -MainModulePaths $script:guard.MainModulePaths
+        }
+        if (-not $Expected) {
+            { & $retire } | Should -Throw '*full identity and module federation resource set*'
+            return
+        }
+        $retired = & $retire
         $retired[$previewPath] | Should -BeExactly '10000000-0000-4000-8000-000000000026'
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
 
         $identity = @($plan.resource_changes | Where-Object address -CEQ "$previewAddress.azapi_resource.identity[0]")[0]
         $identity.change.before.body.tags = @{ 'avm-bicep-identity-scope' = 'pull-request' }
         { Get-AvmBicepModuleRetirements -Plan $plan -Settings $script:settings -Context $script:context `
-                -JobWorkflowPath $script:guard.JobWorkflowPath -Modules $script:modules -MainModulePaths $script:guard.MainModulePaths } |
+                -Modules $script:modules -MainModulePaths $script:guard.MainModulePaths } |
             Should -Not -Throw
         $identity.change.before.body.tags = @{ 'unrelated-tag' = 'value' }
         { Get-AvmBicepModuleRetirements -Plan $plan -Settings $script:settings -Context $script:context `
-                -JobWorkflowPath $script:guard.JobWorkflowPath -Modules $script:modules -MainModulePaths $script:guard.MainModulePaths } |
+                -Modules $script:modules -MainModulePaths $script:guard.MainModulePaths } |
             Should -Not -Throw
         $identity.change.before.name = 'foreign-identity'
         { Get-AvmBicepModuleRetirements -Plan $plan -Settings $script:settings -Context $script:context `
-                -JobWorkflowPath $script:guard.JobWorkflowPath -Modules $script:modules -MainModulePaths $script:guard.MainModulePaths } |
+                -Modules $script:modules -MainModulePaths $script:guard.MainModulePaths } |
             Should -Throw '*verified BAMI-owned identity*'
     }
 
@@ -917,58 +1046,32 @@ Describe 'Bicep identity saved-plan ownership guard' {
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw '*unique identity names*'
     }
 
-    It 'retains staged credentials and adds exact registry environment claims to both module identities' {
+    It 'retains only one restricted registry credential alongside validation' {
         foreach ($module in $script:plan.planned_values.root_module.child_modules) {
             $path = [regex]::Match($module.address, '^module\.bicep\["([^"]+)"\]$').Groups[1].Value
             $credentials = @($module.resources | Where-Object { $_.values['type'] -like '*/federatedIdentityCredentials@*' })
-            @($credentials.values.name | Select-Object -Unique) | Should -HaveCount 3
-            $staged = @($credentials | Where-Object { $_.address.EndsWith('.azapi_resource.federated_credentials["module-avm-validation"]') })[0]
+            @($credentials.values.name | Select-Object -Unique) | Should -HaveCount 2
+            $staged = @($credentials | Where-Object { $_.address.EndsWith('.azapi_resource.federated_credentials["bicep-registry-workflow"]') })[0]
             $staged.values.type |
                 Should -BeExactly 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2025-01-31-preview'
             $staged.values.body.properties.ContainsKey('subject') | Should -BeFalse
             $staged.values.body.properties.claimsMatchingExpression.languageVersion | Should -Be 1
             $staged.values.body.properties.claimsMatchingExpression.value | Should -BeExactly (
-                "claims['sub'] matches 'repository_owner_id:6844498:repository_id:447791597:environment:avm-validation:*' and " +
-                "claims['job_workflow_ref'] matches 'Azure/bicep-registry-modules/.github/workflows/avm.template.module.deployment.yml@*' and " +
-                "claims['sub'] matches '*:workflow_ref:Azure/bicep-registry-modules/.github/workflows/*' and " +
-                "claims['sub'] matches '*:workflow_ref:*/.github/workflows/$($path.Replace('/', '.')).yml@refs/heads/main' and " +
-                "claims['repository_id'] eq '447791597'"
+                "claims['sub'] matches 'repository_owner_id:6844498:repository_id:447791597:environment:avm-validation' and " +
+                "claims['job_workflow_ref'] matches 'Azure/azure-verified-modules-tools/.github/workflows/bicep-module-*.yml@*' and " +
+                "claims['repository_id'] eq '447791597' and claims['repository_owner_id'] eq '6844498'"
             )
             $tools = @($credentials | Where-Object { $_.address.EndsWith('.azapi_resource.federated_credentials["validation"]') })[0]
             $tools.values.body.properties.claimsMatchingExpression.value |
                 Should -BeExactly "claims['sub'] matches 'repository_owner_id:6844498:repository_id:1239632211:environment:avm-validation' and claims['repository_id'] eq '1239632211' and claims['repository_owner_id'] eq '6844498'"
-            $registry = @($credentials | Where-Object { $_.address.EndsWith('.azapi_resource.federated_credentials["bicep-registry"]') })[0]
-            $registry.values.name | Should -BeExactly ((Get-AvmBicepModuleIdentityName -ModulePath $path) + '-fic-r-avm-validation')
-            $registry.values.body.properties.claimsMatchingExpression.value |
-                Should -BeExactly "claims['sub'] matches 'repository_owner_id:6844498:repository_id:447791597:environment:avm-validation' and claims['repository_id'] eq '447791597' and claims['repository_owner_id'] eq '6844498'"
-            $registry.values.body.properties.audiences | Should -Be @('api://AzureADTokenExchange')
-            $registry.values.body.properties.issuer | Should -BeExactly 'https://token.actions.githubusercontent.com'
-            $registry.values.body.properties.Count | Should -Be 3
+            @($credentials | Where-Object { $_.address.EndsWith('.azapi_resource.federated_credentials["bicep-registry"]') }) |
+                Should -HaveCount 0
         }
-    }
-
-    It 'updates only an exact prior single-caller-clause expression on an existing staged credential' {
-        foreach ($change in $script:plan.resource_changes) {
-            if (-not $change.address.EndsWith('.azapi_resource.federated_credentials["module-avm-validation"]')) { continue }
-            $path = [regex]::Match($change.address, '^module\.bicep\["([^"]+)"\]').Groups[1].Value
-            $clauses = @($change.change.before.body.properties.claimsMatchingExpression.value -split ' and ')
-            $change.change.before.body.properties.claimsMatchingExpression.value = (@($clauses[0..1]) +
-                "claims['sub'] matches '*:workflow_ref:Azure/bicep-registry-modules/.github/workflows/$($path.Replace('/', '.')).yml@refs/heads/main'" +
-                @($clauses[4]) + "claims['repository_owner_id'] eq '6844498'") -join ' and '
-            $change.change.actions = @('update')
-        }
-        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
-        $staged = @($script:plan.resource_changes | Where-Object {
-                $_.address.EndsWith('.azapi_resource.federated_credentials["module-avm-validation"]')
-            })[0]
-        $staged.change.before.body.properties.claimsMatchingExpression.value =
-            $staged.change.before.body.properties.claimsMatchingExpression.value.Replace('refs/heads/main', 'refs/heads/other')
-        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw '*federation*'
     }
 
     It 'accepts adding only registry federation without replacing existing identities, memberships or credentials' {
         foreach ($change in $script:plan.resource_changes) {
-            if ($change.address.EndsWith('.azapi_resource.federated_credentials["bicep-registry"]')) {
+            if ($change.address.EndsWith('.azapi_resource.federated_credentials["bicep-registry-workflow"]')) {
                 $change.change.before = $null
                 $change.change.actions = @('create')
             }
@@ -978,27 +1081,68 @@ Describe 'Bicep identity saved-plan ownership guard' {
         @($script:plan.resource_changes | Where-Object { $_.change.actions -contains 'delete' }) | Should -HaveCount 0
     }
 
-    It 'allows only verified Bicep credential deletion paired with canonical recreation' {
+    It 'allows deleting only verified obsolete caller federation: <Ref>' -ForEach @(
+        @{ Key = 'module-avm-validation'; Suffix = ''; Ref = 'refs/heads/main' }
+        @{ Key = 'module-avm-validation-pr-120'; Suffix = '-pr-120'; Ref = 'refs/pull/120/merge' }
+    ) {
         $script:guard.Plan = New-AvmTestBicepIdentityPlan -KnownClient
         $current = @($script:guard.Plan.resource_changes | Where-Object {
-                $_.address -ceq 'module.bicep["avm/res/fabric/capacity"].azapi_resource.federated_credentials["module-avm-validation"]'
+                $_.address -ceq 'module.bicep["avm/res/fabric/capacity"].azapi_resource.federated_credentials["bicep-registry-workflow"]'
             })[0]
         $legacy = ConvertFrom-Json -InputObject (ConvertTo-Json -InputObject $current -Depth 100) -AsHashtable
-        $legacy.address = 'module.bicep["avm/res/fabric/capacity"].azapi_resource.identity_federated_credentials["avm-validation"]'
+        $legacy.address = "module.bicep[`"avm/res/fabric/capacity`"].azapi_resource.federated_credentials[`"$Key`"]"
         $legacy.change.actions = @('delete')
         $legacy.change.after = $null
-        $legacy.change.before.name = 'id-test-bicep-avm-res-fabric-capacity-module-avm-validation'
-        $current.change.actions = @('create')
-        $current.change.before = $null
+        $legacy.change.before.name = "id-test-bicep-avm-res-fabric-capacity-fic-m-avm-validation$Suffix"
+        $legacy.change.before.id = "$($legacy.change.before.parent_id)/federatedIdentityCredentials/$($legacy.change.before.name)"
+        $legacy.change.before.body.properties.claimsMatchingExpression.value = Get-AvmBamiModuleFederationExpression `
+            -RepositoryOwnerId $script:context.OrganizationId -RepositoryId $script:context.RepositoryId -Environment 'avm-validation' `
+            -JobWorkflowPath 'Azure/bicep-registry-modules/.github/workflows/avm.template.module.deployment.yml' `
+            -WorkflowRef "Azure/bicep-registry-modules/.github/workflows/avm.res.fabric.capacity.yml@$Ref"
         $script:guard.Plan.resource_changes += $legacy
 
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
         $legacy.change.before.parent_id = '/foreign/identity'
-        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw '*obsolete Owner assignment*'
+        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw
     }
 
-    It 'requires every staged and current registry credential: <_>' -ForEach @(
-        'federated_credentials["module-avm-validation"]', 'federated_credentials["validation"]', 'federated_credentials["bicep-registry"]'
+    It 'accepts only an exact delete of the retired broad registry credential: <Legacy>' -ForEach @(
+        @{ Legacy = $false }
+        @{ Legacy = $true }
+    ) {
+        $moduleAddress = 'module.bicep["avm/res/fabric/capacity"]'
+        $identity = @($script:plan.planned_values.root_module.child_modules[0].resources |
+            Where-Object address -CEQ "$moduleAddress.azapi_resource.identity[0]")[0].values
+        $script:plan.resource_changes += New-AvmTestRetiredBicepRegistryFederationChange `
+            -ModuleAddress $moduleAddress -IdentityName $identity.name -IdentityId $identity.id -Legacy:$Legacy
+
+        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
+    }
+
+    It 'rejects a nonexact retired broad registry credential: <Case>' -ForEach @(
+        @{ Case = 'create'; Edit = { param($change) $change.change.actions = @('create'); $change.change.after = $change.change.before; $change.change.before = $null } }
+        @{ Case = 'update'; Edit = { param($change) $change.change.actions = @('update'); $change.change.after = $change.change.before } }
+        @{ Case = 'replacement'; Edit = { param($change) $change.change.actions = @('delete', 'create'); $change.change.after = $change.change.before } }
+        @{ Case = 'import'; Edit = { param($change) $change.change.importing = @{ id = $change.change.before.id } } }
+        @{ Case = 'state move'; Edit = { param($change) $change.previous_address = $change.address } }
+        @{ Case = 'foreign parent'; Edit = { param($change) $change.change.before.parent_id = '/foreign/identity' } }
+        @{ Case = 'foreign name'; Edit = { param($change) $change.change.before.name = 'foreign-credential' } }
+        @{ Case = 'foreign ID'; Edit = { param($change) $change.change.before.id = '/foreign/credential' } }
+        @{ Case = 'foreign claims'; Edit = { param($change) $change.change.before.body.properties.claimsMatchingExpression.value = "claims['sub'] matches '*'" } }
+    ) {
+        $moduleAddress = 'module.bicep["avm/res/fabric/capacity"]'
+        $identity = @($script:plan.planned_values.root_module.child_modules[0].resources |
+            Where-Object address -CEQ "$moduleAddress.azapi_resource.identity[0]")[0].values
+        $retired = New-AvmTestRetiredBicepRegistryFederationChange `
+            -ModuleAddress $moduleAddress -IdentityName $identity.name -IdentityId $identity.id
+        & $Edit $retired
+        $script:plan.resource_changes += $retired
+
+        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw
+    }
+
+    It 'requires every desired credential: <_>' -ForEach @(
+        'federated_credentials["bicep-registry-workflow"]', 'federated_credentials["validation"]'
     ) {
         $address = 'module.bicep["avm/res/fabric/capacity"].azapi_resource.' + $_
         $script:plan.resource_changes = @($script:plan.resource_changes | Where-Object address -CNE $address)
@@ -1031,7 +1175,7 @@ Describe 'Bicep identity saved-plan ownership guard' {
             }
         }
     ) {
-        $address = 'module.bicep["avm/res/fabric/capacity"].azapi_resource.federated_credentials["bicep-registry"]'
+        $address = 'module.bicep["avm/res/fabric/capacity"].azapi_resource.federated_credentials["bicep-registry-workflow"]'
         $values = if ($Side -ceq 'planned') {
             @($script:plan.planned_values.root_module.child_modules[0].resources | Where-Object address -CEQ $address)[0].values
         }
@@ -1042,10 +1186,10 @@ Describe 'Bicep identity saved-plan ownership guard' {
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw '*Candidate federation*'
     }
 
-    It 'does not treat the shared registry subject as proof of an old module identity during renaming' {
+    It 'requires existing registry federation as part of the proof for an old module identity during renaming' {
         $script:guard.Plan = New-AvmTestBicepIdentityPlan -NamingMigration
         foreach ($change in $script:guard.Plan.resource_changes) {
-            if ($change.address.EndsWith('.azapi_resource.federated_credentials["module-avm-validation"]')) {
+            if ($change.address.EndsWith('.azapi_resource.federated_credentials["bicep-registry-workflow"]')) {
                 $change.change.before = $null
                 $change.change.actions = @('create')
             }
@@ -1074,7 +1218,13 @@ Describe 'Bicep identity saved-plan ownership guard' {
         @{ Case = 'foreign provider'; Edit = { param($p) $p.resource_changes[0].provider_name = 'registry.terraform.io/example/azapi' } }
         @{ Case = 'import'; Edit = { param($p) $p.resource_changes[0].change.importing = @{ id = '/foreign/identity' } } }
         @{ Case = 'unrestricted federation'; Edit = { param($p) $p.planned_values.root_module.child_modules[0].resources[-2].values.body.properties.claimsMatchingExpression.value = "claims['sub'] matches '*'" } }
-        @{ Case = 'another caller'; Edit = { param($p) $p.planned_values.root_module.child_modules[0].resources[-2].values.body.properties.claimsMatchingExpression.value = $p.planned_values.root_module.child_modules[1].resources[-2].values.body.properties.claimsMatchingExpression.value } }
+        @{ Case = 'foreign workflow family'; Edit = {
+                param($p)
+                $credential = $p.planned_values.root_module.child_modules[0].resources |
+                    Where-Object { $_.address.EndsWith('["bicep-registry-workflow"]', [StringComparison]::Ordinal) }
+                $credential.values.body.properties.claimsMatchingExpression.value =
+                    $credential.values.body.properties.claimsMatchingExpression.value.Replace('bicep-module-*', 'terraform-monorepo-*')
+            } }
         @{ Case = 'wrong Graph tenant'; Edit = { param($p) $p.prior_state.values.root_module.child_modules[0].resources[1].values.tenant_id = '90000000-0000-4000-8000-000000000001' } }
         @{ Case = 'wrong group'; Edit = { param($p) $p.prior_state.values.root_module.child_modules[0].resources[2].values.display_name = 'foreign group' } }
         @{ Case = 'duplicate client'; Edit = { param($p) $p.planned_values.root_module.child_modules[1].resources[0].values.output.properties.clientId = '10000000-0000-4000-8000-000000000006' } }

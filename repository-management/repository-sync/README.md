@@ -173,6 +173,7 @@ jobs:
         uses: Azure/azure-verified-modules-tools/.github/actions/terraform-pr-check-initializer@REVIEWED_TOOLS_SHA
         with:
           tools-ref: REVIEWED_TOOLS_SHA
+          module-client-ids: ${{ vars.TEST_CLIENT_IDS }}
           modulePaths: ${{ inputs.modulePaths || '' }}
           authoringSource: ${{ inputs.authoringSource || 'gallery' }}
           authoringRef: ${{ inputs.authoringRef || '' }}
@@ -320,7 +321,7 @@ jobs:
 
 #### `.github/workflows/release.yml`
 
-The selector and tag writer both require `TerraformMonorepoRelease = 7`
+The selector and tag writer both require `TerraformMonorepoRelease = 8`
 and `TerraformMonorepoReleaseNotes = 1`. Update the caller pins after a
 compatible Avm.Authoring package is available in the configured source.
 
@@ -441,10 +442,10 @@ jobs:
           message: "This PR is being prevented from merging because it is pending on label: ${{ matrix.labels }}."
 ```
 
-`terraformMonorepo.testEnvironmentModules` authorizes a reviewed module path
-for the shared `avm-validation` environment and its entry in the repository
-variable `TEST_CLIENT_IDS`. It is not used for cutover, release identity, or
-routing. The environment has no protection rules or branch policy.
+The shared identity workflow publishes the `TEST_CLIENT_IDS` repository
+variable. A valid entry for the canonical module path admits authenticated
+checks in `avm-validation`; the retained `terraformMonorepo.testEnvironmentModules`
+configuration is not used for admission or release locking.
 One flexible credential per dedicated test identity binds the shared environment to the
 `terraform-monorepo-*.yml` workflow family in Tools and the default immutable
 GitHub OIDC subject. Do not customize the Azure/avm subject template.
@@ -727,11 +728,9 @@ downloaded, parsed or rewritten.
 This runs from any branch of the Tools Terraform Sync workflow. GitHub
 Actions provides serialization: each repository job's concurrency group is
 `repository-sync-state-${{ matrix.repoId }}`, with `cancel-in-progress: false`.
-Repositories in `terraformMonorepo.testEnvironmentModules` instead use
-`repository-sync-monorepo-test-identities`. The manual Terraform publisher
-uses the same group.
-The key is independent of branch and repository naming prefix. The existing
-workflow-wide `repository-sync` concurrency group is retained. No custom
+The Terraform publisher uses `repository-sync-state-<moduleId>` for the same
+lock as the standalone or migrated repository worker.
+The key is independent of branch and repository naming prefix. No custom
 run/job polling or additional Actions token is required.
 
 The initialized backend must match all five configured identity/storage

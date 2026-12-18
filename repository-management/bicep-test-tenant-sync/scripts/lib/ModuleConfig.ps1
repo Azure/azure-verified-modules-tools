@@ -6,47 +6,80 @@ function Get-AvmBicepModuleIdentityName {
     return Get-AvmTestIdentityName -ModulePath $ModulePath
 }
 
+function ConvertTo-AvmBicepModuleGroupPath {
+    param([Parameter(Mandatory)] [string] $Path, [switch] $ToSource)
+
+    if ($ToSource) {
+        if (-not $Path.StartsWith('bp/', [StringComparison]::Ordinal)) {
+            throw [ArgumentException]::new("Invalid Bicep module selector '$Path'; use bp/ for configuration.")
+        }
+        return 'avm/' + $Path.Substring(3)
+    }
+    Assert-AvmBicepModulePath -Path $Path
+    return 'bp/' + $Path.Substring(4)
+}
+
 function Get-AvmBicepModulePath {
     [CmdletBinding()]
     [OutputType([string[]])]
     param([Parameter(Mandatory)] [string] $BicepRoot)
 
-    $root = Get-Item -LiteralPath $BicepRoot -ErrorAction Stop
+    $paths = Get-AvmMonorepoModuleMetadataPath -RepositoryRoot $BicepRoot -ModuleRoot avm
+    foreach ($path in $paths) { Assert-AvmBicepModulePath -Path $path }
+    return ,$paths
+}
+
+function Get-AvmMonorepoModuleMetadataPath {
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [Parameter(Mandatory)] [string] $RepositoryRoot,
+        [Parameter(Mandatory)] [ValidateSet('avm', 'tf', IgnoreCase = $false)] [string] $ModuleRoot
+    )
+
+    $root = Get-Item -LiteralPath $RepositoryRoot -ErrorAction Stop
     if (-not $root.PSIsContainer -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw [System.IO.InvalidDataException]::new('Bicep discovery requires a real source directory, not a link.')
+        throw [System.IO.InvalidDataException]::new('Module discovery requires a real source directory, not a link.')
     }
-    $avmDirectory = Get-Item -LiteralPath (Join-Path $root.FullName 'avm') -ErrorAction Stop
-    if (-not $avmDirectory.PSIsContainer -or ($avmDirectory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw [System.IO.InvalidDataException]::new('The Bicep module inventory must not be a directory link.')
+    $moduleDirectory = Get-Item -LiteralPath (Join-Path $root.FullName $ModuleRoot) -ErrorAction Stop
+    if (-not $moduleDirectory.PSIsContainer -or ($moduleDirectory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw [System.IO.InvalidDataException]::new('The module inventory must not be a directory link.')
     }
     $paths = [System.Collections.Generic.List[string]]::new()
-    foreach ($kind in @('res', 'ptn', 'utl')) {
-        $kindPath = Join-Path $avmDirectory.FullName $kind
+    $kinds = if ($ModuleRoot -ceq 'avm') { @('res', 'ptn', 'utl') } else {
+        @(Get-ChildItem -LiteralPath $moduleDirectory.FullName -Directory -Force -ErrorAction Stop |
+            Where-Object Name -CIn @('res', 'ptn', 'utl') | ForEach-Object Name)
+    }
+    foreach ($kind in $kinds) {
+        $kindPath = Join-Path $moduleDirectory.FullName $kind
         $kindDirectory = Get-Item -LiteralPath $kindPath -ErrorAction Stop
         if (-not $kindDirectory.PSIsContainer -or ($kindDirectory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw [System.IO.InvalidDataException]::new('The Bicep source inventory is incomplete or contains directory links.')
+            throw [System.IO.InvalidDataException]::new('The module source inventory is incomplete or contains directory links.')
         }
-        foreach ($namespace in @(Get-ChildItem -LiteralPath $kindPath -Directory -Force -ErrorAction Stop)) {
-            if ($namespace.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                throw [System.IO.InvalidDataException]::new('Bicep namespaces must not be directory links.')
-            }
-            foreach ($module in @(Get-ChildItem -LiteralPath $namespace.FullName -Directory -Force -ErrorAction Stop)) {
-                if ($module.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                    throw [System.IO.InvalidDataException]::new('Bicep modules must not be directory links.')
+        $directories = @(Get-ChildItem -LiteralPath $kindPath -Directory -Force -ErrorAction Stop)
+        if ($ModuleRoot -ceq 'avm' -or $kind -ceq 'res') {
+            $directories = @(foreach ($namespace in $directories) {
+                if ($namespace.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                    throw [System.IO.InvalidDataException]::new('Module namespaces must not be directory links.')
                 }
-                $main = Join-Path $module.FullName 'main.bicep'
-                if (-not (Test-Path -LiteralPath $main -PathType Leaf)) { continue }
-                if ((Get-Item -LiteralPath $main).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                    throw [System.IO.InvalidDataException]::new('Bicep module entry points must not be links.')
-                }
-                $path = "avm/$kind/$($namespace.Name)/$($module.Name)"
-                Assert-AvmBicepModulePath -Path $path
-                $paths.Add($path)
+                Get-ChildItem -LiteralPath $namespace.FullName -Directory -Force -ErrorAction Stop
+            })
+        }
+        foreach ($module in $directories) {
+            if ($module.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw [System.IO.InvalidDataException]::new('Module directories must not be links.')
             }
+            $metadata = Join-Path $module.FullName 'metadata.json'
+            if (-not (Test-Path -LiteralPath $metadata -PathType Leaf)) { continue }
+            if ((Get-Item -LiteralPath $metadata -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw [System.IO.InvalidDataException]::new('Module metadata must not be links.')
+            }
+            $path = [IO.Path]::GetRelativePath($root.FullName, $module.FullName).Replace('\', '/')
+            $paths.Add($path)
         }
     }
     if ($paths.Count -eq 0) {
-        throw [System.IO.InvalidDataException]::new('Bicep identity discovery returned no source-backed root modules.')
+        throw [System.IO.InvalidDataException]::new('Identity discovery returned no source-backed root modules.')
     }
     return ,([string[]]@($paths | Sort-Object -CaseSensitive))
 }
@@ -55,7 +88,9 @@ function Assert-AvmBicepSourceInventory {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $BicepRoot,
-        [Parameter(Mandatory)] [string[]] $MainModulePaths
+        [Parameter(Mandatory)] [string[]] $MainModulePaths,
+        [ValidateSet('Azure/bicep-registry-modules', 'Azure/avm', IgnoreCase = $false)]
+        [string] $Repository = 'Azure/bicep-registry-modules'
     )
 
     $root = (Get-Item -LiteralPath $BicepRoot -ErrorAction Stop).FullName
@@ -65,26 +100,34 @@ function Assert-AvmBicepSourceInventory {
         throw [System.InvalidOperationException]::new('Bicep source inventory must be the root of its own Git checkout.')
     }
     $head = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('rev-parse', 'HEAD') -ReadOnly
-    $branch = Invoke-RepositoryGitHubApi -Endpoint 'repos/Azure/bicep-registry-modules/git/ref/heads/main'
-    if ($head -cnotmatch '^[0-9a-f]{40}$' -or $branch.ref -cne 'refs/heads/main' -or
-        $branch.object.type -cne 'commit' -or $branch.object.sha -cne $head) {
-        throw [System.InvalidOperationException]::new('Bicep source inventory must match the current trusted main commit.')
+    $branchMatches = if ($Repository -ceq 'Azure/avm') {
+        $branch = Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/branches/main"
+        $branch.name -ceq 'main' -and $branch.protected -ceq $true -and $branch.commit.sha -ceq $head
+    }
+    else {
+        $branch = Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/git/ref/heads/main"
+        $branch.ref -ceq 'refs/heads/main' -and $branch.object.type -ceq 'commit' -and $branch.object.sha -ceq $head
+    }
+    if ($head -cnotmatch '^[0-9a-f]{40}$' -or -not $branchMatches) {
+        throw [System.InvalidOperationException]::new('Monorepo source inventory must match the current trusted main commit.')
     }
 
-    $tree = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('ls-tree', '-r', '--name-only', 'HEAD', '--', 'avm') -ReadOnly
+    $moduleRoot = if ($Repository -ceq 'Azure/avm') { 'tf' } else { 'avm' }
+    $pathPattern = if ($moduleRoot -ceq 'tf') { 'tf/(?:res/[^/]+/[^/]+|(?:ptn|utl)/[^/]+)' } else { 'avm/(?:res|ptn|utl)/[^/]+/[^/]+' }
+    $tree = Invoke-RepositoryGit -WorkingDirectory $root -Arguments @('ls-tree', '-r', $head, '--', $moduleRoot) -ReadOnly
     $tracked = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($file in ($tree -split '\r?\n')) {
-        $match = [regex]::Match($file, '\A(avm/(?:res|ptn|utl)/[^/]+/[^/]+)/main\.bicep\z')
+        $match = [regex]::Match($file, "\A100(?:644|755) blob [0-9a-f]{40}\t($pathPattern)/metadata\.json\z")
         if ($match.Success) {
             $path = $match.Groups[1].Value
-            Assert-AvmBicepModulePath -Path $path
+            $null = Get-AvmTestIdentityName -ModulePath $path
             if (-not $tracked.Add($path)) {
                 throw [System.InvalidOperationException]::new('Bicep Git inventory contains duplicate module paths.')
             }
         }
     }
     $discovered = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($path in (Get-AvmBicepModulePath -BicepRoot $root)) { $null = $discovered.Add($path) }
+    foreach ($path in (Get-AvmMonorepoModuleMetadataPath -RepositoryRoot $root -ModuleRoot $moduleRoot)) { $null = $discovered.Add($path) }
     if ($tracked.Count -eq 0 -or -not $tracked.SetEquals($discovered) -or
         -not $tracked.SetEquals([string[]]$MainModulePaths)) {
         throw [System.InvalidOperationException]::new('Bicep source inventory does not match the complete trusted Git tree.')
@@ -92,26 +135,40 @@ function Assert-AvmBicepSourceInventory {
 }
 
 function Get-AvmBicepOpenPullRequestModuleNumbers {
+    param(
+        [Parameter(Mandatory)] [string[]] $MainModulePaths,
+        [Parameter(Mandatory)] [string] $RepositoryId,
+        [string] $Repository = 'Azure/bicep-registry-modules'
+    )
+
+    Get-AvmOpenPullRequestModuleNumbers -Repository $Repository `
+        -RepositoryId $RepositoryId -MainModulePaths $MainModulePaths
+}
+
+function Get-AvmOpenPullRequestModuleNumbers {
     [CmdletBinding()]
     [OutputType([System.Collections.IDictionary])]
     param(
+        [Parameter(Mandatory)] [ValidateSet('Azure/bicep-registry-modules', 'Azure/avm', IgnoreCase = $false)] [string] $Repository,
         [Parameter(Mandatory)] [string[]] $MainModulePaths,
         [Parameter(Mandatory)] [ValidatePattern('^[1-9][0-9]*$')] [string] $RepositoryId
     )
 
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
-    $mainModules = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($path in $MainModulePaths) {
-        Assert-AvmBicepModulePath -Path $path
-        $null = $mainModules.Add($path)
+    $segment = '[a-z0-9]+(?:-[a-z0-9]+)*'
+    $pattern = if ($Repository -ceq 'Azure/avm') {
+        "\A(tf/(?:res/$segment/$segment|(?:ptn|utl)/$segment))/metadata\.json\z"
     }
+    else { "\A(avm/(?:res|ptn|utl)/$segment/$segment)/metadata\.json\z" }
+    $mainModules = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($path in $MainModulePaths) { $null = $mainModules.Add($path) }
 
     $result = [ordered]@{}
     $seenPullRequests = [System.Collections.Generic.HashSet[int]]::new()
     $page = 1
     do {
-        $pullRequests = @(Invoke-RepositoryGitHubApi -Endpoint "repos/Azure/bicep-registry-modules/pulls?state=open&per_page=100&page=$page")
+        $pullRequests = @(Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/pulls?state=open&per_page=100&page=$page")
         if ($pullRequests.Count -gt 100) {
             throw [System.IO.InvalidDataException]::new('GitHub returned an oversized open pull-request page.')
         }
@@ -123,15 +180,15 @@ function Get-AvmBicepOpenPullRequestModuleNumbers {
                 $pullRequest.base -isnot [pscustomobject] -or
                 $pullRequest.base.repo -isnot [pscustomobject] -or
                 $pullRequest.head -isnot [pscustomobject] -or
-                $pullRequest.base.repo.full_name -cne 'Azure/bicep-registry-modules' -or
+                $pullRequest.base.repo.full_name -cne $Repository -or
                 [string]$pullRequest.base.repo.id -cne $RepositoryId) {
-                throw [System.IO.InvalidDataException]::new('GitHub returned an invalid or duplicate Bicep pull request.')
+                throw [System.IO.InvalidDataException]::new("GitHub returned an invalid or duplicate pull request for '$Repository'.")
             }
 
             $headRepository = $pullRequest.head.repo
             if ($null -eq $headRepository -or
                 $headRepository -isnot [pscustomobject] -or
-                $headRepository.full_name -cne 'Azure/bicep-registry-modules' -or
+                $headRepository.full_name -cne $Repository -or
                 [string]$headRepository.id -cne $RepositoryId -or
                 $headRepository.fork -ne $false) {
                 continue
@@ -142,16 +199,16 @@ function Get-AvmBicepOpenPullRequestModuleNumbers {
                 [string]::IsNullOrWhiteSpace($pullRequest.head.ref) -or
                 $pullRequest.base.sha -isnot [string] -or
                 $pullRequest.base.sha -cnotmatch '^[0-9a-f]{40}$') {
-                throw [System.IO.InvalidDataException]::new('GitHub returned incomplete Bicep pull-request metadata.')
+                throw [System.IO.InvalidDataException]::new("GitHub returned incomplete pull-request metadata for '$Repository'.")
             }
 
-            $detailEndpoint = "repos/Azure/bicep-registry-modules/pulls/$($pullRequest.number)"
+            $detailEndpoint = "repos/$Repository/pulls/$($pullRequest.number)"
             $detailsBefore = Invoke-RepositoryGitHubApi -Endpoint $detailEndpoint
             $files = [System.Collections.Generic.List[object]]::new()
             $seenFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
             $filePage = 1
             do {
-                $batch = @(Invoke-RepositoryGitHubApi -Endpoint "repos/Azure/bicep-registry-modules/pulls/$($pullRequest.number)/files?per_page=100&page=$filePage")
+                $batch = @(Invoke-RepositoryGitHubApi -Endpoint "$detailEndpoint/files?per_page=100&page=$filePage")
                 if ($batch.Count -gt 100) {
                     throw [System.IO.InvalidDataException]::new('GitHub returned an oversized pull-request file page.')
                 }
@@ -186,14 +243,25 @@ function Get-AvmBicepOpenPullRequestModuleNumbers {
                     throw [System.IO.InvalidDataException]::new('GitHub returned incomplete pull-request file list or changed pull-request metadata.')
                 }
             }
+            $headTree = $null
             foreach ($file in $files) {
-                $match = [regex]::Match(
-                    $file.filename,
-                    '\A(avm/(?:res|ptn|utl)/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*)/main\.bicep\z'
-                )
+                $match = [regex]::Match($file.filename, $pattern)
                 if ($file.status -cne 'added' -or -not $match.Success) { continue }
                 $modulePath = $match.Groups[1].Value
                 if ($mainModules.Contains($modulePath)) { continue }
+                if ($null -eq $headTree) {
+                    $response = Invoke-RepositoryGitHubApi -Endpoint "repos/$Repository/git/trees/$($pullRequest.head.sha)?recursive=1"
+                    if ($response.truncated -ne $false -or $response.tree -isnot [System.Collections.IList]) {
+                        throw [System.IO.InvalidDataException]::new('GitHub returned an incomplete pull-request head tree.')
+                    }
+                    $headTree = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                    foreach ($entry in $response.tree) {
+                        if ($entry.type -ceq 'blob' -and $entry.mode -cin @('100644', '100755')) {
+                            $null = $headTree.Add($entry.path)
+                        }
+                    }
+                }
+                if (-not $headTree.Contains($file.filename)) { continue }
                 if (-not $result.Contains($modulePath)) { $result[$modulePath] = [System.Collections.Generic.List[string]]::new() }
                 $result[$modulePath].Add([string]$pullRequest.number)
             }
@@ -216,51 +284,45 @@ function Resolve-AvmBicepModuleSettings {
     )
 
     if ($ModulePaths.Count -eq 0 -or
-        $Configuration['moduleGroups'] -isnot [System.Collections.IList] -or $Configuration['moduleGroups'].Count -eq 0) {
-        throw [System.ArgumentException]::new('Bicep configuration requires moduleGroups and a nonempty module inventory.')
+        $Configuration['repositoryGroups'] -isnot [System.Collections.IList] -or $Configuration['repositoryGroups'].Count -eq 0) {
+        throw [System.ArgumentException]::new('Bicep configuration requires repositoryGroups and a nonempty module inventory.')
     }
-    $groups = @($Configuration['moduleGroups'])
+    $groups = @($Configuration['repositoryGroups'])
     foreach ($entry in $groups) {
         $group = ConvertTo-AvmSettingDictionary -Value $entry
-        if (@($group.Keys | Where-Object { $_ -cnotin @('name', 'order', 'modules', 'entraGroups', 'testTenant', 'existingIdentity') }).Count -gt 0) {
+        if (-not $group.Contains('modules') -and $group.Contains('repositories')) { continue }
+        if ((-not $group.Contains('repositories') -or $group['repositories'].Count -eq 0) -and
+            @($group.Keys | Where-Object { $_ -cnotin @('name', 'order', 'repositories', 'modules', 'entraGroups', 'testTenant', 'existingIdentity', 'azureLocalEnvironment') }).Count -gt 0) {
             throw [System.ArgumentException]::new('Bicep module groups contain unsupported settings.')
         }
         if ($group.Contains('existingIdentity')) {
             $null = ConvertTo-AvmExistingIdentitySetting -Value $group['existingIdentity']
         }
         foreach ($selector in @($group['modules'])) {
-            if ($selector -ceq '*') { continue }
-            Assert-AvmBicepModulePath -Path $selector
+            if ($selector -cin @('bp/*', 'tf/*')) { continue }
+            if ($selector -cmatch '^tf/(?:res/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*|(?:ptn|utl)/[a-z0-9]+(?:-[a-z0-9]+)*)$') { continue }
+            Assert-AvmBicepModulePath -Path (ConvertTo-AvmBicepModuleGroupPath -Path $selector -ToSource)
         }
     }
     $result = [ordered]@{}
     $identityNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($path in @($ModulePaths | Sort-Object -CaseSensitive)) {
-        Assert-AvmBicepModulePath -Path $path
-        if ($result.Contains($path) -or -not $identityNames.Add((Get-AvmBicepModuleIdentityName -ModulePath $path))) {
-            throw [System.ArgumentException]::new('Bicep module paths and generated identity names must be unique.')
+        if ($result.Contains($path) -or -not $identityNames.Add((Get-AvmTestIdentityName -ModulePath $path))) {
+            throw [System.ArgumentException]::new('Monorepo module paths and generated identity names must be unique.')
         }
-        if ((Resolve-AvmGroupTestTenant -Groups $groups -SelectorProperty 'modules' -Item $path) -cne 'bami') {
-            throw [System.ArgumentException]::new('Every Bicep module identity must select the BAMI test tenant.')
+        $selectorPath = if ($path.StartsWith('tf/', [StringComparison]::Ordinal)) { $path } else {
+            ConvertTo-AvmBicepModuleGroupPath -Path $path
         }
-        $result[$path] = Resolve-AvmGroupEntraGroups -Groups $groups -SelectorProperty 'modules' -Item $path
+        if ((Resolve-AvmGroupTestTenant -Groups $groups -SelectorProperty 'modules' -Item $selectorPath) -cne 'bami') {
+            throw [System.ArgumentException]::new('Every monorepo module identity must select the BAMI test tenant.')
+        }
+        $azureLocal = Resolve-AvmGroupAzureLocalEnvironment -Groups $groups -SelectorProperty modules -Item $selectorPath
+        if ($path -clike 'tf/*' -and $null -ne $azureLocal) {
+            throw [ArgumentException]::new("Terraform monorepo identities do not yet support azureLocalEnvironment for '$path'.")
+        }
+        $result[$path] = Resolve-AvmGroupEntraGroups -Groups $groups -SelectorProperty 'modules' -Item $selectorPath
     }
     return $result
-}
-
-function Resolve-AvmBicepModuleJobWorkflowPath {
-    [CmdletBinding()]
-    [OutputType([string])]
-    param([Parameter(Mandatory)] [System.Collections.IDictionary] $Configuration)
-
-    $path = $Configuration['moduleJobWorkflowPath']
-    if ($path -isnot [string] -or
-        $path -cnotmatch '^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9][A-Za-z0-9_.-]*\.ya?ml$') {
-        throw [System.ArgumentException]::new(
-            'Bicep configuration requires moduleJobWorkflowPath in owner/repository/.github/workflows/name.yml form without a Git ref.'
-        )
-    }
-    return $path
 }
 
 function Resolve-AvmBicepModuleExistingIdentities {
@@ -271,11 +333,18 @@ function Resolve-AvmBicepModuleExistingIdentities {
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Configuration
     )
 
-    $groups = @($Configuration['moduleGroups'])
+    $groups = @($Configuration['repositoryGroups'])
     $result = [ordered]@{}
     foreach ($path in @($ModulePaths | Sort-Object -CaseSensitive)) {
-        $identity = Resolve-AvmGroupExistingIdentity -Groups $groups -SelectorProperty 'modules' -Item $path
-        if ($null -ne $identity) { $result[$path] = $identity }
+        $terraform = $path.StartsWith('tf/', [StringComparison]::Ordinal)
+        $selectorPath = if ($terraform) { $path } else { ConvertTo-AvmBicepModuleGroupPath -Path $path }
+        $identity = Resolve-AvmGroupExistingIdentity -Groups $groups -SelectorProperty modules -Item $selectorPath
+        if ($null -ne $identity) {
+            if ($terraform) {
+                throw [ArgumentException]::new('Terraform monorepo identities must be dedicated to their paths; existingIdentity is not supported.')
+            }
+            $result[$path] = $identity
+        }
     }
     return $result
 }
@@ -308,12 +377,14 @@ function Resolve-AvmBicepExistingIdentityClientIds {
     )
 
     $paths = @(
-        foreach ($entry in $Configuration['moduleGroups']) {
+        foreach ($entry in $Configuration['repositoryGroups']) {
             $group = ConvertTo-AvmSettingDictionary -Value $entry
-            if ($group.Contains('existingIdentity')) {
+            if ($group.Contains('existingIdentity') -and $group.Contains('modules')) {
                 foreach ($path in $group['modules']) {
-                    Assert-AvmBicepModulePath -Path $path
-                    $path
+                    if (-not $path.StartsWith('bp/', [StringComparison]::Ordinal)) { continue }
+                    $sourcePath = ConvertTo-AvmBicepModuleGroupPath -Path $path -ToSource
+                    Assert-AvmBicepModulePath -Path $sourcePath
+                    $sourcePath
                 }
             }
         }
@@ -421,10 +492,37 @@ function ConvertTo-AvmBicepIdentityMapping {
         }
         $mapping[$path] = $identity['client_id']
     }
-    $null = ConvertTo-AvmBicepModuleClientIdJson -ClientIds $mapping `
-        -ForbiddenClientIds @($settings.TEST_BAMI_CONTROLLER_CLIENT_ID, $settings.TEST_BAMI_BICEP_CLIENT_ID) `
-        -ExistingIdentityClientIds $existingClients
+    $null = ConvertTo-AvmMonorepoIdentityMappingJson -ClientIds $mapping -Settings $settings -ExistingClients $existingClients
     return $mapping
+}
+
+function ConvertTo-AvmMonorepoIdentityMappingJson {
+    param(
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $ClientIds,
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Settings,
+        [System.Collections.IDictionary] $ExistingClients = @{}
+    )
+
+    $forbidden = @($Settings.TEST_BAMI_CONTROLLER_CLIENT_ID, $Settings.TEST_BAMI_BICEP_CLIENT_ID)
+    if (@($ClientIds.Keys | Where-Object { $_ -clike 'tf/*' }).Count -eq 0) {
+        return ConvertTo-AvmBicepModuleClientIdJson -ClientIds $ClientIds `
+            -ForbiddenClientIds $forbidden -ExistingIdentityClientIds $ExistingClients
+    }
+    $ids = [Collections.Generic.HashSet[guid]]::new()
+    foreach ($path in $ClientIds.Keys) {
+        $id = [guid]::Empty
+        if ($path -cnotlike 'tf/*' -or $ClientIds[$path] -isnot [string] -or
+            -not [guid]::TryParseExact($ClientIds[$path], 'D', [ref]$id) -or $id -eq [guid]::Empty -or
+            $id.ToString() -in $forbidden -or -not $ids.Add($id)) {
+            throw [IO.InvalidDataException]::new('Terraform module client IDs must be valid, unique and dedicated.')
+        }
+        $null = Get-AvmTestIdentityName -ModulePath $path
+    }
+    $json = ConvertTo-Json -InputObject $ClientIds -Compress
+    if ([Text.Encoding]::UTF8.GetByteCount($json) -gt 48KB) {
+        throw [IO.InvalidDataException]::new('The module mapping exceeds the 48 KB Actions variable limit.')
+    }
+    return $json
 }
 
 function Resolve-AvmBicepSyncRunContext {
@@ -435,7 +533,7 @@ function Resolve-AvmBicepSyncRunContext {
     $branchRun = $env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch' -and
         $env:GITHUB_REF -cmatch '^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*$'
     $mainRun = $env:GITHUB_REF -ceq 'refs/heads/main'
-    $workflow = "Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@$($env:GITHUB_REF)"
+    $workflow = "Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@$($env:GITHUB_REF)"
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne 'Azure/azure-verified-modules-tools' -or
         (-not $mainRun -and -not $branchRun) -or $env:GITHUB_WORKFLOW_REF -cne $workflow) {
         throw [System.InvalidOperationException]::new(
@@ -445,6 +543,40 @@ function Resolve-AvmBicepSyncRunContext {
     return [pscustomobject]@{
         WorkflowRef = $workflow
         IsManualBranch = $branchRun -and -not $mainRun
+    }
+}
+
+function Assert-AvmTerraformMonorepoApplyContext {
+    $run = Resolve-AvmBicepSyncRunContext
+    if ($run.IsManualBranch -or $env:GITHUB_REF_PROTECTED -cne 'true' -or
+        $env:GITHUB_EVENT_NAME -cnotin @('schedule', 'workflow_dispatch')) {
+        throw [InvalidOperationException]::new('Terraform monorepo identity apply requires a scheduled or dispatched reconciliation on protected Tools main.')
+    }
+}
+
+function Assert-AvmTerraformMonorepoCutoverDrained {
+    param([Parameter(Mandatory)] [ValidatePattern('^[0-9a-f]{40}$')] [string] $Revision)
+
+    foreach ($workflow in 'repository-management-sync.yml', 'terraform-publish.yml') {
+        foreach ($status in 'queued', 'in_progress', 'requested', 'waiting', 'pending') {
+            for ($page = 1; ; $page++) {
+                $endpoint = "repos/Azure/azure-verified-modules-tools/actions/workflows/$workflow/runs?status=$status&per_page=100&page=$page"
+                $result = Invoke-RepositoryGitHubApi -Endpoint $endpoint
+                if ($result.workflow_runs -isnot [array]) {
+                    throw [InvalidOperationException]::new("GitHub did not return a workflow run list for $workflow ($status).")
+                }
+                foreach ($run in $result.workflow_runs) {
+                    if ($run.head_sha -cne $Revision) {
+                        throw [InvalidOperationException]::new(
+                            "$workflow has an active run from a different Tools revision (run $($run.id), $status). Drain it before applying Terraform monorepo identities.")
+                    }
+                }
+                if ($result.workflow_runs.Count -lt 100) { break }
+                if ($page -eq 10) {
+                    throw [InvalidOperationException]::new("Cannot verify all active $workflow runs within the GitHub search limit.")
+                }
+            }
+        }
     }
 }
 
@@ -458,7 +590,7 @@ function Get-AvmBicepIdentityPublicationContext {
         $env:GITHUB_REPOSITORY_ID -cnotmatch '^[1-9][0-9]*$' -or
         $env:GITHUB_RUN_ID -cnotmatch '^[1-9][0-9]*$' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]*$' -or
         $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$') {
-        throw [System.InvalidOperationException]::new('Identity rename publication requires the current trusted Bicep Sync run and attempt.')
+        throw [System.InvalidOperationException]::new('Identity rename publication requires the current trusted monorepo identities run and attempt.')
     }
     return [ordered]@{
         repositoryId = $env:GITHUB_REPOSITORY_ID

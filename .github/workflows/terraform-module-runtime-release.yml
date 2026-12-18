@@ -76,8 +76,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
           $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
-          if ($capabilities.TerraformMonorepoRelease -ne 7) {
-              throw 'Tag-only releases require Avm.Authoring with TerraformMonorepoRelease = 7.'
+          if ($capabilities.TerraformMonorepoRelease -ne 8) {
+              throw 'Metadata-aware Terraform releases require Avm.Authoring with TerraformMonorepoRelease = 8. Publish the compatible Avm.Authoring package before using this workflow.'
           }
           if ($capabilities['TerraformMonorepoReleaseNotes'] -ne 1) {
               throw 'GitHub release notes require Avm.Authoring with TerraformMonorepoReleaseNotes = 1.'
@@ -113,5 +113,5 @@ jobs:
               return;
             }
             await github.rest.repos.createRelease({
-              ...repo, tag_name: tag, name: tag, body, make_latest: 'false'
+              ...repo, tag_name: tag, name: tag, body, make_latest: 'true'
             });

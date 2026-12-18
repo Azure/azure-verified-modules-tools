@@ -1,8 +1,8 @@
 # Bicep test identities
 
-The existing [Bicep Sync workflow](../../.github/workflows/repository-management-bicep-sync.yml)
-provisions one dedicated user-assigned managed identity per source-backed
-root Bicep module. It discovers `avm/{res,ptn,utl}/{namespace}/{module}/main.bicep`
+The [Monorepo Identities workflow](../../.github/workflows/repository-management-monorepo-identities.yml)
+currently provisions Bicep identities only. It creates one dedicated user-assigned managed identity per source-backed
+root Bicep module. It discovers `avm/{res,ptn,utl}/{namespace}/{module}/metadata.json`
 from the registry's trusted `main` checkout, including roots without their own
 workflow. It also inventories all open same-repository pull requests and
 provisions identities for added module roots not yet present on `main`; fork
@@ -19,13 +19,11 @@ state-only identity and resolves the BAMI control plus shared variables from
 job can request OpenID Connect (OIDC) tokens; the mapping publisher uses a
 separate, target-scoped Actions Variables write token.
 
-Preview identities receive federation only for the matching
-`refs/pull/<number>/merge` module workflow. Multiple open
-pull requests adding the same module share one identity. When the last
+Preview and main identities use the same registry environment federation.
+Multiple open pull requests adding the same module share one identity. When the last
 qualifying pull request closes without merging, the next successful scheduled
 or manual sync removes its identity and federation, then removes only its
-verified client-ID mapping entry. A merged module keeps its identity and
-promotes it to the trusted `main` workflow.
+verified client-ID mapping entry. A merged module keeps its identity and federation.
 
 When a module is removed from `main`, sync verifies the checkout against the
 current Git tree, then removes its dedicated identity, federation and verified
@@ -43,14 +41,17 @@ The existing canonical-path limit remains 68 characters; identity names retain
 the repository's 90-character bound. These are repository policies, not Azure's
 absolute limits: Azure allows [3-128 identity name characters](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/resource-name-rules#microsoftmanagedidentity)
 and [3-120 federated credential name characters](https://learn.microsoft.com/en-us/azure/templates/microsoft.managedidentity/userassignedidentities/federatedidentitycredentials).
-Terraform checks complete credential names, including the `module-` and
-`registry-` discriminators.
+Terraform checks complete credential names, including their federation suffixes.
 
 ## Group configuration
 
-[`bicep-config/config.json`](../bicep-config/config.json) mirrors Terraform's
-ordered group structure using `moduleGroups[].modules` selectors and flat
-`entraGroups` arrays. Selectors are exact canonical module paths or `*`.
+[`repository-config/config.json`](../repository-config/config.json) uses the
+shared `repositoryGroups[].modules` selectors and flat
+`entraGroups` arrays. Use `bp/*` or an exact `bp/` path for Bicep, and `tf/*`
+or an exact `tf/` path for Terraform. The Bicep prefix applies only to
+configuration; identity names, state and client-ID keys still use `avm/`.
+The `repositories` array targets standalone repositories independently of module
+selectors. Set it to `[]` for groups that only select module folders.
 Matching group lists accumulate and deduplicate; a later match cannot replace
 the defaults. New modules inherit Directory Readers and conditional Owner
 through `avm-test-entra-readers` and `avm-test-management-group-owners`.
@@ -136,9 +137,8 @@ fails those fixtures without falling back to a previous scope.
 
 To share the bootstrap identity, use a separate module group with the same
 `existingIdentity` and `manageEntraGroups: false`. The original group remains
-the only Entra membership and registry credential owner. Each secondary
-module adds an exact main workflow credential with a name derived from its
-module path. Publish shared client IDs only after the registry's workflow
+the only Entra membership and registry credential owner. Secondary modules
+use the owner's registry federation without adding credentials. Publish shared client IDs only after the registry's workflow
 pin and Authoring package both support them.
 
 The plan guard rejects foreign state, unrelated identity deletion or replacement, direct
@@ -175,7 +175,7 @@ remain intact. Saved plan files, machine-readable plan/output JSON and raw
 state remain private. Before each plan and saved-plan apply, the identity job
 checks the exact state blob. A held lease is broken once, conditional on its
 observed ETag, and must be verified released before Terraform starts. The
-preflight requires the configured state backend identity and exact Bicep Sync
+preflight requires the configured state backend identity and exact Monorepo Identities
 workflow. Failures or uncertainty stop the operation; Terraform lock metadata
 and state contents are never downloaded or rewritten by the lock preflight,
 and native operations are not retried.
@@ -226,18 +226,20 @@ identity replacement changes client IDs and invalidates the old federation.
 
 Registry and Tools use `include_claim_keys` in this order:
 `repository_owner_id`, `repository_id`, `context`. Neither workflow claim is
-included. The producer adds one `<identity>-fic-r-avm-validation` credential
-per module for the registry's current subject:
+included. The producer keeps `<identity>-fic-rw-avm-validation`, which uses the
+registry's current subject:
 
 ```text
 repository_owner_id:{Azure ID}:repository_id:{registry ID}:environment:avm-validation
 ```
 
 The issuer remains `https://token.actions.githubusercontent.com`, and the sole
-audience is `api://AzureADTokenExchange`. The flexible credential matches this
-exact subject plus the immutable owner and repository IDs; it needs no GitHub
-subject change or tools-SHA-bound credential. Future workflow restrictions are
-a separate change.
+audience is `api://AzureADTokenExchange`. The credential also checks
+`job_workflow_ref` against
+`Azure/azure-verified-modules-tools/.github/workflows/bicep-module-*.yml@*`.
+This needs no change to the GitHub subject template. The broad
+`<identity>-fic-r-avm-validation` credential is deleted by reconciliation when
+the producer state no longer contains it.
 
 The same registry subject is accepted by every module identity. Strict workflow
 selection of `VALIDATE_MODULE_CLIENT_IDS` is therefore a code-level control,
@@ -246,32 +248,7 @@ select the canonical root's client for both Azure CLI and PowerShell; child
 modules share that entry. Existing opt-in labels and internal-fork controls
 remain unchanged, including generic pull-request runs.
 
-The `<identity>-fic-m-avm-validation` credential uses the flexible federation
-API. Its reusable workflow path comes from `bicep-config/config.json` without
-a Git ref; the `@*` pattern allows the caller's reviewed workflow pin while
-requiring that exact path:
-
-```text
-claims['sub'] matches 'repository_owner_id:{Azure ID}:repository_id:{registry ID}:environment:avm-validation:*'
-and claims['job_workflow_ref'] matches '{configured workflow path}@*'
-and claims['sub'] matches '*:workflow_ref:Azure/bicep-registry-modules/.github/workflows/*'
-and claims['sub'] matches '*:workflow_ref:*/.github/workflows/{module.path}.yml@refs/heads/main'
-and claims['repository_id'] eq '{registry ID}'
-```
-
-Every comparand remains within 128 characters. GitHub's caller `workflow_ref`
-has one repository followed by `.github/workflows/<filename>@<ref>`; workflow
-files cannot be nested below that directory. Both caller clauses must match
-the same final subject field: the first fixes the repository and directory,
-and the second fixes the complete filename and trusted `main` ref. Together
-they do not wildcard the caller filename. Inputs reject nested paths, wildcard
-filenames, other repositories and non-main caller refs. The subject binds both
-immutable owner and repository IDs, with the repository ID also checked as a
-separate claim to stay within Azure's five-clause limit. GitHub `workflow_ref`
-itself is not an
-[FFL-supported claim](https://learn.microsoft.com/entra/workload-id/workload-identities-flexible-federated-identity-credentials#issuer-urls-supported-claims-and-operators-by-platform),
-so caller matching stays in the customized subject instead of an unsupported
-raw-claim comparison.
+Reconciliation removes verified obsolete main and per-PR caller-ref credentials.
 
 The distinct `<identity>-fic-v-avm-validation` credential still binds the Tools
 repository ID, not the registry, and cannot substitute for registry

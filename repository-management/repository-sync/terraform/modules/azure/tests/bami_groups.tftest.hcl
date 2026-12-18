@@ -484,8 +484,8 @@ run "seed_legacy_bicep_identity" {
     github_repository_name              = "bicep-registry-modules"
     github_repository_id                = "447791597"
     github_repository_environment_names = ["avm-validation"]
-    github_workflow_ref                 = "Azure/bicep-registry-modules/.github/workflows/avm.res.fabric.capacity.yml@refs/heads/main"
-    github_job_workflow_path            = "Azure/bicep-registry-modules/.github/workflows/avm.template.module.deployment.yml"
+    github_module_federation_enabled    = false
+    bicep_registry_federation_enabled   = true
   }
 
   override_resource {
@@ -503,10 +503,9 @@ run "seed_legacy_bicep_identity" {
     }
   }
   override_resource {
-    target = azapi_resource.federated_credentials["module-avm-validation"]
+    target = azapi_resource.federated_credentials["bicep-registry-workflow"]
     values = {
-      name = "id-avm-bicep-avm-res-fabric-capacity-32f81a9a-module-avm-validation"
-      id   = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-avm-bicep-avm-res-fabric-capacity-32f81a9a/federatedIdentityCredentials/id-avm-bicep-avm-res-fabric-capacity-32f81a9a-module-avm-validation"
+      id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-avm-bicep-avm-res-fabric-capacity-32f81a9a/federatedIdentityCredentials/id-avm-bicep-avm-res-fabric-capacity-32f81a9a-fic-rw-avm-validation"
     }
   }
   override_resource {
@@ -528,14 +527,13 @@ run "rename_legacy_bicep_identity" {
     github_repository_name              = "bicep-registry-modules"
     github_repository_id                = "447791597"
     github_repository_environment_names = ["avm-validation"]
-    github_workflow_ref                 = "Azure/bicep-registry-modules/.github/workflows/avm.res.fabric.capacity.yml@refs/heads/main"
-    github_job_workflow_path            = "Azure/bicep-registry-modules/.github/workflows/avm.template.module.deployment.yml"
+    github_module_federation_enabled    = false
   }
 
   plan_options {
     replace = [
       azapi_resource.identity[0],
-      azapi_resource.federated_credentials["module-avm-validation"],
+      azapi_resource.federated_credentials["bicep-registry-workflow"],
       azapi_resource.federated_credentials["validation"],
       azuread_group_member.test_permissions["repository-readers"],
       azuread_group_member.test_permissions["repository-owners"]
@@ -561,11 +559,9 @@ run "rename_legacy_bicep_identity" {
     condition = (
       azapi_resource.identity[0].name == "id-test-bicep-avm-res-fabric-capacity" &&
       output.client_id == "10000000-0000-4000-8000-000000000006" &&
-      azapi_resource.federated_credentials["module-avm-validation"].name ==
-      "id-test-bicep-avm-res-fabric-capacity-fic-m-avm-validation" &&
-      azapi_resource.federated_credentials["bicep-registry"].body.properties.claimsMatchingExpression.value ==
-      "claims['sub'] matches 'repository_owner_id:6844498:repository_id:447791597:environment:avm-validation' and claims['repository_id'] eq '447791597' and claims['repository_owner_id'] eq '6844498'"
+      azapi_resource.federated_credentials["bicep-registry-workflow"].name ==
+      "id-test-bicep-avm-res-fabric-capacity-fic-rw-avm-validation"
     )
-    error_message = "Renaming must preserve staged caller-bound federation and add the current three-claim registry subject separately."
+    error_message = "Renaming must preserve only the restricted registry credential on the new identity."
   }
 }

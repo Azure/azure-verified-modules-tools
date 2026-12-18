@@ -95,7 +95,6 @@ function New-AvmTestBamiPlan {
         [string] $ClientId = '10000000-0000-4000-8000-000000000006',
         [string] $PrincipalId = '10000000-0000-4000-8000-000000000007',
         [string] $WorkflowRef,
-        [AllowEmptyCollection()] [string[]] $PullRequestNumbers = @(),
         [switch] $IncludeMainWorkflow = $true,
         [System.Collections.IDictionary] $IdentityTags = @{},
         [switch] $BicepRegistryFederation,
@@ -164,12 +163,14 @@ AND
     }
     $credentials = @(
         if ($BicepRegistryFederation) {
-            @{
-                Address = 'module.azure.azapi_resource.federated_credentials["bicep-registry"]'
-                Name = "$IdentityName-fic-r-avm-validation"
-                Expression = Get-AvmBamiFederationExpression `
-                    -SubjectPattern "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation" `
-                    -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositoryId
+            $registry = Get-AvmBicepRegistryFederation -IdentityName $IdentityName `
+                -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId
+            foreach ($key in $registry.Keys) {
+                @{
+                    Address = "module.azure.azapi_resource.federated_credentials[`"$key`"]"
+                    Name = $registry[$key].Name
+                    Expression = $registry[$key].Expression
+                }
             }
         }
         if ($IncludeMainWorkflow) {
@@ -179,17 +180,6 @@ AND
                     Name = "$IdentityName-fic-m-$environment"
                     Expression = Get-AvmBamiModuleFederationExpression -RepositoryOwnerId $RepositoryOwnerId `
                         -RepositoryId $RepositoryId -Environment $environment -JobWorkflowPath $JobWorkflowPath -WorkflowRef $WorkflowRef
-                }
-            }
-        }
-        foreach ($number in $PullRequestNumbers) {
-            $pullRequestWorkflowRef = [regex]::Replace($WorkflowRef, '@refs/heads/main$', "@refs/pull/$number/merge")
-            foreach ($environment in $Environments) {
-                @{
-                    Address = "module.azure.azapi_resource.federated_credentials[`"module-$environment-pr-$number`"]"
-                    Name = "$IdentityName-fic-m-$environment-pr-$number"
-                    Expression = Get-AvmBamiModuleFederationExpression -RepositoryOwnerId $RepositoryOwnerId `
-                        -RepositoryId $RepositoryId -Environment $environment -JobWorkflowPath $JobWorkflowPath -WorkflowRef $pullRequestWorkflowRef
                 }
             }
         }
@@ -309,7 +299,7 @@ AND
         $previous = New-AvmTestBamiPlan -KnownClient -IdentityName $PreviousIdentityName -ModuleAddress $ModuleAddress `
             -ClientId $PreviousClientId -PrincipalId $PreviousPrincipalId -GroupNames $GroupNames `
             -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositoryId -RepositorySyncRepositoryId $RepositorySyncRepositoryId `
-            -JobWorkflowPath $JobWorkflowPath -WorkflowRef $WorkflowRef -PullRequestNumbers $PullRequestNumbers `
+            -JobWorkflowPath $JobWorkflowPath -WorkflowRef $WorkflowRef `
             -IncludeMainWorkflow:$IncludeMainWorkflow -IdentityTags $IdentityTags -Environments $Environments -BicepRegistryFederation:$BicepRegistryFederation `
             -OwnerMigration:$OwnerMigration -LegacyMembershipMigration:$LegacyMembershipMigration -RemovedGroup $RemovedGroup
         foreach ($change in $changes) {
@@ -336,6 +326,62 @@ AND
                 address = $ModuleAddress
                 resources = @($resources | Where-Object { $_['mode'] -ceq 'data' })
             }) } }
+        }
+    }
+}
+
+function New-AvmTestRetiredBicepRegistryFederationChange {
+    param(
+        [Parameter(Mandatory)] [string] $ModuleAddress,
+        [Parameter(Mandatory)] [string] $IdentityName,
+        [Parameter(Mandatory)] [string] $IdentityId,
+        [string] $RepositoryId = '447791597',
+        [string] $RepositoryOwnerId = '6844498',
+        [switch] $Legacy
+    )
+
+    $expected = Get-AvmRetiredBicepRegistryFederation -IdentityName $IdentityName `
+        -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId
+    $name = if ($Legacy) { $expected.LegacyName } else { $expected.Name }
+    $properties = @{
+        audiences = @('api://AzureADTokenExchange')
+        issuer = 'https://token.actions.githubusercontent.com'
+    }
+    if ($Legacy) {
+        $properties['subject'] = "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation"
+    }
+    else {
+        $properties['claimsMatchingExpression'] = @{
+            languageVersion = 1
+            value = $expected.Expression
+        }
+    }
+    $address = if ($Legacy) {
+        "$ModuleAddress.azapi_resource.bicep_registry_federated_credential[0]"
+    }
+    else {
+        "$ModuleAddress.azapi_resource.federated_credentials[`"bicep-registry`"]"
+    }
+    return @{
+        address = $address
+        mode = 'managed'
+        type = 'azapi_resource'
+        provider_name = 'registry.terraform.io/azure/azapi'
+        change = @{
+            actions = @('delete')
+            after = $null
+            before = @{
+                type = if ($Legacy) {
+                    'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-07-31-preview'
+                }
+                else {
+                    'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2025-01-31-preview'
+                }
+                name = $name
+                parent_id = $IdentityId
+                id = "$IdentityId/federatedIdentityCredentials/$name"
+                body = @{ properties = $properties }
+            }
         }
     }
 }

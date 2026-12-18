@@ -554,57 +554,55 @@ Describe 'Bicep variable adapter uses Invoke-AvmProcess without exposing credent
 
 }
 
-Describe 'Bicep workflow isolation and trusted input boundary' {
+Describe 'Monorepo workflow isolation and trusted input boundary' {
     BeforeAll {
-        $script:workflow = (Get-Content -LiteralPath (Join-Path $script:root '.github' 'workflows' 'repository-management-bicep-sync.yml') -Raw).Replace("`r`n", "`n")
+        $script:workflow = (Get-Content -LiteralPath (Join-Path $script:root '.github' 'workflows' 'repository-management-monorepo-identities.yml') -Raw).Replace("`r`n", "`n")
         $script:identitiesJob = [regex]::Match($script:workflow, '(?ms)^  sync-module-identities:\n.*\z').Value
         $script:entry = Get-Content -LiteralPath (Join-Path $script:syncScripts 'Invoke-BicepTestTenantSync.ps1') -Raw
     }
 
-    It 'uses one identity job and no shared-variable publication job' {
-        $jobs = @([regex]::Matches($script:workflow, '(?m)^  ([a-z][a-z-]+):\n    name:') |
-            ForEach-Object { $_.Groups[1].Value })
-        $jobs | Should -Be @('sync-module-identities')
-        $script:workflow | Should -Not -Match 'sync-test-tenant-variables|BicepCodeownersSync|bicep-codeowners-sync'
-        $script:workflow | Should -Not -Match 'vars\.TEST_BAMI_|VALIDATE_TENANT_ID:|HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT:'
-    }
-
-    It 'retains the schedule and defaults manual runs to a non-applying plan' {
-        $script:workflow | Should -Match "(?m)^    - cron: '33 2-23/4 \* \* \*'$"
-        $script:workflow | Should -Match '(?m)^        default: true$'
-        $script:workflow | Should -Not -Match 'enable_test_tenant_sync|AVM_BAMI_TEST_TENANT_SYNC_ENABLED'
+    It 'uses the shared identity workflow for both ecosystems and retires the shared-variable writer' {
+        @([regex]::Matches($script:workflow, '(?m)^  ([a-z][a-z-]+):\n    name:') |
+            ForEach-Object { $_.Groups[1].Value }) | Should -Be @('sync-module-identities')
+        Test-Path -LiteralPath (Join-Path $script:root '.github' 'workflows' 'repository-management-bicep-sync.yml') |
+            Should -BeFalse
+        $script:workflow | Should -Match '"repository":"bicep-registry-modules"'
+        $script:workflow | Should -Match '"repository":"avm"'
+        $script:workflow | Should -Not -Match 'vars\.TEST_BAMI_|Publish-TerraformMonorepoTestVariables.ps1.*@options'
     }
 
     It 'reads and validates BAMI configuration before OIDC with two repo-scoped read tokens' {
-        $script:identitiesJob | Should -Match 'id: bami-avm-variables-token'
-        $script:identitiesJob | Should -Match 'id: bami-bicep-variables-token'
-        $script:identitiesJob | Should -Match 'id: bami-config'
-        $tokens = @([regex]::Matches($script:identitiesJob, '(?m)^          INPUT_PERMISSION-ACTIONS-VARIABLES: (read|write)$') |
+        $script:workflow | Should -Match 'id: bami-avm-variables-token'
+        $script:workflow | Should -Match 'id: bami-bicep-variables-token'
+        $script:workflow | Should -Match 'id: bami-config'
+        $tokens = @([regex]::Matches($script:workflow, '(?m)^          INPUT_PERMISSION-ACTIONS-VARIABLES: (read|write)$') |
             ForEach-Object { $_.Groups[1].Value })
-        $tokens | Should -Be @('read', 'read', 'write')
-        $script:identitiesJob | Should -Match '(?m)^          repositories: avm$'
-        $script:identitiesJob | Should -Match '(?m)^          repositories: bicep-registry-modules$'
-        $script:identitiesJob | Should -Match 'Resolve-BamiSyncConfig.ps1'
-        $script:identitiesJob.IndexOf('Resolve BAMI sync configuration') |
-            Should -BeLessThan $script:identitiesJob.IndexOf('Sign in with the BAMI controller')
+        $tokens | Should -Be @('read', 'read', 'write', 'write')
+        $script:workflow | Should -Match '(?m)^          repositories: avm$'
+        $script:workflow | Should -Match '(?m)^          repositories: bicep-registry-modules$'
+        $script:workflow.IndexOf('Resolve BAMI sync configuration') |
+            Should -BeLessThan $script:workflow.IndexOf('Sign in with the state backend identity')
+        $script:workflow.IndexOf('Resolve BAMI sync configuration') |
+            Should -BeLessThan $script:workflow.IndexOf('Sign in with the BAMI controller')
     }
 
-    It 'uses a write token only for the three module maps' {
-        $script:workflow | Should -Match '(?m)^          INPUT_PERMISSION-ACTIONS-VARIABLES: write$'
-        $script:identitiesJob | Should -Match 'GH_TOKEN: \$\{\{ steps\.variables-token\.outputs\.token \}\}'
+    It 'uses write tokens only for Terraform preflight and module map publication' {
+        $script:workflow | Should -Match "(?m)^        if: matrix.ecosystem == 'Terraform' && env.APPLY_IDENTITIES == 'true'$"
+        $script:workflow | Should -Match 'Publish-TerraformMonorepoTestVariables.ps1'
+        $script:workflow | Should -Match '\) -VerifyTarget'
+        $script:workflow | Should -Not -Match "Invoke-BicepTestTenantSync.ps1'\) -PlanOnly"
         $implementation = Get-Content -LiteralPath (Join-Path $script:syncScripts 'lib' 'GitHubVariables.ps1') -Raw
-        $implementation | Should -Match "'VALIDATE_MODULE_CLIENT_IDS'"
-        $implementation | Should -Match "'VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS'"
-        $implementation | Should -Match "'VALIDATE_MODULE_BILLING_SCOPES'"
+        foreach ($name in @(
+            'VALIDATE_MODULE_CLIENT_IDS',
+            'VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS',
+            'VALIDATE_MODULE_BILLING_SCOPES'
+        )) {
+            $implementation | Should -Match ([regex]::Escape("'$name'"))
+        }
         $implementation | Should -Not -Match "'VALIDATE_TENANT_ID'|'VALIDATE_CLIENT_ID'|'VALIDATE_SUBSCRIPTION_IDS'|'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT'"
     }
 
-    It 'publishes mappings only after the successful identity apply' {
-        $script:identitiesJob | Should -Match '(?m)^      id-token: write'
-        $script:identitiesJob | Should -Match "'Invoke-BicepModuleIdentitySync.ps1'"
-        $script:identitiesJob | Should -Match '\-ModuleClientIdPath .* -Apply'
-        @([regex]::Matches($script:identitiesJob, "(?m)^        if: github.event_name != 'workflow_dispatch' \\|\\| !inputs.plan_only$")) |
-            Should -HaveCount 3
+    It 'uses resolved controller inputs for Bicep mapping validation after identity apply' {
         $mappingLogin = [regex]::Match(
             $script:identitiesJob,
             '(?ms)^      - name: Sign in with the BAMI controller for mapping validation\n.*?(?=^      - |\z)'
@@ -612,11 +610,13 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
         $mappingLogin | Should -Match 'tenant-id: \$\{\{ steps\.bami-config\.outputs\.tenant-id \}\}'
         $mappingLogin | Should -Match 'subscription-id: \$\{\{ steps\.bami-config\.outputs\.subscription-id \}\}'
         $mappingLogin | Should -Match 'client-id: \$\{\{ steps\.bami-config\.outputs\.client-id \}\}'
-        @([regex]::Matches($script:identitiesJob, '(?m)^\s+uses: azure/login@')) | Should -HaveCount 2
+        $script:identitiesJob.IndexOf('Provision dedicated module identities') |
+            Should -BeLessThan $script:identitiesJob.IndexOf('Create fresh target-scoped Variables token')
+        $script:identitiesJob | Should -Match 'steps\.publish-token\.outputs\.token'
     }
 
     It 'keeps the canonical selector, shared validation, and process boundaries' {
-        $script:entry | Should -Match "'repository-management' 'bicep-config' 'config.json'"
+        $script:entry | Should -Match "'repository-management' 'repository-config' 'config.json'"
         $script:entry | Should -Match 'Resolve-AvmBicepSubscriptionVendingBillingScopes'
         $script:entry | Should -Not -Match 'TEST_BAMI_MODULE_PATHS|/contents/|/secrets|gh secret|Invoke-WebRequest|Invoke-RestMethod'
         $implementation = Get-Content -LiteralPath (Join-Path $script:syncScripts 'lib' 'TestTenantSync.ps1') -Raw
@@ -624,12 +624,14 @@ Describe 'Bicep workflow isolation and trusted input boundary' {
         $implementation | Should -Not -Match 'Get-AvmHciImageReceiptStorageAccount|VALIDATE_TENANT_ID|VALIDATE_CLIENT_ID|VALIDATE_SUBSCRIPTION_IDS'
     }
 
-    It 'retains serialized writers and parses every changed PowerShell file as LF UTF-8' {
+    It 'retains serialized writers and parses changed scripts as LF UTF-8' {
         $script:workflow | Should -Match '(?m)^concurrency:\n  group: bicep-sync\n  cancel-in-progress: false$'
         foreach ($path in @(
             (Join-Path $script:syncScripts 'Invoke-BicepTestTenantSync.ps1'),
             (Join-Path $script:syncScripts 'lib' 'GitHubVariables.ps1'),
             (Join-Path $script:syncScripts 'lib' 'TestTenantSync.ps1'),
+            (Join-Path $script:syncScripts 'Publish-TerraformMonorepoTestVariables.ps1'),
+            (Join-Path $script:syncScripts 'lib' 'TerraformTestVariables.ps1'),
             (Join-Path $script:root 'repository-management' 'shared' 'TestTenant.ps1'),
             (Join-Path $script:root 'repository-management' 'shared' 'BamiSyncSettings.ps1'),
             (Join-Path $script:root 'repository-management' 'shared' 'Resolve-BamiSyncConfig.ps1'),

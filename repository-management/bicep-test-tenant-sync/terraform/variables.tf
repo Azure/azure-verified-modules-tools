@@ -5,9 +5,11 @@ variable "modules" {
   validation {
     condition = length(var.modules) > 0 && alltrue([
       for path, groups in var.modules :
+      var.github_repository_name == "avm" ?
+      can(regex("^tf/(res/[a-z0-9]+(-[a-z0-9]+)*/|(ptn|utl)/)[a-z0-9]+(-[a-z0-9]+)*$", path)) && length(path) <= 72 :
       can(regex("^avm/(res|ptn|utl)/[a-z0-9]+(-[a-z0-9]+)*/[a-z0-9]+(-[a-z0-9]+)*$", path)) && length(path) <= 68
     ])
-    error_message = "Identity discovery must contain canonical root Bicep module paths of at most 68 characters."
+    error_message = "Identity discovery must contain canonical root paths for the selected repository within the identity name limit."
   }
 
   validation {
@@ -27,21 +29,10 @@ variable "existing_identities" {
   }))
   description = "Bootstrap-owned identity evidence keyed by canonical Bicep root module path."
   default     = {}
-}
-
-variable "pull_request_numbers" {
-  type        = map(set(string))
-  description = "Open same-repository pull requests that add each preview module."
-  default     = {}
 
   validation {
-    condition = alltrue([
-      for path, numbers in var.pull_request_numbers :
-      contains(keys(var.modules), path) &&
-      length(numbers) > 0 &&
-      alltrue([for number in numbers : can(regex("^[1-9][0-9]{0,9}$", number))])
-    ])
-    error_message = "Preview module metadata must reference configured modules and contain valid open pull request numbers."
+    condition     = var.github_repository_name != "avm" || length(var.existing_identities) == 0
+    error_message = "Terraform monorepo identities must be dedicated to their paths."
   }
 }
 
@@ -56,9 +47,20 @@ variable "bami_test_settings" {
   description = "Validated BAMI provisioning context, including the retained shared Bicep identity."
 }
 
+variable "github_repository_name" {
+  type        = string
+  description = "Monorepo whose module paths are reconciled in this state."
+  default     = "bicep-registry-modules"
+
+  validation {
+    condition     = contains(["bicep-registry-modules", "avm"], var.github_repository_name)
+    error_message = "Select the Bicep or Terraform AVM monorepo."
+  }
+}
+
 variable "github_repository_id" {
   type        = string
-  description = "Verified immutable ID of Azure/bicep-registry-modules."
+  description = "Verified immutable ID of the selected monorepo."
 }
 
 variable "github_organization_id" {
@@ -69,16 +71,6 @@ variable "github_organization_id" {
 variable "repository_sync_repository_id" {
   type        = string
   description = "Verified immutable ID of the Tools repository."
-}
-
-variable "github_job_workflow_path" {
-  type        = string
-  description = "Configured Bicep reusable workflow path, excluding its mutable Git reference."
-
-  validation {
-    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/\\.github/workflows/[A-Za-z0-9][A-Za-z0-9_.-]*\\.ya?ml$", var.github_job_workflow_path))
-    error_message = "The Bicep reusable workflow path must be owner/repository/.github/workflows/name.yml with no Git ref."
-  }
 }
 
 variable "location" {

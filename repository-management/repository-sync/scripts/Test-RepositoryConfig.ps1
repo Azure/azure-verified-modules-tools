@@ -98,6 +98,7 @@ $actualConfigPath = [System.IO.Path]::Combine(
     "config.json"
 )
 $actualConfig = Get-Content -Path $actualConfigPath -Raw | ConvertFrom-Json
+Assert-AvmRepositoryConfigGroup -Groups $actualConfig.repositoryGroups
 $azureLocalRepositories = @(
     'avm-ptn-azure-local-migrate',
     'avm-ptn-hci-ad-provisioner',

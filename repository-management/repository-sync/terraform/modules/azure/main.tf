@@ -61,7 +61,7 @@ data "azapi_resource" "existing_identity" {
           lower(id) != "00000000-0000-0000-0000-000000000000"
         ]) &&
         can(regex("^[a-z][a-z0-9-]{2,31}$", var.existing_identity.federation_name_key)) &&
-        length("${var.existing_identity.name}-${var.existing_identity.federation_name_key}-registry-avm-validation") <= 120
+        length("${var.existing_identity.name}-${var.existing_identity.federation_name_key}-fic-rw-avm-validation") <= 120
       )
       error_message = "Existing identity evidence must bind a valid UAMI, nonempty client/principal GUIDs, and federation names no longer than 120 characters."
     }

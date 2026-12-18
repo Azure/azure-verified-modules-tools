@@ -9,7 +9,7 @@ Describe 'Terraform acceptance discovery' -Tag Component {
 
     AfterAll { Remove-Module Avm.Authoring -Force }
 
-    It 'runs both canonical flows and exactly one migration without nested Pester state or overlapping selection' {
+    It 'runs both canonical flows without nested Pester state or overlapping selection' {
         $inventories = @{}
         foreach ($fixture in @('', 'terraform-azure-avm-res-mock', 'terraform-azurerm-avm-res-mock')) {
             $result = & (Get-Module Avm.Authoring) {
@@ -24,7 +24,7 @@ Describe 'Terraform acceptance discovery' -Tag Component {
         }
         $azure = $inventories['terraform-azure-avm-res-mock']
         $azurerm = $inventories['terraform-azurerm-avm-res-mock']
-        $azure | Should -HaveCount 8
+        $azure | Should -HaveCount 7
         $azurerm | Should -HaveCount 1
         @($azure | Where-Object { $_ -in $azurerm }) | Should -HaveCount 0
         @(Compare-Object $inventories[''] @($azure + $azurerm)) | Should -HaveCount 0

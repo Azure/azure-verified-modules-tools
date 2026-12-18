@@ -134,31 +134,34 @@ Describe 'Repository state-lock preflight' -Tag Component {
         }
     }
 
-    It 'clears only the exact Bicep identity state from the Bicep Sync workflow' {
-        $script:parameters.blobName = 'bicep-module-identities.tfstate'
-        $script:parameters.repository = 'Azure/bicep-registry-modules'
+    It 'clears only <BlobName> for <Repository> from the Monorepo Identities workflow' -ForEach @(
+        @{ BlobName = 'bicep-module-identities.tfstate'; Repository = 'Azure/bicep-registry-modules' }
+        @{ BlobName = 'terraform-module-identities.tfstate'; Repository = 'Azure/avm' }
+    ) {
+        $script:parameters.blobName = $BlobName
+        $script:parameters.repository = $Repository
         $script:backendMetadata.backend.config.key = $script:parameters.blobName
         Set-TestBackendMetadata
         $env:GITHUB_WORKFLOW_REF =
-            'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/main'
+            'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/main'
 
         Clear-TerraformStateLock @script:parameters | Should -BeTrue
         $script:fixture.BlobReads | Should -Be 2
         Should -Invoke Invoke-RepositorySyncProcess -Exactly 1 -ParameterFilter {
-            $Arguments -contains 'break' -and ($Arguments -join ' ') -match '--blob-name bicep-module-identities\.tfstate'
+            $Arguments -contains 'break' -and $Arguments -ccontains $script:parameters.blobName
         }
     }
 
     It 'rejects Bicep state from an unrelated repository or workflow' -ForEach @(
         @{
             Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
-            WorkflowRef = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/main'
+            WorkflowRef = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/main'
             Message = '*supported repository state blob*'
         }
         @{
             Repository = 'Azure/bicep-registry-modules'
-            WorkflowRef = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-sync.yml@refs/heads/main'
-            Message = '*serialized Bicep Sync job*'
+            WorkflowRef = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/main'
+            Message = '*serialized Monorepo Identities job*'
         }
     ) {
         $script:parameters.blobName = 'bicep-module-identities.tfstate'

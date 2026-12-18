@@ -136,7 +136,7 @@ Describe "Repository management migration layout" {
         $workflow | Should -Match 'Resolve-BamiSyncConfig.ps1'
 
         ([regex]::Matches($workflow, '(?m)^\s*environment:\s*avm\s*$')).Count |
-            Should -Be 3
+            Should -Be 2
         ([regex]::Matches($workflow, '(?m)^\s*environment:\s*avm-validation\s*$')).Count |
             Should -Be 0
         $secretReferences = @(

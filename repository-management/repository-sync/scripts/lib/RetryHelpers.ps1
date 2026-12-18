@@ -180,9 +180,9 @@ function Clear-TerraformStateLock {
         }
         $workflow = '.github/workflows/repository-management-sync.yml'
     }
-    elseif ($blobName -ceq 'bicep-module-identities.tfstate' -and
-        $repository -ceq 'Azure/bicep-registry-modules') {
-        $workflow = '.github/workflows/repository-management-bicep-sync.yml'
+    elseif (($blobName -ceq 'bicep-module-identities.tfstate' -and $repository -ceq 'Azure/bicep-registry-modules') -or
+        ($blobName -ceq 'terraform-module-identities.tfstate' -and $repository -ceq 'Azure/avm')) {
+        $workflow = '.github/workflows/repository-management-monorepo-identities.yml'
     }
     else {
         throw [System.ArgumentException]::new('Lock recovery requires an exact supported repository state blob.')
@@ -195,7 +195,7 @@ function Clear-TerraformStateLock {
         $env:GITHUB_REF -cnotmatch '\Arefs/heads/.+\z' -or
         $env:GITHUB_WORKFLOW_REF -cne "$tools/$workflow@$env:GITHUB_REF" -or
         ($repoId -and $env:REPO_ID -cne $repoId)) {
-        $workflowName = if ($repoId) { 'Terraform Sync' } else { 'Bicep Sync' }
+        $workflowName = if ($repoId) { 'Terraform Sync' } else { 'Monorepo Identities' }
         throw [System.InvalidOperationException]::new("State-lock preflight requires the serialized $workflowName job for the selected repository on a Tools branch.")
     }
     $environment = $environment.Clone()

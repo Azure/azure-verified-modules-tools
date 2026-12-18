@@ -2,9 +2,9 @@ BeforeAll {
     $script:root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..')).Path
     $script:entryPath = Join-Path $script:root 'repository-management' 'bicep-test-tenant-sync' 'scripts' 'Invoke-BicepTestTenantSync.ps1'
     Import-Module (Join-Path $script:root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
-    $workflow = (Get-Content -LiteralPath (Join-Path $script:root '.github' 'workflows' 'repository-management-bicep-sync.yml') -Raw).Replace("`r`n", "`n")
+    $workflow = (Get-Content -LiteralPath (Join-Path $script:root '.github' 'workflows' 'repository-management-monorepo-identities.yml') -Raw).Replace("`r`n", "`n")
     $run = [regex]::Match($workflow, '(?m)^        run: \|\n(?<body>(?: {10}[^\n]*\n?)+)')
-    if (-not $run.Success) { throw 'The Bicep publication run script is missing.' }
+    if (-not $run.Success) { throw 'The monorepo publication run script is missing.' }
     $script:workflowRun = [scriptblock]::Create(($run.Groups['body'].Value -replace '(?m)^ {10}', ''))
     $script:sourceValues = [ordered]@{
         TEST_BAMI_TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -57,7 +57,7 @@ BeforeAll {
 
 Describe 'Bicep module entry point contract' -Tag Component {
     It 'accepts the resolved environment bundle and never exposes shared writes' {
-        $workflow = Get-Content -LiteralPath (Join-Path $script:root '.github' 'workflows' 'repository-management-bicep-sync.yml') -Raw
+        $workflow = Get-Content -LiteralPath (Join-Path $script:root '.github' 'workflows' 'repository-management-monorepo-identities.yml') -Raw
         $entry = Get-Content -LiteralPath $script:entryPath -Raw
         $adapter = Get-Content -LiteralPath (Join-Path $script:root 'repository-management' 'bicep-test-tenant-sync' 'scripts' 'lib' 'GitHubVariables.ps1') -Raw
 
