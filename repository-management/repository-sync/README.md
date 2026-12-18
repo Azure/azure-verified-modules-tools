@@ -458,8 +458,53 @@ Repository sync, catalog cutover, and publication still use protected `main`.
 
 ### One-off import procedure
 
-Run the following as a bounded, approved agent batch for selected repositories.
-Do not turn it into an always-running migration framework.
+Run a bounded batch. The executing session must ask Jared directly before every
+live step and have the coordinator relay the approval.
+
+#### Batch order
+
+1. Pause the repositories with a Tools PR and let in-flight runs finish.
+1. Inventory repository, workflow, identity, variable, ref, tag, Release, issue,
+   and pull-request state.
+1. Use approved JIT admin to create branch and tag freeze rulesets and disable
+   Actions; drain the queue before capturing final refs.
+1. Open the complete, unfiltered import PR from an `Azure/avm` branch.
+1. Dispatch the Terraform identity sync and confirm every path/client pair in
+   `TEST_CLIENT_IDS`.
+1. Copy any required `TF_VAR_*` repository variables to `Azure/avm`.
+1. Add `PR: Run All E2E Tests` once and run every example.
+1. Obtain an independent review of history, tag targets, tree fidelity,
+   documentation, and idempotency.
+1. Merge with `--merge`, not squash or rebase.
+1. Normalize and transfer issues before publishing-only sync disables issues
+   and pull requests in the legacy repositories.
+1. Copy and verify historical annotated tags and Releases. Do not dispatch a
+   new module release yet.
+1. From Tools `main`, dispatch one repository with all other toggles off:
+   `plan_only=true`, review, then `plan_only=false`. Expect about 2 add, 5
+   change, and 75 destroy resources. The first apply completes Terraform, then
+   its policy-file push is expected to fail while the temporary freeze rulesets
+   protect `main`.
+1. After verifying the marker and publishing policy, use JIT admin to delete the
+   two named freeze rulesets. The apply removes ordinary grants, including an
+   earlier JIT grant.
+1. Remove the JIT elevation.
+1. Rerun the apply; expect Terraform 0/0/0 and a successful shared-policy commit.
+1. Open a separate Tools PR to unpause the migrated repositories.
+1. Release the new module versions after the legacy baseline tags exist.
+1. Dispatch module-list sync only after the published catalog shows each module
+   under `Azure/avm`.
+
+The catalog remains stale until publishing-only. Running module-list sync
+before then can remove the new dropdown entries. Commit-message rewrites must
+not reinterpret URL fragments as issue references; the helper excludes `#N`
+after a word, punctuation, or `/`, for example
+`(?<![A-Za-z0-9_./-])#(?=\d)`.
+
+#### Implementation details
+
+These details support the order above; they do not replace its approval gates.
+Do not turn the migration into an always-running framework.
 
 1. Isolate the selected repository without disabling fleet sync. Add it to a
    group with `syncPaused: true`, such as `migration-paused`, to keep it
