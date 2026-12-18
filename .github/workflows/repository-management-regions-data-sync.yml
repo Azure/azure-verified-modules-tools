@@ -25,30 +25,34 @@ jobs:
       github.repository == 'Azure/azure-verified-modules-tools' &&
       !github.event.repository.fork &&
       github.ref == 'refs/heads/main' &&
-      github.workflow_ref == 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-regions-data-sync.yml@refs/heads/main' &&
-      vars.REGIONS_DATA_SYNC_ENABLED == 'true'
+      github.workflow_ref == 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-regions-data-sync.yml@refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: avm
     outputs:
-      changed: ${{ steps.compare.outputs.changed }}
+      changed: ${{ steps.package.outputs.changed }}
     steps:
-      - name: Check out the regions repository default branch
+      - name: Check out Azure avm
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: Azure/terraform-azurerm-avm-utl-regions
-          path: regions
+          repository: Azure/avm
+          path: avm
           persist-credentials: false
 
-      - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: 'stable'
-
-      - name: Install JSON diff
-        run: go install github.com/josephburnett/jd/v2/jd@e37eef06c8638ac7a223d21fe3ff14082c5c0700 # v2.5.0
+      - name: Check regions module availability
+        id: availability
+        working-directory: avm
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path -LiteralPath 'tf/utl/regions' -PathType Container)) {
+            Write-Output '::notice::tf/utl/regions is not present on the Azure/avm default branch; skipping.'
+            'available=false' >> $env:GITHUB_OUTPUT
+            return
+          }
+          'available=true' >> $env:GITHUB_OUTPUT
 
       - name: Sign in to Azure
+        if: steps.availability.outputs.available == 'true'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.ARM_BACKEND_CLIENT_ID }}
@@ -56,20 +60,21 @@ jobs:
           subscription-id: ${{ vars.ARM_BACKEND_SUBSCRIPTION_ID }}
 
       - name: Regenerate locations data
-        working-directory: regions
+        if: steps.availability.outputs.available == 'true'
+        working-directory: avm/tf/utl/regions
         env:
           ARM_BACKEND_SUBSCRIPTION_ID: ${{ vars.ARM_BACKEND_SUBSCRIPTION_ID }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $subscriptionId = [guid]::Empty
-          if (-not [guid]::TryParse($env:ARM_BACKEND_SUBSCRIPTION_ID, [ref]$subscriptionId) -or $subscriptionId -eq [guid]::Empty) {
+          if (-not [guid]::TryParse($env:ARM_BACKEND_SUBSCRIPTION_ID, [ref]$subscriptionId) -or
+              $subscriptionId -eq [guid]::Empty) {
             throw 'The repo-sync source subscription is missing or invalid.'
           }
 
-          $cachePath = Join-Path $PWD 'modules' 'cached-data' 'locations.tf.json'
-          Copy-Item -LiteralPath $cachePath -Destination "$cachePath.original"
-          $locations = az rest --method GET --uri "/subscriptions/$env:ARM_BACKEND_SUBSCRIPTION_ID/locations?api-version=2023-07-01" |
+          $locations = az rest --method GET `
+            --uri "/subscriptions/$env:ARM_BACKEND_SUBSCRIPTION_ID/locations?api-version=2023-07-01" |
             ConvertFrom-Json
           if ($locations.value -isnot [array] -or $locations.value.Count -eq 0) {
             throw 'Azure did not return a nonempty locations collection.'
@@ -82,33 +87,44 @@ jobs:
               }
             }
           }
-          $data | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $cachePath -Encoding utf8NoBOM
+          $cachePath = Join-Path $PWD 'modules' 'cached-data' 'locations.tf.json'
+          $data | ConvertTo-Json -Depth 100 |
+            Set-Content -LiteralPath $cachePath -Encoding utf8NoBOM
 
-      - name: Compare regions data
-        id: compare
-        working-directory: regions
+      - name: Package generated regions data
+        id: package
+        if: steps.availability.outputs.available == 'true'
+        working-directory: avm/tf/utl/regions
+        env:
+          AVM_DATA_SYNC_ARTIFACT_DIR: ${{ runner.temp }}/regions-data
         run: |
           $ErrorActionPreference = 'Stop'
-          $cachePath = Join-Path $PWD 'modules' 'cached-data' 'locations.tf.json'
-          & jd -set "$cachePath.original" $cachePath
-          if ($LASTEXITCODE -eq 0) {
+          $PSNativeCommandUseErrorActionPreference = $true
+          $repositoryRoot = (& git rev-parse --show-toplevel).Trim()
+          $tracked = @(& git -C $repositoryRoot diff --name-only)
+          $untracked = @(& git -C $repositoryRoot ls-files --others --exclude-standard)
+          $changedPaths = @($tracked + $untracked | Sort-Object -Unique)
+          if ($changedPaths.Count -eq 0) {
             'changed=false' >> $env:GITHUB_OUTPUT
             return
           }
-
-          if ($LASTEXITCODE -ne 1) {
-            throw "jd failed while comparing regions data (exit code $LASTEXITCODE)."
+          $expectedPath = 'tf/utl/regions/modules/cached-data/locations.tf.json'
+          if ($changedPaths.Count -ne 1 -or $changedPaths[0] -cne $expectedPath) {
+            throw "Regions data generation changed an unexpected path: $($changedPaths -join ', ')."
           }
 
+          $artifactPath = Join-Path $env:AVM_DATA_SYNC_ARTIFACT_DIR 'locations.tf.json'
+          $null = New-Item -ItemType Directory -Path $env:AVM_DATA_SYNC_ARTIFACT_DIR -Force
+          Copy-Item -LiteralPath (Join-Path $repositoryRoot $expectedPath.Replace('/', [IO.Path]::DirectorySeparatorChar)) `
+            -Destination $artifactPath
           'changed=true' >> $env:GITHUB_OUTPUT
-          $global:LASTEXITCODE = 0
 
       - name: Upload generated regions data
-        if: steps.compare.outputs.changed == 'true'
+        if: steps.package.outputs.changed == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: regions-locations-data
-          path: regions/modules/cached-data/locations.tf.json
+          path: ${{ runner.temp }}/regions-data/locations.tf.json
           if-no-files-found: error
           retention-days: 1
 
@@ -120,118 +136,41 @@ jobs:
     timeout-minutes: 30
     environment: avm
     steps:
-      - name: Create scoped regions repository token
+      - name: Check out trusted tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          persist-credentials: false
+
+      - name: Create scoped Azure avm data-sync token
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: ${{ vars.AVM_APP_CLIENT_ID }}
           private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
           owner: Azure
-          repositories: terraform-azurerm-avm-utl-regions
+          repositories: avm
           permission-contents: write
           permission-pull-requests: write
-
-      - name: Resolve regions repository default branch
-        id: target
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $branch = (gh api repos/Azure/terraform-azurerm-avm-utl-regions --jq '.default_branch').Trim()
-          git check-ref-format --branch $branch
-          if ($LASTEXITCODE -ne 0) {
-            throw 'The regions repository returned an invalid default branch.'
-          }
-
-          "default-branch=$branch" >> $env:GITHUB_OUTPUT
-
-      - name: Check out the regions repository default branch
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Azure/terraform-azurerm-avm-utl-regions
-          ref: ${{ steps.target.outputs.default-branch }}
-          token: ${{ steps.app-token.outputs.token }}
-          path: regions
-          fetch-depth: 0
-          persist-credentials: false
 
       - name: Download generated regions data
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: regions-locations-data
-          path: ${{ runner.temp }}/regions-locations-data
+          path: ${{ runner.temp }}/regions-data
 
       - name: Install AVM authoring for generated-data validation
         run: Install-PSResource -Name Avm.Authoring -Repository PSGallery -TrustRepository
 
       - name: Validate and publish regions data
-        working-directory: regions
+        working-directory: tools
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           AVM_APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-          BASE_BRANCH: ${{ steps.target.outputs.default-branch }}
+          AVM_DATA_SYNC_ARTIFACT_PATH: ${{ runner.temp }}/regions-data/locations.tf.json
         run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          if ($env:AVM_APP_SLUG -cne 'azure-verified-modules') {
-            throw 'The configured GitHub App is not azure-verified-modules.'
-          }
-
-          $openPullRequests = @(gh pr list `
-            --repo Azure/terraform-azurerm-avm-utl-regions `
-            --state open `
-            --base $env:BASE_BRANCH `
-            --json headRefName | ConvertFrom-Json)
-          if (@($openPullRequests | Where-Object { $_.headRefName -cmatch '^update[0-9]+$' }).Count -gt 0) {
-            Write-Information 'An existing regions data update is awaiting review; leaving it unchanged.' -InformationAction Continue
-            return
-          }
-
-          $generatedPath = Join-Path $env:RUNNER_TEMP 'regions-locations-data' 'locations.tf.json'
-          $targetPath = Join-Path $PWD 'modules' 'cached-data' 'locations.tf.json'
-          if (-not (Test-Path -LiteralPath $generatedPath)) {
-            throw 'The generated regions data artifact is missing.'
-          }
-
-          Copy-Item -LiteralPath $generatedPath -Destination $targetPath -Force
-          $changedPaths = @(git diff --name-only)
-          if ($changedPaths.Count -eq 0) {
-            Write-Information 'The regions data is current; no publication was needed.' -InformationAction Continue
-            return
-          }
-          if ($changedPaths.Count -ne 1 -or $changedPaths[0] -cne 'modules/cached-data/locations.tf.json') {
-            throw 'Generated regions data changed an unexpected path.'
-          }
-
           Import-Module Avm.Authoring -Force -ErrorAction Stop
-          avm pre-commit
-          $changedPaths = @(git diff --name-only)
-          if ($changedPaths.Count -ne 1 -or $changedPaths[0] -cne 'modules/cached-data/locations.tf.json') {
-            throw 'Pre-commit changed an unexpected path.'
-          }
-
-          $branch = "update$env:GITHUB_RUN_ID"
-          git check-ref-format --branch $branch
-          if ($LASTEXITCODE -ne 0) {
-            throw 'The generated update branch is invalid.'
-          }
-
-          git config user.name 'GitHub Actions'
-          git config user.email 'actions@github.com'
-          git checkout -b $branch
-          git add -- 'modules/cached-data/locations.tf.json'
-          git commit -m 'feat: update data from Azure'
-
-          $authentication = @('-c', 'credential.helper=', '-c', 'credential.https://github.com.helper=!gh auth git-credential')
-          git @authentication push origin $branch
-          $pullRequestUrl = gh pr create `
-            --repo Azure/terraform-azurerm-avm-utl-regions `
-            --title 'feat: update data from Azure' `
-            --body "Updated from GitHub Actions run ID: $env:GITHUB_RUN_ID" `
-            --base $env:BASE_BRANCH `
-            --head $branch
-          $pullRequestNumber = gh pr view $pullRequestUrl --json number --jq '.number'
-          if ($pullRequestNumber -notmatch '^[1-9][0-9]*$') {
-            throw 'GitHub did not return a valid pull request number.'
-          }
+          ./repository-management/data-sync/scripts/Publish-AvmDataSync.ps1 `
+            -ModuleName regions `
+            -ArtifactPath $env:AVM_DATA_SYNC_ARTIFACT_PATH

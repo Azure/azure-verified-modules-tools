@@ -89,11 +89,12 @@ Terraform publication preparation overlays the same reviewed policy files and
 verifies the projected Git tree before Terraform initialization. Validation
 must use a disposable copy, not the candidate tree.
 
-Publishing-only sync retains federation to the `tf-<moduleId>` monorepo
-environment and writes the persistent migration marker through repository
-Terraform. Settings and policy work keep `repository-sync-state-<moduleId>`.
-When a live publisher is introduced, drain queued and running jobs under the
-old key before switching either workflow to a shared key.
+Publishing-only sync writes the persistent migration marker and retires the
+dedicated standalone test identity, its federated credentials and individual
+group memberships, and its Actions variable and Dependabot secret test
+settings. It uses the existing Terraform state and
+`repository-sync-state-<moduleId>` lock. Azure/avm test identities and
+unmigrated repositories are unaffected.
 
 Before merging the metadata-dependent sync workflow, release Avm.Authoring
 with `Get-AvmTerraformMonorepoModuleIndex` to PowerShell Gallery using the
@@ -448,7 +449,7 @@ checks in `avm-validation`.
 One flexible credential per dedicated test identity binds the shared environment to the
 `terraform-monorepo-*.yml` workflow family in Tools and the default immutable
 GitHub OIDC subject. Do not customize the Azure/avm subject template.
-Standalone module federations remain bound to their existing workflow.
+Unmigrated standalone module federations remain bound to their existing workflow.
 
 Reviewer routing can request owners from validated import PR-head metadata.
 A directory in place of import `metadata.json` routes that root to the core

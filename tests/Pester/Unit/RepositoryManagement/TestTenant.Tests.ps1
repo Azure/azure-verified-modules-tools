@@ -56,19 +56,6 @@ Describe 'Central test tenant group resolution' {
             Should -BeExactly 'Report check status'
     }
 
-    It 'rejects unsafe migration federation configuration: <Label>' -ForEach @(
-        @{ Label = 'unpaused'; Paused = $false; Flag = $true; Error = '*must be paused*' }
-        @{ Label = 'string'; Paused = $true; Flag = 'true'; Error = '*must be a boolean*' }
-    ) {
-        $config = [pscustomobject]@{
-            repositoryGroups = @([pscustomobject]@{
-                name = 'migration-paused'; repositories = @('avm-ptn-example-repo')
-                syncPaused = $Paused; createMonorepoFederation = $Flag
-            })
-        }
-        { Resolve-RepositorySettings -repositoryConfig $config -repoId 'avm-ptn-example-repo' } | Should -Throw $Error
-    }
-
     It 'derives publishing identity as soon as valid monorepo metadata exists' {
         $module = [pscustomobject]@{
             ModuleId = 'avm-ptn-example-repo'

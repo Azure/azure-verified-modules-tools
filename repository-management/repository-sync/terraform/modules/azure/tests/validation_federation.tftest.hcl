@@ -80,13 +80,13 @@ run "monorepo_federation_shares_one_credential_without_changing_standalone_trust
   variables {
     github_monorepo_repository_id     = "1480483029"
     github_monorepo_repository_name   = "avm"
-    github_monorepo_environment_names = ["tf-avm-ptn-example-repo"]
+    github_monorepo_environment_names = ["avm-validation"]
   }
 
   assert {
     condition = (
-      [for key in keys(azapi_resource.federated_credentials) : key if startswith(key, "monorepo-")] == ["monorepo-tf-avm-ptn-example-repo"] &&
-      azapi_resource.federated_credentials["monorepo-tf-avm-ptn-example-repo"].body.properties.claimsMatchingExpression.value ==
+      [for key in keys(azapi_resource.federated_credentials) : key if startswith(key, "monorepo-")] == ["monorepo-avm-validation"] &&
+      azapi_resource.federated_credentials["monorepo-avm-validation"].body.properties.claimsMatchingExpression.value ==
       "claims['sub'] eq 'repo:Azure@6844498/avm@1480483029:environment:avm-validation' and claims['job_workflow_ref'] matches 'Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-*.yml@*' and claims['repository_id'] eq '1480483029' and claims['repository_owner_id'] eq '6844498'"
     )
     error_message = "A single credential must bind the monorepo workflow family and the exact protected module environment."

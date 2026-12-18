@@ -541,8 +541,7 @@ function Assert-AvmExternalFederatedCredential {
 
 function Get-AvmTerraformMonorepoFederation {
     param(
-        [Parameter(Mandatory, ParameterSetName = 'Legacy')] [string] $ModuleId,
-        [Parameter(Mandatory, ParameterSetName = 'Path')] [string] $ModulePath,
+        [Parameter(Mandatory)] [string] $ModulePath,
         [Parameter(Mandatory)] [string] $IdentityName,
         [Parameter(Mandatory)] [ValidatePattern('^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$')] [string] $Repository,
         [Parameter(Mandatory)] [string] $RepositoryId,
@@ -552,22 +551,12 @@ function Get-AvmTerraformMonorepoFederation {
     if ($RepositoryId -cnotmatch '^[1-9][0-9]*$' -or $OwnerId -cnotmatch '^[1-9][0-9]*$') {
         throw [System.ArgumentException]::new('Monorepo federation requires the exact module and immutable GitHub IDs.')
     }
-    if ($PSCmdlet.ParameterSetName -ceq 'Path') {
-        if ($Repository -cne 'Azure/avm' -or $ModulePath -cnotlike 'tf/*' -or
-            $IdentityName -cne (Get-AvmTestIdentityName -ModulePath $ModulePath)) {
-            throw [ArgumentException]::new('Terraform monorepo federation must bind the path-owned identity in Azure/avm.')
-        }
-        $credentialKey = 'avm-validation'
-        $moduleAddress = "module.bicep[`"$ModulePath`"]"
+    if ($Repository -cne 'Azure/avm' -or $ModulePath -cnotlike 'tf/*' -or
+        $IdentityName -cne (Get-AvmTestIdentityName -ModulePath $ModulePath)) {
+        throw [ArgumentException]::new('Terraform monorepo federation must bind the path-owned identity in Azure/avm.')
     }
-    else {
-        if ($ModuleId -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$') {
-            throw [ArgumentException]::new('Monorepo federation requires the exact module and immutable GitHub IDs.')
-        }
-        $credentialKey = "tf-$ModuleId"
-        $moduleAddress = 'module.bami[0]'
-    }
-    $name = "$IdentityName-fic-mm-$credentialKey"
+    $moduleAddress = "module.bicep[`"$ModulePath`"]"
+    $name = "$IdentityName-fic-mm-avm-validation"
     $owner, $repoName = $Repository.Split('/')
     $subject = "repo:$owner@$OwnerId/$repoName@${RepositoryId}:environment:avm-validation"
     $expression = @(
@@ -577,13 +566,12 @@ function Get-AvmTerraformMonorepoFederation {
         "claims['repository_owner_id'] eq '$OwnerId'"
     ) -join ' and '
     return @{
-        Address = "$moduleAddress.azapi_resource.federated_credentials[`"monorepo-$credentialKey`"]"
+        Address = "$moduleAddress.azapi_resource.federated_credentials[`"monorepo-avm-validation`"]"
         Kind = 'monorepo'
         Name = $name
         LegacyName = $name
         LegacySubjectPattern = ''
         Expression = $expression
-        PreviousExpression = $expression.Replace(":environment:avm-validation'", ":environment:$credentialKey'")
     }
 }
 
@@ -984,12 +972,6 @@ function Assert-AvmBamiIdentityPlan {
                 -Expression $federation[$address].Expression `
                 -LegacySubjectPattern $federation[$address].LegacySubjectPattern -WorkflowRef $WorkflowRef `
                 -AllowLegacy:($side.Previous -and $federation[$address].Kind -cnotin @('monorepo', 'registry-workflow'))
-            if (-not $isValidModuleFederation -and $side.Previous -and
-                $federation[$address].Kind -ceq 'monorepo' -and
-                -not $terraformPath -and (@($credentialChange['actions']) -join ',') -ceq 'update') {
-                $isValidModuleFederation = Test-AvmBamiModuleFederation -Values $values `
-                    -Expression $federation[$address].PreviousExpression
-            }
             $validName = $values -is [System.Collections.IDictionary] -and $values['name'] -cin $side.Names
             if ($values -isnot [System.Collections.IDictionary] -or
                 -not $validName -or $values['name'].Length -gt 120 -or
@@ -1239,6 +1221,72 @@ function Assert-AvmRetiredRepositoryIdentityPlan {
     }
 }
 
+function Assert-AvmPublishingOnlyIdentityRetirement {
+    param($Changes, $Settings, [string] $Repository, [string] $ModuleId, [string[]] $EntraGroupNames)
+
+    $module = 'module.bami[0]'
+    $identityAddress = "$module.azapi_resource.identity[0]"
+    $identities = @($Changes | Where-Object address -CEQ $identityAddress)
+    if ($identities.Count -eq 0 -and $Changes.Count -eq 1 -and
+        -not $Changes[0].Contains('previous_address') -and
+        (Test-AvmIdentityPropagationDelayChange -Change $Changes[0] -ModuleAddress $module -Retiring)) {
+        return
+    }
+    if ($identities.Count -ne 1) {
+        throw [InvalidOperationException]::new('Publishing-only retirement requires the dedicated identity in state.')
+    }
+    $identity = $identities[0]['change']['before']
+    $name = Get-AvmTestIdentityName -Repository $Repository
+    $parent = "/subscriptions/$($Settings['TEST_BAMI_ADMIN_SUBSCRIPTION_ID'])/resourceGroups/$($Settings['TEST_BAMI_IDENTITY_RESOURCE_GROUP_NAME'])"
+    $id = "$parent/providers/Microsoft.ManagedIdentity/userAssignedIdentities/$name"
+    $principal = [guid]::Empty
+    if ($identity -isnot [System.Collections.IDictionary] -or
+        $identity['output'] -isnot [System.Collections.IDictionary] -or
+        $identity['output']['properties'] -isnot [System.Collections.IDictionary] -or
+        $identities[0]['type'] -cne 'azapi_resource' -or
+        $identity['type'] -cne 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-07-31-preview' -or
+        $identity['name'] -cne $name -or $identity['parent_id'] -ine $parent -or $identity['id'] -ine $id -or
+        $identity['output']['properties']['tenantId'] -ine $Settings['TEST_BAMI_TENANT_ID'] -or
+        -not [guid]::TryParseExact([string]$identity['output']['properties']['principalId'], 'D', [ref]$principal) -or
+        $principal -eq [guid]::Empty) {
+        throw [InvalidOperationException]::new('Publishing-only retirement must target the dedicated repository identity in the active BAMI tenant.')
+    }
+    $credentials = @{
+        'module-pr-check' = "$name-fic-m-pr-check"
+        'module-integration-test' = "$name-fic-m-integration-test"
+        'module-examples-test-execution' = "$name-fic-m-examples-test-execution"
+        'validation' = "$name-fic-v-avm-validation"
+        "monorepo-tf-$ModuleId" = "$name-fic-mm-tf-$ModuleId"
+    }
+    foreach ($change in $Changes) {
+        $details = $change['change']
+        $before = $details['before']
+        $address = $change['address']
+        if ($change['mode'] -cne 'managed' -or (@($details['actions']) -join ',') -cne 'delete' -or
+            $null -ne $details['after'] -or $null -ne $details['importing'] -or
+            $change.Contains('previous_address') -or $before -isnot [System.Collections.IDictionary]) {
+            throw [InvalidOperationException]::new('Publishing-only identity retirement permits only owned resource deletions.')
+        }
+        if ($address -ceq $identityAddress -or (Test-AvmIdentityPropagationDelayChange -Change $change -ModuleAddress $module -Retiring)) { continue }
+        if ($change['type'] -ceq 'azapi_resource' -and
+            $address -cmatch '^module\.bami\[0\]\.azapi_resource\.federated_credentials\["([a-z0-9-]+)"\]$') {
+            $key = $Matches[1]
+            $credential = $credentials[$key]
+            if ($credential -and $key -cin $credentials.Keys -and
+                $before['type'] -ceq 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2025-01-31-preview' -and
+                $before['parent_id'] -ieq $id -and $before['name'] -ceq $credential -and
+                $before['id'] -ieq "$id/federatedIdentityCredentials/$credential") { continue }
+        }
+        $group = [guid]::Empty
+        if ($change['type'] -ceq 'azuread_group_member' -and
+            $address -cmatch '^module\.bami\[0\]\.azuread_group_member\.test_permissions\["([^"\\]+)"\]$' -and
+            $Matches[1] -cin $EntraGroupNames -and $before['member_object_id'] -ieq $principal.ToString() -and
+            [guid]::TryParseExact([string]$before['group_object_id'], 'D', [ref]$group) -and $group -ne [guid]::Empty -and
+            $before['id'] -ieq "$group/member/$principal") { continue }
+        throw [InvalidOperationException]::new("Publishing-only retirement contains an unexpected resource or ownership binding: '$address'.")
+    }
+}
+
 function Assert-AvmRepositorySyncPlan {
     [CmdletBinding()]
     param(
@@ -1248,8 +1296,7 @@ function Assert-AvmRepositorySyncPlan {
         [string] $RepositorySyncRepositoryId,
         [string[]] $EntraGroupNames = @(),
         [AllowNull()] [System.Collections.IDictionary] $ExistingIdentity,
-        [string] $MonorepoModuleId,
-        [AllowNull()] [object] $TerraformMonorepo,
+        [string] $PublishingOnlyModuleId,
         [Parameter(Mandatory)] [string] $JobWorkflowPath,
         [string[]] $ResourceTypesThatCannotBeDestroyed = @('github_repository')
     )
@@ -1281,7 +1328,8 @@ function Assert-AvmRepositorySyncPlan {
         }
         if ($change['address'].StartsWith('module.github.', [StringComparison]::Ordinal) -and
             $change['type'] -cmatch '^github_' -and $change['provider_name'] -ceq 'registry.terraform.io/integrations/github') { continue }
-        if ($null -ne $Settings -and (Test-AvmIdentityPropagationDelayChange -Change $change -ModuleAddress 'module.bami[0]')) { continue }
+        if ($null -ne $Settings -and (Test-AvmIdentityPropagationDelayChange -Change $change -ModuleAddress 'module.bami[0]' `
+                -Retiring:([bool]$PublishingOnlyModuleId))) { continue }
         if ($null -ne $Settings -and $change['address'].StartsWith('module.bami[0].', [StringComparison]::Ordinal) -and
             (($change['type'] -cmatch '^azapi_' -and $change['provider_name'] -ceq 'registry.terraform.io/azure/azapi') -or
                 ($change['type'] -cmatch '^azuread_' -and $change['provider_name'] -ceq 'registry.terraform.io/hashicorp/azuread'))) { continue }
@@ -1333,21 +1381,21 @@ function Assert-AvmRepositorySyncPlan {
         planned_values = @{ root_module = @{ resources = @($resources | Where-Object { $_['address'].StartsWith('module.bami[0].', [StringComparison]::Ordinal) }) } }
         prior_state = $Plan['prior_state']
     }
-    $monorepoFederation = @()
-    if ($MonorepoModuleId) {
-        if ($null -eq $TerraformMonorepo -or $TerraformMonorepo.Repository -cne 'Azure/avm' -or
-            $TerraformMonorepo.DefaultBranch -cne 'main' -or [string]$TerraformMonorepo.OwnerId -cne [string]$Repository.owner.id -or
-            -not (Test-AvmCanonicalTerraformRepository -Repository $Repository.full_name -ModuleId $MonorepoModuleId)) {
-            throw [System.InvalidOperationException]::new('Monorepo federation requires verified Terraform repository configuration.')
+    if ($PublishingOnlyModuleId) {
+        if ($null -ne $ExistingIdentity -or
+            -not (Test-AvmCanonicalTerraformRepository -Repository $Repository.full_name -ModuleId $PublishingOnlyModuleId) -or
+            $identityPlan.planned_values.root_module.resources.Count -gt 0) {
+            throw [InvalidOperationException]::new('Publishing-only retirement requires verified repository ownership and no planned BAMI resources.')
         }
-        $monorepoFederation = @(Get-AvmTerraformMonorepoFederation -ModuleId $MonorepoModuleId `
-                -IdentityName (Get-AvmTestIdentityName -Repository $Repository.full_name) `
-                -Repository $TerraformMonorepo.Repository -RepositoryId $TerraformMonorepo.RepositoryId `
-                -OwnerId $TerraformMonorepo.OwnerId)
+        if ($identityPlan.resource_changes.Count -gt 0) {
+            Assert-AvmPublishingOnlyIdentityRetirement -Changes $identityPlan.resource_changes -Settings $Settings `
+                -Repository $Repository.full_name -ModuleId $PublishingOnlyModuleId -EntraGroupNames $EntraGroupNames
+        }
+        return
     }
     Assert-AvmBamiIdentityPlan -Plan $identityPlan -Settings $Settings -Repository $Repository.full_name `
         -RepositoryId ([string]$Repository.id) -RepositoryOwnerId ([string]$Repository.owner.id) `
         -RepositorySyncRepositoryId $RepositorySyncRepositoryId `
         -EntraGroupNames $EntraGroupNames -ExistingIdentity $ExistingIdentity -JobWorkflowPath $JobWorkflowPath `
-        -ModuleAddress 'module.bami[0]' -TerraformMonorepoFederation $monorepoFederation
+        -ModuleAddress 'module.bami[0]'
 }
