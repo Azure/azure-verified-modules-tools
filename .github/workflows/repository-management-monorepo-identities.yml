@@ -57,19 +57,6 @@ jobs:
             (matrix.ecosystem == 'Terraform' && github.ref == 'refs/heads/main' && github.ref_protected &&
               ((github.event_name == 'workflow_dispatch' && !inputs.plan_only) ||
                github.event_name == 'schedule')) }}
-      TEST_BAMI_TENANT_ID: ${{ vars.TEST_BAMI_TENANT_ID }}
-      TEST_BAMI_CONTROLLER_CLIENT_ID: ${{ vars.TEST_BAMI_CONTROLLER_CLIENT_ID }}
-      TEST_BAMI_ADMIN_SUBSCRIPTION_ID: ${{ vars.TEST_BAMI_ADMIN_SUBSCRIPTION_ID }}
-      TEST_BAMI_SUBSCRIPTION_IDS: ${{ vars.TEST_BAMI_SUBSCRIPTION_IDS }}
-      TEST_BAMI_MANAGEMENT_GROUP_ID: ${{ vars.TEST_BAMI_MANAGEMENT_GROUP_ID }}
-      TEST_BAMI_IDENTITY_RESOURCE_GROUP_NAME: ${{ vars.TEST_BAMI_IDENTITY_RESOURCE_GROUP_NAME }}
-      TEST_BAMI_BICEP_CLIENT_ID: ${{ vars.TEST_BAMI_BICEP_CLIENT_ID }}
-      TEST_BAMI_PERSISTENT_SUBSCRIPTION_ID: ${{ vars.TEST_BAMI_PERSISTENT_SUBSCRIPTION_ID }}
-      TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_RESOURCE_ID: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_RESOURCE_ID }}
-      TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_CLIENT_ID: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_CLIENT_ID }}
-      TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_PRINCIPAL_ID: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_PRINCIPAL_ID }}
-      TEST_BAMI_SUBSCRIPTION_VENDING_MANAGEMENT_GROUP_ID: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_MANAGEMENT_GROUP_ID }}
-      TEST_BAMI_SUBSCRIPTION_VENDING_BILLING_SCOPE: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_BILLING_SCOPE }}
     steps:
       - name: Checkout immutable tools revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,6 +72,36 @@ jobs:
           path: module-source
           persist-credentials: false
 
+      - name: Create Azure/avm BAMI Variables read token
+        id: bami-avm-variables-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        env:
+          INPUT_PERMISSION-ACTIONS-VARIABLES: read
+        with:
+          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+          owner: Azure
+          repositories: avm
+
+      - name: Create Bicep BAMI Variables read token
+        id: bami-bicep-variables-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        env:
+          INPUT_PERMISSION-ACTIONS-VARIABLES: read
+        with:
+          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+          owner: Azure
+          repositories: bicep-registry-modules
+
+      - name: Resolve BAMI sync configuration
+        id: bami-config
+        shell: pwsh
+        env:
+          AVM_BAMI_AVM_VARIABLE_TOKEN: ${{ steps.bami-avm-variables-token.outputs.token }}
+          AVM_BAMI_BICEP_VARIABLE_TOKEN: ${{ steps.bami-bicep-variables-token.outputs.token }}
+        run: ./repository-management/shared/Resolve-BamiSyncConfig.ps1
+
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
@@ -99,7 +116,7 @@ jobs:
           client-id: ${{ vars.ARM_BACKEND_CLIENT_ID }}
 
       - name: Create target-scoped Variables token
-        if: env.APPLY_IDENTITIES == 'true'
+        if: matrix.ecosystem == 'Terraform' && env.APPLY_IDENTITIES == 'true'
         id: variables-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         env:
@@ -111,7 +128,7 @@ jobs:
           repositories: ${{ matrix.repository }}
 
       - name: Preflight variable publication
-        if: env.APPLY_IDENTITIES == 'true'
+        if: matrix.ecosystem == 'Terraform' && env.APPLY_IDENTITIES == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ steps.variables-token.outputs.token }}
@@ -122,11 +139,7 @@ jobs:
             throw 'The configured GitHub App is not azure-verified-modules.'
           }
           $scripts = Join-Path $env:GITHUB_WORKSPACE 'repository-management' 'bicep-test-tenant-sync' 'scripts'
-          if ($env:MONOREPO_ECOSYSTEM -ceq 'Terraform') {
-            & (Join-Path $scripts 'Publish-TerraformMonorepoTestVariables.ps1') -VerifyTarget
-          } else {
-            & (Join-Path $scripts 'Invoke-BicepTestTenantSync.ps1') -PlanOnly
-          }
+          & (Join-Path $scripts 'Publish-TerraformMonorepoTestVariables.ps1') -VerifyTarget
 
       - name: Provision dedicated module identities
         shell: pwsh
@@ -151,9 +164,9 @@ jobs:
         if: matrix.ecosystem == 'Bicep' && env.APPLY_IDENTITIES == 'true'
         uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c # v3.0.2
         with:
-          tenant-id: ${{ vars.TEST_BAMI_TENANT_ID }}
-          subscription-id: ${{ vars.TEST_BAMI_ADMIN_SUBSCRIPTION_ID }}
-          client-id: ${{ vars.TEST_BAMI_CONTROLLER_CLIENT_ID }}
+          tenant-id: ${{ steps.bami-config.outputs.tenant-id }}
+          subscription-id: ${{ steps.bami-config.outputs.subscription-id }}
+          client-id: ${{ steps.bami-config.outputs.client-id }}
 
       - name: Create fresh target-scoped Variables token
         if: env.APPLY_IDENTITIES == 'true'

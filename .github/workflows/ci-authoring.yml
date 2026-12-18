@@ -257,15 +257,41 @@ jobs:
       ARM_USE_OIDC: 'true'
       ARM_USE_CLI: 'false'
       ARM_USE_MSI: 'false'
-      ARM_CLIENT_ID: ${{ vars.TEST_BAMI_CONTROLLER_CLIENT_ID }}
-      ARM_TENANT_ID: ${{ vars.TEST_BAMI_TENANT_ID }}
-      ARM_SUBSCRIPTION_ID: ${{ vars.TEST_BAMI_ADMIN_SUBSCRIPTION_ID }}
-
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Create Azure/avm BAMI Variables read token
+        id: bami-avm-variables-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        env:
+          INPUT_PERMISSION-ACTIONS-VARIABLES: read
+        with:
+          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+          owner: Azure
+          repositories: avm
+
+      - name: Create Bicep BAMI Variables read token
+        id: bami-bicep-variables-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        env:
+          INPUT_PERMISSION-ACTIONS-VARIABLES: read
+        with:
+          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+          owner: Azure
+          repositories: bicep-registry-modules
+
+      - name: Resolve BAMI sync configuration
+        id: bami-config
+        shell: pwsh
+        env:
+          AVM_BAMI_AVM_VARIABLE_TOKEN: ${{ steps.bami-avm-variables-token.outputs.token }}
+          AVM_BAMI_BICEP_VARIABLE_TOKEN: ${{ steps.bami-bicep-variables-token.outputs.token }}
+        run: ./repository-management/shared/Resolve-BamiSyncConfig.ps1 -ExportArmEnvironment
 
       - name: Configure AVM tool + provider cache
         shell: pwsh
@@ -293,9 +319,9 @@ jobs:
       - name: Azure login (OIDC)
         uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c # v3.0.2
         with:
-          client-id: ${{ vars.TEST_BAMI_CONTROLLER_CLIENT_ID }}
-          tenant-id: ${{ vars.TEST_BAMI_TENANT_ID }}
-          subscription-id: ${{ vars.TEST_BAMI_ADMIN_SUBSCRIPTION_ID }}
+          client-id: ${{ steps.bami-config.outputs.client-id }}
+          tenant-id: ${{ steps.bami-config.outputs.tenant-id }}
+          subscription-id: ${{ steps.bami-config.outputs.subscription-id }}
 
       - name: Install build prerequisites
         shell: pwsh
