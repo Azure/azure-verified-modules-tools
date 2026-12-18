@@ -457,37 +457,13 @@ Do not turn it into an always-running migration framework.
    out of fleet matrices. Let its in-flight jobs finish and account for reruns from old
    workflow revisions before freezing. Snapshot repository settings, rulesets,
    Actions, environments, variables, default branch, HEAD, and tags.
-1. Set `createMonorepoFederation: true` on the paused group. Scheduled and
-   unfiltered runs skip paused repositories. To bootstrap one, from Tools `main`,
-   use a fresh `workflow_dispatch` with exactly one `repositories=<module-id>`,
-   `use_workflow_authoring_source=false`,
-   `sync_project_items=false`, `include_closed_project_items=false`,
-   `force_file_update=false`, and `allow_repository_branch_apply=false`.
-   Use `plan_only=true` for preview and `plan_only=false` for apply. For the
-   example canary, the plan was one in-place update to
-   `module.bami[0].azapi_resource.federated_credentials["monorepo-tf-avm-ptn-example-repo"]`:
-   only the subject changes from `environment:tf-avm-ptn-example-repo` to
-   `environment:avm-validation`. The Azure name, state address, and standalone
-   trust must not change. After every module job in a protected-main apply, one
-   run-level job publishes `TEST_CLIENT_IDS`, `TEST_SUBSCRIPTION_IDS`, then
-   `ARM_TENANT_ID` in `Azure/avm` from the identities the module jobs verified,
-   and reads all three back. A partial run replaces only its modules' map
-   entries; a tenant or pool change requires a run covering every configured
-   test module. If a test module in the run was not verified, it publishes
-   nothing and fails. It skips publication when a newer apply covering the same
-   modules has started. Preview writes none of these.
-   Dependabot-triggered runs read these variables; only Actions secrets are
-   withheld from them, so `Azure/avm` needs no Dependabot secret mirrors.
-   The AVM App must be installed on `Azure/avm` with Variables write access.
-   Create the shared `avm-validation` environment once if missing; do not set the
-   variables manually. Subsequent eligible sync applies carry tenant and pool refreshes.
-   Monorepo jobs require that pool variable without a secret fallback and reject
-   `.env` overrides of workflow authentication.
-   Keep the default OIDC template and `publish-approval` untouched. Pin the
-   `Azure/avm` callers to the reviewed Tools revision before opening the import
-   PR. Do not import state or set the publishing-only marker. After cutover,
-   the same Terraform credential and map entry remain valid after unpausing.
-   If readback times out, stop and inspect the variables before retrying.
+1. Confirm the shared monorepo identity workflow has provisioned the paused
+   modules. It scans `Azure/avm` `main` and open same-repository pull requests
+   for every `tf/` `metadata.json`, creates `id-test-terraform-<path>`, and
+   publishes the resulting `TEST_CLIENT_IDS` map. Verify the expected module
+   path and client ID before relying on credentialed checks. Do not dispatch a
+   repository-sync bootstrap, change the monorepo workflow pin, or set the
+   publishing-only marker.
 1. Apply the temporary branch and tag freeze. It must prevent create, update,
    and delete for ordinary identities without adding a broad bypass. Before
    using the intended rule JSON, verify in the live repository API that the

@@ -71,6 +71,17 @@
       ]
     },
     {
+      "name": "migration-paused",
+      "syncPaused": true,
+      "repositories": [
+        "avm-res-compute-proximityplacementgroup",
+        "avm-res-insights-datacollectionendpoint",
+        "avm-res-network-publicipprefix",
+        "avm-utl-sku-finder",
+        "avm-utl-interfaces"
+      ]
+    },
+    {
       "name": "canary-ring-0",
       "order": 20,
       "testTenant": "bami",
