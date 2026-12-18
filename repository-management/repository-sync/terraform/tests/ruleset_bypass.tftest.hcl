@@ -163,6 +163,7 @@ run "publishing_only_restricts_branch_and_tag_writes_and_preserves_immutability"
 
   variables {
     terraform_monorepo_migration_state  = "publishing-only"
+    terraform_monorepo_module_path      = "tf/ptn/example-repo"
     bypass_ruleset_for_approval_enabled = false
     github_teams = {
       "azure-verified-modules-engineering-owners" = {
@@ -195,23 +196,24 @@ run "publishing_only_restricts_branch_and_tag_writes_and_preserves_immutability"
   assert {
     condition = (
       github_team_repository.this["azure-verified-modules-engineering-owners"].permission == "triage" &&
-      github_team_repository.this["maintainers"].permission == "triage" &&
-      github_team_repository.this["admins"].permission == "triage" &&
-      github_team_repository.this["readers"].permission == "pull"
+      length(github_team_repository.this) == 1
     )
-    error_message = "Publishing-only mode must downgrade legacy writer roles to triage without promoting read access."
+    error_message = "Publishing-only mode must retain only engineering-owners access."
   }
 
   assert {
     condition = (
       length(github_repository_ruleset.main[0].bypass_actors) == 1 &&
+      github_repository_ruleset.main[0].name == "Publishing: only the AVM App can push" &&
       github_repository_ruleset.main[0].bypass_actors[0].actor_type == "Integration" &&
       github_repository_ruleset.main[0].bypass_actors[0].actor_id == tonumber(var.github_avm_app_id) &&
       github_repository_ruleset.main[0].bypass_actors[0].bypass_mode == "always" &&
       toset(github_repository_ruleset.main[0].conditions[0].ref_name[0].include) == toset(["~ALL"]) &&
       github_repository_ruleset.main[0].rules[0].creation &&
       github_repository_ruleset.main[0].rules[0].update &&
-      github_repository_ruleset.main[0].rules[0].deletion &&
+      !github_repository_ruleset.main[0].rules[0].deletion &&
+      !github_repository_ruleset.main[0].rules[0].required_linear_history &&
+      !github_repository_ruleset.main[0].rules[0].non_fast_forward &&
       length(github_repository_ruleset.main[0].rules[0].pull_request) == 0 &&
       length(github_repository_ruleset.main[0].rules[0].required_status_checks) == 0
     )
@@ -220,9 +222,10 @@ run "publishing_only_restricts_branch_and_tag_writes_and_preserves_immutability"
 
   assert {
     condition = (
+      one(github_repository_ruleset.publishing_default_history).name == "Publishing: branch history is permanent" &&
       one(github_repository_ruleset.publishing_default_history).enforcement == "active" &&
       length(one(github_repository_ruleset.publishing_default_history).bypass_actors) == 0 &&
-      toset(one(github_repository_ruleset.publishing_default_history).conditions[0].ref_name[0].include) == toset(["~DEFAULT_BRANCH"]) &&
+      toset(one(github_repository_ruleset.publishing_default_history).conditions[0].ref_name[0].include) == toset(["~ALL"]) &&
       one(github_repository_ruleset.publishing_default_history).rules[0].deletion &&
       one(github_repository_ruleset.publishing_default_history).rules[0].non_fast_forward &&
       !coalesce(one(github_repository_ruleset.publishing_default_history).rules[0].update, false)
@@ -232,20 +235,22 @@ run "publishing_only_restricts_branch_and_tag_writes_and_preserves_immutability"
 
   assert {
     condition = (
+      github_repository_ruleset.tag_prevent_v1_plus[0].name == "Publishing: only the AVM App can tag" &&
       length(github_repository_ruleset.tag_prevent_v1_plus[0].bypass_actors) == 1 &&
       github_repository_ruleset.tag_prevent_v1_plus[0].bypass_actors[0].actor_type == "Integration" &&
       github_repository_ruleset.tag_prevent_v1_plus[0].bypass_actors[0].actor_id == tonumber(var.github_avm_app_id) &&
       github_repository_ruleset.tag_prevent_v1_plus[0].bypass_actors[0].bypass_mode == "always" &&
       github_repository_ruleset.tag_prevent_v1_plus[0].rules[0].creation &&
-      toset(github_repository_ruleset.tag_prevent_v1_plus[0].conditions[0].ref_name[0].include) == toset(["refs/tags/v[0-9]*.[0-9]*.[0-9]*"]) &&
+      toset(github_repository_ruleset.tag_prevent_v1_plus[0].conditions[0].ref_name[0].include) == toset(["~ALL"]) &&
       length(github_repository_ruleset.tag_prevent_v1_plus[0].conditions[0].ref_name[0].exclude) == 0 &&
-      length(github_repository_ruleset.tag_deny_non_v[0].bypass_actors) == 0
+      length(github_repository_ruleset.tag_deny_non_v) == 0
     )
     error_message = "Only the App can create version tags, including v0, and no one can create non-version tags."
   }
 
   assert {
     condition = (
+      github_repository_ruleset.tag_prevent_delete_version_tags[0].name == "Publishing: tags are permanent" &&
       github_repository_ruleset.tag_prevent_delete_version_tags[0].rules[0].update &&
       github_repository_ruleset.tag_prevent_delete_version_tags[0].rules[0].deletion &&
       toset(github_repository_ruleset.tag_prevent_delete_version_tags[0].conditions[0].ref_name[0].include) == toset(["~ALL"]) &&

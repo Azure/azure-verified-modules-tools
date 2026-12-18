@@ -12,7 +12,7 @@ resource "github_repository_vulnerability_alerts" "this" {
 #
 # Docs: https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configuring-dependabot-security-updates
 resource "github_repository_dependabot_security_updates" "this" {
-  count      = var.repository_creation_mode_enabled ? 0 : 1
+  count      = var.repository_creation_mode_enabled || local.publishing_only ? 0 : 1
   repository = github_repository.this.name
   enabled    = true
 

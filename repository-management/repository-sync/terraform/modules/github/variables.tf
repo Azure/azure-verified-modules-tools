@@ -23,7 +23,7 @@ variable "test_subscription_ids" {
 
 variable "azure_local_environment_lock" {
   type = object({
-    schemaVersion           = number
+    schemaVersion            = number
     storageAccountResourceId = string
     containerName            = string
     blobName                 = string
@@ -127,6 +127,22 @@ variable "terraform_monorepo_migration_state" {
   validation {
     condition     = var.terraform_monorepo_migration_state == null || var.terraform_monorepo_migration_state == "publishing-only"
     error_message = "The Terraform monorepo migration state must be null or publishing-only."
+  }
+}
+
+variable "terraform_monorepo_module_path" {
+  type        = string
+  description = "Terraform monorepo path for a publishing-only repository."
+  default     = null
+  nullable    = true
+
+  validation {
+    condition = (
+      var.terraform_monorepo_migration_state == "publishing-only"
+      ) == (
+      (var.terraform_monorepo_module_path != null && length(trimspace(var.terraform_monorepo_module_path)) > 0)
+    )
+    error_message = "The Terraform monorepo module path must be supplied only for publishing-only repositories."
   }
 }
 

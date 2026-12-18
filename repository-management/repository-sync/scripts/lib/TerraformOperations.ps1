@@ -459,6 +459,7 @@ function Invoke-TerraformPlanAndApply {
         [string[]] $entraGroupNames = @(),
         [AllowNull()] [System.Collections.IDictionary] $existingIdentity,
         [string] $publishingOnlyModuleId,
+        [string] $publishingOnlyModulePath,
         [string] $jobWorkflowPath
     )
 
@@ -494,6 +495,7 @@ function Invoke-TerraformPlanAndApply {
         -RepositorySyncRepositoryId $repositorySyncRepositoryId -EntraGroupNames $entraGroupNames `
         -ExistingIdentity $existingIdentity `
         -PublishingOnlyModuleId $publishingOnlyModuleId `
+        -PublishingOnlyModulePath $publishingOnlyModulePath `
         -JobWorkflowPath $jobWorkflowPath `
         -ResourceTypesThatCannotBeDestroyed $resourceTypesThatCannotBeDestroyed
     if (-not $planOnly -and $PSCmdlet.ShouldProcess($orgAndRepoName, 'Apply the verified saved repository plan')) {

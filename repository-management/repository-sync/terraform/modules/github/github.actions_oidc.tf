@@ -1,7 +1,7 @@
 # This file manages the GitHub Actions OIDC subject claim customization for specific repositories
 # that are in-scope. When wanting to roll out to all repositories, set count to 1 and remove the condition.
 resource "github_actions_repository_oidc_subject_claim_customization_template" "this" {
-  count       = !var.repository_creation_mode_enabled ? 1 : 0
+  count       = !var.repository_creation_mode_enabled && !local.publishing_only ? 1 : 0
   repository  = github_repository.this.name
   use_default = false
   # `context` is preferred over `environment` because it is always populated:

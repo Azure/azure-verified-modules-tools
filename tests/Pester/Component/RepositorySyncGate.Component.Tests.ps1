@@ -131,6 +131,10 @@ Describe 'Repository sync unified driver' -Tag Component {
                 if ($fixture.FailAt -ceq 'fork-approval') { throw 'fork workflow approval configuration failed' }
                 [pscustomobject]@{ Status = 'Unchanged' }
             }.GetNewClosure())
+        Mock Set-RepositoryPublishingOnlyApiSettings ({
+                $fixture.Events.Add('publishing-api')
+                [pscustomobject]@{ Status = 'Planned' }
+            }.GetNewClosure())
         Mock Remove-LegacyBranchProtection ({
                 param($issueLog)
                 $fixture.Events.Add('protection')
@@ -487,9 +491,15 @@ Describe 'Repository sync unified driver' -Tag Component {
             Join-Path $script:terraformRoot 'terraform.tfvars.json'
         ) | ConvertFrom-Json -AsHashtable
         $variables.terraform_monorepo_migration_state | Should -BeExactly 'publishing-only'
+        $variables.terraform_monorepo_module_path | Should -BeExactly 'tf/ptn/example-repo'
         @($variables.Keys -like 'github_monorepo_*').Count | Should -Be 0
         Should -Invoke Invoke-TerraformPlanAndApply -Exactly 1 -ParameterFilter {
-            $publishingOnlyModuleId -ceq 'avm-ptn-example-repo'
+            $publishingOnlyModuleId -ceq 'avm-ptn-example-repo' -and
+            $publishingOnlyModulePath -ceq 'tf/ptn/example-repo'
+        }
+        Should -Invoke Set-RepositoryPublishingOnlyApiSettings -Exactly 1 -ParameterFilter {
+            $Repository -ceq 'Azure/terraform-azurerm-avm-ptn-example-repo' -and
+            $ExpectedRepositoryId -eq 1234 -and $PlanOnly
         }
         $script:fixture.Events[-1] | Should -Be 'policy'
     }

@@ -224,6 +224,7 @@ if ($settings.WorkloadIdentityFederationSubjectClaimOverrides.ContainsKey("jobWo
 }
 if ($migration.Mode -ceq 'publishing-only') {
     $terraformVariables["terraform_monorepo_migration_state"] = 'publishing-only'
+    $terraformVariables["terraform_monorepo_module_path"] = $migration.ModulePath
 }
 
 $terraformVariables | ConvertTo-Json -Depth 100 |
@@ -261,6 +262,7 @@ $issueLog = @(Invoke-RepositorySyncLogGroup -Name 'Terraform repository configur
     }
     if ($migration.Mode -ceq 'publishing-only') {
         $planParameters.publishingOnlyModuleId = $migration.ModuleId
+        $planParameters.publishingOnlyModulePath = $migration.ModulePath
     }
     if ($settings.WorkloadIdentityFederationSubjectClaimOverrides.ContainsKey('jobWorkflowPath')) {
         $planParameters.jobWorkflowPath = $settings.WorkloadIdentityFederationSubjectClaimOverrides['jobWorkflowPath']
@@ -322,6 +324,10 @@ if (-not $repositoryCreationModeEnabled -and $candidateOutputDirectory -and $mig
 
 if (!$repositoryCreationModeEnabled) {
     $issueLog = @(Invoke-RepositorySyncLogGroup -Name 'GitHub policy and access cleanup' -Action {
+                if ($migration.Mode -ceq 'publishing-only') {
+                    $null = Set-RepositoryPublishingOnlyApiSettings -Repository $orgAndRepoName `
+                        -ExpectedRepositoryId $migration.RepositoryId -PlanOnly $planOnly -Confirm:$false
+                }
             $null = Set-RepositoryForkApprovalPolicy -Repository $orgAndRepoName -PlanOnly $planOnly -Confirm:$false
             $issues = @((Remove-LegacyBranchProtection `
                         -orgAndRepoName $orgAndRepoName -defaultBranch $repoTree.DefaultBranch `

@@ -333,14 +333,15 @@ Describe 'Candidate plan and output safety' {
     }
 
     It 'retires only the owned identity and edges in publishing-only mode for <Name>' -ForEach @(
-        @{ Name = 'terraform-azurerm-avm-ptn-example-repo'; ModuleId = 'avm-ptn-example-repo' }
-        @{ Name = 'terraform-azurerm-avm-utl-network-ip-addresses'; ModuleId = 'avm-utl-network-ip-addresses' }
+        @{ Name = 'terraform-azurerm-avm-ptn-example-repo'; ModuleId = 'avm-ptn-example-repo'; ModulePath = 'tf/ptn/example-repo' }
+        @{ Name = 'terraform-azurerm-avm-utl-network-ip-addresses'; ModuleId = 'avm-utl-network-ip-addresses'; ModulePath = 'tf/utl/network-ip-addresses' }
     ) {
         $repository = [pscustomobject]@{
             name = $Name; full_name = "Azure/$Name"; id = $script:repository.id; owner = $script:repository.owner
         }
         $plan = New-AvmTestRepositorySyncPlan -KnownClient -Repository $repository.full_name `
-            -IdentityName (Get-AvmTestIdentityName -Repository $repository.full_name)
+            -IdentityName (Get-AvmTestIdentityName -Repository $repository.full_name) `
+            -PublishingOnlyModulePath $ModulePath
         $module = $plan.planned_values.root_module.child_modules | Where-Object address -CEQ 'module.bami[0]'
         $identity = $module.resources | Where-Object address -CEQ 'module.bami[0].azapi_resource.identity[0]'
         $environment = "tf-$ModuleId"
@@ -371,7 +372,14 @@ Describe 'Candidate plan and output safety' {
         }
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw
         $arguments['PublishingOnlyModuleId'] = $ModuleId
+        $arguments['PublishingOnlyModulePath'] = $ModulePath
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
+        $repositoryChange = @($plan.resource_changes |
+                Where-Object address -CEQ 'module.github.github_repository.this')[0]
+        $homepage = $repositoryChange.change.after.homepage_url
+        $repositoryChange.change.after.homepage_url = 'https://github.com/another-owner/another-repository'
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw "*unexpected 'homepage_url' setting*"
+        $repositoryChange.change.after.homepage_url = $homepage
         $credential = $retiring[-1].change
         $credential.actions = @('delete', 'create')
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*only owned resource deletions*'

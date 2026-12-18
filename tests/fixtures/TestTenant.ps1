@@ -403,7 +403,8 @@ function New-AvmTestRepositorySyncPlan {
         [switch] $NamingMigration,
         [string] $Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo',
         [string] $IdentityName = 'id-test-terraform-azurerm-avm-ptn-example-repo',
-        [string] $PreviousIdentityName = 'Azure-terraform-azurerm-avm-ptn-example-repo'
+        [string] $PreviousIdentityName = 'Azure-terraform-azurerm-avm-ptn-example-repo',
+        [string] $PublishingOnlyModulePath
     )
 
     $plan = New-AvmTestBamiPlan -ModuleAddress 'module.bami[0]' -KnownClient:$KnownClient `
@@ -419,7 +420,17 @@ function New-AvmTestRepositorySyncPlan {
         values = @{
             id = $repositoryName; repo_id = 1234
             name = $repositoryName; full_name = $Repository
+            description = 'Terraform Azure Verified Pattern Module for Example'
+            homepage_url = 'https://registry.terraform.io/modules/Azure/avm-ptn-example-repo'
+            has_issues = $true
         }
+    }
+    if ($PublishingOnlyModulePath) {
+        $url = "https://github.com/Azure/avm/tree/main/$PublishingOnlyModulePath"
+        $github.values.description =
+            "Moved to $url. This repository only publishes releases to the Terraform Registry."
+        $github.values.homepage_url = $url
+        $github.values.has_issues = $false
     }
     $plan.planned_values.root_module.child_modules += @{
         address = 'module.github'

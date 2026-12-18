@@ -4,7 +4,7 @@ locals {
 
 resource "github_repository_ruleset" "main" {
   count       = var.repository_creation_mode_enabled ? 0 : 1
-  name        = "Azure Verified Modules"
+  name        = local.publishing_only ? "Publishing: only the AVM App can push" : "Azure Verified Modules"
   repository  = github_repository.this.name
   target      = "branch"
   enforcement = "active"
@@ -36,10 +36,10 @@ resource "github_repository_ruleset" "main" {
 
   rules {
     creation                = true
-    deletion                = true
+    deletion                = local.publishing_only ? false : true
     update                  = local.publishing_only
-    required_linear_history = true
-    non_fast_forward        = true
+    required_linear_history = !local.publishing_only
+    non_fast_forward        = !local.publishing_only
 
     dynamic "required_status_checks" {
       for_each = local.publishing_only ? [] : [1]
@@ -68,7 +68,7 @@ resource "github_repository_ruleset" "main" {
 }
 
 resource "github_repository_ruleset" "tag_deny_non_v" {
-  count       = var.repository_creation_mode_enabled ? 0 : 1
+  count       = var.repository_creation_mode_enabled || local.publishing_only ? 0 : 1
   name        = "Only allow v tags"
   repository  = github_repository.this.name
   target      = "tag"
@@ -89,14 +89,14 @@ resource "github_repository_ruleset" "tag_deny_non_v" {
 
 resource "github_repository_ruleset" "publishing_default_history" {
   count       = local.publishing_only && !var.repository_creation_mode_enabled ? 1 : 0
-  name        = "Preserve publishing default history"
+  name        = "Publishing: branch history is permanent"
   repository  = github_repository.this.name
   target      = "branch"
   enforcement = "active"
 
   conditions {
     ref_name {
-      include = ["~DEFAULT_BRANCH"]
+      include = ["~ALL"]
       exclude = []
     }
   }
@@ -109,7 +109,7 @@ resource "github_repository_ruleset" "publishing_default_history" {
 
 resource "github_repository_ruleset" "tag_prevent_v1_plus" {
   count       = var.repository_creation_mode_enabled ? 0 : 1
-  name        = local.publishing_only ? "Restrict release tag creation to AVM App" : "Restrict v1+ release tags"
+  name        = local.publishing_only ? "Publishing: only the AVM App can tag" : "Restrict v1+ release tags"
   repository  = github_repository.this.name
   target      = "tag"
   enforcement = "active"
@@ -138,7 +138,7 @@ resource "github_repository_ruleset" "tag_prevent_v1_plus" {
 
   conditions {
     ref_name {
-      include = ["refs/tags/v[0-9]*.[0-9]*.[0-9]*"]
+      include = local.publishing_only ? ["~ALL"] : ["refs/tags/v[0-9]*.[0-9]*.[0-9]*"]
       exclude = local.publishing_only ? [] : ["refs/tags/v0.[0-9]*.[0-9]*"]
     }
   }
@@ -146,7 +146,7 @@ resource "github_repository_ruleset" "tag_prevent_v1_plus" {
 
 resource "github_repository_ruleset" "tag_prevent_delete_version_tags" {
   count       = var.repository_creation_mode_enabled ? 0 : 1
-  name        = "Must not delete/update version tags"
+  name        = local.publishing_only ? "Publishing: tags are permanent" : "Must not delete/update version tags"
   repository  = github_repository.this.name
   target      = "tag"
   enforcement = "active"
