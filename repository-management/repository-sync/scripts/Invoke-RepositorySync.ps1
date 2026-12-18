@@ -263,6 +263,7 @@ $issueLog = @(Invoke-RepositorySyncLogGroup -Name 'Terraform repository configur
     if ($migration.Mode -ceq 'publishing-only') {
         $planParameters.publishingOnlyModuleId = $migration.ModuleId
         $planParameters.publishingOnlyModulePath = $migration.ModulePath
+        $planParameters.publishingOnlyModuleName = $moduleName
     }
     if ($settings.WorkloadIdentityFederationSubjectClaimOverrides.ContainsKey('jobWorkflowPath')) {
         $planParameters.jobWorkflowPath = $settings.WorkloadIdentityFederationSubjectClaimOverrides['jobWorkflowPath']

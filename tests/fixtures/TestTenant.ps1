@@ -404,7 +404,9 @@ function New-AvmTestRepositorySyncPlan {
         [string] $Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo',
         [string] $IdentityName = 'id-test-terraform-azurerm-avm-ptn-example-repo',
         [string] $PreviousIdentityName = 'Azure-terraform-azurerm-avm-ptn-example-repo',
-        [string] $PublishingOnlyModulePath
+        [string] $PublishingOnlyModuleId,
+        [string] $PublishingOnlyModulePath,
+        [string] $PublishingOnlyModuleName = 'Example'
     )
 
     $plan = New-AvmTestBamiPlan -ModuleAddress 'module.bami[0]' -KnownClient:$KnownClient `
@@ -427,9 +429,13 @@ function New-AvmTestRepositorySyncPlan {
     }
     if ($PublishingOnlyModulePath) {
         $url = "https://github.com/Azure/avm/tree/main/$PublishingOnlyModulePath"
-        $github.values.description =
-            "Moved to $url. This repository only publishes releases to the Terraform Registry."
-        $github.values.homepage_url = $url
+        $moduleType = $PublishingOnlyModuleId.Split('-')[1]
+        $moduleTypeName = $moduleType -ceq 'res' ? 'Resource' : ($moduleType -ceq 'ptn' ? 'Pattern' : 'Utility')
+        $description = "Terraform Azure Verified $moduleTypeName Module for $PublishingOnlyModuleName"
+        if ($description.Length -gt 350) { $description = $description.Substring(0, 350) }
+        $withSource = "$description Source: $url"
+        $github.values.description = $withSource.Length -le 350 ? $withSource : $description
+        $github.values.homepage_url = "https://registry.terraform.io/modules/Azure/$PublishingOnlyModuleId"
         $github.values.has_issues = $false
     }
     $plan.planned_values.root_module.child_modules += @{

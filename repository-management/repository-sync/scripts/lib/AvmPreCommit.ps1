@@ -308,8 +308,13 @@ function Get-AvmPublishingPolicy {
             throw [System.IO.InvalidDataException]::new(
                 "Publishing file '$($entry.source)' differs from the reviewed Tools checkout.")
         }
-        $policyBlobs[$target] = $Matches[1]
-        $generated[$target] = [System.Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+        $content = [System.Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+        if ($target -ceq 'CONTRIBUTING.md') {
+            $content = $content.Replace('{{modulePath}}', $Migration.ModulePath)
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($content)
+        }
+        $policyBlobs[$target] = Get-RepositoryGitBlobSha -Bytes $bytes
+        $generated[$target] = $content
     }
     return @{ GeneratedFiles = $generated; PolicyBlobs = $policyBlobs }
 }

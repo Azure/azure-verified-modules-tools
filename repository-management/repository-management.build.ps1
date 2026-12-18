@@ -185,7 +185,8 @@ task 'test-tenant-terraform' {
                     }
                     Assert-AvmRepositorySyncPlan -Plan $cutoverPlan -Settings (Get-AvmBamiSettings -Values (New-AvmTestBamiSettings)) `
                         -Repository $repository -PublishingOnlyModuleId 'avm-ptn-example-repo' `
-                        -PublishingOnlyModulePath 'tf/ptn/example-repo' -EntraGroupNames $groupNames `
+                        -PublishingOnlyModulePath 'tf/ptn/example-repo' -PublishingOnlyModuleName 'Example' `
+                        -EntraGroupNames $groupNames `
                         -JobWorkflowPath $repositorySettings.WorkloadIdentityFederationSubjectClaimOverrides['jobWorkflowPath']
                     $deletes = @($cutoverPlan['resource_changes'] | Where-Object {
                             ($_['change']['actions'] -join ',') -ceq 'delete'

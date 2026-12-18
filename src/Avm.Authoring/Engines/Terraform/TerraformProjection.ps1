@@ -47,7 +47,11 @@ function Assert-AvmTerraformPublishingPolicyPathSet {
 }
 
 function Get-AvmTerraformPublicationPolicy {
-    param([string] $ToolsRoot, [string] $Revision)
+    param(
+        [Parameter(Mandatory)] [string] $ToolsRoot,
+        [Parameter(Mandatory)] [string] $Revision,
+        [Parameter(Mandatory)] [string] $ModulePath
+    )
 
     $generated = @{}
     $blobs = @{}
@@ -61,8 +65,13 @@ function Get-AvmTerraformPublicationPolicy {
         if ((Get-AvmGitBlobSha -Bytes $bytes) -cne $entries[0].Object) {
             throw [AvmConfigurationException]::new("Unreviewed shared publishing policy bytes at '$path'.")
         }
-        $generated[$path] = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
-        $blobs[$path] = $entries[0].Object
+        $content = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+        if ($path -ceq 'CONTRIBUTING.md') {
+            $content = $content.Replace('{{modulePath}}', $ModulePath)
+            $bytes = [Text.Encoding]::UTF8.GetBytes($content)
+        }
+        $generated[$path] = $content
+        $blobs[$path] = Get-AvmGitBlobSha -Bytes $bytes
     }
     return @{ GeneratedFiles = $generated; PolicyBlobs = $blobs }
 }

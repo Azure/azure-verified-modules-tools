@@ -97,6 +97,46 @@ module "child" {
         New-ExportGitCommit -Root $script:source -Message 'Initial module'
     }
 
+    It 'renders the module-specific contribution links for sync and publication' {
+        foreach ($policy in @($script:projectionPolicy)) {
+            $policy.GeneratedFiles['CONTRIBUTING.md'] | Should -Match
+                '\[Azure/avm\]\(https://github\.com/Azure/avm/tree/main/tf/ptn/example-repo\)'
+            $policy.GeneratedFiles['CONTRIBUTING.md'] | Should -Match
+                'contributing/terraform-monorepo/'
+            $policy.GeneratedFiles['CONTRIBUTING.md'] | Should -Not -Match '\{\{modulePath\}\}'
+        }
+
+        $tools = Join-Path $TestDrive 'reviewed-tools'
+        $publishingFiles = Join-Path $tools 'repository-management' 'repository-sync' 'publishing-files'
+        $null = New-Item -ItemType Directory -Path $publishingFiles -Force
+        Copy-Item -Path (Join-Path $script:repoRoot 'repository-management' 'repository-sync' 'publishing-files' '*') `
+            -Destination $publishingFiles
+        & git -C $tools init --quiet -b main
+        & git -C $tools config user.name 'AVM Policy Tests'
+        & git -C $tools config user.email 'avm-policy-tests@example.invalid'
+        & git -C $tools add --all
+        & git -C $tools commit --quiet -m 'policy'
+        $revision = (& git -C $tools rev-parse HEAD).Trim()
+        $publicationPolicy = & (Get-Module Avm.Authoring) {
+            param($Root, $Revision)
+            Get-AvmTerraformPublicationPolicy -ToolsRoot $Root -Revision $Revision `
+                -ModulePath 'tf/ptn/example-repo'
+        } $tools $revision
+
+        $publicationPolicy.GeneratedFiles['CONTRIBUTING.md'] |
+            Should -BeExactly $script:projectionPolicy.GeneratedFiles['CONTRIBUTING.md']
+        $publicationPolicy.PolicyBlobs['CONTRIBUTING.md'] |
+            Should -BeExactly $script:projectionPolicy.PolicyBlobs['CONTRIBUTING.md']
+        $destination = Join-Path $TestDrive 'policy-render'
+        $null = New-Item -ItemType Directory -Path $destination -Force
+        $null = & (Get-Module Avm.Authoring) {
+            param($Destination, $Policy)
+            Add-AvmTerraformProjectionPolicy -Destination $Destination -Expected @{} -Policy $Policy
+        } $destination $publicationPolicy
+        [IO.File]::ReadAllText((Join-Path $destination 'CONTRIBUTING.md')) |
+            Should -BeExactly $publicationPolicy.GeneratedFiles['CONTRIBUTING.md']
+    }
+
     It 'exports into the existing directory and keeps a plain relative child module' {
         $destination = Join-Path $TestDrive 'export'
         $null = [IO.Directory]::CreateDirectory($destination)
