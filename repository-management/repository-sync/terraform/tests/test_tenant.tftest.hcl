@@ -1,5 +1,6 @@
 mock_provider "azapi" {}
 mock_provider "azuread" {}
+mock_provider "time" {}
 mock_provider "github" {}
 
 override_data {
