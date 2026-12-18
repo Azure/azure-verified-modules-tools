@@ -79,7 +79,7 @@ variable "github_module_federation_enabled" {
 
 variable "bicep_registry_federation_enabled" {
   type        = bool
-  description = "Add the restricted Bicep registry credential and retain the broad credential during rollout."
+  description = "Add the restricted Bicep registry credential."
   default     = false
   nullable    = false
 

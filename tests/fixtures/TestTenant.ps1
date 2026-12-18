@@ -330,6 +330,62 @@ AND
     }
 }
 
+function New-AvmTestRetiredBicepRegistryFederationChange {
+    param(
+        [Parameter(Mandatory)] [string] $ModuleAddress,
+        [Parameter(Mandatory)] [string] $IdentityName,
+        [Parameter(Mandatory)] [string] $IdentityId,
+        [string] $RepositoryId = '447791597',
+        [string] $RepositoryOwnerId = '6844498',
+        [switch] $Legacy
+    )
+
+    $expected = Get-AvmRetiredBicepRegistryFederation -IdentityName $IdentityName `
+        -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId
+    $name = if ($Legacy) { $expected.LegacyName } else { $expected.Name }
+    $properties = @{
+        audiences = @('api://AzureADTokenExchange')
+        issuer = 'https://token.actions.githubusercontent.com'
+    }
+    if ($Legacy) {
+        $properties['subject'] = "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation"
+    }
+    else {
+        $properties['claimsMatchingExpression'] = @{
+            languageVersion = 1
+            value = $expected.Expression
+        }
+    }
+    $address = if ($Legacy) {
+        "$ModuleAddress.azapi_resource.bicep_registry_federated_credential[0]"
+    }
+    else {
+        "$ModuleAddress.azapi_resource.federated_credentials[`"bicep-registry`"]"
+    }
+    return @{
+        address = $address
+        mode = 'managed'
+        type = 'azapi_resource'
+        provider_name = 'registry.terraform.io/azure/azapi'
+        change = @{
+            actions = @('delete')
+            after = $null
+            before = @{
+                type = if ($Legacy) {
+                    'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-07-31-preview'
+                }
+                else {
+                    'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2025-01-31-preview'
+                }
+                name = $name
+                parent_id = $IdentityId
+                id = "$IdentityId/federatedIdentityCredentials/$name"
+                body = @{ properties = $properties }
+            }
+        }
+    }
+}
+
 function New-AvmTestRepositorySyncPlan {
     param(
         [switch] $KnownClient,

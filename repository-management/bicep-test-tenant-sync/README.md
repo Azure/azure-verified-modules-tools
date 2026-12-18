@@ -220,20 +220,20 @@ identity replacement changes client IDs and invalidates the old federation.
 
 Registry and Tools use `include_claim_keys` in this order:
 `repository_owner_id`, `repository_id`, `context`. Neither workflow claim is
-included. The producer keeps `<identity>-fic-r-avm-validation` during rollout
-and adds `<identity>-fic-rw-avm-validation`. Both use the registry's current subject:
+included. The producer keeps `<identity>-fic-rw-avm-validation`, which uses the
+registry's current subject:
 
 ```text
 repository_owner_id:{Azure ID}:repository_id:{registry ID}:environment:avm-validation
 ```
 
 The issuer remains `https://token.actions.githubusercontent.com`, and the sole
-audience is `api://AzureADTokenExchange`. The flexible credential matches this
-exact subject plus the immutable owner and repository IDs. The new credential
-also checks `job_workflow_ref` against
+audience is `api://AzureADTokenExchange`. The credential also checks
+`job_workflow_ref` against
 `Azure/azure-verified-modules-tools/.github/workflows/bicep-module-*.yml@*`.
-This needs no change to the GitHub subject template. Remove the broad
-credential only after an approved live smoke test of the restricted path.
+This needs no change to the GitHub subject template. The broad
+`<identity>-fic-r-avm-validation` credential is deleted by reconciliation when
+the producer state no longer contains it.
 
 The same registry subject is accepted by every module identity. Strict workflow
 selection of `VALIDATE_MODULE_CLIENT_IDS` is therefore a code-level control,

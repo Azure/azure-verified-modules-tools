@@ -44,12 +44,6 @@ locals {
     }
   } : {}
   registry_federated_credentials = var.bicep_registry_federation_enabled ? {
-    bicep-registry = {
-      name                 = "${local.federation_identity_name}-fic-r-avm-validation"
-      subject_pattern      = "repository_owner_id:${var.github_organization_id}:repository_id:${var.github_repository_id}:environment:avm-validation"
-      job_workflow_pattern = null
-      repository_id        = var.github_repository_id
-    }
     bicep-registry-workflow = {
       name                 = "${local.federation_identity_name}-fic-rw-avm-validation"
       subject_pattern      = "repository_owner_id:${var.github_organization_id}:repository_id:${var.github_repository_id}:environment:avm-validation"
