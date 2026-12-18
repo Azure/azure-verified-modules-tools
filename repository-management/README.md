@@ -427,8 +427,8 @@ BAMI tenant/pool agreement, applies the
 verified saved plan, then replaces the entire path-keyed `TEST_CLIENT_IDS` map
 and verifies it by readback. The lifecycle-owned subscription pool is matched
 but not rewritten. The live inventory can retire paths absent from both
-protected main and qualifying open PRs; repo sync does not retire standalone
-identities at this stage.
+protected main and qualifying open PRs. Repo sync retires standalone test
+identities separately once their repositories are publishing-only.
 
 Scheduled Terraform runs apply on protected Tools `main`. For an explicitly
 approved manual apply, review a plan first, then dispatch on protected `main`

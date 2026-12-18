@@ -1,5 +1,6 @@
 locals {
-  test_settings = var.repository_creation_mode_enabled || var.bami_test_settings == null ? {
+  manage_test_identity = !var.repository_creation_mode_enabled && var.bami_test_settings != null && var.terraform_monorepo_migration_state != "publishing-only"
+  test_settings = !local.manage_test_identity ? {
     tenant_id             = ""
     client_id             = ""
     test_subscription_ids = []

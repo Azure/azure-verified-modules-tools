@@ -98,6 +98,48 @@ override_resource {
   }
 }
 
+override_resource {
+  target = module.bami[0].azapi_resource.federated_credentials["module-pr-check"]
+  values = {
+    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-terraform-azurerm-avm-ptn-example-repo/federatedIdentityCredentials/id-test-terraform-azurerm-avm-ptn-example-repo-fic-m-pr-check"
+  }
+}
+
+override_resource {
+  target = module.bami[0].azapi_resource.federated_credentials["module-integration-test"]
+  values = {
+    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-terraform-azurerm-avm-ptn-example-repo/federatedIdentityCredentials/id-test-terraform-azurerm-avm-ptn-example-repo-fic-m-integration-test"
+  }
+}
+
+override_resource {
+  target = module.bami[0].azapi_resource.federated_credentials["module-examples-test-execution"]
+  values = {
+    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-terraform-azurerm-avm-ptn-example-repo/federatedIdentityCredentials/id-test-terraform-azurerm-avm-ptn-example-repo-fic-m-examples-test-execution"
+  }
+}
+
+override_resource {
+  target = module.bami[0].azapi_resource.federated_credentials["validation"]
+  values = {
+    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-terraform-azurerm-avm-ptn-example-repo/federatedIdentityCredentials/id-test-terraform-azurerm-avm-ptn-example-repo-fic-v-avm-validation"
+  }
+}
+
+override_resource {
+  target = module.bami[0].azuread_group_member.test_permissions["avm-test-entra-readers"]
+  values = {
+    id = "10000000-0000-4000-8000-000000000008/member/10000000-0000-4000-8000-000000000007"
+  }
+}
+
+override_resource {
+  target = module.bami[0].azuread_group_member.test_permissions["avm-test-management-group-owners"]
+  values = {
+    id = "10000000-0000-4000-8000-000000000009/member/10000000-0000-4000-8000-000000000007"
+  }
+}
+
 variables {
   entra_group_names             = ["avm-test-entra-readers", "avm-test-management-group-owners"]
   github_repository_name        = "terraform-azurerm-avm-ptn-example-repo"
@@ -398,12 +440,6 @@ run "administration_and_persistent_subscriptions_must_differ" {
 run "single_apply_populates_identity_and_consumer_settings" {
   command = apply
 
-  variables {
-    github_monorepo_repository_id     = "1480483029"
-    github_monorepo_repository_name   = "avm"
-    github_monorepo_environment_names = ["tf-avm-ptn-example-repo"]
-  }
-
   assert {
     condition = (
       output.test_identity.client_id == output.test_settings.client_id &&
@@ -415,14 +451,16 @@ run "single_apply_populates_identity_and_consumer_settings" {
   }
 }
 
-run "publishing_only_keeps_the_bootstrapped_monorepo_credential" {
+run "publishing_only_retires_test_identity" {
   command = plan
 
   variables {
-    github_monorepo_repository_id      = "1480483029"
-    github_monorepo_repository_name    = "avm"
-    github_monorepo_environment_names  = ["tf-avm-ptn-example-repo"]
     terraform_monorepo_migration_state = "publishing-only"
+  }
+
+  assert {
+    condition     = length(module.bami) == 0 && output.test_identity == null && output.test_group_contract == null
+    error_message = "Publishing-only repositories must not provision a BAMI test identity."
   }
 }
 

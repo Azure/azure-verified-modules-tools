@@ -304,39 +304,6 @@ variable "github_job_workflow_path" {
   }
 }
 
-variable "github_monorepo_repository_id" {
-  type        = string
-  description = "Optional Azure/avm numeric repository ID for module federation from the monorepo."
-  default     = null
-  nullable    = true
-
-  validation {
-    condition     = var.github_monorepo_repository_id == null || can(regex("^[1-9][0-9]*$", var.github_monorepo_repository_id))
-    error_message = "The Azure/avm repository ID must be a positive decimal string."
-  }
-}
-
-variable "github_monorepo_environment_names" {
-  type        = set(string)
-  description = "Stable credential suffixes (formerly environment names) for Azure/avm validation."
-  default     = []
-
-  validation {
-    condition = (
-      length(var.github_monorepo_environment_names) == 0 ?
-      var.github_monorepo_repository_id == null && var.github_monorepo_repository_name == null :
-      var.github_monorepo_repository_id != null && var.github_monorepo_repository_name != null
-    )
-    error_message = "Supply the monorepo repository name and ID together with at least one credential suffix, or omit all three."
-  }
-}
-
-variable "github_monorepo_repository_name" {
-  type        = string
-  description = "Case-sensitive monorepo repository name for the immutable GitHub OIDC subject."
-  default     = null
-}
-
 variable "github_avm_app_id" {
   type        = string
   description = "The GitHub App ID for the AVM."
