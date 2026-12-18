@@ -365,13 +365,12 @@ Describe 'Bicep module identity entry points with real files and mocked services
             Should -Be @('avm/res/fabric/capacity', 'avm/res/storage/storage-account')
     }
 
-    It 'applies only additive registry credentials to existing identities through the guarded entry point' {
+    It 'applies only retired broad registry credential deletes through the guarded entry point' {
         $script:state.Plan = New-AvmTestBicepIdentityPlan -KnownClient
-        foreach ($change in $script:state.Plan.resource_changes) {
-            if ($change.address.EndsWith('.azapi_resource.federated_credentials["bicep-registry"]')) {
-                $change.change.before = $null
-                $change.change.actions = @('create')
-            }
+        foreach ($module in $script:state.Plan.planned_values.root_module.child_modules) {
+            $identity = @($module.resources | Where-Object { $_.address.EndsWith('.azapi_resource.identity[0]') })[0].values
+            $script:state.Plan.resource_changes += New-AvmTestRetiredBicepRegistryFederationChange `
+                -ModuleAddress $module.address -IdentityName $identity.name -IdentityId $identity.id
         }
         $result = & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -Apply |
             ConvertFrom-Json -AsHashtable
@@ -447,7 +446,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
     }
 
     It 'rejects a missing registry credential before apply or publication' {
-        $address = 'module.bicep["avm/res/fabric/capacity"].azapi_resource.federated_credentials["bicep-registry"]'
+        $address = 'module.bicep["avm/res/fabric/capacity"].azapi_resource.federated_credentials["bicep-registry-workflow"]'
         $module = $script:state.Plan.planned_values.root_module.child_modules[0]
         $module.resources = @($module.resources | Where-Object address -CNE $address)
         $script:state.Plan.resource_changes = @($script:state.Plan.resource_changes | Where-Object address -CNE $address)

@@ -223,7 +223,6 @@ task 'test-tenant-terraform' {
                                 $legacyName = $identity.Groups['credential'].Value
                                 $canonicalName = switch ($key) {
                                     'validation' { "$identityName-fic-v-avm-validation" }
-                                    'bicep-registry' { "$identityName-fic-r-avm-validation" }
                                     default {
                                         if ($key.StartsWith('module-', [StringComparison]::Ordinal)) {
                                             "$identityName-fic-m-$($key.Substring(7))"
@@ -237,9 +236,6 @@ task 'test-tenant-terraform' {
                                 elseif ($key -ceq 'validation') {
                                     @("$identityName-avm-validation")
                                 }
-                                elseif ($key -ceq 'bicep-registry') {
-                                    @("$identityName-registry-avm-validation")
-                                }
                                 else {
                                     @()
                                 }
@@ -249,7 +245,7 @@ task 'test-tenant-terraform' {
                             }
                         }
                         if (@($candidatePlan.resource_changes | Where-Object { $_['change']['actions'] -contains 'delete' }).Count -ne
-                            $(if ($ecosystem -ceq 'bicep') { 6 } else { 7 })) {
+                            $(if ($ecosystem -ceq 'bicep') { 5 } else { 7 })) {
                             throw [System.IO.InvalidDataException]::new('A mocked naming migration must replace its identity, every credential and both individual memberships.')
                         }
                         if ($ecosystem -ceq 'bicep') {

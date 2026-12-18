@@ -321,16 +321,7 @@ function Get-AvmBicepRegistryFederation {
     param([string] $IdentityName, [string] $RepositoryId, [string] $RepositoryOwnerId)
 
     $subject = "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation"
-    $expression = Get-AvmBamiFederationExpression -SubjectPattern $subject `
-        -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositoryId
     return @{
-        'bicep-registry' = @{
-            Kind = 'registry'
-            Name = "$IdentityName-fic-r-avm-validation"
-            LegacyName = "$IdentityName-registry-avm-validation"
-            Expression = $expression
-            LegacySubjectPattern = '\A' + [regex]::Escape($subject) + '\z'
-        }
         'bicep-registry-workflow' = @{
             Kind = 'registry-workflow'
             Name = "$IdentityName-fic-rw-avm-validation"
@@ -341,6 +332,62 @@ function Get-AvmBicepRegistryFederation {
                 -JobWorkflowPattern 'Azure/azure-verified-modules-tools/.github/workflows/bicep-module-*.yml@*'
         }
     }
+}
+
+function Get-AvmRetiredBicepRegistryFederation {
+    param([string] $IdentityName, [string] $RepositoryId, [string] $RepositoryOwnerId)
+
+    $subject = "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation"
+    return @{
+        Name = "$IdentityName-fic-r-avm-validation"
+        LegacyName = "$IdentityName-registry-avm-validation"
+        Expression = Get-AvmBamiFederationExpression -SubjectPattern $subject `
+            -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositoryId
+        LegacySubjectPattern = '\A' + [regex]::Escape($subject) + '\z'
+    }
+}
+
+function Test-AvmRetiredBicepRegistryFederationChange {
+    param(
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Change,
+        [Parameter(Mandatory)] [string] $ModuleAddress,
+        [Parameter(Mandatory)] [string] $IdentityName,
+        [Parameter(Mandatory)] [string] $IdentityId,
+        [Parameter(Mandatory)] [string] $RepositoryId,
+        [Parameter(Mandatory)] [string] $RepositoryOwnerId
+    )
+
+    $currentAddress = "$ModuleAddress.azapi_resource.federated_credentials[`"bicep-registry`"]"
+    $legacyAddress = "$ModuleAddress.azapi_resource.bicep_registry_federated_credential[0]"
+    $isCurrent = $Change['address'] -ceq $currentAddress
+    $isLegacy = $Change['address'] -ceq $legacyAddress
+    $details = $Change['change']
+    $before = $details['before']
+    $expected = Get-AvmRetiredBicepRegistryFederation -IdentityName $IdentityName `
+        -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId
+    $name = if ($isCurrent) { $expected.Name } else { $expected.LegacyName }
+    $type = if ($isCurrent) {
+        'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2025-01-31-preview'
+    }
+    else {
+        'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-07-31-preview'
+    }
+    return ($isCurrent -or $isLegacy) -and
+        $details -is [System.Collections.IDictionary] -and
+        $Change['mode'] -ceq 'managed' -and
+        $Change['type'] -ceq 'azapi_resource' -and
+        $Change['provider_name'] -ceq 'registry.terraform.io/azure/azapi' -and
+        (@($details['actions']) -join ',') -ceq 'delete' -and
+        $null -eq $details['after'] -and
+        $null -eq $details['importing'] -and
+        -not $Change.Contains('previous_address') -and
+        $before -is [System.Collections.IDictionary] -and
+        $before['type'] -ceq $type -and
+        $before['name'] -ceq $name -and
+        $before['parent_id'] -ieq $IdentityId -and
+        $before['id'] -ieq "$IdentityId/federatedIdentityCredentials/$name" -and
+        (Test-AvmBamiModuleFederation -Values $before -Expression $expected.Expression `
+            -LegacySubjectPattern $expected.LegacySubjectPattern -AllowLegacy:$isLegacy)
 }
 
 function Test-AvmRetiredBicepFederationChange {
@@ -543,19 +590,11 @@ function Assert-AvmExternalBamiIdentityPlan {
             ) + '\z'
         }
     }
-    if ($BicepRegistryFederation) {
-        $legacyFederation["$ModuleAddress.azapi_resource.bicep_registry_federated_credential[0]"] = @{
-            CurrentAddress       = "$ModuleAddress.azapi_resource.federated_credentials[`"bicep-registry`"]"
-            Name                 = "$federationName-fic-r-avm-validation"
-            LegacyName           = "$federationName-registry-avm-validation"
-            Expression           = $registry['bicep-registry'].Expression
-            LegacySubjectPattern = '\A' + [regex]::Escape(
-                "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation"
-            ) + '\z'
-        }
-    }
     foreach ($change in $changes.Values) {
         if ($change['address'] -cin $allowed) { continue }
+        if ($BicepRegistryFederation -and (Test-AvmRetiredBicepRegistryFederationChange `
+                -Change $change -ModuleAddress $ModuleAddress -IdentityName $federationName `
+                -IdentityId $Identity['resource_id'] -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId)) { continue }
         if ($moduleMatch.Success -and (Test-AvmRetiredBicepFederationChange -Change $change -ModuleAddress $ModuleAddress `
                 -ModulePath $moduleMatch.Groups[1].Value -IdentityName $federationName -IdentityId $Identity['resource_id'] `
                 -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId)) { continue }
@@ -724,7 +763,6 @@ function Assert-AvmBamiIdentityPlan {
     $resources = @(Get-AvmTerraformPlannedResource -Module $Plan['planned_values']['root_module'])
     $identityAddress = "$ModuleAddress.azapi_resource.identity[0]"
     $validationCredentialAddress = "$ModuleAddress.azapi_resource.federated_credentials[`"validation`"]"
-    $registryCredentialAddress = "$ModuleAddress.azapi_resource.federated_credentials[`"bicep-registry`"]"
     $restrictedRegistryAddress = "$ModuleAddress.azapi_resource.federated_credentials[`"bicep-registry-workflow`"]"
     $membershipNames = @{}
     foreach ($groupName in $EntraGroupNames) {
@@ -734,7 +772,7 @@ function Assert-AvmBamiIdentityPlan {
     $allowed = @($identityAddress)
     if (-not $terraformPath) { $allowed += $validationCredentialAddress }
     $allowed += @($TerraformMonorepoFederation | ForEach-Object { $_.Address })
-    if ($BicepRegistryFederation) { $allowed += @($registryCredentialAddress, $restrictedRegistryAddress) }
+    if ($BicepRegistryFederation) { $allowed += $restrictedRegistryAddress }
     if ($IncludeMainWorkflow) {
         foreach ($environment in $Environments) {
             $allowed += "$ModuleAddress.azapi_resource.federated_credentials[`"module-$environment`"]"
@@ -968,7 +1006,6 @@ function Assert-AvmBamiIdentityPlan {
     }
     if ($BicepRegistryFederation) {
         $registry = Get-AvmBicepRegistryFederation -IdentityName $name -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId
-        $federation[$registryCredentialAddress] = $registry['bicep-registry']
         $federation[$restrictedRegistryAddress] = $registry['bicep-registry-workflow']
     }
     $legacyFederation = @{}
@@ -981,9 +1018,6 @@ function Assert-AvmBamiIdentityPlan {
     if (-not $terraformPath) {
         $legacyFederation["$ModuleAddress.azapi_resource.validation_federated_credential[0]"] = $validationCredentialAddress
         $legacyFederation["$ModuleAddress.azapi_resource.validation_federated_credential"] = $validationCredentialAddress
-    }
-    if ($BicepRegistryFederation) {
-        $legacyFederation["$ModuleAddress.azapi_resource.bicep_registry_federated_credential[0]"] = $registryCredentialAddress
     }
     $previousModuleCredentials = 0
     foreach ($address in $federation.Keys) {
@@ -1005,7 +1039,7 @@ function Assert-AvmBamiIdentityPlan {
             @{ Values = $credentialChange['after']; Names = @($federation[$address].Name); Parent = $identityId; Previous = $false }
         )
         if ($null -ne $beforeCredential) {
-            if ($federation[$address].Kind -cin @('module', 'registry')) { $previousModuleCredentials++ }
+            if ($federation[$address].Kind -cin @('module', 'registry-workflow')) { $previousModuleCredentials++ }
             $oldNames = if ($renaming) {
                 @(
                     $previousName + $federation[$address].Name.Substring($name.Length)
@@ -1048,6 +1082,10 @@ function Assert-AvmBamiIdentityPlan {
     foreach ($change in $changes.Values) {
         $actions = @($change['change']['actions'])
         $before = $change['change']['before']
+        if ($BicepRegistryFederation -and $null -ne $beforeIdentity -and
+            (Test-AvmRetiredBicepRegistryFederationChange -Change $change -ModuleAddress $ModuleAddress `
+                -IdentityName ($renaming ? $previousName : $name) -IdentityId $previousIdentityId `
+                -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId)) { continue }
         if ($moduleMatch.Success -and -not $terraformPath -and $null -ne $beforeIdentity -and
             (Test-AvmRetiredBicepFederationChange -Change $change -ModuleAddress $ModuleAddress `
                 -ModulePath $moduleMatch.Groups[1].Value -IdentityName ($renaming ? $previousName : $name) `
