@@ -10,6 +10,22 @@ BeforeAll {
         ))
 }
 
+Describe 'Invoke-RepositorySyncTerraform' {
+    It 'forwards an explicit apply timeout without changing the default for other calls' {
+        Mock Invoke-RepositorySyncProcess { @{ ExitCode = 0; StdOut = ''; StdErr = '' } }
+
+        Invoke-RepositorySyncTerraform -Root $TestDrive -Arguments @('apply', 'saved.tfplan') -TimeoutSec 3600
+        Invoke-RepositorySyncTerraform -Root $TestDrive -Arguments @('plan') -Quiet
+
+        Should -Invoke Invoke-RepositorySyncProcess -Exactly 1 -ParameterFilter {
+            $Arguments[0] -eq 'apply' -and $TimeoutSec -eq 3600
+        }
+        Should -Invoke Invoke-RepositorySyncProcess -Exactly 1 -ParameterFilter {
+            $Arguments[0] -eq 'plan' -and $TimeoutSec -eq 1800
+        }
+    }
+}
+
 Describe 'Invoke-TerraformInit' {
     BeforeEach {
         $script:initRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))

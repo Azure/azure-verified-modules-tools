@@ -613,6 +613,18 @@ Describe 'Monorepo workflow isolation and trusted input boundary' {
         $script:identitiesJob.IndexOf('Provision dedicated module identities') |
             Should -BeLessThan $script:identitiesJob.IndexOf('Create fresh target-scoped Variables token')
         $script:identitiesJob | Should -Match 'steps\.publish-token\.outputs\.token'
+        $mappingLogin | Should -Match 'uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c'
+        $mappingLogin | Should -Match "(?m)^        if: matrix.ecosystem == 'Bicep' && env.APPLY_IDENTITIES == 'true'$"
+        $script:identitiesJob | Should -Match "(?m)^            \(matrix.ecosystem == 'Terraform' && github.ref == 'refs/heads/main' && github.ref_protected &&$"
+        $script:identitiesJob | Should -Match "(?m)^              \(\(github.event_name == 'workflow_dispatch' && !inputs.plan_only\) \|\|\n               github.event_name == 'schedule'\)\) \}\}$"
+        $script:identitiesJob | Should -Match '(?m)^      - name: Publish nonsecret module client IDs\n        if: env.APPLY_IDENTITIES == ''true''$'
+        @([regex]::Matches($script:identitiesJob, '(?m)^\s+uses: azure/login@')) | Should -HaveCount 2
+        foreach ($field in @('TENANT_ID', 'SUBSCRIPTION_ID', 'CLIENT_ID', 'STORAGE_ACCOUNT_NAME', 'STORAGE_CONTAINER_NAME')) {
+            $script:identitiesJob | Should -Match "ARM_BACKEND_${field}:"
+        }
+        foreach ($reference in [regex]::Matches($script:identitiesJob, '(?m)^\s+uses: ([^@\s]+)@([^\s]+)')) {
+            $reference.Groups[2].Value | Should -Match '^[0-9a-f]{40}$'
+        }
     }
 
     It 'keeps the canonical selector, shared validation, and process boundaries' {

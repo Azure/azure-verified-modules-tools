@@ -136,6 +136,7 @@ function Invoke-RepositorySyncTerraform {
         [switch] $Capture,
         [switch] $Quiet,
         [switch] $StreamOutput,
+        [ValidateRange(1, 3600)] [int] $TimeoutSec = 1800,
         [hashtable] $LockRecovery = @{}
     )
 
@@ -171,7 +172,7 @@ function Invoke-RepositorySyncTerraform {
     }
     try {
         $result = Invoke-RepositorySyncProcess -Command terraform -Arguments $Arguments `
-            -WorkingDirectory $Root -EnvVars $Environment -TimeoutSec 1800 @options
+            -WorkingDirectory $Root -EnvVars $Environment -TimeoutSec $TimeoutSec @options
     }
     catch [System.TimeoutException] {
         $message = "Terraform $($Arguments[0]) timed out; the child process was stopped. Inspect state ownership before retrying an interrupted apply."

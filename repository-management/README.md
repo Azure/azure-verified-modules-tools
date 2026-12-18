@@ -399,10 +399,18 @@ open same-repository PRs. Terraform folder groups cannot opt into
 `azureLocalEnvironment` until that identity path supports it. Manual dispatch
 defaults `plan_only` to `true`.
 
-The App needs Actions Variables read on both `Azure/avm` and
+Group membership creation waits 60 seconds after a managed identity's principal
+is created or replaced. The first plan after adding this delay to an existing
+dedicated Bicep identity adds only a local timer for that identity; it does not
+change the identity, federation, or memberships. Bootstrap identities reused
+from outside the module get no timer, and unchanged later runs do not wait.
+Monorepo identity applies allow up to one hour for batched propagation waits
+without increasing Terraform parallelism.
+The workflow serializes writes through its shared concurrency group. The App
+needs Actions Variables read on both `Azure/avm` and
 `Azure/bicep-registry-modules`, plus write on each destination only for the
-module maps it publishes. Its variable tokens have no content, secret,
-workflow, or pull-request write permission.
+module maps it publishes. Its variable tokens have no content, secret, workflow,
+or pull-request write permission.
 The pinned action's [generic permission-input parser](https://github.com/actions/create-github-app-token/blob/bcd2ba49218906704ab6c1aa796996da409d3eb1/lib/get-permissions-from-inputs.js)
 maps the step-local `INPUT_PERMISSION-ACTIONS-VARIABLES: write` environment
 entry to `actions_variables: write`. These token steps use this explicit path
@@ -417,9 +425,9 @@ The shared identity workflow is the only writer of Azure/avm `TEST_CLIENT_IDS`.
 The lifecycle pipeline owns `TEST_SUBSCRIPTION_IDS` and `ARM_TENANT_ID`.
 On protected Tools `main`, it preflights the target-scoped Variables token and
 BAMI tenant/pool agreement, applies the
-verified saved plan, then replaces the entire path-keyed map and verifies all
-three variables by readback. The subscription pool contains only General
-entries in source order. The live inventory can retire paths absent from both
+verified saved plan, then replaces the entire path-keyed `TEST_CLIENT_IDS` map
+and verifies it by readback. The lifecycle-owned subscription pool is matched
+but not rewritten. The live inventory can retire paths absent from both
 protected main and qualifying open PRs; repo sync does not retire standalone
 identities at this stage.
 
@@ -436,9 +444,8 @@ with explicit approval dispatch on protected `main` with `ecosystem` set to
 Verify the map and pool before bumping the Azure/avm Tools pin once, passing
 `module-client-ids: ${{ vars.TEST_CLIENT_IDS }}` to the initializer in the same
 caller change, and smoke-testing the replacement identities. Re-enable repo sync
-and publication on the new Tools revision. Scheduled Terraform runs stay
-plan-only until `AVM_TERRAFORM_MONOREPO_SCHEDULED_APPLY` is set to `true` in
-Tools after cutover approval.
+and publication on the new Tools revision. Scheduled Terraform runs apply on
+protected Tools `main`.
 
 ### Bicep publication contracts
 

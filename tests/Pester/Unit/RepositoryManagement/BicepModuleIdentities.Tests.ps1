@@ -426,8 +426,19 @@ Describe 'Terraform monorepo identity plan guard' {
             $resource.change.actions = @('delete')
             $resource.change.after = $null
         }
+        $delay = @{
+            address = "$script:address.time_sleep.identity_propagation[0]"
+            mode = 'managed'
+            type = 'time_sleep'
+            provider_name = 'registry.terraform.io/hashicorp/time'
+            change = @{ actions = @('delete'); before = @{ create_duration = '60s' }; after = $null }
+        }
+        $plan.resource_changes += $delay
         $inputs = @{ Plan = $plan; Settings = $settings; Modules = @{}; MainModulePaths = @(); Context = $context; Repository = 'Azure/avm' }
         (Get-AvmBicepModuleRetirements @inputs).Keys | Should -Be $path
+        $delay.change.before.destroy_duration = '60s'
+        { Get-AvmBicepModuleRetirements @inputs } | Should -Throw '*exact local timer*'
+        $delay.change.before.Remove('destroy_duration')
         $fic.change.before.body.properties.claimsMatchingExpression.value = $fic.change.before.body.properties.claimsMatchingExpression.value.Replace('terraform-monorepo-', '')
         { Get-AvmBicepModuleRetirements @inputs } | Should -Throw '*foreign or widened federation*'
     }

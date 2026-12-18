@@ -132,6 +132,8 @@ function Get-AvmBicepModuleRetirements {
                 throw [System.InvalidOperationException]::new('Identity retirement may only delete verified resources owned by its dedicated identity.')
             }
 
+            if (Test-AvmIdentityPropagationDelayChange -Change $resourceChange -ModuleAddress $moduleAddress -Retiring) { continue }
+
             if ($suffix -ceq 'azapi_resource.identity[0]') {
                 if ($seenIdentity) {
                     throw [System.InvalidOperationException]::new('Identity retirement contains an ambiguous identity resource.')
@@ -321,6 +323,10 @@ function Assert-AvmBicepIdentityPlan {
         elseif ($resource['mode'] -ceq 'managed' -and $resource['type'] -ceq 'azuread_group_member' -and
             $suffix -cmatch '^azuread_group_member\.test_permissions\["(?:[^"\\]|\\.)+"\]$') {
             $expectedProvider = 'registry.terraform.io/hashicorp/azuread'
+        }
+        elseif ($resource['mode'] -ceq 'managed' -and $resource['type'] -ceq 'time_sleep' -and
+            $suffix -ceq 'time_sleep.identity_propagation[0]') {
+            $expectedProvider = 'registry.terraform.io/hashicorp/time'
         }
         elseif ($resource['mode'] -ceq 'data' -and $resource['type'] -ceq 'azapi_resource' -and
             $suffix -ceq 'data.azapi_resource.existing_identity[0]') {
@@ -657,7 +663,7 @@ function Invoke-AvmBicepModuleIdentitySync {
                 Assert-AvmBicepSourceInventory -BicepRoot $BicepRoot -MainModulePaths $mainPaths -Repository $Repository
             }
         }
-        Invoke-RepositorySyncTerraform -Root $TerraformRoot -Environment $environment -LockRecovery $lockRecovery -StreamOutput `
+        Invoke-RepositorySyncTerraform -Root $TerraformRoot -Environment $environment -LockRecovery $lockRecovery -StreamOutput -TimeoutSec 3600 `
             -Arguments @('apply', '-input=false', '-no-color', '-lock-timeout=5m', $planPath)
         $identities = Invoke-RepositorySyncTerraform -Root $TerraformRoot -Environment $environment `
             -Arguments @('output', '-json', 'test_identities') -Json

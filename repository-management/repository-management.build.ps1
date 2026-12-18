@@ -244,9 +244,11 @@ task 'test-tenant-terraform' {
                                 }
                             }
                         }
-                        if (@($candidatePlan.resource_changes | Where-Object { $_['change']['actions'] -contains 'delete' }).Count -ne
-                            $(if ($ecosystem -ceq 'bicep') { 5 } else { 7 })) {
-                            throw [System.IO.InvalidDataException]::new('A mocked naming migration must replace its identity, every credential and both individual memberships.')
+                        $replacements = @($candidatePlan.resource_changes | Where-Object { $_['change']['actions'] -contains 'delete' })
+                        if ($replacements.Count -ne $(if ($ecosystem -ceq 'bicep') { 6 } else { 8 }) -or
+                            @($replacements | Where-Object { $_['address'] -ceq "$address.time_sleep.identity_propagation[0]" -and
+                                    $_['change']['actions'] -contains 'create' }).Count -ne 1) {
+                            throw [System.IO.InvalidDataException]::new('A mocked naming migration must replace its identity, timer, credentials and both individual memberships.')
                         }
                         if ($ecosystem -ceq 'bicep') {
                             $previous = Assert-AvmBicepIdentityPlan -Plan $candidatePlan -Settings $settings `
@@ -275,8 +277,8 @@ task 'test-tenant-terraform' {
                     $candidatePlan = ConvertFrom-AvmTestTerraformPlan -Plan $plan -AddressPrefix 'module.azure.' `
                         -GroupContracts @{ 'module.azure' = $plan['output_changes']['test_group_contract']['after'] }
                     $managed = @($candidatePlan.resource_changes | Where-Object { $_['mode'] -ceq 'managed' })
-                    if ($managed.Count -ne 7 -or @($managed | Where-Object { (@($_['change']['actions']) -join ',') -cne 'create' }).Count -gt 0) {
-                        throw [System.IO.InvalidDataException]::new('Recovery after legacy deletion must only create the seven missing identity resources.')
+                    if ($managed.Count -ne 8 -or @($managed | Where-Object { (@($_['change']['actions']) -join ',') -cne 'create' }).Count -gt 0) {
+                        throw [System.IO.InvalidDataException]::new('Recovery after legacy deletion must only create the seven missing identity resources and their propagation timer.')
                     }
                     Assert-AvmBamiIdentityPlan -Plan $candidatePlan -Settings $settings `
                         -Repository 'Azure/terraform-azurerm-avm-ptn-azuremonitorwindowsagent' -RepositoryId '1234' `

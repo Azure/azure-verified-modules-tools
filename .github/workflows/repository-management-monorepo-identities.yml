@@ -57,7 +57,7 @@ jobs:
         ${{ (matrix.ecosystem == 'Bicep' && (github.event_name != 'workflow_dispatch' || !inputs.plan_only)) ||
             (matrix.ecosystem == 'Terraform' && github.ref == 'refs/heads/main' && github.ref_protected &&
               ((github.event_name == 'workflow_dispatch' && !inputs.plan_only) ||
-               (github.event_name == 'schedule' && vars.AVM_TERRAFORM_MONOREPO_SCHEDULED_APPLY == 'true'))) }}
+               github.event_name == 'schedule')) }}
     steps:
       - name: Checkout immutable tools revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
