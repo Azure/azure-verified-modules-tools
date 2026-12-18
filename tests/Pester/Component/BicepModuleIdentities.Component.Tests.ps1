@@ -365,21 +365,18 @@ Describe 'Bicep module identity entry points with real files and mocked services
             Should -Be @('avm/res/fabric/capacity', 'avm/res/storage/storage-account')
     }
 
-    It 'applies only retired broad registry credential deletes through the guarded entry point' {
+    It 'blocks retired broad registry credential deletes before apply' {
         $script:state.Plan = New-AvmTestBicepIdentityPlan -KnownClient
         foreach ($module in $script:state.Plan.planned_values.root_module.child_modules) {
             $identity = @($module.resources | Where-Object { $_.address.EndsWith('.azapi_resource.identity[0]') })[0].values
             $script:state.Plan.resource_changes += New-AvmTestRetiredBicepRegistryFederationChange `
                 -ModuleAddress $module.address -IdentityName $identity.name -IdentityId $identity.id
         }
-        $result = & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -Apply |
-            ConvertFrom-Json -AsHashtable
-        $result.Status | Should -BeExactly 'Applied'
-        $mapping = Get-Content -LiteralPath $script:mappingPath -Raw | ConvertFrom-Json -AsHashtable
-        $mapping['avm/res/fabric/capacity'] | Should -BeExactly '10000000-0000-4000-8000-000000000006'
-        $mapping['avm/res/storage/storage-account'] | Should -BeExactly '10000000-0000-4000-8000-000000000016'
+        { & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -Apply } |
+            Should -Throw '*plans may only manage dedicated identities*'
         @($script:state.Calls | Where-Object Command -CEQ 'terraform' | ForEach-Object { $_.Arguments[0] }) |
-            Should -Be @('init', 'show', 'plan', 'show', 'show', 'apply', 'output')
+            Should -Not -Contain 'apply'
+        Test-Path -LiteralPath $script:mappingPath | Should -BeFalse
         $script:state.Writes | Should -HaveCount 0
     }
 

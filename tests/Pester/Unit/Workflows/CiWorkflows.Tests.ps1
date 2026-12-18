@@ -278,17 +278,19 @@ Describe 'Independent CI workflows' {
         }
     }
 
-    It 'uses the repository-sync executor <Variable> in both provider and login settings' -ForEach @(
-        @{ Name = 'ARM_CLIENT_ID'; LoginInput = 'client-id'; Variable = 'TEST_BAMI_CONTROLLER_CLIENT_ID' }
-        @{ Name = 'ARM_TENANT_ID'; LoginInput = 'tenant-id'; Variable = 'TEST_BAMI_TENANT_ID' }
-        @{ Name = 'ARM_SUBSCRIPTION_ID'; LoginInput = 'subscription-id'; Variable = 'TEST_BAMI_ADMIN_SUBSCRIPTION_ID' }
+    It 'uses the resolved repository-sync executor <Output> for <LoginInput> login' -ForEach @(
+        @{ LoginInput = 'client-id'; Output = 'client-id' }
+        @{ LoginInput = 'tenant-id'; Output = 'tenant-id' }
+        @{ LoginInput = 'subscription-id'; Output = 'subscription-id' }
     ) {
         $job = $script:definitions['ci-authoring.yml'].jobs.integration
         $login = @($job.steps | Where-Object { $_.Contains('uses') -and $_.uses -clike 'azure/login@*' })
         $login | Should -HaveCount 1
-        $expected = '${{ vars.' + $Variable + ' }}'
-        $job.env[$Name] | Should -BeExactly $expected
-        $login[0].with[$LoginInput] | Should -BeExactly $expected
+        $login[0].with[$LoginInput] | Should -BeExactly ('${{ steps.bami-config.outputs.' + $Output + ' }}')
+        @($job.steps | Where-Object { $_.Contains('id') -and $_.id -ceq 'bami-config' }) | Should -HaveCount 1
+        $job.env.Contains('ARM_CLIENT_ID') | Should -BeFalse
+        $job.env.Contains('ARM_TENANT_ID') | Should -BeFalse
+        $job.env.Contains('ARM_SUBSCRIPTION_ID') | Should -BeFalse
     }
 
     It 'requires authoring OIDC without backend, module identity or test-pool substitutions' {

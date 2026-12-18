@@ -49,9 +49,6 @@ $configuration = ConvertFrom-AvmTestTenantJson -Json (
 $options = if ($PSCmdlet.ParameterSetName -ceq 'Apply') { @{ Apply = $Apply } } else { @{ PlanOnly = $PlanOnly } }
 if ($Apply -and $Repository -ceq 'Azure/avm') {
     Assert-AvmTerraformMonorepoApplyContext
-    if ($env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch') {
-        Assert-AvmTerraformMonorepoCutoverDrained -Revision $env:GITHUB_SHA
-    }
 }
 Invoke-AvmBicepModuleIdentitySync -BicepRoot $BicepRoot -MappingPath $MappingPath -IdentityMigrationPath $IdentityMigrationPath `
     -TerraformRoot (Join-Path $PSScriptRoot '..' 'terraform') `

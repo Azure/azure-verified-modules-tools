@@ -340,9 +340,7 @@ function New-AvmTestRetiredBicepRegistryFederationChange {
         [switch] $Legacy
     )
 
-    $expected = Get-AvmRetiredBicepRegistryFederation -IdentityName $IdentityName `
-        -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId
-    $name = if ($Legacy) { $expected.LegacyName } else { $expected.Name }
+    $name = if ($Legacy) { "$IdentityName-registry-avm-validation" } else { "$IdentityName-fic-r-avm-validation" }
     $properties = @{
         audiences = @('api://AzureADTokenExchange')
         issuer = 'https://token.actions.githubusercontent.com'
@@ -353,7 +351,9 @@ function New-AvmTestRetiredBicepRegistryFederationChange {
     else {
         $properties['claimsMatchingExpression'] = @{
             languageVersion = 1
-            value = $expected.Expression
+            value = Get-AvmBamiFederationExpression `
+                -SubjectPattern "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation" `
+                -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId
         }
     }
     $address = if ($Legacy) {

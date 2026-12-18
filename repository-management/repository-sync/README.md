@@ -14,11 +14,12 @@ repo-sync state remains in the TME container.
 
 ## Authentication and configuration
 
-The identity and storage settings below are GitHub **`avm` environment variables**, not secrets.
+The state identity and storage settings below are GitHub **`avm` environment
+variables**, not secrets. BAMI inputs are read from the two consumer
+repositories and are not accepted from this environment.
 
 | Settings | Purpose |
 | --- | --- |
-| Eight `TEST_BAMI_*` values | BAMI identity provisioning and validated test settings |
 | `ARM_BACKEND_CLIENT_ID`, `ARM_BACKEND_TENANT_ID`, `ARM_BACKEND_SUBSCRIPTION_ID` | TME state-only identity |
 | `ARM_BACKEND_STORAGE_ACCOUNT_NAME`, `ARM_BACKEND_STORAGE_CONTAINER_NAME` | TME state location, selected with the state identity |
 
@@ -29,6 +30,14 @@ is required for normal BAMI sync. Direct calls to
 `Invoke-RepositorySync.ps1` must supply `stateTenantId`, `stateSubscriptionId`,
 `stateClientId`, `stateStorageAccountName`, and `stateContainerName`.
 Repository-creation mode continues to use a local backend without these values.
+
+Before OIDC or mutation, protected sync workflows mint read-only Actions
+Variables tokens scoped separately to `Azure/avm` and
+`Azure/bicep-registry-modules`. They read `TEST_BAMI_SYNC_CONFIG`, the shared
+`Azure/avm` tenant/pool variables, and the Bicep shared variables; exact keys,
+GUIDs, subscription pools, control bindings, and the derived HCI storage account
+are validated as one contract. Old Tools-environment `TEST_BAMI_*` values are
+not fallbacks.
 
 The sync script passes the complete backend configuration through `terraform init
 -backend-config`, together with Entra/OIDC authentication and disabled CLI/MSI
@@ -435,8 +444,7 @@ jobs:
 
 The shared identity workflow publishes the `TEST_CLIENT_IDS` repository
 variable. A valid entry for the canonical module path admits authenticated
-checks in `avm-validation`; the retained `terraformMonorepo.testEnvironmentModules`
-configuration is not used for admission or release locking.
+checks in `avm-validation`.
 One flexible credential per dedicated test identity binds the shared environment to the
 `terraform-monorepo-*.yml` workflow family in Tools and the default immutable
 GitHub OIDC subject. Do not customize the Azure/avm subject template.
@@ -492,7 +500,7 @@ Do not turn it into an always-running migration framework.
    second run changes the generated docs.
 1. Rebuild docs and verify metadata, local source projection, tag ancestry,
    annotation bytes, release bodies, policy files, and the shared environment,
-   OIDC claims, and module map entry. A failed check stops the batch before merge.
+   OIDC claims. A failed check stops the batch before merge.
 1. Open the import pull request from an `Azure/avm` branch, not a fork. The
    shared monorepo identity workflow scans `main` and open same-repository
    pull requests for every `tf/` `metadata.json`. Wait for its four-hourly run
@@ -570,7 +578,8 @@ Do not turn it into an always-running migration framework.
    blocked by the freeze only after its approved removal. After handoff,
    remove the module from its paused group to return it to fleet sync.
 
-For permanent abandonment, close the import pull request and remove the module
+For permanent abandonment, close the import pull request, remove the temporary
+freeze, and restore Actions from the inventory snapshot. Then remove the module
 from `migration-paused`. The shared identity workflow retires the path identity
 after the path disappears from `main` and all open same-repository pull
 requests.
@@ -596,8 +605,8 @@ The [ordinary root](terraform/main.tf) owns live BAMI objects at `module.bami[0]
 alongside `module.github`. GitHub repository/owner IDs feed federation, and
 the created identity's client ID feeds GitHub test settings through Terraform
 references. PowerShell and managed-file generation do not need to provision an
-identity first. The eight-field producer and five-field Bicep projection remain
-unchanged. This is not a shared state for all repositories.
+identity first. The control/shared projection remains validated as one contract. This is not a
+shared state for all repositories.
 The full BAMI input retains optional subscription tags. Actions test-pool
 variables and Dependabot secret mirrors receive only the ordered `General`
 projection, including legacy

@@ -168,8 +168,9 @@ wins; later declaration wins a tie. Legacy module-test identities are retired:
 normal Terraform sync rejects a legacy or missing selection before cleanup or
 external work. Repository creation remains independent of test identities.
 
-Tools publishes BAMI execution settings for `Azure/bicep-registry-modules`
-using generic `VALIDATE_*` Variables, without per-module canary selectors.
+The BAMI lifecycle pipeline publishes shared Bicep execution settings to
+`Azure/bicep-registry-modules` as generic `VALIDATE_*` Variables, without
+per-module canary selectors. Tools reads these values but does not write them.
 Pool bindings resolve Variables `VALIDATE_SUBSCRIPTION_IDS`, Variables
 `TEST_SUBSCRIPTION_IDS`, Secrets `VALIDATE_SUBSCRIPTION_IDS`, then Secrets
 `TEST_SUBSCRIPTION_IDS`. Authentication uses `VALIDATE_CLIENT_ID` and
@@ -182,12 +183,14 @@ remain supported. The independent `CI_` configuration still resolves Secrets
 before Variables before Key Vault. Manual test-scope inputs remain independent
 of tenant selection. Consumer changes are maintained separately.
 
-The Tools `avm` environment has separate authentication scopes: `ARM_BACKEND_*`
-is the TME state identity, also reused for read-only regions collection;
-`TEST_BAMI_*` supplies test provisioning and
-downstream execution settings. Standalone authoring CI reuses the repository-sync
-Terraform executor: `TEST_BAMI_CONTROLLER_CLIENT_ID`, `TEST_BAMI_TENANT_ID` and
-`TEST_BAMI_ADMIN_SUBSCRIPTION_ID` supply both `azure/login` and the process
+The Tools `avm` environment retains the separate `ARM_BACKEND_*` scope for the
+TME state identity, also reused for read-only regions collection. BAMI
+provisioning and shared execution settings are not read from this environment.
+Protected workflows mint separate read-only, repository-scoped Actions
+Variables tokens for `Azure/avm` and `Azure/bicep-registry-modules`, then
+validate the remote inputs before requesting Azure OIDC. Standalone authoring
+CI reuses the repository-sync Terraform executor: the resolved controller
+client ID, tenant ID and admin subscription ID supply both `azure/login` and the
 `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID` tuple. OIDC is required;
 CLI and managed-identity fallback are disabled. Both fixture modules run real
 Terraform plan/show and Conftest on Windows, Linux and macOS, without applying
@@ -195,19 +198,30 @@ module examples or selecting from the BAMI test pool. The old same-named Tools
 `ARM_*` environment Variables are not consumed; process names and module
 repository Secrets remain unchanged. Tools is not enrolled into module sync.
 
-The BAMI publisher stages this complete nonsecret bundle in the Tools `avm`
-environment. There is one current BAMI tenant, not a profile catalog.
+The BAMI lifecycle pipeline owns the shared variables in `Azure/avm` and
+`Azure/bicep-registry-modules`. There is one current BAMI tenant, not a
+profile catalog. `Azure/avm` also has `TEST_BAMI_SYNC_CONFIG`, a nonsecret JSON
+variable with exactly these top-level fields:
 
 | Variable | Purpose |
 | --- | --- |
 | `TEST_BAMI_TENANT_ID` | Candidate tenant |
 | `TEST_BAMI_CONTROLLER_CLIENT_ID` | Repository-sync Terraform and standalone authoring policy plans |
 | `TEST_BAMI_ADMIN_SUBSCRIPTION_ID` | Repository-identity and standalone authoring execution subscription |
-| `TEST_BAMI_SUBSCRIPTION_IDS` | Exactly 28 unique `{name,id}` objects with optional `tag`, encoded as JSON |
 | `TEST_BAMI_MANAGEMENT_GROUP_ID` | Test management-group name |
 | `TEST_BAMI_IDENTITY_RESOURCE_GROUP_NAME` | Existing repository-identity resource group |
-| `TEST_BAMI_BICEP_CLIENT_ID` | Separate Bicep execution identity |
-| `TEST_BAMI_PERSISTENT_SUBSCRIPTION_ID` | Bicep persistent-resource subscription |
+| `TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_RESOURCE_ID` | Bootstrap-owned vending identity resource ID |
+| `TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_CLIENT_ID` | Bootstrap-owned vending identity client ID |
+| `TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_PRINCIPAL_ID` | Bootstrap-owned vending identity principal ID |
+| `TEST_BAMI_SUBSCRIPTION_VENDING_MANAGEMENT_GROUP_ID` | Vending target management group |
+| `TEST_BAMI_SUBSCRIPTION_VENDING_BILLING_SCOPE` | Vending invoice-section resource ID |
+
+The tenant and disposable pool also come from `ARM_TENANT_ID` and
+`TEST_SUBSCRIPTION_IDS` in `Azure/avm`. Bicep's execution client, persistent
+subscription, tenant, management group, disposable pool, and HCI storage
+binding come from its `VALIDATE_*` variables and
+`HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT`. Both shared tenant/pool projections must
+agree with the control configuration before provisioning or publication.
 
 Admin and Persistent must be different subscriptions, and neither may appear
 in the disposable test pool. The shared Bicep-only guard also rejects
@@ -330,9 +344,9 @@ environment-specific subscription overrides. An override outside that pool is
 displayed as `subscription override`; a fallback without a name is displayed as
 `subscription`, without exposing a subscription ID in the matrix.
 
-Bicep variable sync retains its existing eight-field source and publishes six
-execution values. It also publishes a separate, generated module client-ID
-mapping after identity provisioning. Configured Entra names are not Bicep target Variables.
+Bicep variable sync validates the lifecycle-owned shared values and publishes
+only generated module maps after identity provisioning. Configured Entra names
+are not Bicep target Variables.
 See [Bicep test identities](bicep-test-tenant-sync/README.md) for module inventory,
 group exceptions and rollout boundaries.
 
@@ -345,11 +359,12 @@ group exceptions and rollout boundaries.
 | `TEST_BAMI_PERSISTENT_SUBSCRIPTION_ID` | `VALIDATE_PERSISTENT_SUBSCRIPTION_ID` |
 | Derived from `TEST_BAMI_TENANT_ID` and the sole `Azure Local` subscription | `HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT` |
 
-These six generic Variables and `VALIDATE_MODULE_CLIENT_IDS` are managed. Old `TEST_BAMI_*` aliases,
-the retired `TEST_BAMI_MODULE_PATHS` selector, and legacy customer keys are
-outside the managed snapshot and write allowlist. The publisher neither
-writes nor deletes them and never reads or writes Secrets. The six execution
-values remain strings, including the compact subscription-pool JSON.
+Tools manages only `VALIDATE_MODULE_CLIENT_IDS`,
+`VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS`, and
+`VALIDATE_MODULE_BILLING_SCOPES`. Lifecycle-owned execution variables, old
+`TEST_BAMI_*` aliases, the retired `TEST_BAMI_MODULE_PATHS` selector, and
+legacy customer keys are outside the write allowlist. The publisher neither
+writes nor deletes them and never reads or writes Secrets.
 
 `HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT` is deterministic: `sthcircp` followed by
 the first 13 lowercase hexadecimal characters of SHA-256 over
@@ -373,14 +388,17 @@ the Tools-controller credential as the Bicep execution identity.
 
 ### Bicep variable publication
 
-Bicep Sync reconciles the execution Variables every four hours from 02:18 UTC.
-Monorepo Identities retains the four-hour schedule from 02:33 UTC and
-publishes the Bicep module mapping after a successful apply. Its Terraform
-matrix entry uses a separate `terraform-module-identities.tfstate`
-blob on the same backend. It verifies tracked root `metadata.json` on protected
-Azure/avm `main` and additions in open same-repository PRs. Terraform folder
-groups cannot opt into `azureLocalEnvironment` until that identity path
-supports it.
+Monorepo Identities reconciles both Bicep and Terraform module identities every
+four hours from 02:33 UTC. Before OIDC it validates the same lifecycle-owned
+control and shared-variable contract from `Azure/avm` and
+`Azure/bicep-registry-modules`. It publishes only the module maps after a
+successful apply. Its Terraform matrix entry uses a separate
+`terraform-module-identities.tfstate` blob on the same backend and verifies
+tracked root `metadata.json` on protected Azure/avm `main` plus additions in
+open same-repository PRs. Terraform folder groups cannot opt into
+`azureLocalEnvironment` until that identity path supports it. Manual dispatch
+defaults `plan_only` to `true`.
+
 Group membership creation waits 60 seconds after a managed identity's principal
 is created or replaced. The first plan after adding this delay to an existing
 dedicated Bicep identity adds only a local timer for that identity; it does not
@@ -388,13 +406,11 @@ change the identity, federation, or memberships. Bootstrap identities reused
 from outside the module get no timer, and unchanged later runs do not wait.
 Monorepo identity applies allow up to one hour for batched propagation waits
 without increasing Terraform parallelism.
-Bicep schedules apply from trusted Tools `main`
-and share a concurrency group, so their writes cannot overlap. Manual
-dispatch for each defaults `plan_only` to `true`; clear it only for an
-approved Bicep apply.
-The App must separately be approved for Actions Variables (`actions_variables: write`) on
-`Azure/bicep-registry-modules`. Its variable token has no content, secret,
-workflow, or pull-request write permission.
+The workflow serializes writes through its shared concurrency group. The App
+needs Actions Variables read on both `Azure/avm` and
+`Azure/bicep-registry-modules`, plus write on each destination only for the
+module maps it publishes. Its variable tokens have no content, secret, workflow,
+or pull-request write permission.
 The pinned action's [generic permission-input parser](https://github.com/actions/create-github-app-token/blob/bcd2ba49218906704ab6c1aa796996da409d3eb1/lib/get-permissions-from-inputs.js)
 maps the step-local `INPUT_PERMISSION-ACTIONS-VARIABLES: write` environment
 entry to `actions_variables: write`. These token steps use this explicit path
@@ -405,30 +421,19 @@ updating the action pin; do not use `permission-variables` or omit the scope.
 
 ### Terraform monorepo variable publication
 
-The shared identity workflow is the only writer of Azure/avm `TEST_CLIENT_IDS`,
-`TEST_SUBSCRIPTION_IDS`, and `ARM_TENANT_ID`. On protected Tools `main`, it
-preflights the target-scoped Variables token and BAMI tenant, applies the
-verified saved plan, then replaces the entire path-keyed map and verifies all
-three variables by readback. The subscription pool contains only General
-entries in source order. The live inventory can retire paths absent from both
+The shared identity workflow is the only writer of Azure/avm `TEST_CLIENT_IDS`.
+The lifecycle pipeline owns `TEST_SUBSCRIPTION_IDS` and `ARM_TENANT_ID`.
+On protected Tools `main`, it preflights the target-scoped Variables token and
+BAMI tenant/pool agreement, applies the
+verified saved plan, then replaces the entire path-keyed `TEST_CLIENT_IDS` map
+and verifies it by readback. The lifecycle-owned subscription pool is matched
+but not rewritten. The live inventory can retire paths absent from both
 protected main and qualifying open PRs; repo sync does not retire standalone
 identities at this stage.
 
-Before merging the cutover, temporarily disable `repository-management-sync.yml`
-and `terraform-publish.yml` in Tools. Let all active runs finish or cancel them,
-including queued and waiting runs. Do not rerun old revisions after the merge.
-The manual Terraform apply checks both workflows again and blocks active runs
-on any different Tools SHA. Scheduled applies skip this cutover check so normal
-repo-sync or publication overlap does not delay identity reconciliation.
-Confirm the workflow and backend authorizations
-and the App's Azure/avm Actions Variables grant. Review a plan-only run, then
-with explicit approval dispatch on protected `main` with `ecosystem` set to
-`Terraform` and `plan_only` cleared.
-Verify the map and pool before bumping the Azure/avm Tools pin once, passing
-`module-client-ids: ${{ vars.TEST_CLIENT_IDS }}` to the initializer in the same
-caller change, and smoke-testing the replacement identities. Re-enable repo sync
-and publication on the new Tools revision. Scheduled Terraform runs apply on
-protected Tools `main`.
+Scheduled Terraform runs apply on protected Tools `main`. For an explicitly
+approved manual apply, review a plan first, then dispatch on protected `main`
+with `ecosystem` set to `Terraform` and `plan_only` cleared.
 
 ### Bicep publication contracts
 
