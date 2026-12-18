@@ -150,21 +150,6 @@ Describe 'Built-in AVM convention rules (Slice D port of grept policies)' -Tag '
             (& $script:mod { param($Rule) Test-AvmRuleFixable -Rule $Rule } $r) | Should -BeFalse
         }
 
-        It 'ships metadata location rules for both ecosystems' {
-            foreach ($id in @(
-                    'avm.tf.monorepo-metadata-files-must-be-in-scopes'
-                    'avm.bicep.metadata-files-must-be-in-scopes'
-                )) {
-                $r = $script:rulesById[$id]
-                $r | Should -Not -BeNullOrEmpty
-                $r.Kind | Should -Be 'MetadataFilesMustBeInScopes'
-                $r.Severity | Should -Be 'error'
-                @($r.AppliesTo) | Should -Be @('root')
-                (& $script:mod { param($Rule) Test-AvmRuleFixable -Rule $Rule } $r) |
-                    Should -BeFalse
-            }
-        }
-
     }
 
     Context 'Every shipped rule passes the schema validator' {

@@ -79,6 +79,12 @@ function Test-AvmMetadataOnlyModuleChangesInternal {
         }
         $metadataOnly = $true
         foreach ($file in $files) {
+            if ($SkipScopeValidation -and @($file -split '/' | Where-Object {
+                        $_.StartsWith('.') -or $_ -ceq 'node_modules'
+                    }).Count -gt 0) {
+                $metadataOnly = $false
+                break
+            }
             if (-not $SkipScopeValidation) {
                 $fullPath = [IO.Path]::GetFullPath((Join-Path $Root $file))
                 if (@($scopes | Where-Object {

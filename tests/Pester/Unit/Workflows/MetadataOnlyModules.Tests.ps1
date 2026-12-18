@@ -99,6 +99,21 @@ Describe 'Metadata-only module routing' {
         }
     }
 
+    It 'does not treat ignored path metadata as metadata-only during release classification' {
+        InModuleScope Avm.Authoring -Parameters @{ Root = $TestDrive } {
+            param($Root)
+            $modulePath = 'tf/ptn/example'
+            Mock Read-AvmMetadataAtCommitInternal {
+                '{"owners":[]}'
+            }
+            @(Test-AvmMetadataOnlyModuleChangesInternal -Root $Root `
+                    -BaseCommit ('b' * 40) -HeadCommit ('a' * 40) `
+                    -ChangedFiles @("$modulePath/.config/metadata.json") `
+                    -ModulePaths @($modulePath) -Ecosystem terraform `
+                    -SkipScopeValidation) | Should -BeNullOrEmpty
+        }
+    }
+
     Context 'validation' {
         BeforeEach {
             $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
