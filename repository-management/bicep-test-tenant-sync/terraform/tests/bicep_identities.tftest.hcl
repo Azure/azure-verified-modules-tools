@@ -106,9 +106,8 @@ variables {
       "avm-test-entra-readers", "avm-test-management-group-owners", "avm-test-management-group-iam-admins"
     ]
   }
-  github_repository_id          = "447791597"
-  github_organization_id        = "6844498"
-  repository_sync_repository_id = "1239632211"
+  github_repository_id   = "447791597"
+  github_organization_id = "6844498"
   bami_test_settings = {
     tenant_id                    = "10000000-0000-4000-8000-000000000001"
     controller_client_id         = "10000000-0000-4000-8000-000000000002"
@@ -135,11 +134,10 @@ run "terraform_monorepo_uses_dedicated_path_federation" {
   state_key = "terraform-monorepo"
 
   variables {
-    github_repository_name        = "avm"
-    github_repository_id          = "123"
-    github_organization_id        = "456"
-    repository_sync_repository_id = "789"
-    modules                       = { "tf/utl/sample" = [] }
+    github_repository_name = "avm"
+    github_repository_id   = "123"
+    github_organization_id = "456"
+    modules                = { "tf/utl/sample" = [] }
   }
 
   override_resource {

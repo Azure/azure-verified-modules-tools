@@ -43,7 +43,6 @@ variables {
   github_job_workflow_path            = "Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml"
   github_organization_id              = "6844498"
   github_repository_id                = "1234"
-  repository_sync_repository_id       = "1239632211"
   expected_identity_context = {
     tenant_id            = "10000000-0000-4000-8000-000000000001"
     subscription_id      = "10000000-0000-4000-8000-000000000003"
@@ -56,7 +55,7 @@ run "execution_federation_uses_the_configured_workflow_path" {
 
   assert {
     condition = (
-      toset(keys({ for key, credential in azapi_resource.federated_credentials : key => credential if startswith(key, "module-") })) == toset(["module-pr-check", "module-integration-test", "module-examples-test-execution"]) &&
+      toset(keys(azapi_resource.federated_credentials)) == toset(["module-pr-check", "module-integration-test", "module-examples-test-execution"]) &&
       alltrue([for environment in var.github_repository_environment_names :
         azapi_resource.federated_credentials["module-${trimprefix(environment, "module-")}"].type ==
         "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2025-01-31-preview" &&
@@ -111,7 +110,6 @@ run "bicep_identity_uses_one_restricted_workflow_credential" {
     github_repository_name              = "bicep-registry-modules"
     github_repository_id                = "447791597"
     github_organization_id              = "6844498"
-    repository_sync_repository_id       = "1239632211"
     github_repository_environment_names = ["avm-validation"]
     github_module_federation_enabled    = false
     bicep_registry_federation_enabled   = true
@@ -120,9 +118,9 @@ run "bicep_identity_uses_one_restricted_workflow_credential" {
   assert {
     condition = (
       toset(keys(azapi_resource.federated_credentials)) ==
-      toset(["validation", "bicep-registry-workflow"])
+      toset(["bicep-registry-workflow"])
     )
-    error_message = "Bicep must keep validation and one workflow-restricted registry federation."
+    error_message = "Bicep must keep only the workflow-restricted registry federation."
   }
 
   assert {
@@ -132,77 +130,6 @@ run "bicep_identity_uses_one_restricted_workflow_credential" {
     )
     error_message = "The restricted credential must bind the Bicep registry environment to the Tools module workflow family."
   }
-}
-
-run "validation_trust_stays_on_the_same_test_identity" {
-  command = plan
-
-  assert {
-    condition = (
-      azapi_resource.federated_credentials["validation"].body.properties.claimsMatchingExpression.languageVersion == 1 &&
-      azapi_resource.federated_credentials["validation"].body.properties.claimsMatchingExpression.value ==
-      "claims['sub'] matches 'repository_owner_id:${var.github_organization_id}:repository_id:${var.repository_sync_repository_id}:environment:avm-validation' and claims['repository_id'] eq '${var.repository_sync_repository_id}' and claims['repository_owner_id'] eq '${var.github_organization_id}'" &&
-      azapi_resource.federated_credentials["validation"].body.properties.issuer ==
-      "https://token.actions.githubusercontent.com" &&
-      length(azapi_resource.federated_credentials["validation"].body.properties.audiences) == 1 &&
-      azapi_resource.federated_credentials["validation"].body.properties.audiences[0] ==
-      "api://AzureADTokenExchange"
-    )
-    error_message = "Validation must trust only the tools repository's avm-validation environment."
-  }
-
-  assert {
-    condition = (
-      azapi_resource.federated_credentials["validation"].name == "${local.owner_repo_name}-fic-v-avm-validation" &&
-      azapi_resource.federated_credentials["validation"].parent_id == azapi_resource.identity[0].id &&
-      length(azapi_resource.federated_credentials["validation"].locks) == 1 &&
-      azapi_resource.federated_credentials["validation"].locks[0] == azapi_resource.identity[0].id
-    )
-    error_message = "Validation federation must remain on the existing module test identity."
-  }
-}
-
-run "validation_subject_follows_the_verified_context_inputs" {
-  command = plan
-
-  variables {
-    github_organization_id        = "7654321"
-    repository_sync_repository_id = "987654321"
-  }
-  assert {
-    condition = (
-      azapi_resource.federated_credentials["validation"].body.properties.claimsMatchingExpression.value ==
-      "claims['sub'] matches 'repository_owner_id:7654321:repository_id:987654321:environment:avm-validation' and claims['repository_id'] eq '987654321' and claims['repository_owner_id'] eq '7654321'"
-    )
-    error_message = "Validation subject must be built from the supplied organization and tools repository IDs."
-  }
-}
-
-run "validation_rejects_absent_repository_id" {
-  command = plan
-
-  variables {
-    repository_sync_repository_id = null
-  }
-  expect_failures = [var.repository_sync_repository_id]
-}
-
-run "validation_rejects_nonpositive_repository_ids" {
-  command = plan
-
-  variables {
-    repository_sync_repository_id = "0"
-  }
-  expect_failures = [var.repository_sync_repository_id]
-}
-
-run "validation_rejects_nonnumeric_repository_ids" {
-  command = plan
-
-  variables {
-    repository_sync_repository_id = "123abc"
-  }
-  expect_failures = [var.repository_sync_repository_id]
 }
 
 run "identity_names_preserve_the_stem_except_the_reserved_windows_substring" {
@@ -219,8 +146,7 @@ run "identity_names_preserve_the_stem_except_the_reserved_windows_substring" {
       alltrue([for environment, credential in azapi_resource.federated_credentials :
         credential.name == "id-test-terraform-azapi-avm-res-compute-w5s-terraform-fic-m-${trimprefix(environment, "module-")}"
         if startswith(environment, "module-")
-      ]) &&
-      azapi_resource.federated_credentials["validation"].name == "id-test-terraform-azapi-avm-res-compute-w5s-terraform-fic-v-avm-validation"
+      ])
     )
     error_message = "The owner and leading terraform- are removed, and only the reserved windows substring is abbreviated in identity and credential names."
   }

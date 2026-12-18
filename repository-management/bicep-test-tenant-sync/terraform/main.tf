@@ -6,7 +6,6 @@ module "bicep" {
   identity_name                       = local.identity_names[each.key]
   existing_identity                   = try(var.existing_identities[each.key], null)
   bicep_registry_federation_enabled   = !local.terraform_monorepo && try(var.existing_identities[each.key].manage_entra_groups, true)
-  validation_federation_enabled       = false
   github_module_federation_enabled    = false
   identity_resource_group_name        = var.bami_test_settings.identity_resource_group_name
   github_repository_owner             = "Azure"
@@ -17,7 +16,6 @@ module "bicep" {
   github_monorepo_repository_name     = local.terraform_monorepo ? var.github_repository_name : null
   github_organization_id              = var.github_organization_id
   github_repository_id                = var.github_repository_id
-  repository_sync_repository_id       = var.repository_sync_repository_id
   location                            = var.location
   is_protected_repo                   = true
   entra_group_names                   = each.value

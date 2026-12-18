@@ -181,7 +181,6 @@ Describe 'Repository sync unified driver' -Tag Component {
         $variables = Get-Content -Raw -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') | ConvertFrom-Json -AsHashtable
         $variables.bami_test_settings.ContainsKey('client_id') | Should -BeFalse
         $variables.bami_test_settings.Count | Should -Be 8
-        $variables.repository_sync_repository_id | Should -Be '1239632211'
         $variables.github_job_workflow_path | Should -Be 'Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml'
         $variables.ContainsKey('state_layout') | Should -BeFalse
         $variables.entra_group_names | Should -Be @('avm-test-entra-readers', 'avm-test-management-group-owners')
@@ -672,7 +671,7 @@ Describe 'Repository sync unified driver' -Tag Component {
 
     It 'leaves a manual branch candidate pending for <Case>' -ForEach @(
         @{ Case = 'new identity'; Plan = { New-AvmTestRepositorySyncPlan } }
-        @{ Case = 'validation federation'; Plan = { New-AvmTestRepositorySyncPlan -KnownClient -ValidationPending } }
+        @{ Case = 'validation credential retirement'; Plan = { New-AvmTestRepositorySyncPlan -KnownClient -RetireValidation } }
         @{ Case = 'Owner migration'; Plan = { New-AvmTestRepositorySyncPlan -KnownClient -OwnerMigration } }
         @{ Case = 'membership removal'; Plan = { New-AvmTestRepositorySyncPlan -KnownClient -LegacyMembershipMigration } }
     ) {

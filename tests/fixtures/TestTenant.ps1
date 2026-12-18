@@ -77,7 +77,7 @@ function New-AvmTestBamiIdentity {
 function New-AvmTestBamiPlan {
     param(
         [switch] $KnownClient,
-        [switch] $ValidationPending,
+        [switch] $RetireValidation,
         [switch] $OwnerMigration,
         [switch] $LegacyMembershipMigration,
         [switch] $NamingMigration,
@@ -183,12 +183,14 @@ AND
                 }
             }
         }
-        @{
-            Address = 'module.azure.azapi_resource.federated_credentials["validation"]'
-            Name = "$IdentityName-fic-v-avm-validation"
-            Expression = Get-AvmBamiFederationExpression `
-                -SubjectPattern "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositorySyncRepositoryId}:environment:avm-validation" `
-                -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositorySyncRepositoryId
+        if ($RetireValidation) {
+            @{
+                Address = 'module.azure.azapi_resource.federated_credentials["validation"]'
+                Name = "$IdentityName-fic-v-avm-validation"
+                Expression = Get-AvmBamiFederationExpression `
+                    -SubjectPattern "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositorySyncRepositoryId}:environment:avm-validation" `
+                    -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositorySyncRepositoryId
+            }
         }
     )
     foreach ($credential in $credentials) {
@@ -215,8 +217,7 @@ AND
         }
     }
     $changes = @($resources | ForEach-Object {
-            $actions = @(if ($KnownClient -and (-not $ValidationPending -or
-                    $_.address -cne 'module.azure.azapi_resource.federated_credentials["validation"]')) {
+            $actions = @(if ($KnownClient) {
                 'no-op'
             }
             else {
@@ -239,6 +240,13 @@ AND
                 }
             }
         })
+    if ($RetireValidation) {
+        $address = 'module.azure.azapi_resource.federated_credentials["validation"]'
+        $credential = $changes | Where-Object address -CEQ $address
+        $credential.change.actions = @('delete')
+        $credential.change.after = $null
+        $resources = @($resources | Where-Object address -CNE $address)
+    }
     if ($OwnerMigration) {
         $assignmentName = Get-AvmBamiOwnerAssignmentName -Repository 'Azure/terraform-azurerm-avm-ptn-example-repo' -Settings $settings
         $scope = "/providers/Microsoft.Management/managementGroups/$($settings.TEST_BAMI_MANAGEMENT_GROUP_ID)"
@@ -389,7 +397,7 @@ function New-AvmTestRetiredBicepRegistryFederationChange {
 function New-AvmTestRepositorySyncPlan {
     param(
         [switch] $KnownClient,
-        [switch] $ValidationPending,
+        [switch] $RetireValidation,
         [switch] $OwnerMigration,
         [switch] $LegacyMembershipMigration,
         [switch] $NamingMigration,
@@ -399,7 +407,7 @@ function New-AvmTestRepositorySyncPlan {
     )
 
     $plan = New-AvmTestBamiPlan -ModuleAddress 'module.bami[0]' -KnownClient:$KnownClient `
-        -ValidationPending:$ValidationPending -OwnerMigration:$OwnerMigration `
+        -RetireValidation:$RetireValidation -OwnerMigration:$OwnerMigration `
         -LegacyMembershipMigration:$LegacyMembershipMigration -NamingMigration:$NamingMigration `
         -IdentityName $IdentityName -PreviousIdentityName $PreviousIdentityName
     $repositoryName = $Repository.Split('/')[1]

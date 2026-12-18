@@ -433,7 +433,7 @@ Describe 'Candidate plan and output safety' {
             -EntraGroupNames $script:planArguments.EntraGroupNames } |
             Should -Not -Throw
         $credentials = @($plan.resource_changes | Where-Object { $_.address -like '*federated_credential*' })
-        $credentials | Should -HaveCount 4
+        $credentials | Should -HaveCount 3
         foreach ($credential in $credentials) {
             $credential.change.after.name | Should -BeLike 'id-test-terraform-azurerm-avm-ptn-azuremonitorw5sagent-*'
             $properties = $credential.change.after.body.properties
@@ -532,18 +532,6 @@ Describe 'Candidate plan and output safety' {
             Should -Throw '*requires completed plan-time data reads*'
     }
 
-    It 'requires the tools validation credential alongside all three execution environment credentials' {
-        $addresses = @($script:plan.planned_values.root_module.child_modules[0].resources | ForEach-Object { $_.address })
-        @($addresses | Where-Object { $_ -like '*federated_credential*' }).Count | Should -Be 4
-        $addresses | Should -Contain 'module.azure.azapi_resource.federated_credentials["validation"]'
-        $script:plan.planned_values.root_module.child_modules[0].resources =
-            @($script:plan.planned_values.root_module.child_modules[0].resources | Where-Object {
-                    $_.address -cne 'module.azure.azapi_resource.federated_credentials["validation"]'
-                })
-        { Assert-AvmBamiIdentityPlan -Plan $script:plan @script:planArguments } |
-            Should -Throw '*scope*'
-    }
-
     It 'allows the execution credential to be added without replacing existing identity or federation' {
         $plan = New-AvmTestBamiPlan -KnownClient
         $address = 'module.azure.azapi_resource.federated_credentials["module-examples-test-execution"]'
@@ -570,7 +558,7 @@ Describe 'Candidate plan and output safety' {
         @($plan.resource_changes | Where-Object { $_.change.actions -cne 'no-op' }) | Should -HaveCount 1
         @($plan.planned_values.root_module.child_modules[0].resources | Where-Object {
                 $_.address -like '*federated_credential*'
-            }) | Should -HaveCount 4
+            }) | Should -HaveCount 3
     }
 
     It 'rejects wrong-target or non-delete retirement of examples-test: <Case>' -ForEach @(
@@ -623,7 +611,7 @@ Describe 'Candidate plan and output safety' {
             } } }
         }
         $old = New-AvmTestBamiPlan -KnownClient -Environments @('examples-test')
-        $retired = $old.resource_changes[-2]
+        $retired = $old.resource_changes | Where-Object address -CEQ 'module.azure.azapi_resource.federated_credentials["module-examples-test"]'
         $retired.change.actions = @('delete')
         $retired.change.after = $null
         $retired.change.before.parent_id = $identityId
@@ -776,45 +764,34 @@ Describe 'Candidate plan and output safety' {
             Should -Throw '*configured repository*'
     }
 
-    It 'rejects changed validation federation claims, identity scope, or audiences' {
-        $mutations = @(
-            @{ field = 'subject'; value = 'repository_owner_id:6844498:repository_id:1234:environment:avm-validation' }
-            @{ field = 'subject'; value = 'repository_owner_id:6844498:repository_id:1239632211:ref:refs/heads/main' }
-            @{ field = 'subject'; value = 'repository_owner_id:6844498:repository_id:1239632211:environment:avm-validation:job_workflow_ref:untrusted' }
-            @{ field = 'issuer'; value = 'https://example.invalid' }
-            @{ field = 'audiences'; value = @('api://AzureADTokenExchange', 'untrusted') }
-            @{ field = 'name'; value = 'another-identity-avm-validation' }
-            @{ field = 'type'; value = 'Microsoft.Authorization/roleAssignments@2022-04-01' }
-            @{ field = 'parent_id'; value = '/subscriptions/another/resourceGroups/another/providers/Microsoft.ManagedIdentity/userAssignedIdentities/another' }
-        )
-        foreach ($mutation in $mutations) {
-            $invalid = New-AvmTestBamiPlan -KnownClient
-            $credential = @($invalid.planned_values.root_module.child_modules[0].resources | Where-Object {
-                    $_.address -ceq 'module.azure.azapi_resource.federated_credentials["validation"]'
-                })[0].values
-            if ($mutation.field -in @('subject', 'issuer', 'audiences')) {
-                $credential.body.properties[$mutation.field] = $mutation.value
-            }
-            else {
-                $credential[$mutation.field] = $mutation.value
-            }
-            { Assert-AvmBamiIdentityPlan -Plan $invalid @script:planArguments } |
-                Should -Throw '*validation federation*'
+    It 'accepts only the owned Tools validation credential delete through the repo-sync guard' {
+        $plan = New-AvmTestRepositorySyncPlan -KnownClient -RetireValidation
+        $arguments = @{
+            Plan = $plan; Settings = $script:settings; Repository = $script:repository
+            RepositorySyncRepositoryId = '1239632211'; JobWorkflowPath = $script:planArguments.JobWorkflowPath
+            EntraGroupNames = $script:planArguments.EntraGroupNames
         }
-    }
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
+        $deletes = @($plan.resource_changes | Where-Object { $_.change.actions -contains 'delete' })
+        $deletes | Should -HaveCount 1
+        $deletes[0].address | Should -BeExactly 'module.bami[0].azapi_resource.federated_credentials["validation"]'
+        $arguments.RepositorySyncRepositoryId = '987654321'
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*exact identity binding and OIDC claims*'
 
-    It 'binds the BAMI validation subject to the supplied verified IDs' {
-        $alternate = New-AvmTestBamiPlan -RepositorySyncRepositoryId '987654321'
-        $script:planArguments.RepositorySyncRepositoryId = '987654321'
-        { Assert-AvmBamiIdentityPlan -Plan $alternate @script:planArguments } | Should -Not -Throw
-        $script:planArguments.RepositorySyncRepositoryId = '1239632211'
-        { Assert-AvmBamiIdentityPlan -Plan $alternate @script:planArguments } | Should -Throw '*validation federation*'
-
-        $alternate = New-AvmTestBamiPlan -RepositoryOwnerId '123456789'
-        $script:planArguments.RepositoryOwnerId = '123456789'
-        { Assert-AvmBamiIdentityPlan -Plan $alternate @script:planArguments } | Should -Not -Throw
-        $script:planArguments.RepositoryOwnerId = '6844498'
-        { Assert-AvmBamiIdentityPlan -Plan $alternate @script:planArguments } | Should -Throw '*validation federation*'
+        $arguments.RepositorySyncRepositoryId = '1239632211'
+        $before = $deletes[0].change.before
+        $before.type = 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-07-31-preview'
+        $before.body.properties.Remove('claimsMatchingExpression')
+        $before.body.properties.subject = 'repository_owner_id:6844498:repository_id:1239632211:environment:avm-validation'
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
+        $before.body.properties.subject += ':unexpected'
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*exact identity binding and OIDC claims*'
+        $before.body.properties.subject = $before.body.properties.subject.Replace(':unexpected', '')
+        $before.name = $before.name.Replace('-fic-v-', '-')
+        $before.id = "$($before.parent_id)/federatedIdentityCredentials/$($before.name)"
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*exact owned delete*'
+        $deletes[0].address = 'module.bami[0].azapi_resource.validation_federated_credential[0]'
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
     }
 
     It 'rejects identity and federation deletes or replacements while allowing membership refresh' {
@@ -1024,7 +1001,7 @@ Describe 'Candidate plan and output safety' {
     }
 
     It 'requires every existing federation binding and never widens module execution trust' {
-        foreach ($index in @(3, 4, 5, 6)) {
+        foreach ($index in @(3, 4, 5)) {
             $invalid = New-AvmTestBamiPlan -KnownClient
             $invalid.planned_values.root_module.child_modules[0].resources[$index].values.body.properties.subject =
                 'repository_owner_id:6844498:repository_id:1239632211:environment:avm-validation'
@@ -1292,7 +1269,7 @@ Describe 'Terraform effective contract and state wiring' {
         $test | Should -Not -Match '(?m)^provider\s+"|backend|token|client_secret'
     }
 
-    It 'uses configured reusable workflow paths for flexible module federation and exact validation subjects' {
+    It 'uses configured reusable workflow paths for flexible module federation' {
         $azure = Get-Content -Raw (Join-Path $script:root 'repository-management' 'repository-sync' 'terraform' 'modules' 'azure' 'main.tf')
         $locals = Get-Content -Raw (Join-Path $script:root 'repository-management' 'repository-sync' 'terraform' 'modules' 'azure' 'locals.tf')
         $original = [regex]::Match($azure, '(?sm)^resource "azapi_resource" "federated_credentials" \{.*?^\}').Value
@@ -1330,17 +1307,12 @@ Describe 'Terraform effective contract and state wiring' {
         $monorepos = Get-Content -Raw (Join-Path $script:root 'repository-management' 'bicep-test-tenant-sync' 'terraform' 'main.tf')
         $monorepos | Should -Match 'github_module_federation_enabled\s*=\s*false'
         $monorepos | Should -Not -Match 'github_job_workflow_path'
-        $monorepos | Should -Match 'validation_federation_enabled\s*=\s*false'
         $original | Should -Match 'parent_id\s*=\s*local.identity_resource_id'
         $original | Should -Match 'locks\s*=\s*\[local.identity_resource_id\]'
-        $locals | Should -Match 'validation\s*=\s*\{'
-        $locals | Should -Match 'name\s*=\s*"\$\{local.federation_identity_name\}-fic-v-avm-validation"'
-        $locals | Should -Match 'repository_id\s*=\s*var.repository_sync_repository_id'
         $locals | Should -Not -Match 'repository_owner_id:[0-9]|repository_id:[0-9]'
         $locals | Should -Not -Match 'ref:refs/heads/'
         $ordinary = Get-Content -Raw (Join-Path $script:root 'repository-management' 'repository-sync' 'terraform' 'main.tf')
         $ordinary | Should -Match 'source\s*=\s*"\./modules/azure"'
-        $ordinary | Should -Match 'repository_sync_repository_id\s*=\s*var.repository_sync_repository_id'
         $ordinary | Should -Not -Match 'resource\s+"azapi_resource"\s+"identity"'
         $ordinary | Should -Not -Match '(?m)^\s*identity_name\s*='
         $ordinary | Should -Match 'github_job_workflow_path\s*=\s*var.github_job_workflow_path'

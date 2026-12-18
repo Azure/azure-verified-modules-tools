@@ -120,13 +120,6 @@ override_resource {
 }
 
 override_resource {
-  target = module.bami[0].azapi_resource.federated_credentials["validation"]
-  values = {
-    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-terraform-azurerm-avm-ptn-example-repo/federatedIdentityCredentials/id-test-terraform-azurerm-avm-ptn-example-repo-fic-v-avm-validation"
-  }
-}
-
-override_resource {
   target = module.bami[0].azuread_group_member.test_permissions["avm-test-entra-readers"]
   values = {
     id = "10000000-0000-4000-8000-000000000008/member/10000000-0000-4000-8000-000000000007"
@@ -141,13 +134,12 @@ override_resource {
 }
 
 variables {
-  entra_group_names             = ["avm-test-entra-readers", "avm-test-management-group-owners"]
-  github_repository_name        = "terraform-azurerm-avm-ptn-example-repo"
-  github_teams                  = {}
-  module_id                     = "avm-ptn-example-repo"
-  module_name                   = "Example"
-  github_job_workflow_path      = "Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml"
-  repository_sync_repository_id = "1239632211"
+  entra_group_names        = ["avm-test-entra-readers", "avm-test-management-group-owners"]
+  github_repository_name   = "terraform-azurerm-avm-ptn-example-repo"
+  github_teams             = {}
+  module_id                = "avm-ptn-example-repo"
+  module_name              = "Example"
+  github_job_workflow_path = "Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml"
   bami_test_settings = {
     tenant_id                    = "10000000-0000-4000-8000-000000000001"
     management_group_id          = "mg-bami-test"
@@ -161,22 +153,6 @@ variables {
       id   = format("00000000-0000-4000-8000-%012d", number)
     }]
   }
-}
-
-run "tools_repository_id_is_required" {
-  command = plan
-  variables {
-    repository_sync_repository_id = null
-  }
-  expect_failures = [var.repository_sync_repository_id]
-}
-
-run "tools_repository_id_must_be_positive" {
-  command = plan
-  variables {
-    repository_sync_repository_id = "0"
-  }
-  expect_failures = [var.repository_sync_repository_id]
 }
 
 run "standard_labels_are_read_from_tools_json" {
@@ -209,7 +185,6 @@ run "repository_creation_remains_independent" {
 
   variables {
     repository_creation_mode_enabled = true
-    repository_sync_repository_id    = null
     bami_test_settings               = null
   }
   assert {
