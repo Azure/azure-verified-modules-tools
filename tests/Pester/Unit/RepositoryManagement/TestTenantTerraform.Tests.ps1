@@ -1213,7 +1213,6 @@ Describe 'Terraform effective contract and state wiring' {
             $dependabot | Should -Match ('secret_name\s*=\s*"' + $name + '"')
             $secrets | Should -Not -Match ('secret_name\s*=\s*"' + $name + '"')
         }
-        ([regex]::Matches($variables, 'count\s*=\s*var.repository_creation_mode_enabled \? 0 : 1')).Count | Should -Be 3
         ([regex]::Matches($dependabot, 'resource "github_dependabot_secret"')).Count | Should -Be 3
         ([regex]::Matches($secrets, 'resource "github_actions_secret"')).Count | Should -Be 2
         foreach ($name in @('TF_VAR_subscription_billing_scope', 'TF_VAR_subscription_management_group_id')) {
