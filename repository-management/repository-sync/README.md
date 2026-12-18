@@ -514,6 +514,9 @@ Do not turn it into an always-running migration framework.
    its credentials. While still paused, run it with a single-repository
    dispatch from Tools `main`: `repositories=<module-id>`, other toggles off,
    `plan_only=true`, then `plan_only=false`.
+   Transfer every open issue and close every open pull request before this
+   cutover, because publishing-only disables their repository tabs and hides
+   any remaining items.
 1. After the approved historical tags are pushed and verified, copy their
    Release notes to `Azure/avm` with separate approval. Use the reviewed
    version list and the authenticated GitHub CLI. Title each Release with

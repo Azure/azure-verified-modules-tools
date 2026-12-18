@@ -240,6 +240,22 @@ variable "terraform_monorepo_migration_state" {
   }
 }
 
+variable "terraform_monorepo_module_path" {
+  type        = string
+  description = "Terraform monorepo path for a publishing-only repository."
+  default     = null
+  nullable    = true
+
+  validation {
+    condition = (
+      var.terraform_monorepo_migration_state == "publishing-only"
+      ) == (
+      (var.terraform_monorepo_module_path != null && length(trimspace(var.terraform_monorepo_module_path)) > 0)
+    )
+    error_message = "The Terraform monorepo module path must be supplied only for publishing-only repositories."
+  }
+}
+
 variable "github_teams" {
   type = map(object({
     slug                         = string

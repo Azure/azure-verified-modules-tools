@@ -1326,6 +1326,7 @@ function Assert-AvmRepositorySyncPlan {
         [string[]] $EntraGroupNames = @(),
         [AllowNull()] [System.Collections.IDictionary] $ExistingIdentity,
         [string] $PublishingOnlyModuleId,
+        [string] $PublishingOnlyModulePath,
         [Parameter(Mandatory)] [string] $JobWorkflowPath,
         [string[]] $ResourceTypesThatCannotBeDestroyed = @('github_repository')
     )
@@ -1398,6 +1399,24 @@ function Assert-AvmRepositorySyncPlan {
                 $unknown -is [System.Collections.IDictionary] -and $unknown[$field] -eq $true) { continue }
             if ([string]$values[$field] -cne $expectedRepository[$field]) {
                 throw [System.InvalidOperationException]::new('Repository plan would manage a different GitHub repository; inspect backend ownership.')
+            }
+        }
+    }
+    if ($PublishingOnlyModuleId) {
+        if ([string]::IsNullOrWhiteSpace($PublishingOnlyModulePath)) {
+            throw [InvalidOperationException]::new('Publishing-only plans require a verified monorepo module path.')
+        }
+        $url = "https://github.com/Azure/avm/tree/main/$PublishingOnlyModulePath"
+        $expected = @{
+            description = "Moved to $url. This repository only publishes releases to the Terraform Registry."
+            has_issues = $false
+            homepage_url = $url
+        }
+        $actual = $githubChanges[0]['change']['after']
+        foreach ($field in $expected.Keys) {
+            if (-not $actual.Contains($field) -or $actual[$field] -cne $expected[$field]) {
+                throw [InvalidOperationException]::new(
+                    "Publishing-only repository plan has an unexpected '$field' setting.")
             }
         }
     }

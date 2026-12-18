@@ -1,7 +1,13 @@
 resource "github_actions_variable" "copilot_firewall_allow_list" {
+  count         = local.publishing_only ? 0 : 1
   variable_name = var.copilot_agent_firewall_allow_list_variable_name
   repository    = github_repository.this.name
   value         = join(",", var.copilot_agent_firewall_allow_list)
+}
+
+moved {
+  from = github_actions_variable.copilot_firewall_allow_list
+  to   = github_actions_variable.copilot_firewall_allow_list[0]
 }
 
 resource "github_actions_variable" "arm_tenant_id" {

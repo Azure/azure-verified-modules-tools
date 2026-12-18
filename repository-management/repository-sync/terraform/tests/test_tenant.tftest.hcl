@@ -456,6 +456,7 @@ run "publishing_only_retires_test_identity" {
 
   variables {
     terraform_monorepo_migration_state = "publishing-only"
+    terraform_monorepo_module_path     = "tf/ptn/example-repo"
   }
 
   assert {

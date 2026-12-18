@@ -13,6 +13,7 @@ AfterAll {
 Describe 'Test-AvmRepositorySyncManaged' {
     It 'is <Expected> when the repository rulesets are <Names>' -TestCases @(
         @{ Names = @('Azure Verified Modules', 'Only allow v tags'); Expected = $true }
+        @{ Names = @('Publishing: only the AVM App can push'); Expected = $true }
         @{ Names = @('azure verified modules'); Expected = $false }
         @{ Names = @(); Expected = $false }
     ) {

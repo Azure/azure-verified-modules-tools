@@ -184,7 +184,8 @@ task 'test-tenant-terraform' {
                         }
                     }
                     Assert-AvmRepositorySyncPlan -Plan $cutoverPlan -Settings (Get-AvmBamiSettings -Values (New-AvmTestBamiSettings)) `
-                        -Repository $repository -PublishingOnlyModuleId 'avm-ptn-example-repo' -EntraGroupNames $groupNames `
+                        -Repository $repository -PublishingOnlyModuleId 'avm-ptn-example-repo' `
+                        -PublishingOnlyModulePath 'tf/ptn/example-repo' -EntraGroupNames $groupNames `
                         -JobWorkflowPath $repositorySettings.WorkloadIdentityFederationSubjectClaimOverrides['jobWorkflowPath']
                     $deletes = @($cutoverPlan['resource_changes'] | Where-Object {
                             ($_['change']['actions'] -join ',') -ceq 'delete'
@@ -202,9 +203,22 @@ task 'test-tenant-terraform' {
                             "module.github.github_actions_variable.$key[0]"
                             "module.github.github_dependabot_secret.$key[0]"
                         }
+                        'module.github.github_actions_variable.copilot_firewall_allow_list[0]'
+                        'module.github.github_actions_repository_oidc_subject_claim_customization_template.this[0]'
+                        'module.github.github_repository_dependabot_security_updates.this[0]'
+                        foreach ($key in 'pr_check', 'integration_test', 'examples_test', 'examples_test_execution') {
+                            "module.github.github_repository_environment.approval[`"$key`"]"
+                        }
+                        'module.github.github_repository_environment.no_approval[0]'
+                        'module.github.github_repository_ruleset.tag_deny_non_v[0]'
+                        @($cutoverPlan['resource_changes'] | Where-Object {
+                                $_['address'].StartsWith('module.github.github_issue_label.this[') -and
+                                ($_['change']['actions'] -join ',') -ceq 'delete'
+                            } | ForEach-Object { $_['address'] })
                     )
                     if ($deletes.Count -ne $expected.Count -or @($expected | Where-Object { $_ -cnotin $deletes }).Count -gt 0) {
-                        throw [System.IO.InvalidDataException]::new('Publishing-only cutover must only delete the dedicated identity, its edges and timer, and six test settings.')
+                        throw [System.IO.InvalidDataException]::new(
+                            'Publishing-only cutover must delete exactly the retired identity and publishing-incompatible managed resources.')
                     }
                     Write-Build Green "  publishing-only fixture passes the ownership guard: $($deletes.Count) exact managed deletes"
                     Write-Build Green '  unified plan passes the ownership guard; one apply resolves GitHub and identity dependencies'

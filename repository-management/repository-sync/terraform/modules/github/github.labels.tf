@@ -1,5 +1,5 @@
 resource "github_issue_label" "this" {
-  for_each = var.labels
+  for_each = local.publishing_only ? {} : var.labels
 
   repository  = github_repository.this.name
   name        = each.value.name
