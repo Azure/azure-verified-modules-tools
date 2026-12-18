@@ -435,8 +435,7 @@ jobs:
 
 The shared identity workflow publishes the `TEST_CLIENT_IDS` repository
 variable. A valid entry for the canonical module path admits authenticated
-checks in `avm-validation`; the retained `terraformMonorepo.testEnvironmentModules`
-configuration is not used for admission or release locking.
+checks in `avm-validation`.
 One flexible credential per dedicated test identity binds the shared environment to the
 `terraform-monorepo-*.yml` workflow family in Tools and the default immutable
 GitHub OIDC subject. Do not customize the Azure/avm subject template.

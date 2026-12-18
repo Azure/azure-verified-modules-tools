@@ -4,11 +4,7 @@
     "repositoryId": 1480483029,
     "ownerId": 6844498,
     "defaultBranch": "main",
-    "requiredCheck": "Report check status",
-    "testEnvironmentModules": {
-      "avm-ptn-example-repo": "tf/ptn/example-repo",
-      "avm-utl-network-ip-addresses": "tf/utl/network-ip-addresses"
-    }
+    "requiredCheck": "Report check status"
   },
   "repositoryGroups": [
     {
