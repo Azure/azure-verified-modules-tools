@@ -66,7 +66,6 @@ function Resolve-AvmTerraformMonorepoConfiguration {
         OwnerId = [long]$value.ownerId
         DefaultBranch = [string]$value.defaultBranch
         RequiredCheck = [string]$value.requiredCheck
-        TestModules = if ($value.PSObject.Properties['testEnvironmentModules']) { $value.testEnvironmentModules }
     }
 }
 
