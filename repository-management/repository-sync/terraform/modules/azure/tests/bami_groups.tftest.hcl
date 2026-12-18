@@ -1,5 +1,6 @@
 mock_provider "azapi" {}
 mock_provider "azuread" {}
+mock_provider "time" {}
 
 override_data {
   target = data.azapi_client_config.current
@@ -114,6 +115,14 @@ run "configured_names_create_only_individual_group_edges" {
   command = plan
 
   assert {
+    condition = (
+      length(time_sleep.identity_propagation) == 1 &&
+      time_sleep.identity_propagation[0].create_duration == "60s"
+    )
+    error_message = "The propagation delay must run once for the managed identity principal."
+  }
+
+  assert {
     condition     = !contains(keys(azapi_resource.federated_credentials), "bicep-registry")
     error_message = "Terraform repository identities must not gain the registry-only federation subject."
   }
@@ -187,8 +196,11 @@ run "shared_identity_validation_credential_has_one_owner" {
   }
 
   assert {
-    condition     = !contains(keys(azapi_resource.federated_credentials), "validation")
-    error_message = "Only the group-edge owner of a shared identity may manage its validation credential."
+    condition = (
+      length(time_sleep.identity_propagation) == 0 &&
+      !contains(keys(azapi_resource.federated_credentials), "validation")
+    )
+    error_message = "Externally managed identities need no propagation delay; only the group-edge owner manages validation."
   }
 }
 run "registry_environment_federation_rejects_terraform_repositories" {

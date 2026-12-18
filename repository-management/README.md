@@ -381,6 +381,13 @@ blob on the same backend. It verifies tracked root `metadata.json` on protected
 Azure/avm `main` and additions in open same-repository PRs. Terraform folder
 groups cannot opt into `azureLocalEnvironment` until that identity path
 supports it.
+Group membership creation waits 60 seconds after a managed identity's principal
+is created or replaced. The first plan after adding this delay to an existing
+dedicated Bicep identity adds only a local timer for that identity; it does not
+change the identity, federation, or memberships. Bootstrap identities reused
+from outside the module get no timer, and unchanged later runs do not wait.
+Monorepo identity applies allow up to one hour for batched propagation waits
+without increasing Terraform parallelism.
 Bicep schedules apply from trusted Tools `main`
 and share a concurrency group, so their writes cannot overlap. Manual
 dispatch for each defaults `plan_only` to `true`; clear it only for an

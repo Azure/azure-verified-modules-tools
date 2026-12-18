@@ -686,6 +686,28 @@ function Get-AvmTerraformMonorepoFederation {
     }
 }
 
+function Test-AvmIdentityPropagationDelayChange {
+    param(
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Change,
+        [Parameter(Mandatory)] [string] $ModuleAddress,
+        [switch] $Retiring
+    )
+
+    if ($Change['address'] -cne "$ModuleAddress.time_sleep.identity_propagation[0]") { return $false }
+    $actions = @($Change['change']['actions']) -join ','
+    $values = $Change['change'][$Retiring ? 'before' : 'after']
+    $allowed = if ($Retiring) { @('delete') } else { @('create', 'no-op', 'delete,create', 'create,delete') }
+    if ($Change['mode'] -cne 'managed' -or $Change['type'] -cne 'time_sleep' -or
+        $Change['provider_name'] -cne 'registry.terraform.io/hashicorp/time' -or $actions -cnotin $allowed -or
+        $null -ne $Change['change']['importing'] -or
+        ($Change.Contains('previous_address') -and $Change['previous_address'] -cne $Change['address']) -or
+        $values -isnot [System.Collections.IDictionary] -or $values['create_duration'] -cne '60s' -or $values['destroy_duration'] -or
+        ($Retiring -and $null -ne $Change['change']['after'])) {
+        throw [System.InvalidOperationException]::new('Identity propagation delays must use the exact local timer and permitted actions.')
+    }
+    return $true
+}
+
 function Assert-AvmBamiIdentityPlan {
     [CmdletBinding()]
     param(
@@ -781,6 +803,8 @@ function Assert-AvmBamiIdentityPlan {
     $allowed += @($membershipNames.Keys)
     $managed = @($resources | Where-Object { $_['mode'] -ceq 'managed' })
     $addresses = @($managed | ForEach-Object { $_['address'] } | Select-Object -Unique)
+    $delayAddress = "$ModuleAddress.time_sleep.identity_propagation[0]"
+    if ($delayAddress -cin $addresses) { $allowed += $delayAddress }
     if ($managed.Count -ne $allowed.Count -or $addresses.Count -ne $allowed.Count -or
         @($addresses | Where-Object { $_ -cnotin $allowed }).Count -gt 0) {
         throw [System.InvalidOperationException]::new('Candidate plan must contain only the complete dedicated repository identity, federation, and membership scope.')
@@ -814,8 +838,10 @@ function Assert-AvmBamiIdentityPlan {
     }
     foreach ($resource in $managed) {
         $address = $resource['address']
-        $type = if ($membershipNames.ContainsKey($address)) { 'azuread_group_member' } else { 'azapi_resource' }
         $change = $changes[$address]
+        if ($address -ceq $delayAddress -and $resource['type'] -ceq 'time_sleep' -and $null -ne $change -and
+            (Test-AvmIdentityPropagationDelayChange -Change $change -ModuleAddress $ModuleAddress)) { continue }
+        $type = if ($membershipNames.ContainsKey($address)) { 'azuread_group_member' } else { 'azapi_resource' }
         $actions = if ($null -ne $change) { @($change['change']['actions']) } else { @() }
         $permittedActions = if ($type -ceq 'azuread_group_member' -or $renaming) { @('no-op', 'create', 'update', 'delete,create', 'create,delete') } else { @('no-op', 'create', 'update') }
         $provider = if ($type -ceq 'azuread_group_member') { 'registry.terraform.io/hashicorp/azuread' } else { 'registry.terraform.io/azure/azapi' }
@@ -1362,6 +1388,7 @@ function Assert-AvmRepositorySyncPlan {
         }
         if ($change['address'].StartsWith('module.github.', [StringComparison]::Ordinal) -and
             $change['type'] -cmatch '^github_' -and $change['provider_name'] -ceq 'registry.terraform.io/integrations/github') { continue }
+        if ($null -ne $Settings -and (Test-AvmIdentityPropagationDelayChange -Change $change -ModuleAddress 'module.bami[0]')) { continue }
         if ($null -ne $Settings -and $change['address'].StartsWith('module.bami[0].', [StringComparison]::Ordinal) -and
             (($change['type'] -cmatch '^azapi_' -and $change['provider_name'] -ceq 'registry.terraform.io/azure/azapi') -or
                 ($change['type'] -cmatch '^azuread_' -and $change['provider_name'] -ceq 'registry.terraform.io/hashicorp/azuread'))) { continue }
