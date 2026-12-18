@@ -414,15 +414,9 @@ entries in source order. The live inventory can retire paths absent from both
 protected main and qualifying open PRs; repo sync does not retire standalone
 identities at this stage.
 
-Confirm the workflow and backend authorizations
-and the App's Azure/avm Actions Variables grant. Review a plan-only run, then
-with explicit approval dispatch on protected `main` with `ecosystem` set to
-`Terraform` and `plan_only` cleared.
-Verify the map and pool before bumping the Azure/avm Tools pin once, passing
-`module-client-ids: ${{ vars.TEST_CLIENT_IDS }}` to the initializer in the same
-caller change, and smoke-testing the replacement identities. Re-enable repo sync
-and publication on the new Tools revision. Scheduled Terraform runs apply on
-protected Tools `main`.
+Scheduled Terraform runs apply on protected Tools `main`. For an explicitly
+approved manual apply, review a plan first, then dispatch on protected `main`
+with `ecosystem` set to `Terraform` and `plan_only` cleared.
 
 ### Bicep publication contracts
 

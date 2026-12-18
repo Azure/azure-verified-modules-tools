@@ -889,16 +889,7 @@ Describe 'Bicep identity saved-plan ownership guard' {
                 }
             )
         }
-        $ownerPath = $paths[0]
-        $ownerAddress = "module.bicep[`"$ownerPath`"]"
-        $ownerFederationName = "$($bootstrap.name)-$(Get-AvmBicepExistingIdentityFederationKey -ModulePath $ownerPath -ManageEntraGroups $true)"
-        $retiredRegistry = New-AvmTestRetiredBicepRegistryFederationChange -ModuleAddress $ownerAddress `
-            -IdentityName $ownerFederationName -IdentityId $bootstrap.resource_id
-        $script:plan.resource_changes += $retiredRegistry
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
-        $retiredRegistry.change.before.parent_id = '/foreign/identity'
-        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw
-        $retiredRegistry.change.before.parent_id = $bootstrap.resource_id
         $script:guard.ExistingIdentities[$paths[1]].manage_entra_groups = $true
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw '*exactly one group owner*'
     }
@@ -967,10 +958,9 @@ Describe 'Bicep identity saved-plan ownership guard' {
         { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
     }
 
-    It 'retires a removed module with its exact identity and federation <When>' -ForEach @(
-        @{ When = 'before restricted rollout'; Restricted = $false; Broad = $true; Expected = $false }
-        @{ When = 'after restricted rollout'; Restricted = $true; Broad = $false; Expected = $true }
-        @{ When = 'during rollout'; Restricted = $true; Broad = $true; Expected = $true }
+    It 'requires complete current federation when retiring a module: <HasRestricted>' -ForEach @(
+        @{ HasRestricted = $false }
+        @{ HasRestricted = $true }
     ) {
         $previewPath = 'avm/res/new/service'
         $modules = [ordered]@{}
@@ -978,15 +968,8 @@ Describe 'Bicep identity saved-plan ownership guard' {
         $modules[$previewPath] = @('avm-test-entra-readers')
         $plan = New-AvmTestBicepIdentityPlan -KnownClient -Modules $modules
         $previewAddress = "module.bicep[`"$previewPath`"]"
-        if (-not $Restricted) {
+        if (-not $HasRestricted) {
             $plan.resource_changes = @($plan.resource_changes | Where-Object address -CNE "$previewAddress.azapi_resource.federated_credentials[`"bicep-registry-workflow`"]")
-        }
-        if ($Broad) {
-            $identity = @($plan.planned_values.root_module.child_modules |
-                Where-Object address -CEQ $previewAddress)[0].resources |
-                Where-Object address -CEQ "$previewAddress.azapi_resource.identity[0]"
-            $plan.resource_changes += New-AvmTestRetiredBicepRegistryFederationChange -ModuleAddress $previewAddress `
-                -IdentityName $identity.values.name -IdentityId $identity.values.id
         }
         foreach ($change in $plan.resource_changes | Where-Object { $_.address.StartsWith("$previewAddress.", [StringComparison]::Ordinal) }) {
             if ((@($change.change.actions) -join ',') -ceq 'delete') { continue }
@@ -1006,7 +989,7 @@ Describe 'Bicep identity saved-plan ownership guard' {
             Get-AvmBicepModuleRetirements -Plan $plan -Settings $script:settings -Context $script:context `
                 -Modules $script:modules -MainModulePaths $script:guard.MainModulePaths
         }
-        if (-not $Expected) {
+        if (-not $HasRestricted) {
             { & $retire } | Should -Throw '*full identity and module federation resource set*'
             return
         }
@@ -1092,7 +1075,7 @@ Describe 'Bicep identity saved-plan ownership guard' {
         @($script:plan.resource_changes | Where-Object { $_.change.actions -contains 'delete' }) | Should -HaveCount 0
     }
 
-    It 'allows deleting only verified obsolete caller federation: <Ref>' -ForEach @(
+    It 'rejects deleting obsolete caller federation: <Ref>' -ForEach @(
         @{ Key = 'module-avm-validation'; Suffix = ''; Ref = 'refs/heads/main' }
         @{ Key = 'module-avm-validation-pr-120'; Suffix = '-pr-120'; Ref = 'refs/pull/120/merge' }
     ) {
@@ -1112,12 +1095,10 @@ Describe 'Bicep identity saved-plan ownership guard' {
             -WorkflowRef "Azure/bicep-registry-modules/.github/workflows/avm.res.fabric.capacity.yml@$Ref"
         $script:guard.Plan.resource_changes += $legacy
 
-        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
-        $legacy.change.before.parent_id = '/foreign/identity'
-        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw
+        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw '*plans may only manage dedicated identities*'
     }
 
-    It 'accepts only an exact delete of the retired broad registry credential: <Legacy>' -ForEach @(
+    It 'rejects even an exact delete of the retired broad registry credential: <Legacy>' -ForEach @(
         @{ Legacy = $false }
         @{ Legacy = $true }
     ) {
@@ -1127,29 +1108,7 @@ Describe 'Bicep identity saved-plan ownership guard' {
         $script:plan.resource_changes += New-AvmTestRetiredBicepRegistryFederationChange `
             -ModuleAddress $moduleAddress -IdentityName $identity.name -IdentityId $identity.id -Legacy:$Legacy
 
-        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Not -Throw
-    }
-
-    It 'rejects a nonexact retired broad registry credential: <Case>' -ForEach @(
-        @{ Case = 'create'; Edit = { param($change) $change.change.actions = @('create'); $change.change.after = $change.change.before; $change.change.before = $null } }
-        @{ Case = 'update'; Edit = { param($change) $change.change.actions = @('update'); $change.change.after = $change.change.before } }
-        @{ Case = 'replacement'; Edit = { param($change) $change.change.actions = @('delete', 'create'); $change.change.after = $change.change.before } }
-        @{ Case = 'import'; Edit = { param($change) $change.change.importing = @{ id = $change.change.before.id } } }
-        @{ Case = 'state move'; Edit = { param($change) $change.previous_address = $change.address } }
-        @{ Case = 'foreign parent'; Edit = { param($change) $change.change.before.parent_id = '/foreign/identity' } }
-        @{ Case = 'foreign name'; Edit = { param($change) $change.change.before.name = 'foreign-credential' } }
-        @{ Case = 'foreign ID'; Edit = { param($change) $change.change.before.id = '/foreign/credential' } }
-        @{ Case = 'foreign claims'; Edit = { param($change) $change.change.before.body.properties.claimsMatchingExpression.value = "claims['sub'] matches '*'" } }
-    ) {
-        $moduleAddress = 'module.bicep["avm/res/fabric/capacity"]'
-        $identity = @($script:plan.planned_values.root_module.child_modules[0].resources |
-            Where-Object address -CEQ "$moduleAddress.azapi_resource.identity[0]")[0].values
-        $retired = New-AvmTestRetiredBicepRegistryFederationChange `
-            -ModuleAddress $moduleAddress -IdentityName $identity.name -IdentityId $identity.id
-        & $Edit $retired
-        $script:plan.resource_changes += $retired
-
-        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw
+        { Assert-AvmBicepIdentityPlan @script:guard } | Should -Throw '*plans may only manage dedicated identities*'
     }
 
     It 'requires every desired credential: <_>' -ForEach @(
