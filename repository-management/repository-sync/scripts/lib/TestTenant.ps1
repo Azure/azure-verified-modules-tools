@@ -522,28 +522,34 @@ function Assert-AvmExternalFederatedCredential {
 }
 
 function Test-AvmRetiredToolsValidationCredential {
-    param($Change, [string] $ModuleAddress, [string] $IdentityName, [string] $IdentityId, [string] $OwnerId, [string] $ToolsRepositoryId)
+    param($Change, [string] $ModuleAddress, [string] $IdentityName, [string] $IdentityId, [string] $OwnerId, [string] $ToolsRepositoryId, [switch] $Renaming)
 
     $legacy = $ModuleAddress -ceq 'module.bami[0]' -and $Change['address'] -cin @(
         "$ModuleAddress.azapi_resource.validation_federated_credential",
         "$ModuleAddress.azapi_resource.validation_federated_credential[0]"
     )
     if (-not $legacy -and $Change['address'] -cne "$ModuleAddress.azapi_resource.federated_credentials[`"validation`"]") { return $false }
-    $name = $legacy ? "$IdentityName-avm-validation" : "$IdentityName-fic-v-avm-validation"
+    $standalone = -not $ModuleAddress.StartsWith('module.bicep[', [StringComparison]::Ordinal)
+    $names = if ($legacy) { "$IdentityName-avm-validation" } else {
+        "$IdentityName-fic-v-avm-validation"
+        if ($Renaming -and $standalone) { "$IdentityName-avm-validation" }
+    }
     $before = $Change['change']['before']
     if (-not $IdentityId -or $Change['mode'] -cne 'managed' -or
         $Change['type'] -cne 'azapi_resource' -or $Change['provider_name'] -cne 'registry.terraform.io/azure/azapi' -or
         (@($Change['change']['actions']) -join ',') -cne 'delete' -or $null -ne $Change['change']['after'] -or
         $Change.Contains('previous_address') -or $null -ne $Change['change']['importing'] -or
-        $before -isnot [System.Collections.IDictionary] -or $before['id'] -ine "$IdentityId/federatedIdentityCredentials/$name") {
+        $before -isnot [System.Collections.IDictionary] -or $before['name'] -cnotin $names -or $before['name'].Length -gt 120 -or
+        $before['id'] -ine "$IdentityId/federatedIdentityCredentials/$($before['name'])") {
         throw [InvalidOperationException]::new('Tools validation credential retirement requires an exact owned delete.')
     }
     $subject = "repository_owner_id:${OwnerId}:repository_id:${ToolsRepositoryId}:environment:avm-validation"
     $expression = Get-AvmBamiFederationExpression -SubjectPattern $subject -RepositoryOwnerId $OwnerId -RepositoryId $ToolsRepositoryId
-    if ($before['name'] -cne $name -or $before['parent_id'] -ine $IdentityId -or
+    if ($before['parent_id'] -ine $IdentityId -or
         ($legacy -and $before['type'] -cne 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-07-31-preview') -or
         -not (Test-AvmBamiModuleFederation -Values $before -Expression $expression `
-            -LegacySubjectPattern ('\A' + [regex]::Escape($subject) + '\z') -AllowLegacy:$legacy)) {
+            -LegacySubjectPattern ('\A' + [regex]::Escape($subject) + '\z') `
+            -AllowLegacy:$standalone)) {
         throw [InvalidOperationException]::new('Retired Tools validation federation must match the exact identity binding and OIDC claims.')
     }
     return $true
@@ -989,7 +995,7 @@ function Assert-AvmBamiIdentityPlan {
         if (-not $terraformPath -and
             (Test-AvmRetiredToolsValidationCredential -Change $change -ModuleAddress $ModuleAddress `
                 -IdentityName ($renaming ? $previousName : $name) -IdentityId $previousIdentityId `
-                -OwnerId $RepositoryOwnerId -ToolsRepositoryId $RepositorySyncRepositoryId)) { continue }
+                -OwnerId $RepositoryOwnerId -ToolsRepositoryId $RepositorySyncRepositoryId -Renaming:$renaming)) { continue }
         if ($Environments -cnotcontains 'examples-test' -and
             (Test-AvmRetiredExamplesTestFederationChange -Change $change -ModuleAddress $ModuleAddress `
                 -IdentityName ($renaming ? $previousName : $name) -IdentityId $previousIdentityId)) { continue }

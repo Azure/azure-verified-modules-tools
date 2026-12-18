@@ -779,13 +779,18 @@ Describe 'Candidate plan and output safety' {
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*exact identity binding and OIDC claims*'
 
         $arguments.RepositorySyncRepositoryId = '1239632211'
-        $deletes[0].address = 'module.bami[0].azapi_resource.validation_federated_credential[0]'
         $before = $deletes[0].change.before
-        $before.name = $before.name.Replace('-fic-v-', '-')
-        $before.id = "$($before.parent_id)/federatedIdentityCredentials/$($before.name)"
         $before.type = 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-07-31-preview'
         $before.body.properties.Remove('claimsMatchingExpression')
         $before.body.properties.subject = 'repository_owner_id:6844498:repository_id:1239632211:environment:avm-validation'
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
+        $before.body.properties.subject += ':unexpected'
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*exact identity binding and OIDC claims*'
+        $before.body.properties.subject = $before.body.properties.subject.Replace(':unexpected', '')
+        $before.name = $before.name.Replace('-fic-v-', '-')
+        $before.id = "$($before.parent_id)/federatedIdentityCredentials/$($before.name)"
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*exact owned delete*'
+        $deletes[0].address = 'module.bami[0].azapi_resource.validation_federated_credential[0]'
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
     }
 

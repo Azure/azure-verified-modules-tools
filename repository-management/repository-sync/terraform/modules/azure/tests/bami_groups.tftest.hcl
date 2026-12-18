@@ -355,6 +355,9 @@ run "seed_legacy_terraform_identity" {
     identity_name                       = "Azure-terraform-azurerm-avm-ptn-azuremonitorw5sagent"
     github_repository_name              = "terraform-azurerm-avm-ptn-azuremonitorwindowsagent"
     github_repository_environment_names = ["pr-check", "integration-test", "examples-test-execution"]
+    github_monorepo_repository_id       = "9999"
+    github_monorepo_repository_name     = "fixture"
+    github_monorepo_environment_names   = ["validation"]
   }
 
   override_resource {
@@ -391,6 +394,12 @@ run "seed_legacy_terraform_identity" {
     values = {
       name = "Azure-terraform-azurerm-avm-ptn-azuremonitorw5sagent-examples-test-execution"
       id   = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/Azure-terraform-azurerm-avm-ptn-azuremonitorw5sagent/federatedIdentityCredentials/Azure-terraform-azurerm-avm-ptn-azuremonitorw5sagent-examples-test-execution"
+    }
+  }
+  override_resource {
+    target = azapi_resource.federated_credentials["monorepo-validation"]
+    values = {
+      id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/Azure-terraform-azurerm-avm-ptn-azuremonitorw5sagent/federatedIdentityCredentials/Azure-terraform-azurerm-avm-ptn-azuremonitorw5sagent-avm-validation"
     }
   }
 }

@@ -229,6 +229,22 @@ task 'test-tenant-terraform' {
                         $evidence = $plans[0]['test_plan']['output_changes']['test_group_contract']['after']
                         $candidatePlan = ConvertFrom-AvmTestTerraformPlan -Plan $plans[0]['test_plan'] `
                             -GroupContracts @{ $address = $evidence } -AddressPrefix "$address."
+                        if ($ecosystem -ceq 'terraform') {
+                            # The seed uses a mock-only key to carry a retired instance into the rename plan.
+                            $retired = @($candidatePlan.resource_changes | Where-Object {
+                                    $_['address'] -ceq "$address.azapi_resource.federated_credentials[`"monorepo-validation`"]" -and
+                                    (@($_['change']['actions']) -join ',') -ceq 'delete'
+                                })
+                            if ($retired.Count -ne 1) {
+                                throw [System.IO.InvalidDataException]::new('The mocked Terraform rename must delete the seeded validation credential.')
+                            }
+                            $retired[0]['address'] = "$address.azapi_resource.federated_credentials[`"validation`"]"
+                            $before = $retired[0]['change']['before']
+                            $before['name'] = ($before['id'] -split '/')[-1]
+                            $before['body']['properties']['claimsMatchingExpression']['value'] = Get-AvmBamiFederationExpression `
+                                -SubjectPattern 'repository_owner_id:6844498:repository_id:1239632211:environment:avm-validation' `
+                                -RepositoryOwnerId '6844498' -RepositoryId '1239632211'
+                        }
                         foreach ($change in @($candidatePlan.resource_changes | Where-Object {
                                     $_['address'].Contains('azapi_resource.federated_credentials[') -and
                                     (@($_['change']['actions']) -join ',') -cin @('delete,create', 'create,delete')
@@ -252,7 +268,7 @@ task 'test-tenant-terraform' {
                             }
                         }
                         $replacements = @($candidatePlan.resource_changes | Where-Object { $_['change']['actions'] -contains 'delete' })
-                        if ($replacements.Count -ne $(if ($ecosystem -ceq 'bicep') { 5 } else { 7 }) -or
+                        if ($replacements.Count -ne $(if ($ecosystem -ceq 'bicep') { 5 } else { 8 }) -or
                             @($replacements | Where-Object { $_['address'] -ceq "$address.time_sleep.identity_propagation[0]" -and
                                     $_['change']['actions'] -contains 'create' }).Count -ne 1) {
                             throw [System.IO.InvalidDataException]::new('A mocked naming migration must replace its identity, timer, credentials and both individual memberships.')
