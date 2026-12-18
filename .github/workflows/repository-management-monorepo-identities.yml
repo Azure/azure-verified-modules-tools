@@ -17,7 +17,6 @@ on:
         default: true
 
 permissions:
-  actions: read # Check for old Terraform repo-sync and publication runs.
   contents: read
 
 concurrency:

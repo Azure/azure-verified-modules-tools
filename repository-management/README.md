@@ -414,12 +414,6 @@ entries in source order. The live inventory can retire paths absent from both
 protected main and qualifying open PRs; repo sync does not retire standalone
 identities at this stage.
 
-Before merging the cutover, temporarily disable `repository-management-sync.yml`
-and `terraform-publish.yml` in Tools. Let all active runs finish or cancel them,
-including queued and waiting runs. Do not rerun old revisions after the merge.
-The manual Terraform apply checks both workflows again and blocks active runs
-on any different Tools SHA. Scheduled applies skip this cutover check so normal
-repo-sync or publication overlap does not delay identity reconciliation.
 Confirm the workflow and backend authorizations
 and the App's Azure/avm Actions Variables grant. Review a plan-only run, then
 with explicit approval dispatch on protected `main` with `ecosystem` set to
