@@ -457,13 +457,6 @@ Do not turn it into an always-running migration framework.
    out of fleet matrices. Let its in-flight jobs finish and account for reruns from old
    workflow revisions before freezing. Snapshot repository settings, rulesets,
    Actions, environments, variables, default branch, HEAD, and tags.
-1. Confirm the shared monorepo identity workflow has provisioned the paused
-   modules. It scans `Azure/avm` `main` and open same-repository pull requests
-   for every `tf/` `metadata.json`, creates `id-test-terraform-<path>`, and
-   publishes the resulting `TEST_CLIENT_IDS` map. Verify the expected module
-   path and client ID before relying on credentialed checks. Do not dispatch a
-   repository-sync bootstrap, change the monorepo workflow pin, or set the
-   publishing-only marker.
 1. Apply the temporary branch and tag freeze. It must prevent create, update,
    and delete for ordinary identities without adding a broad bypass. Before
    using the intended rule JSON, verify in the live repository API that the
@@ -500,11 +493,16 @@ Do not turn it into an always-running migration framework.
 1. Rebuild docs and verify metadata, local source projection, tag ancestry,
    annotation bytes, release bodies, policy files, and the shared environment,
    OIDC claims, and module map entry. A failed check stops the batch before merge.
+1. Open the import pull request from an `Azure/avm` branch, not a fork. The
+   shared monorepo identity workflow scans `main` and open same-repository
+   pull requests for every `tf/` `metadata.json`. Wait for its four-hourly run
+   or use an approved protected-main dispatch with `ecosystem=Terraform` and
+   `plan_only=false`. Confirm `TEST_CLIENT_IDS` contains the expected module
+   path and client ID before relying on credentialed checks.
 1. Submit and merge the import only with approval. Repository sync then derives
    publishing-only from the merged metadata, writes the persistent migration
-   marker, synchronizes policy state, and republishes the `TEST_CLIENT_IDS`
-   map without editing monorepo environments or OIDC settings.
-   Confirm the existing FIC plans as a no-op.
+   marker, synchronizes policy state, and retires the legacy test identity and
+   its credentials.
 1. After the approved historical tags are pushed and verified, copy their
    Release notes to `Azure/avm` with separate approval. Use the reviewed
    version list and the authenticated GitHub CLI. Title each Release with
@@ -572,29 +570,10 @@ Do not turn it into an always-running migration framework.
    blocked by the freeze only after its approved removal. After handoff,
    remove the module from its paused group to return it to fleet sync.
 
-Before metadata lands on `main`, leave the flag and credential in place by
-default, including between import attempts. The credential trusts only the
-Tools monorepo workflow family in the shared `Azure/avm` validation environment.
-
-For permanent abandonment, keep the example paused and drain its jobs. With
-separate approval, an engineering owner verifies the BAMI identity and exact
-`<identity-name>-fic-mm-tf-avm-ptn-example-repo` credential, then deletes just
-that credential in the portal or with:
-
-```powershell
-az identity federated-credential delete --subscription $bamiSubscriptionId --resource-group $identityResourceGroup --identity-name $identityName --name $ficName
-```
-
-Verify that credential returns Not Found and standalone trust is unchanged
-before clearing `createMonorepoFederation`. Remove only the example's
-`TEST_CLIENT_IDS` entry under separate approval; do not delete the shared
-environment or other modules' entries. Run the canary plan-only dispatch
-above. [AzAPI 2.14.0](https://github.com/Azure/terraform-provider-azapi/blob/v2.14.0/internal/services/azapi_resource.go#L1155-L1163)
-omits an HTTP 404 resource from the plan's refreshed state. Require no
-changes before resuming; if the runner's provider differs, verify its behavior
-and stop on any proposed credential action or error. Plan-only does not
-persist refresh to the backend; the next approved apply does. Do not use a
-local Terraform apply: repo sync uses GitHub OIDC with CLI auth disabled.
+For permanent abandonment, close the import pull request and remove the module
+from `migration-paused`. The shared identity workflow retires the path identity
+after the path disappears from `main` and all open same-repository pull
+requests.
 
 GitHub repository environments, rule changes, Azure federated credentials, and
 workflow-disable/resume operations require their normal live authorization.

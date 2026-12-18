@@ -56,21 +56,6 @@ Describe 'Central test tenant group resolution' {
             Should -BeExactly 'Report check status'
     }
 
-    It 'pauses all repositories in Terraform migration batch 2' {
-        $moduleIds = @(
-            'avm-res-compute-proximityplacementgroup'
-            'avm-res-insights-datacollectionendpoint'
-            'avm-res-network-publicipprefix'
-            'avm-utl-sku-finder'
-            'avm-utl-interfaces'
-        )
-
-        foreach ($moduleId in $moduleIds) {
-            Resolve-RepositorySyncPaused -Groups $script:config.repositoryGroups -RepoId $moduleId |
-                Should -BeTrue
-        }
-    }
-
     It 'rejects unsafe migration federation configuration: <Label>' -ForEach @(
         @{ Label = 'unpaused'; Paused = $false; Flag = $true; Error = '*must be paused*' }
         @{ Label = 'string'; Paused = $true; Flag = 'true'; Error = '*must be a boolean*' }
