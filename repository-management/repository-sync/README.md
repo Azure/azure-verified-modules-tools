@@ -511,7 +511,9 @@ Do not turn it into an always-running migration framework.
 1. Submit and merge the import only with approval. Repository sync then derives
    publishing-only from the merged metadata, writes the persistent migration
    marker, synchronizes policy state, and retires the legacy test identity and
-   its credentials.
+   its credentials. While still paused, run it with a single-repository
+   dispatch from Tools `main`: `repositories=<module-id>`, other toggles off,
+   `plan_only=true`, then `plan_only=false`.
 1. After the approved historical tags are pushed and verified, copy their
    Release notes to `Azure/avm` with separate approval. Use the reviewed
    version list and the authenticated GitHub CLI. Title each Release with
