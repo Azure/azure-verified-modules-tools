@@ -411,8 +411,8 @@ preflights the target-scoped Variables token and BAMI tenant, applies the
 verified saved plan, then replaces the entire path-keyed map and verifies all
 three variables by readback. The subscription pool contains only General
 entries in source order. The live inventory can retire paths absent from both
-protected main and qualifying open PRs; repo sync does not retire standalone
-identities at this stage.
+protected main and qualifying open PRs. Repo sync retires standalone test
+identities separately once their repositories are publishing-only.
 
 Scheduled Terraform runs apply on protected Tools `main`. For an explicitly
 approved manual apply, review a plan first, then dispatch on protected `main`

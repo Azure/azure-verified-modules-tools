@@ -111,10 +111,6 @@ $testTenant = if ($repositoryCreationModeEnabled) {
 else {
     Resolve-RepositoryTestTenantSettings -TestTenant $selectedTestTenant -BamiValues $bamiSettings
 }
-$identityOnlyPausedBootstrap = -not $repositoryCreationModeEnabled -and
-    -not $planOnly -and
-    $settings.CreateMonorepoFederation -and
-    (Resolve-RepositorySyncPaused -Groups $repositoryConfig.repositoryGroups -RepoId $repoId)
 $effectiveEntraGroups = @($settings.EntraGroups)
 $hasAzureLocalConsumerInputs = $settings.AzureLocalEnvironment -ceq 'consumer' -and
     (-not [string]::IsNullOrWhiteSpace($azureLocalEnvironmentLock) -or
@@ -145,9 +141,8 @@ if ($hasAzureLocalConsumerInputs) {
     }
 }
 if ($candidateOutputDirectory -and $migration.Mode -ceq 'legacy') {
-    $candidatePhase = if ($identityOnlyPausedBootstrap) { 'skipped' } else { 'initializing' }
     Set-RepositorySyncCandidatePhase -Directory $candidateOutputDirectory `
-        -Repository $orgAndRepoName -Phase $candidatePhase -PlanOnly $planOnly
+        -Repository $orgAndRepoName -Phase 'initializing' -PlanOnly $planOnly
 }
 elseif ($candidateOutputDirectory) {
     Set-RepositorySyncCandidatePhase -Directory $candidateOutputDirectory `
@@ -173,19 +168,12 @@ $discovery = Invoke-RepositorySyncLogGroup -Name 'GitHub repository and team dis
     }
 }
 $repositorySyncContext = $discovery.Context
-$monorepoModuleId = if ($migration.Mode -ceq 'publishing-only') { $migration.ModuleId }
-elseif ($settings.CreateMonorepoFederation) { $repoId }
-if ($monorepoModuleId) {
-    $target = $repositorySyncContext.Repository
-    if ($null -eq $settings.TerraformMonorepo -or $null -eq $target -or
-        $target.id -le 0 -or $settings.TerraformMonorepo.OwnerId -ne $target.owner.id -or
-        -not (Test-AvmCanonicalTerraformRepository -Repository $target.full_name -ModuleId $monorepoModuleId) -or
-        $null -ne $existingIdentity) {
-        throw [System.InvalidOperationException]::new('Monorepo federation requires protected Azure/avm configuration and a verified Terraform repository with a dedicated BAMI identity.')
-    }
-}
 if ($migration.Mode -ceq 'publishing-only') {
-    if ($null -eq $target -or $target.full_name -cne $migration.Repository -or $target.id -le 0) {
+    $target = $repositorySyncContext.Repository
+    if ($null -eq $target -or $target.full_name -cne $migration.Repository -or $target.id -le 0 -or
+        $null -eq $settings.TerraformMonorepo -or $settings.TerraformMonorepo.OwnerId -ne $target.owner.id -or
+        -not (Test-AvmCanonicalTerraformRepository -Repository $target.full_name -ModuleId $migration.ModuleId) -or
+        $null -ne $existingIdentity) {
         throw [System.InvalidOperationException]::new('Publishing-only sync requires a verified target GitHub repository ID.')
     }
     $migration.RepositoryId = [long]$target.id
@@ -237,13 +225,6 @@ if ($null -ne $repositorySyncContext) {
 if ($settings.WorkloadIdentityFederationSubjectClaimOverrides.ContainsKey("jobWorkflowPath")) {
     $terraformVariables["github_job_workflow_path"] = $settings.WorkloadIdentityFederationSubjectClaimOverrides["jobWorkflowPath"]
 }
-if ($monorepoModuleId) {
-    $terraformVariables["github_monorepo_repository_id"] =
-        [string]$settings.TerraformMonorepo.RepositoryId
-    $terraformVariables["github_monorepo_repository_name"] = $settings.TerraformMonorepo.Repository.Split('/')[1]
-    $terraformVariables["github_monorepo_environment_names"] =
-        @("tf-$monorepoModuleId")
-}
 if ($migration.Mode -ceq 'publishing-only') {
     $terraformVariables["terraform_monorepo_migration_state"] = 'publishing-only'
 }
@@ -281,9 +262,8 @@ $issueLog = @(Invoke-RepositorySyncLogGroup -Name 'Terraform repository configur
         $planParameters.repository = $repositorySyncContext.Repository
         $planParameters.repositorySyncRepositoryId = $repositorySyncContext.RepositoryId
     }
-    if ($monorepoModuleId) {
-        $planParameters.monorepoModuleId = $monorepoModuleId
-        $planParameters.terraformMonorepo = $settings.TerraformMonorepo
+    if ($migration.Mode -ceq 'publishing-only') {
+        $planParameters.publishingOnlyModuleId = $migration.ModuleId
     }
     if ($settings.WorkloadIdentityFederationSubjectClaimOverrides.ContainsKey('jobWorkflowPath')) {
         $planParameters.jobWorkflowPath = $settings.WorkloadIdentityFederationSubjectClaimOverrides['jobWorkflowPath']
@@ -343,7 +323,7 @@ if (-not $repositoryCreationModeEnabled -and $candidateOutputDirectory -and $mig
     }
 }
 
-if (!$repositoryCreationModeEnabled -and -not $identityOnlyPausedBootstrap) {
+if (!$repositoryCreationModeEnabled) {
     $issueLog = @(Invoke-RepositorySyncLogGroup -Name 'GitHub policy and access cleanup' -Action {
             $null = Set-RepositoryForkApprovalPolicy -Repository $orgAndRepoName -PlanOnly $planOnly -Confirm:$false
             $issues = @((Remove-LegacyBranchProtection `
@@ -366,7 +346,7 @@ if (!$repositoryCreationModeEnabled -and -not $identityOnlyPausedBootstrap) {
 
 # Legacy consumers keep the complete authoring pre-commit gauntlet.
 # Metadata-migrated consumers receive only reviewed shared policy files.
-if (!$repositoryCreationModeEnabled -and -not $identityOnlyPausedBootstrap) {
+if (!$repositoryCreationModeEnabled) {
     if (@($issueLog | Where-Object { $_.severity -ne 'warning' }).Count -gt 0) {
         if ($candidateOutputDirectory) {
             Set-RepositorySyncCandidatePhase -Directory $candidateOutputDirectory `

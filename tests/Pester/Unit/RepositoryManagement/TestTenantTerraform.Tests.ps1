@@ -332,9 +332,9 @@ Describe 'Candidate plan and output safety' {
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*incomplete*'
     }
 
-    It 'permits the exact monorepo FIC create, in-place update, and no-op only when configured for <Name>' -ForEach @(
+    It 'retires only the owned identity and edges in publishing-only mode for <Name>' -ForEach @(
         @{ Name = 'terraform-azurerm-avm-ptn-example-repo'; ModuleId = 'avm-ptn-example-repo' }
-        @{ Name = 'terraform-azapi-avm-res-sql-instancepool'; ModuleId = 'avm-res-sql-instancepool' }
+        @{ Name = 'terraform-azurerm-avm-utl-network-ip-addresses'; ModuleId = 'avm-utl-network-ip-addresses' }
     ) {
         $repository = [pscustomobject]@{
             name = $Name; full_name = "Azure/$Name"; id = $script:repository.id; owner = $script:repository.owner
@@ -349,58 +349,48 @@ Describe 'Candidate plan and output safety' {
         $fic['address'] = "module.bami[0].azapi_resource.federated_credentials[`"monorepo-$environment`"]"
         $fic['values']['name'] = "$($identity.values.name)-fic-mm-$environment"
         $fic['values']['id'] = "$($identity.values.id)/federatedIdentityCredentials/$($fic.values.name)"
-        $fic['values']['body']['properties']['claimsMatchingExpression']['value'] =
-            "claims['sub'] eq 'repo:Azure@6844498/avm@1480483029:environment:avm-validation' and " +
-            "claims['job_workflow_ref'] matches 'Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-*.yml@*' and " +
-            "claims['repository_id'] eq '1480483029' and claims['repository_owner_id'] eq '6844498'"
-        $module['resources'] += $fic
         $plan['resource_changes'] += @{
             address = $fic.address; mode = $fic.mode; type = $fic.type; provider_name = 'registry.terraform.io/azure/azapi'
             change = @{ actions = @('create'); before = $null; after = $fic.values }
         }
+        $retiring = @($plan.resource_changes | Where-Object { $_.mode -ceq 'managed' -and $_.address.StartsWith('module.bami[0].') })
+        foreach ($change in $retiring) {
+            $before = $change.change.after
+            if ($change.type -ceq 'azuread_group_member') {
+                $before.id = "$($before.group_object_id)/member/$($before.member_object_id)"
+            }
+            $change.change = @{ actions = @('delete'); before = $before; after = $null }
+        }
+        $plan.resource_changes = @($plan.resource_changes | Where-Object { $_.mode -ne 'data' })
+        $plan.planned_values.root_module.child_modules = @($plan.planned_values.root_module.child_modules |
+            Where-Object address -CNE 'module.bami[0]')
         $arguments = @{
             Plan = $plan; Settings = $script:settings; Repository = $repository
             RepositorySyncRepositoryId = '1239632211'; JobWorkflowPath = $script:planArguments.JobWorkflowPath
             EntraGroupNames = $script:planArguments.EntraGroupNames
         }
-        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*complete dedicated repository identity*'
-        $arguments['MonorepoModuleId'] = $ModuleId
-        $arguments['TerraformMonorepo'] = [pscustomobject]@{
-            Repository = 'Azure/avm'; DefaultBranch = 'main'; OwnerId = 6844498; RepositoryId = 1480483029
-        }
-        { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
-        $old = $fic.values | ConvertTo-Json -Depth 100 | ConvertFrom-Json -AsHashtable
-        $old.body.properties.claimsMatchingExpression.value =
-            $old.body.properties.claimsMatchingExpression.value.Replace('environment:avm-validation', "environment:$environment")
-        $plan.resource_changes[-1].change['before'] = $old
-        $plan.resource_changes[-1].change['actions'] = @('update')
-        { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
-        $old.body.properties.claimsMatchingExpression.value =
-            $old.body.properties.claimsMatchingExpression.value.Replace('1480483029', '1234')
-        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*exact repository, environment, workflow, and identity binding*'
-        $plan.resource_changes[-1].change['actions'] = @('delete', 'create')
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw
-        $plan.resource_changes[-1].change['actions'] = @('no-op')
-        $plan.resource_changes[-1].change['before'] = $fic.values
+        $arguments['PublishingOnlyModuleId'] = $ModuleId
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
-        $plan.resource_changes[-1].change['importing'] = @{ id = $fic.values.id }
-        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw
-        $plan.resource_changes[-1].change.Remove('importing')
-        $expression = $fic.values.body.properties.claimsMatchingExpression
-        $expected = $expression.value
-        foreach ($candidate in @(
-                $expected.Replace('1480483029', '1234')
-                $expected.Replace('environment:avm-validation', "environment:$environment")
-                $expected.Replace('repo:Azure@6844498/avm@1480483029', 'repository_owner_id:6844498:repository_id:1480483029')
-            )) {
-            $expression.value = $candidate
-            { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*exact repository, environment, workflow, and identity binding*'
-        }
+        $credential = $retiring[-1].change
+        $credential.actions = @('delete', 'create')
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*only owned resource deletions*'
+        $credential.actions = @('delete')
+        $credential.before.parent_id = '/foreign/identity'
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*unexpected resource or ownership binding*'
+        $credential.before.parent_id = $identity.values.id
+        $member = $retiring | Where-Object type -CEQ 'azuread_group_member' | Select-Object -First 1
+        $member.change.before.member_object_id = [guid]::NewGuid().ToString()
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw '*unexpected resource or ownership binding*'
+        $plan['resource_changes'] = @($plan['resource_changes'] | Where-Object { -not $_['address'].StartsWith('module.bami[0].') })
+        { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
     }
 
     It 'matches both monorepo workflows but not unrelated workflows, repositories or environments' {
-        $expression = (Get-AvmTerraformMonorepoFederation -ModuleId 'avm-ptn-example-repo' `
-                -IdentityName 'example' -Repository 'Azure/avm' -RepositoryId '1480483029' -OwnerId '6844498').Expression
+        $modulePath = 'tf/ptn/example'
+        $expression = (Get-AvmTerraformMonorepoFederation -ModulePath $modulePath `
+                -IdentityName (Get-AvmTestIdentityName -ModulePath $modulePath) `
+                -Repository 'Azure/avm' -RepositoryId '1480483029' -OwnerId '6844498').Expression
         $subject = [regex]::Match($expression, "claims\['sub'\] eq '([^']+)'").Groups[1].Value
         $workflow = [regex]::Match($expression, "claims\['job_workflow_ref'\] matches '([^']+)'").Groups[1].Value
         $prefix = 'Azure/azure-verified-modules-tools/.github/workflows'
@@ -1347,8 +1337,7 @@ Describe 'Terraform effective contract and state wiring' {
         $ordinary | Should -Not -Match 'resource\s+"azapi_resource"\s+"identity"'
         $ordinary | Should -Not -Match '(?m)^\s*identity_name\s*='
         $ordinary | Should -Match 'github_job_workflow_path\s*=\s*var.github_job_workflow_path'
-        $ordinary | Should -Match 'github_monorepo_repository_id\s*=\s*var.github_monorepo_repository_id'
-        $ordinary | Should -Match 'github_monorepo_environment_names\s*=\s*var.github_monorepo_environment_names'
+        $ordinary | Should -Not -Match 'github_monorepo_'
     }
 
     It 'keeps environment identities stable for repository federation' {

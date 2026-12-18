@@ -172,20 +172,32 @@ task 'test-tenant-terraform' {
                         throw [System.IO.InvalidDataException]::new('The single mocked apply must publish its own execution client ID through the Actions variable and Dependabot secret.')
                     }
                     $cutover = @($events | Where-Object {
-                            $_['type'] -ceq 'test_plan' -and $_['@testrun'] -ceq 'publishing_only_keeps_the_bootstrapped_monorepo_credential'
+                            $_['type'] -ceq 'test_plan' -and $_['@testrun'] -ceq 'publishing_only_retires_test_identity'
                         })
                     if ($cutover.Count -ne 1) {
                         throw [System.IO.InvalidDataException]::new('Expected one actual mocked-provider publishing-only cutover plan.')
                     }
-                    $monorepoPrefix = 'module.bami[0].azapi_resource.federated_credentials["monorepo-'
-                    $credentials = @($cutover[0]['test_plan']['resource_changes'] | Where-Object {
-                            $_['address'].StartsWith($monorepoPrefix, [StringComparison]::Ordinal)
-                        })
-                    if ($credentials.Count -ne 1 -or
-                        $credentials[0]['address'] -cne ($monorepoPrefix + 'tf-avm-ptn-example-repo"]') -or
-                        ($credentials[0]['change']['actions'] -join ',') -cne 'no-op') {
-                        throw [System.IO.InvalidDataException]::new('Publishing-only cutover must retain exactly the bootstrapped monorepo credential without changes.')
+                    $deletes = @($cutover[0]['test_plan']['resource_changes'] | Where-Object {
+                            ($_['change']['actions'] -join ',') -ceq 'delete'
+                        } | ForEach-Object { $_['address'] })
+                    $expected = @(
+                        'module.bami[0].azapi_resource.identity[0]'
+                        'module.bami[0].time_sleep.identity_propagation[0]'
+                        foreach ($key in 'module-pr-check', 'module-integration-test', 'module-examples-test-execution', 'validation') {
+                            "module.bami[0].azapi_resource.federated_credentials[`"$key`"]"
+                        }
+                        foreach ($group in 'avm-test-entra-readers', 'avm-test-management-group-owners') {
+                            "module.bami[0].azuread_group_member.test_permissions[`"$group`"]"
+                        }
+                        foreach ($key in 'arm_client_id', 'arm_tenant_id', 'test_subscription_ids') {
+                            "module.github.github_actions_variable.$key[0]"
+                            "module.github.github_dependabot_secret.$key[0]"
+                        }
+                    )
+                    if ($deletes.Count -ne $expected.Count -or @($expected | Where-Object { $_ -cnotin $deletes }).Count -gt 0) {
+                        throw [System.IO.InvalidDataException]::new('Publishing-only cutover must only delete the dedicated identity, its edges and timer, and six test settings.')
                     }
+                    Write-Build Green "  publishing-only fixture: $($deletes.Count) exact managed deletes"
                     Write-Build Green '  unified plan passes the ownership guard; one apply resolves GitHub and identity dependencies'
                 }
                 if ($directoryName -ceq 'terraform-modules-azure') {
