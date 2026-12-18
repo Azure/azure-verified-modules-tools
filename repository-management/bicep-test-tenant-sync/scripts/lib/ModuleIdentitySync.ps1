@@ -146,13 +146,6 @@ function Get-AvmBicepModuleRetirements {
                 $resourceChange['provider_name'] -ceq 'registry.terraform.io/azure/azapi') {
                 $credentialName = $null
                 $expression = $null
-                if (-not $terraform -and (Test-AvmRetiredBicepRegistryFederationChange `
-                        -Change $resourceChange -ModuleAddress $moduleAddress -IdentityName $identityName `
-                        -IdentityId $identityId -RepositoryId $Context.RepositoryId `
-                        -RepositoryOwnerId $Context.OrganizationId)) { continue }
-                if (-not $terraform -and (Test-AvmRetiredBicepFederationChange -Change $resourceChange -ModuleAddress $moduleAddress `
-                        -ModulePath $path -IdentityName $identityName -IdentityId $identityId `
-                        -RepositoryId $Context.RepositoryId -RepositoryOwnerId $Context.OrganizationId)) { continue }
                 if ($terraform -and $resourceChange['address'] -ceq $monorepo.Address -and -not $seenRegistry) {
                     $credentialName = $monorepo.Name
                     $expression = $monorepo.Expression
@@ -301,23 +294,16 @@ function Assert-AvmBicepIdentityPlan {
         $modulePath = $match.Groups[2].Value
         $suffix = $match.Groups[3].Value
         $expectedProvider = $null
-        $pullRequestCredential = [regex]::Match(
-            $suffix,
-            '^azapi_resource\.federated_credentials\["module-avm-validation-pr-([1-9][0-9]{0,9})"\]$'
-        )
         if ($terraform -and $resource['mode'] -ceq 'managed' -and $resource['type'] -ceq 'azapi_resource' -and
             $suffix -cin @('azapi_resource.identity[0]', 'azapi_resource.federated_credentials["monorepo-avm-validation"]')) {
             $expectedProvider = 'registry.terraform.io/azure/azapi'
         }
-        elseif (-not $terraform -and (($resource['mode'] -ceq 'managed' -and $resource['type'] -ceq 'azapi_resource' -and
+        elseif (-not $terraform -and $resource['mode'] -ceq 'managed' -and $resource['type'] -ceq 'azapi_resource' -and
             $suffix -cin @(
-                'azapi_resource.identity[0]', 'azapi_resource.federated_credentials["module-avm-validation"]',
-                'azapi_resource.federated_credentials["validation"]', 'azapi_resource.federated_credentials["bicep-registry"]',
+                'azapi_resource.identity[0]', 'azapi_resource.federated_credentials["validation"]',
                 'azapi_resource.federated_credentials["bicep-registry-workflow"]',
-                'azapi_resource.identity_federated_credentials["avm-validation"]',
-                'azapi_resource.validation_federated_credential[0]', 'azapi_resource.validation_federated_credential',
-                'azapi_resource.bicep_registry_federated_credential[0]'
-            )) -or ($resource['mode'] -ceq 'managed' -and $resource['type'] -ceq 'azapi_resource' -and $pullRequestCredential.Success))) {
+                'azapi_resource.validation_federated_credential[0]', 'azapi_resource.validation_federated_credential'
+            )) {
             $expectedProvider = 'registry.terraform.io/azure/azapi'
         }
         elseif ($resource['mode'] -ceq 'managed' -and $resource['type'] -ceq 'azuread_group_member' -and

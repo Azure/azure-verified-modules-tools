@@ -231,9 +231,7 @@ The issuer remains `https://token.actions.githubusercontent.com`, and the sole
 audience is `api://AzureADTokenExchange`. The credential also checks
 `job_workflow_ref` against
 `Azure/azure-verified-modules-tools/.github/workflows/bicep-module-*.yml@*`.
-This needs no change to the GitHub subject template. The broad
-`<identity>-fic-r-avm-validation` credential is deleted by reconciliation when
-the producer state no longer contains it.
+This needs no change to the GitHub subject template.
 
 The same registry subject is accepted by every module identity. Strict workflow
 selection of `VALIDATE_MODULE_CLIENT_IDS` is therefore a code-level control,
@@ -241,8 +239,6 @@ not federated isolation between modules. Ordinary and generic/bulk test runs
 select the canonical root's client for both Azure CLI and PowerShell; child
 modules share that entry. Existing opt-in labels and internal-fork controls
 remain unchanged, including generic pull-request runs.
-
-Reconciliation removes verified obsolete main and per-PR caller-ref credentials.
 
 The distinct `<identity>-fic-v-avm-validation` credential still binds the Tools
 repository ID, not the registry, and cannot substitute for registry
