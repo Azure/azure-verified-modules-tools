@@ -384,6 +384,11 @@ Describe 'Candidate plan and output safety' {
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Not -Throw
         $repositoryChange = @($plan.resource_changes |
                 Where-Object address -CEQ 'module.github.github_repository.this')[0]
+        $repositoryChange.change.actions | Should -Be @('update')
+        $repositoryChange.change.before.homepage_url |
+            Should -BeExactly "https://github.com/Azure/avm/tree/main/$ModulePath"
+        $repositoryChange.change.before.description |
+            Should -BeExactly "Moved to https://github.com/Azure/avm/tree/main/$ModulePath. This repository only publishes releases to the Terraform Registry."
         $homepage = $repositoryChange.change.after.homepage_url
         $repositoryChange.change.after.homepage_url = 'https://github.com/another-owner/another-repository'
         { Assert-AvmRepositorySyncPlan @arguments } | Should -Throw "*unexpected 'homepage_url' setting*"

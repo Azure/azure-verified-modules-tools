@@ -442,9 +442,17 @@ function New-AvmTestRepositorySyncPlan {
         address = 'module.github'
         resources = @($github)
     }
+    $before = $github.values.Clone()
+    $actions = @('no-op')
+    if ($PublishingOnlyModulePath) {
+        $url = "https://github.com/Azure/avm/tree/main/$PublishingOnlyModulePath"
+        $before.description = "Moved to $url. This repository only publishes releases to the Terraform Registry."
+        $before.homepage_url = $url
+        $actions = @('update')
+    }
     $plan.resource_changes += @{
         address = $github.address; mode = $github.mode; type = $github.type; provider_name = $github.provider_name
-        change = @{ actions = @('no-op'); before = $github.values.Clone(); after = $github.values; after_unknown = @{} }
+        change = @{ actions = $actions; before = $before; after = $github.values; after_unknown = @{} }
     }
     return $plan
 }
