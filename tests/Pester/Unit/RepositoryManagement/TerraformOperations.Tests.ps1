@@ -66,6 +66,22 @@ Describe 'Invoke-RepositorySyncTerraform' {
             Should -Throw '*no automatic retry was attempted*'
         $script:permanentInitCall | Should -Be 1
     }
+
+    It 'reports retry exhaustion after exactly three transient init attempts' {
+        $script:initCall = 0
+        Mock Start-Sleep {}
+        Mock Invoke-RepositorySyncProcess {
+            $script:initCall++
+            @{ ExitCode = 1; StdOut = ''; StdErr = 'net/http: TLS handshake timeout' }
+        }
+
+        {
+            Invoke-RepositorySyncTerraform -Root $TestDrive -Arguments @('init', '-upgrade') -Quiet
+        } | Should -Throw '*transient error retry exhausted after 3 attempts*'
+
+        $script:initCall | Should -Be 3
+        Should -Invoke Start-Sleep -Exactly 2 -ParameterFilter { $Seconds -eq 2 }
+    }
 }
 
 Describe 'Invoke-TerraformInit' {
