@@ -23,7 +23,7 @@ BeforeAll {
             'Get-AzDataProtectionBackupPolicy', 'Remove-AzDataProtectionBackupPolicy'
             'Remove-AzDataProtectionBackupVault', 'Remove-AzOperationalInsightsWorkspace'
             'Get-AzMLWorkspace', 'Get-AzSubscription', 'Get-AzManagementGroupSubscription'
-            'New-AzManagementGroupSubscription', 'Remove-AzManagementGroup', 'Disable-AzSubscription'
+            'New-AzManagementGroupSubscription', 'Remove-AzManagementGroupSubscription', 'Remove-AzManagementGroup', 'Disable-AzSubscription'
             'Get-AzExpressRouteGateway', 'Remove-AzExpressRouteGateway'
             'Get-AzKeyVault', 'Remove-AzKeyVault'
             'Get-AzCognitiveServicesAccount', 'Remove-AzCognitiveServicesAccount'
@@ -360,6 +360,67 @@ Describe 'Bicep workflow cleanup locks and failures' {
             Should -Invoke Invoke-AzRestMethod -Exactly 1 -ParameterFilter {
                 $Method -eq 'DELETE' -and $Path -ceq "$($script:target)?api-version=2022-04-01"
             }
+        }
+    }
+
+    It 'removes only the recorded management-group membership without querying locks' {
+        InModuleScope Avm.Authoring {
+            $id = '/providers/Microsoft.Management/managementGroups/avm-test/subscriptions/00000000-0000-0000-0000-000000000003'
+            Mock Get-AzResourceLock { throw "InvalidRequestUri : The scope '$Scope' is invalid." }
+            Mock Remove-AzManagementGroupSubscription {}
+            Remove-AvmBicepResource -ResourceId $id -Type 'Microsoft.Management/managementGroups/subscriptions'
+            Should -Invoke Get-AzResourceLock -Exactly 0
+            Should -Invoke Remove-AzManagementGroupSubscription -Exactly 1 -ParameterFilter {
+                $GroupName -ceq 'avm-test' -and $SubscriptionId -eq '00000000-0000-0000-0000-000000000003'
+            }
+        }
+    }
+
+    It 'does not decommission a subscription for an ordinary alias' {
+        InModuleScope Avm.Authoring {
+            $script:target = '/providers/Microsoft.Subscription/aliases/ordinary'
+            Mock Get-AzSubscription { throw 'Unexpected subscription lookup.' }
+            Mock Remove-AzResource {}
+            Remove-AvmBicepResource -ResourceId $script:target -Type 'Microsoft.Subscription/aliases'
+            Should -Invoke Get-AzSubscription -Exactly 0
+            Should -Invoke Remove-AzResource -Exactly 1 -ParameterFilter { $ResourceId -ceq $script:target }
+        }
+    }
+
+    It 'keeps an explicitly recorded lock pending when its alias scope rejects the read' {
+        InModuleScope Avm.Authoring {
+            $id = '/providers/Microsoft.Subscription/aliases/dep-sub-blzv-tests-case/providers/Microsoft.Authorization/locks/recorded'
+            Mock Get-AzResourceLock { throw "InvalidRequestUri : The scope '$Scope' is invalid." }
+            { Remove-AvmBicepResource -ResourceId $id -Type 'Microsoft.Authorization/locks' } |
+                Should -Throw -ExpectedMessage '*InvalidRequestUri*'
+            Should -Invoke Get-AzResourceLock -Exactly 1 -ParameterFilter {
+                $Scope -ceq '/providers/Microsoft.Subscription/aliases/dep-sub-blzv-tests-case' -and $LockName -ceq 'recorded'
+            }
+        }
+    }
+
+    It 'preserves the special subscription decommissioning workflow without querying alias locks' {
+        InModuleScope Avm.Authoring {
+            Mock Get-AzResourceLock { throw "InvalidRequestUri : The scope '$Scope' is invalid." }
+            Mock Get-AzSubscription {
+                [pscustomobject]@{ Name = 'dep-sub-blzv-tests-case'; Id = '00000000-0000-0000-0000-000000000003'; State = 'Enabled' }
+            }
+            Mock Set-AzContext {}
+            Mock Invoke-AvmBicepCleanupLookup {
+                param($Command)
+                if ($Command -eq 'Get-AzResourceGroup') { return @{ Name = 'NetworkWatcherRG' } }
+                $null
+            }
+            Mock Remove-AzResourceGroup {}
+            Mock New-AzManagementGroupSubscription {}
+            Mock Disable-AzSubscription {}
+            Remove-AvmBicepResource -ResourceId '/providers/Microsoft.Subscription/aliases/dep-sub-blzv-tests-case' `
+                -Type 'Microsoft.Subscription/aliases'
+            Should -Invoke Get-AzResourceLock -Exactly 0
+            Should -Invoke Set-AzContext -Exactly 1 -ParameterFilter { $Scope -eq 'Process' }
+            Should -Invoke Remove-AzResourceGroup -Exactly 1 -ParameterFilter { $Name -eq 'NetworkWatcherRG' }
+            Should -Invoke New-AzManagementGroupSubscription -Exactly 1 -ParameterFilter { $GroupName -eq 'bicep-lz-vending-automation-decom' }
+            Should -Invoke Disable-AzSubscription -Exactly 1 -ParameterFilter { $SubscriptionId -eq '00000000-0000-0000-0000-000000000003' }
         }
     }
 
@@ -772,26 +833,15 @@ Describe 'Bicep workflow cleanup native handlers' {
         }
     }
 
-    It 'preserves the special subscription decommissioning workflow' {
-        InModuleScope Avm.Authoring {
-            Mock Get-AzSubscription {
-                [pscustomobject]@{ Name = 'dep-sub-blzv-tests-case'; Id = '00000000-0000-0000-0000-000000000003'; State = 'Enabled' }
-            }
-            Mock Set-AzContext {}
-            Mock Invoke-AvmBicepCleanupLookup {
-                param($Command)
-                if ($Command -eq 'Get-AzResourceGroup') { return @{ Name = 'NetworkWatcherRG' } }
-                $null
-            }
-            Mock Remove-AzResourceGroup {}
-            Mock New-AzManagementGroupSubscription {}
-            Mock Disable-AzSubscription {}
-            Remove-AvmBicepResource -ResourceId '/providers/Microsoft.Subscription/aliases/dep-sub-blzv-tests-case' `
-                -Type 'Microsoft.Subscription/aliases'
-            Should -Invoke Set-AzContext -Exactly 1 -ParameterFilter { $Scope -eq 'Process' }
-            Should -Invoke Remove-AzResourceGroup -Exactly 1 -ParameterFilter { $Name -eq 'NetworkWatcherRG' }
-            Should -Invoke New-AzManagementGroupSubscription -Exactly 1 -ParameterFilter { $GroupName -eq 'bicep-lz-vending-automation-decom' }
-            Should -Invoke Disable-AzSubscription -Exactly 1
+    It 'rejects a misplaced or invalid subscription cleanup target: <Id>' -ForEach @(
+        @{ Type = 'Microsoft.Subscription/aliases'; Id = '/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Subscription/aliases/dep-sub-blzv-tests-case' }
+        @{ Type = 'Microsoft.Management/managementGroups/subscriptions'; Id = '/providers/Microsoft.Management/managementGroups/avm-test/subscriptions/not-a-guid' }
+        @{ Type = 'Microsoft.Management/managementGroups/subscriptions'; Id = '/providers/Microsoft.Management/managementGroups/other/providers/Microsoft.Management/managementGroups/avm-test/subscriptions/00000000-0000-0000-0000-000000000003' }
+    ) {
+        InModuleScope Avm.Authoring -Parameters @{ Id = $Id; Type = $Type } {
+            param($Id, $Type)
+            { Remove-AvmBicepResource -ResourceId $Id -Type $Type } | Should -Throw -ExceptionType ([AvmConfigurationException])
+            Should -Invoke Remove-AvmBicepResourceLock -Exactly 0
         }
     }
 

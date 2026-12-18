@@ -31,6 +31,23 @@ function Remove-AvmBicepResource {
         }
         $managementGroupName = $ResourceId.Split('/')[-1]
     }
+    if ($Type -ieq 'Microsoft.Management/managementGroups/subscriptions') {
+        $resource = ConvertTo-AvmBicepCleanupResource -ResourceIds @($ResourceId)
+        $membershipSubscriptionId = [guid]::Empty
+        if ($resource.type -ine $Type -or
+            $ResourceId -notmatch '^/providers/Microsoft\.Management/managementGroups/[^/]+/subscriptions/[^/]+$' -or
+            -not [guid]::TryParseExact($ResourceId.Split('/')[-1], 'D', [ref]$membershipSubscriptionId) -or
+            $membershipSubscriptionId -eq [guid]::Empty) {
+            throw [AvmConfigurationException]::new('Membership cleanup requires an exact management group subscription ID.')
+        }
+        $managementGroupName = $ResourceId.Split('/')[4]
+    }
+    if ($Type -ieq 'Microsoft.Subscription/aliases') {
+        $resource = ConvertTo-AvmBicepCleanupResource -ResourceIds @($ResourceId)
+        if ($resource.type -ine $Type -or $ResourceId -notmatch '^/providers/Microsoft\.Subscription/aliases/[^/]+$') {
+            throw [AvmConfigurationException]::new('Subscription cleanup requires an exact tenant subscription alias ID.')
+        }
+    }
     if (-not $PSCmdlet.ShouldProcess($ResourceId, 'Remove Bicep test resource')) {
         return
     }
@@ -53,6 +70,13 @@ function Remove-AvmBicepResource {
         'Microsoft.Management/managementGroups' {
             if ($PSCmdlet.ShouldProcess("Management group [$managementGroupName]", 'Remove')) {
                 $null = Remove-AzManagementGroup -GroupName $managementGroupName -ErrorAction Stop
+            }
+            break
+        }
+        'Microsoft.Management/managementGroups/subscriptions' {
+            if ($PSCmdlet.ShouldProcess("Subscription [$membershipSubscriptionId]", "Remove from management group [$managementGroupName]")) {
+                $null = Remove-AzManagementGroupSubscription -GroupName $managementGroupName `
+                    -SubscriptionId $membershipSubscriptionId -Confirm:$false -ErrorAction Stop
             }
             break
         }
