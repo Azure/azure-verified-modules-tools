@@ -21,10 +21,10 @@ function Get-WorkflowJob([string] $Id) {
 
 function ConvertTo-MonorepoJob([string] $Text) {
     $Text.Replace('needs.bootstrap.outputs.artifact', 'inputs.authoringArtifact').
-        Replace("inputs.modulePath || '.'", 'inputs.modulePath').
-        Replace('inputs.approvedModuleSha || github.sha', 'github.sha').
+        Replace("AVM_TEST_MODULE_PATH: '.'", 'AVM_TEST_MODULE_PATH: ${{ inputs.modulePath }}').
         Replace('vars.TEST_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS', 'vars.TEST_SUBSCRIPTION_IDS') `
-        -creplace "github\.repository == 'Azure/avm' && inputs\.environmentName \|\| '[a-z-]+'", 'inputs.environmentName' `
+        -creplace '(?m)^        working-directory: \.$', '        working-directory: ${{ inputs.modulePath }}' `
+        -creplace '(?m)^    environment: [a-z-]+$', '    environment: ${{ inputs.environmentName }}' `
         -creplace '(?m)^          FALLBACK_SUBSCRIPTION_ID_(?:SECRET|VAR):[^\n]*\n', ''
 }
 
@@ -60,48 +60,113 @@ $moduleInputs = @(foreach ($name in @('moduleId', 'modulePath', 'moduleType', 'a
         New-WorkflowInput $name
     }) -join "`n"
 
-$validate = ConvertTo-MonorepoJob (Get-WorkflowJob 'validate-inputs')
-$validate = $validate.Replace("        if: github.repository == 'Azure/avm'`n", '').
-    Replace('          ref: ${{ inputs.toolsRef }}', '          ref: ${{ job.workflow_sha }}').
-    Replace('          repository: Azure/azure-verified-modules-tools', '          repository: ${{ job.workflow_repository }}').
-    Replace('          CREDENTIALS_ALLOWED:', @'
+$validate = @'
+  validate-inputs:
+    name: Validate module context
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      clientId: ${{ steps.identity.outputs.clientId }}
+      tenantId: ${{ steps.identity.outputs.tenantId }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check out protected Tools configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .avm-tools
+          persist-credentials: false
+      - name: Validate trusted module identity
+        id: identity
+        shell: pwsh
+        env:
+          MODULE_ID: ${{ inputs.moduleId }}
+          MODULE_PATH: ${{ inputs.modulePath }}
+          MODULE_TYPE: ${{ inputs.moduleType }}
+          APPROVED_MODULE_SHA: ${{ inputs.approvedModuleSha }}
+          EVENT_TARGET_SHA: ${{ github.sha }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+          TOOLS_REF: ${{ inputs.toolsRef }}
+          MODULE_CLIENT_IDS: ${{ vars.TEST_CLIENT_IDS }}
+          TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+          ENVIRONMENT_NAME: ${{ inputs.environmentName }}
           AUTHORING_ARTIFACT: ${{ inputs.authoringArtifact }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
           EVENT_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.event.pull_request.head.repo.fork == false)) }}
-          CREDENTIALS_ALLOWED:
-'@).
-    Replace('$env:TOOLS_REF -cnotmatch', '$env:TOOLS_REF -cne $env:WORKFLOW_SHA -or $env:TOOLS_REF -cnotmatch').
-    Replace("'Terraform monorepo PR check'", "'Report check status'")
-$standaloneValidation = Get-WorkflowSection $validate '(?m)^          if \(\$env:GITHUB_REPOSITORY -cne .*?\{\n(?:^ {14,}.*\n)*^          \}'
-$validate = $validate.Replace($standaloneValidation, @'
+          CREDENTIALS_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false) }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $values = @($env:MODULE_ID, $env:MODULE_PATH, $env:MODULE_TYPE)
           if ($env:GITHUB_REPOSITORY -cne 'Azure/avm' -or $env:EVENT_ALLOWED -cne 'true') {
               throw 'Terraform monorepo checks support only Azure/avm pull requests and workflow dispatch.'
           }
           if ($env:AUTHORING_ARTIFACT -cnotmatch '^avm-authoring-[0-9a-f]{32}$') {
               throw 'Azure/avm checks require the initializer authoring artifact.'
           }
-'@)
-$validate = $validate.Replace('    steps:', @'
-    outputs:
-      clientId: ${{ steps.identity.outputs.clientId }}
-      tenantId: ${{ steps.identity.outputs.tenantId }}
-    steps:
-'@).
-    Replace('      - name: Validate trusted module identity', @'
-      - name: Validate trusted module identity
-        id: identity
-'@).
-    Replace('          ENVIRONMENT_NAME:', @'
-          MODULE_CLIENT_IDS: ${{ vars.TEST_CLIENT_IDS }}
-          TENANT_ID: ${{ vars.ARM_TENANT_ID }}
-          ENVIRONMENT_NAME:
-'@.TrimEnd()).
-    Replace('"tf-$($metadata.ModuleId)"', "'avm-validation'") + "`n" + @'
+          if (@($values | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -ne 0) {
+              throw 'Azure/avm calls must provide moduleId, modulePath, and moduleType.'
+          }
+          if ($env:TOOLS_REF -cne $env:WORKFLOW_SHA -or $env:TOOLS_REF -cnotmatch '^[0-9a-f]{40}$' -or
+              (& git -C (Join-Path $env:GITHUB_WORKSPACE '.avm-tools') rev-parse HEAD).Trim() -cne $env:TOOLS_REF) {
+              throw 'Azure/avm credentialed checks require the exact protected Tools SHA.'
+          }
+          if ($env:APPROVED_MODULE_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:APPROVED_MODULE_SHA -cne $env:EVENT_TARGET_SHA -or
+              (& git rev-parse HEAD).Trim() -cne $env:APPROVED_MODULE_SHA) {
+              throw 'Azure/avm credentialed checks require the exact approved caller merge SHA.'
+          }
+          if ($env:MODULE_TYPE -cnotin @('res', 'ptn', 'utl') -or
+              $env:MODULE_ID -cnotmatch "^avm-$($env:MODULE_TYPE)-[a-z0-9]+(?:-[a-z0-9]+)*$") {
+              throw 'The module ID and type do not describe a valid AVM Terraform module.'
+          }
+          $pathPattern = if ($env:MODULE_TYPE -ceq 'res') {
+              '^tf/res/[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*$'
+          } else {
+              "^tf/$($env:MODULE_TYPE)/[a-z0-9]+(?:-[a-z0-9]+)*$"
+          }
+          if ($env:MODULE_PATH -cnotmatch $pathPattern) {
+              throw 'The module path does not match the selected AVM Terraform module type.'
+          }
+          $authoring = Import-Module (Join-Path $env:GITHUB_WORKSPACE '.avm-tools' 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') `
+              -Force -ErrorAction Stop -PassThru
+          $metadata = & $authoring {
+              param($Path)
+              Get-AvmTerraformMonorepoModule -Path $Path
+          } (Join-Path $env:GITHUB_WORKSPACE $env:MODULE_PATH)
+          if ($null -eq $metadata -or $metadata.ModuleId -cne $env:MODULE_ID -or
+              $metadata.ModulePath -cne $env:MODULE_PATH -or $metadata.ModuleType -cne $env:MODULE_TYPE) {
+              throw 'The workflow module identity does not match the approved module metadata.'
+          }
+          $protectedConfig = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE `
+              '.avm-tools' 'repository-management' 'repository-config' 'config.json') -Raw |
+              ConvertFrom-Json -AsHashtable
+          $monorepo = $protectedConfig.terraformMonorepo
+          if ($monorepo.repository -cne $env:GITHUB_REPOSITORY -or
+              [string]$monorepo.repositoryId -cne $env:REPOSITORY_ID -or
+              $monorepo.requiredCheck -cne 'Report check status') {
+              throw 'Protected Tools configuration does not describe this monorepo and aggregate check.'
+          }
+          if ($env:CREDENTIALS_ALLOWED -cne 'true') { return }
           $identity = & $authoring {
               param($ModuleClientIds, $ModulePath, $TenantId)
+              if ([string]::IsNullOrWhiteSpace($ModuleClientIds)) {
+                  throw 'TEST_CLIENT_IDS is not published; sync Terraform monorepo identities and rerun.'
+              }
               $mapping = Get-AvmWorkflowModuleIdentityMap -ModuleClientIds $ModuleClientIds -Terraform
+              if (-not $mapping.Contains($ModulePath)) {
+                  throw "TEST_CLIENT_IDS has no entry for '$ModulePath'; sync Terraform monorepo identities and rerun."
+              }
               Get-AvmWorkflowModuleIdentityFromMap -Mapping $mapping -ModulePath $ModulePath -TenantId $TenantId
           } $env:MODULE_CLIENT_IDS $metadata.ModulePath $env:TENANT_ID
+          if ($env:ENVIRONMENT_NAME -cne 'avm-validation') {
+              throw 'Azure/avm credentialed checks require the avm-validation environment.'
+          }
           "clientId=$($identity.ClientId)`ntenantId=$($identity.TenantId)" |
               Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 '@
@@ -137,6 +202,10 @@ $static = $static.Replace('[bootstrap, subscriptions]', '[validate-inputs, subsc
 $integration = Set-MonorepoTestIdentity (ConvertTo-MonorepoJob (Get-WorkflowJob 'integration-test')) 'needs.validate-inputs.outputs'
 $integration = $integration.Replace('[bootstrap, subscriptions]', '[validate-inputs, subscriptions]')
 $discover = ConvertTo-MonorepoJob ((Get-WorkflowJob 'discover-examples') -creplace '(?m)^    if: .+\n', '')
+$discover = $discover.Replace('          IS_FORK: ${{ github.event.pull_request.head.repo.fork == true }}', @'
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork == true }}
+          MODULE_TYPE: ${{ inputs.moduleType }}
+'@)
 $discover = $discover.Replace('needs: bootstrap', 'needs: validate-inputs')
 
 $select = ConvertTo-MonorepoJob (Get-WorkflowJob 'select-e2e-tests')

@@ -157,16 +157,12 @@ function Get-AvmTerraformPublicationWork {
 }
 
 function ConvertTo-AvmTerraformPublicationMatrix {
-    param([object[]] $Work, [string[]] $TestEnvironmentModules)
+    param([object[]] $Work)
 
     ConvertTo-Json -Compress -InputObject @(foreach ($item in $Work) {
-            $group = if ($TestEnvironmentModules -ccontains $item.ModuleId) {
-                'repository-sync-monorepo-test-identities'
-            }
-            else { "repository-sync-state-$($item.ModuleId)" }
             [ordered]@{
                 'module-id' = $item.ModuleId; selection = $item.Selection; 'repository-id' = $item.RepositoryId
-                'default-branch' = $item.DefaultBranch; 'concurrency-group' = $group
+                'default-branch' = $item.DefaultBranch; 'concurrency-group' = "repository-sync-state-$($item.ModuleId)"
             }
         })
 }

@@ -27,6 +27,22 @@ Describe 'terraform-module reusable workflow' {
         & (Join-Path $PSScriptRoot '..' '..' '..' '..' 'build' 'Update-TerraformMonorepoWorkflows.ps1') -Check
     }
 
+    It 'keeps workflow-only vars and secrets contexts out of composite actions' {
+        $actions = Join-Path $PSScriptRoot '..' '..' '..' '..' '.github' 'actions'
+        foreach ($file in Get-ChildItem -LiteralPath $actions -Filter action.yml -File -Recurse) {
+            Get-Content -LiteralPath $file.FullName -Raw |
+                Should -Not -Match '\$\{\{(?:(?!\}\})[\s\S])*\b(?:vars|secrets)\s*\.' -Because $file.FullName
+        }
+    }
+
+    It 'reads the caller client-ID input before metadata-only routing can filter the selected modules' {
+        $actions = Join-Path (Split-Path (Split-Path $script:workflowPath)) 'actions'
+        $initializer = ConvertFrom-Yaml (Get-Content -LiteralPath (Join-Path $actions 'terraform-pr-check-initializer' 'action.yml') -Raw)
+        $step = $initializer.runs.steps | Where-Object { $_['id'] -ceq 'initialize' }
+        $step.env.MODULE_CLIENT_IDS | Should -BeExactly '${{ inputs.module-client-ids }}'
+        $step.run | Should -Match '(?s)\$mapping = if.+Get-AvmWorkflowModuleIdentityMap.+\$selected = @\('
+    }
+
     It 'binds the child to the same protected validation before downloading or authenticating' {
         $path = Join-Path (Split-Path $script:workflowPath -Parent) 'terraform-monorepo-e2e.yml'
         $child = (ConvertFrom-Yaml (Get-Content -LiteralPath $path -Raw)).jobs['e2e-test']
@@ -141,16 +157,6 @@ Describe 'terraform-module reusable workflow' {
                 { & $script:validateInputScript } | Should -Throw '*exact protected Tools SHA*'
                 $env:WORKFLOW_SHA = $toolsSha
                 $env:CREDENTIALS_ALLOWED = 'true'
-                { & $script:validateInputScript } | Should -Throw '*protected test-environment configuration*'
-                $configPath = Join-Path $configRoot 'config.json'
-                $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -AsHashtable
-                $config.terraformMonorepo.testEnvironmentModules = @{
-                    'avm-ptn-example-repo' = 'tf/ptn/example-repo'
-                }
-                $config | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath -Encoding utf8NoBOM
-                & git -C $toolsRoot commit --quiet -am 'Add protected environment'
-                $env:TOOLS_REF = (& git -C $toolsRoot rev-parse HEAD).Trim()
-                $env:WORKFLOW_SHA = $env:TOOLS_REF
                 $identityVariables = @{
                     MODULE_CLIENT_IDS = '{"tf/ptn/other":"00000000-0000-4000-8000-000000000003"}'
                     TENANT_ID = '00000000-0000-4000-8000-000000000002'
@@ -162,19 +168,20 @@ Describe 'terraform-module reusable workflow' {
                     Set-Item "Env:$name" $identityVariables[$name]
                 }
                 try {
-                    { & $script:validateInputScript } | Should -Throw '*exactly one canonical root*'
+                    { & $script:validateInputScript } | Should -Throw '*TEST_CLIENT_IDS has no entry*'
+                    $env:MODULE_CLIENT_IDS = '{"tf/ptn/example-repo":"invalid"}'
+                    { & $script:validateInputScript } | Should -Throw '*nonempty client GUIDs*'
                     $env:MODULE_CLIENT_IDS = '{"tf/ptn/example-repo":"00000000-0000-4000-8000-000000000001"}'
                     { & $script:validateInputScript } | Should -Not -Throw
                     Get-Content $env:GITHUB_OUTPUT | Should -Contain 'clientId=00000000-0000-4000-8000-000000000001'
+                    $env:ENVIRONMENT_NAME = 'tf-avm-ptn-example-repo'
+                    { & $script:validateInputScript } | Should -Throw '*require the avm-validation environment*'
                 }
                 finally {
                     foreach ($name in $previousIdentity.Keys) {
                         [Environment]::SetEnvironmentVariable($name, ($previousIdentity[$name] ?? [NullString]::Value))
                     }
                 }
-                $env:ENVIRONMENT_NAME = 'tf-avm-ptn-example-repo'
-                { & $script:validateInputScript } | Should -Throw '*protected test-environment configuration*'
-
                 & git checkout --quiet $mergeSha
                 { & $script:validateInputScript } | Should -Throw '*exact approved caller merge SHA*'
             }
@@ -483,9 +490,9 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
             & git -C $script:toolsRoot init --quiet -b main
             & git -C $script:toolsRoot config user.name 'AVM Workflow Tests'
             & git -C $script:toolsRoot config user.email 'avm-workflow-tests@example.invalid'
-            $testEnvironments = @{}
+            $clientIds = @{}
             if ($Credentialed) {
-                foreach ($name in $modules) { $testEnvironments["avm-ptn-$name"] = "tf/ptn/$name" }
+                foreach ($name in $modules) { $clientIds["tf/ptn/$name"] = [guid]::NewGuid().ToString() }
             }
             @{
                 terraformMonorepo = @{
@@ -493,7 +500,6 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
                     repositoryId = 1480483029
                     defaultBranch = 'main'
                     requiredCheck = 'Report check status'
-                    testEnvironmentModules = $testEnvironments
                 }
                 repositoryGroups = @()
             } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (
@@ -507,6 +513,7 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
             $env:EVENT_NAME = 'pull_request'
             $env:GITHUB_REPOSITORY = 'Azure/avm'
             $env:GITHUB_REPOSITORY_ID = '1480483029'
+            $env:GITHUB_ACTION_PATH = Join-Path $script:repoRoot '.github' 'actions' 'terraform-pr-check-initializer'
             $env:GITHUB_WORKSPACE = $script:fixtureRoot
             $env:GITHUB_OUTPUT = Join-Path $script:fixtureRoot 'github-output'
             $env:GITHUB_STEP_SUMMARY = Join-Path $script:fixtureRoot 'summary'
@@ -517,6 +524,7 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
             $env:PR_TITLE = 'fix(example): module change'
             $env:PR_BODY = ''
             $env:CREDENTIALS_ALLOWED = $Credentialed.IsPresent.ToString().ToLowerInvariant()
+            $env:MODULE_CLIENT_IDS = ConvertTo-Json -InputObject $clientIds -Compress
             $env:TARGET_COMMIT = $targetCommit
             $env:TOOLS_REF = $toolsRef
             $env:REPOSITORY_ID = '1480483029'
@@ -545,10 +553,10 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
 
         $script:previousEnvironment = @{}
         foreach ($name in @(
-                'EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID',
+                'EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID', 'GITHUB_ACTION_PATH',
                 'GITHUB_WORKSPACE', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY',
                 'MODULE_PATHS', 'PR_HEAD', 'PR_BASE', 'PR_LABELS', 'PR_TITLE',
-                'PR_BODY', 'TARGET_COMMIT', 'TOOLS_REF', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED'
+                'PR_BODY', 'TARGET_COMMIT', 'TOOLS_REF', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED', 'MODULE_CLIENT_IDS'
             )) {
             $script:previousEnvironment[$name] =
                 [Environment]::GetEnvironmentVariable($name)
@@ -605,6 +613,27 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
         (ConvertFrom-Json $published.moduleMatrix).include | Should -HaveCount 0
         $published.targetCommit | Should -BeExactly ((& git rev-parse HEAD).Trim())
         $published.targetCommit | Should -Not -Be $env:PR_HEAD
+    }
+
+    It 'validates metadata-only changes without scheduling module checks' {
+        New-TerraformPrClassificationFixture -Files @('tf/ptn/example-repo/main.tf') -Labels @()
+        $env:PR_BASE = (& git rev-parse HEAD).Trim()
+        & git switch --quiet -c metadata-only
+        $metadataPath = Join-Path $script:fixtureRoot 'tf' 'ptn' 'example-repo' 'metadata.json'
+        $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json -AsHashtable
+        $metadata.owners += 'metadata-owner'
+        $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $metadataPath -Encoding utf8NoBOM
+        & git add -- 'tf/ptn/example-repo/metadata.json'
+        & git commit --quiet -m 'Update metadata'
+        $env:PR_HEAD = (& git rev-parse HEAD).Trim()
+        & git switch --quiet main
+        & git merge --quiet --no-ff metadata-only -m 'Merge metadata'
+        $env:TARGET_COMMIT = (& git rev-parse HEAD).Trim()
+
+        & $script:initializeScript
+        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+        $outputs.hasModules | Should -BeExactly 'false'
+        @((ConvertFrom-Json $outputs.moduleMatrix).include) | Should -BeNullOrEmpty
     }
 
     It 'expands <Count> changed module groups with one aggregate and named required and optional E2E checks' -ForEach @(
@@ -2021,7 +2050,7 @@ Describe 'terraform-module automatic checks and fork isolation' {
 
     It 'binds subscription selection to the validated module context and protected environment' {
         $script:definition.jobs.subscriptions.environment |
-            Should -Match 'inputs\.environmentName.*no-approval'
+            Should -BeExactly 'no-approval'
         $script:definition.jobs.subscriptions.needs | Should -Be 'validate-inputs'
         foreach ($job in @('pr-check', 'pr-check-fork')) {
             foreach ($step in $script:definition.jobs[$job].steps) {
@@ -2091,7 +2120,7 @@ Describe 'terraform-module automatic checks and fork isolation' {
     }
 
     It 'preserves normal-branch pr-check credentials, OIDC environment, and the full command' {
-        $script:jobs['pr-check'] | Should -Match 'environment:.*inputs\.environmentName.*pr-check'
+        $script:jobs['pr-check'] | Should -Match 'environment: pr-check'
         $script:definition.jobs['pr-check'].needs | Should -Contain 'subscriptions'
         $script:jobs['pr-check'] | Should -Match '(?m)^      id-token: write\r?$'
         $script:jobs['pr-check'] | Should -Match '(?m)^          avm -SkipModuleVersionCheck pr-check\r?$'
@@ -2128,9 +2157,9 @@ Describe 'terraform-module required Azure feature registration' {
         ([regex]::Matches($script:workflow, 'uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c')).Count |
             Should -Be 6
         $script:jobs['integration-test'] |
-            Should -Match 'environment:.*inputs\.environmentName.*integration-test'
+            Should -Match 'environment: integration-test'
         $script:jobs['e2e-test'] |
-            Should -Match 'environment:.*inputs\.environmentName.*examples-test-execution'
+            Should -Match 'environment: examples-test-execution'
         $script:workflow | Should -Not -Match '(?i)feature unregister|provider unregister'
     }
 
