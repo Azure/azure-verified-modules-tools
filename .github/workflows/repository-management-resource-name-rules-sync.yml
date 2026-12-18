@@ -18,8 +18,8 @@ defaults:
     shell: pwsh
 
 jobs:
-  publish:
-    name: Publish resource name rules
+  collect:
+    name: Collect resource name rules
     if: >-
       github.repository == 'Azure/azure-verified-modules-tools' &&
       !github.event.repository.fork &&
@@ -28,52 +28,118 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: avm
+    outputs:
+      changed: ${{ steps.package.outputs.changed }}
     steps:
-      - name: Create scoped naming repository token
+      - name: Check out Azure avm
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Azure/avm
+          path: avm
+          persist-credentials: false
+
+      - name: Check naming module availability
+        id: availability
+        working-directory: avm
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path -LiteralPath 'tf/utl/naming' -PathType Container)) {
+            Write-Output '::notice::tf/utl/naming is not present on the Azure/avm default branch; skipping.'
+            'available=false' >> $env:GITHUB_OUTPUT
+            return
+          }
+          'available=true' >> $env:GITHUB_OUTPUT
+
+      - name: Test resource name rule automation
+        if: steps.availability.outputs.available == 'true'
+        working-directory: avm/tf/utl/naming
+        run: ./scripts/tests/Test-ResourceNameRules.ps1
+
+      - name: Regenerate resource name rules
+        if: steps.availability.outputs.available == 'true'
+        working-directory: avm/tf/utl/naming
+        run: ./scripts/Update-ResourceNameRules.ps1
+
+      - name: Package generated resource name rules
+        id: package
+        if: steps.availability.outputs.available == 'true'
+        working-directory: avm/tf/utl/naming
+        env:
+          AVM_DATA_SYNC_ARTIFACT_DIR: ${{ runner.temp }}/naming-data
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $repositoryRoot = (& git rev-parse --show-toplevel).Trim()
+          $tracked = @(& git -C $repositoryRoot diff --name-only)
+          $untracked = @(& git -C $repositoryRoot ls-files --others --exclude-standard)
+          $changedPaths = @($tracked + $untracked | Sort-Object -Unique)
+          if ($changedPaths.Count -eq 0) {
+            'changed=false' >> $env:GITHUB_OUTPUT
+            return
+          }
+          $expectedPath = 'tf/utl/naming/data/resource-name-rules.json'
+          if ($changedPaths.Count -ne 1 -or $changedPaths[0] -cne $expectedPath) {
+            throw "Resource name rule generation changed an unexpected path: $($changedPaths -join ', ')."
+          }
+
+          $artifactPath = Join-Path $env:AVM_DATA_SYNC_ARTIFACT_DIR 'resource-name-rules.json'
+          $null = New-Item -ItemType Directory -Path $env:AVM_DATA_SYNC_ARTIFACT_DIR -Force
+          Copy-Item -LiteralPath (Join-Path $repositoryRoot $expectedPath.Replace('/', [IO.Path]::DirectorySeparatorChar)) `
+            -Destination $artifactPath
+          'changed=true' >> $env:GITHUB_OUTPUT
+
+      - name: Upload generated resource name rules
+        if: steps.package.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: naming-resource-name-rules-data
+          path: ${{ runner.temp }}/naming-data/resource-name-rules.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish resource name rules
+    needs: collect
+    if: needs.collect.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: avm
+    steps:
+      - name: Check out trusted tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          persist-credentials: false
+
+      - name: Create scoped Azure avm data-sync token
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: ${{ vars.AVM_APP_CLIENT_ID }}
           private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
           owner: Azure
-          repositories: terraform-azure-avm-utl-naming
+          repositories: avm
           permission-contents: write
           permission-pull-requests: write
 
-      - name: Resolve naming repository default branch
-        id: target
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $branch = (gh api repos/Azure/terraform-azure-avm-utl-naming --jq '.default_branch').Trim()
-          git check-ref-format --branch $branch
-          if ($LASTEXITCODE -ne 0) {
-            throw 'The naming repository returned an invalid default branch.'
-          }
-
-          "default-branch=$branch" >> $env:GITHUB_OUTPUT
-
-      - name: Check out the naming repository default branch
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download generated resource name rules
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          repository: Azure/terraform-azure-avm-utl-naming
-          ref: ${{ steps.target.outputs.default-branch }}
-          token: ${{ steps.app-token.outputs.token }}
-          path: naming
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Test parser and mocked publication
-        working-directory: naming
-        run: .\scripts\tests\Test-ResourceNameRules.ps1
+          name: naming-resource-name-rules-data
+          path: ${{ runner.temp }}/naming-data
 
       - name: Install AVM authoring for generated-data validation
         run: Install-PSResource -Name Avm.Authoring -Repository PSGallery -TrustRepository
 
-      - name: Regenerate runtime catalogs and propose changes
-        working-directory: naming
+      - name: Validate and publish resource name rules
+        working-directory: tools
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          NAMING_RULES_BASE_BRANCH: ${{ steps.target.outputs.default-branch }}
-        run: .\scripts\Publish-ResourceNameRules.ps1
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          AVM_APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          AVM_DATA_SYNC_ARTIFACT_PATH: ${{ runner.temp }}/naming-data/resource-name-rules.json
+        run: |
+          Import-Module Avm.Authoring -Force -ErrorAction Stop
+          ./repository-management/data-sync/scripts/Publish-AvmDataSync.ps1 `
+            -ModuleName naming `
+            -ArtifactPath $env:AVM_DATA_SYNC_ARTIFACT_PATH

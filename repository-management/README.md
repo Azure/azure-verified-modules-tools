@@ -6,16 +6,15 @@ by AVM Terraform repositories, plus the shared Bicep/Terraform module catalog.
 [Module catalog sync](module-catalog/README.md) owns the generated CSV/JSON
 indexes and source CSV row-removal protection.
 
-`Repos: Regions Data Sync` collects subscription-scoped locations using the
-existing `avm` environment's repo-sync `ARM_BACKEND_CLIENT_ID`,
-`ARM_BACKEND_TENANT_ID`, and `ARM_BACKEND_SUBSCRIPTION_ID`. This intentionally
-replaces the former regions repository's source subscription; review the first
-generated catalog for resulting differences. Publication uses the AVM GitHub
-App, changes only the locations cache, and leaves open data updates untouched.
-The workflow stays disabled until `REGIONS_DATA_SYNC_ENABLED=true` is set as a
-Tools repository variable. Enable it only after the Tools change is merged
-and the regions repository's legacy publisher is retired. No new Azure identity
-or GitHub environment is required.
+The Tools naming, regions, and roledefinitions data-sync workflows collect
+generated files without a write token, then publish them to the matching
+`tf/utl/<name>` module in `Azure/avm`. Collection exits successfully with a
+notice until each module path lands in the monorepo. All three use the `avm`
+environment; regions and roledefinitions use the repo-sync `ARM_BACKEND_*`
+identity for collection. Publication uses the AVM GitHub App, validates the
+single expected module cache file, runs `avm pre-commit -Path`, and leaves an
+open pull request from the stable data-sync branch untouched. No new identity,
+repository setting, or feature flag is required.
 
 New Terraform repositories are created privately in the Open Source Portal
 after Partner approval. Before initialization, an authorized operator assigns

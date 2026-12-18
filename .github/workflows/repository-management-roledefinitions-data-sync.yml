@@ -1,0 +1,200 @@
+---
+name: 'Repos: Role Definitions Data Sync'
+
+on:
+  schedule:
+    - cron: '30 4 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: repository-management-roledefinitions-data-sync
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  collect:
+    name: Collect role definitions data
+    if: >-
+      github.repository == 'Azure/azure-verified-modules-tools' &&
+      !github.event.repository.fork &&
+      github.ref == 'refs/heads/main' &&
+      github.workflow_ref == 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-roledefinitions-data-sync.yml@refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: avm
+    outputs:
+      changed: ${{ steps.package.outputs.changed }}
+    steps:
+      - name: Check out Azure avm
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Azure/avm
+          path: avm
+          persist-credentials: false
+
+      - name: Check roledefinitions module availability
+        id: availability
+        working-directory: avm
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path -LiteralPath 'tf/utl/roledefinitions' -PathType Container)) {
+            Write-Output '::notice::tf/utl/roledefinitions is not present on the Azure/avm default branch; skipping.'
+            'available=false' >> $env:GITHUB_OUTPUT
+            return
+          }
+          'available=true' >> $env:GITHUB_OUTPUT
+
+      - name: Sign in to Azure
+        if: steps.availability.outputs.available == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.ARM_BACKEND_CLIENT_ID }}
+          tenant-id: ${{ vars.ARM_BACKEND_TENANT_ID }}
+          subscription-id: ${{ vars.ARM_BACKEND_SUBSCRIPTION_ID }}
+
+      - name: Regenerate role definitions data
+        if: steps.availability.outputs.available == 'true'
+        working-directory: avm/tf/utl/roledefinitions
+        env:
+          ARM_BACKEND_SUBSCRIPTION_ID: ${{ vars.ARM_BACKEND_SUBSCRIPTION_ID }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $subscriptionId = [guid]::Empty
+          if (-not [guid]::TryParse($env:ARM_BACKEND_SUBSCRIPTION_ID, [ref]$subscriptionId) -or
+              $subscriptionId -eq [guid]::Empty) {
+            throw 'The repo-sync source subscription is missing or invalid.'
+          }
+
+          $roleDefinitionValues = [System.Collections.Generic.List[object]]::new()
+          $nextLink = "/subscriptions/$env:ARM_BACKEND_SUBSCRIPTION_ID/providers/Microsoft.Authorization/roleDefinitions?api-version=2022-04-01"
+          do {
+            $roleDefinitions = az rest --method GET --uri $nextLink | ConvertFrom-Json
+            if ($roleDefinitions.value -isnot [array]) {
+              throw 'Azure returned an invalid role definitions page.'
+            }
+            foreach ($roleDefinition in $roleDefinitions.value) {
+              $roleDefinitionValues.Add($roleDefinition)
+            }
+            $nextLink = if ($roleDefinitions.PSObject.Properties['nextLink']) {
+              [string]$roleDefinitions.nextLink
+            }
+            else {
+              ''
+            }
+          } while (-not [string]::IsNullOrWhiteSpace($nextLink))
+          if ($roleDefinitionValues.Count -eq 0) {
+            throw 'Azure did not return a nonempty role definitions collection.'
+          }
+
+          $data = [ordered]@{
+            locals = [ordered]@{
+              role_definitions_cached = [ordered]@{
+                value = @(
+                  $roleDefinitionValues |
+                    Where-Object { $_.properties.type -ceq 'BuiltInRole' } |
+                    Sort-Object -Property { $_.properties.roleName } |
+                    ForEach-Object {
+                      [ordered]@{
+                        name = $_.name
+                        roleName = $_.properties.roleName
+                      }
+                    }
+                )
+              }
+            }
+          }
+          $cachePath = Join-Path $PWD 'modules' 'cached-data' 'role_definitions.tf.json'
+          $data | ConvertTo-Json -Depth 100 |
+            Set-Content -LiteralPath $cachePath -Encoding utf8NoBOM
+
+      - name: Package generated role definitions data
+        id: package
+        if: steps.availability.outputs.available == 'true'
+        working-directory: avm/tf/utl/roledefinitions
+        env:
+          AVM_DATA_SYNC_ARTIFACT_DIR: ${{ runner.temp }}/roledefinitions-data
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $repositoryRoot = (& git rev-parse --show-toplevel).Trim()
+          $tracked = @(& git -C $repositoryRoot diff --name-only)
+          $untracked = @(& git -C $repositoryRoot ls-files --others --exclude-standard)
+          $changedPaths = @($tracked + $untracked | Sort-Object -Unique)
+          if ($changedPaths.Count -eq 0) {
+            'changed=false' >> $env:GITHUB_OUTPUT
+            return
+          }
+          $expectedPath = 'tf/utl/roledefinitions/modules/cached-data/role_definitions.tf.json'
+          if ($changedPaths.Count -ne 1 -or $changedPaths[0] -cne $expectedPath) {
+            throw "Role definitions data generation changed an unexpected path: $($changedPaths -join ', ')."
+          }
+
+          $artifactPath = Join-Path $env:AVM_DATA_SYNC_ARTIFACT_DIR 'role_definitions.tf.json'
+          $null = New-Item -ItemType Directory -Path $env:AVM_DATA_SYNC_ARTIFACT_DIR -Force
+          Copy-Item -LiteralPath (Join-Path $repositoryRoot $expectedPath.Replace('/', [IO.Path]::DirectorySeparatorChar)) `
+            -Destination $artifactPath
+          'changed=true' >> $env:GITHUB_OUTPUT
+
+      - name: Upload generated role definitions data
+        if: steps.package.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: roledefinitions-role-definitions-data
+          path: ${{ runner.temp }}/roledefinitions-data/role_definitions.tf.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish role definitions data
+    needs: collect
+    if: needs.collect.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: avm
+    steps:
+      - name: Check out trusted tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          persist-credentials: false
+
+      - name: Create scoped Azure avm data-sync token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+          owner: Azure
+          repositories: avm
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Download generated role definitions data
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: roledefinitions-role-definitions-data
+          path: ${{ runner.temp }}/roledefinitions-data
+
+      - name: Install AVM authoring for generated-data validation
+        run: Install-PSResource -Name Avm.Authoring -Repository PSGallery -TrustRepository
+
+      - name: Validate and publish role definitions data
+        working-directory: tools
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          AVM_APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          AVM_DATA_SYNC_ARTIFACT_PATH: ${{ runner.temp }}/roledefinitions-data/role_definitions.tf.json
+        run: |
+          Import-Module Avm.Authoring -Force -ErrorAction Stop
+          ./repository-management/data-sync/scripts/Publish-AvmDataSync.ps1 `
+            -ModuleName roledefinitions `
+            -ArtifactPath $env:AVM_DATA_SYNC_ARTIFACT_PATH
