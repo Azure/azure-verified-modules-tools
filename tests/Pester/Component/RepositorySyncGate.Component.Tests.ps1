@@ -495,7 +495,8 @@ Describe 'Repository sync unified driver' -Tag Component {
         @($variables.Keys -like 'github_monorepo_*').Count | Should -Be 0
         Should -Invoke Invoke-TerraformPlanAndApply -Exactly 1 -ParameterFilter {
             $publishingOnlyModuleId -ceq 'avm-ptn-example-repo' -and
-            $publishingOnlyModulePath -ceq 'tf/ptn/example-repo'
+            $publishingOnlyModulePath -ceq 'tf/ptn/example-repo' -and
+            $publishingOnlyModuleName -ceq 'avm-ptn-example-repo'
         }
         Should -Invoke Set-RepositoryPublishingOnlyApiSettings -Exactly 1 -ParameterFilter {
             $Repository -ceq 'Azure/terraform-azurerm-avm-ptn-example-repo' -and

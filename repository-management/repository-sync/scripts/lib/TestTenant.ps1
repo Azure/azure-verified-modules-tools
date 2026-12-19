@@ -1299,6 +1299,7 @@ function Assert-AvmRepositorySyncPlan {
         [AllowNull()] [System.Collections.IDictionary] $ExistingIdentity,
         [string] $PublishingOnlyModuleId,
         [string] $PublishingOnlyModulePath,
+        [string] $PublishingOnlyModuleName,
         [Parameter(Mandatory)] [string] $JobWorkflowPath,
         [string[]] $ResourceTypesThatCannotBeDestroyed = @('github_repository')
     )
@@ -1375,14 +1376,22 @@ function Assert-AvmRepositorySyncPlan {
         }
     }
     if ($PublishingOnlyModuleId) {
-        if ([string]::IsNullOrWhiteSpace($PublishingOnlyModulePath)) {
-            throw [InvalidOperationException]::new('Publishing-only plans require a verified monorepo module path.')
+        if ([string]::IsNullOrWhiteSpace($PublishingOnlyModulePath) -or
+            [string]::IsNullOrWhiteSpace($PublishingOnlyModuleName)) {
+            throw [InvalidOperationException]::new(
+                'Publishing-only plans require a verified monorepo module path and display name.')
         }
         $url = "https://github.com/Azure/avm/tree/main/$PublishingOnlyModulePath"
+        $moduleType = $PublishingOnlyModuleId.Split('-')[1]
+        $moduleTypeName = $moduleType -ceq 'res' ? 'Resource' : ($moduleType -ceq 'ptn' ? 'Pattern' : 'Utility')
+        $description = "Terraform Azure Verified $moduleTypeName Module for $PublishingOnlyModuleName"
+        if ($description.Length -gt 350) { $description = $description.Substring(0, 350) }
+        $description = $description.Trim()
+        $withSource = "$description Source: $url"
         $expected = @{
-            description = "Moved to $url. This repository only publishes releases to the Terraform Registry."
+            description = $withSource.Length -le 350 ? $withSource : $description
             has_issues = $false
-            homepage_url = $url
+            homepage_url = "https://registry.terraform.io/modules/Azure/$PublishingOnlyModuleId"
         }
         $actual = $githubChanges[0]['change']['after']
         foreach ($field in $expected.Keys) {

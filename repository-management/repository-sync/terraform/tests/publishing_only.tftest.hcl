@@ -114,6 +114,7 @@ run "publishing_only_retires_nonpublication_resources" {
   }
 
   variables {
+    module_name                        = "Example "
     terraform_monorepo_migration_state = "publishing-only"
     terraform_monorepo_module_path     = "tf/ptn/example-repo"
   }
@@ -121,8 +122,8 @@ run "publishing_only_retires_nonpublication_resources" {
   assert {
     condition = (
       !github_repository.this.has_issues &&
-      github_repository.this.description == "Moved to https://github.com/Azure/avm/tree/main/tf/ptn/example-repo. This repository only publishes releases to the Terraform Registry." &&
-      github_repository.this.homepage_url == "https://github.com/Azure/avm/tree/main/tf/ptn/example-repo" &&
+      github_repository.this.description == "Terraform Azure Verified Pattern Module for Example Source: https://github.com/Azure/avm/tree/main/tf/ptn/example-repo" &&
+      github_repository.this.homepage_url == "https://registry.terraform.io/modules/Azure/avm-ptn-example-repo" &&
       length(github_repository_environment.approval) == 0 &&
       length(github_repository_environment.no_approval) == 0 &&
       length(github_actions_variable.copilot_firewall_allow_list) == 0 &&
@@ -147,5 +148,29 @@ run "publishing_only_retires_nonpublication_resources" {
       github_actions_variable.terraform_monorepo_migration[0].value == "publishing-only"
     )
     error_message = "Publishing-only mode must leave exactly four publication rulesets and its migration marker."
+  }
+}
+
+run "publishing_only_keeps_the_old_description_when_source_exceeds_the_cap" {
+  command = plan
+
+  module {
+    source = "./modules/github"
+  }
+
+  variables {
+    module_name                        = join("", [for i in range(400) : "x"])
+    terraform_monorepo_migration_state = "publishing-only"
+    terraform_monorepo_module_path     = "tf/ptn/example-repo"
+  }
+
+  assert {
+    condition = (
+      length(github_repository.this.description) == 350 &&
+      github_repository.this.description ==
+      substr("Terraform Azure Verified Pattern Module for ${var.module_name}", 0, 350) &&
+      !strcontains(github_repository.this.description, " Source:")
+    )
+    error_message = "Publishing-only mode must retain the capped legacy description when the source suffix exceeds 350 characters."
   }
 }

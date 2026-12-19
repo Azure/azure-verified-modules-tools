@@ -52,7 +52,7 @@ function Publish-AvmTerraformModule {
         Assert-AvmTerraformPublishingOnly -Repository $module.Repository -RepositoryId $RepositoryId `
             -DefaultBranch $DefaultBranch -AppPrivateKey $AppPrivateKey
         $tools = (Invoke-AvmReleaseGit -Root $ToolsRoot -Arguments @('rev-parse', 'HEAD')).StdOut.Trim()
-        $policy = Get-AvmTerraformPublicationPolicy -ToolsRoot $ToolsRoot -Revision $tools
+        $policy = Get-AvmTerraformPublicationPolicy -ToolsRoot $ToolsRoot -Revision $tools -ModulePath $path
         $null = Invoke-AvmReleaseGit -Root $checkout -Arguments @('update-ref', $next.Ref, $next.ObjectId)
         $null = Invoke-AvmReleaseGit -Root $checkout -Arguments @('checkout', '--quiet', '--detach', $next.Commit)
         $previous = $rows | Where-Object {
