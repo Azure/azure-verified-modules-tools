@@ -10,7 +10,4 @@ for live migration work. Its repository freeze, import, publishing-only apply,
 and release steps are separate approval gates.
 
 `Copy-AvmLegacyTagsAndReleases.ps1` copies reviewed historical tags and Release
-notes after the imported commits are on `Azure/avm` `main`. Import-side
-commit-message rewriting must leave URL fragments unchanged; the accepted
-pattern excludes `#N` preceded by a word, punctuation, or `/` character:
-`(?<![A-Za-z0-9_./-])#(?=\d)`.
+notes after the imported commits are on `Azure/avm` `main`.
