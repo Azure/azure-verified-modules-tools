@@ -458,22 +458,78 @@ Repository sync, catalog cutover, and publication still use protected `main`.
 
 ### One-off import procedure
 
-Run the following as a bounded, approved agent batch for selected repositories.
-Do not turn it into an always-running migration framework.
+Run a bounded batch. Before every live step, the executing session must use
+`ask_user` to request Jared's explicit approval for that step. The coordinator
+must relay the question to Jared for his answer and must never approve a step on
+Jared's behalf.
 
-1. Isolate the selected repository without disabling fleet sync. Add it to a
+#### Batch order
+
+1. Pause the repositories with a Tools PR and let in-flight runs finish.
+1. Inventory repository, workflow, identity, variable, ref, tag, Release, issue,
+   and pull-request state.
+1. Use approved JIT admin to create branch and tag freeze rulesets and disable
+   Actions; drain the queue before capturing final refs.
+1. Open the complete, unfiltered import PR from an `Azure/avm` branch.
+1. Dispatch the Terraform identity sync and confirm every path/client pair in
+   `TEST_CLIENT_IDS`.
+1. Copy any required `TF_VAR_*` repository variables to `Azure/avm`.
+1. Add `PR: Run All E2E Tests` once and run every example.
+1. Obtain an independent review of history, tag targets, tree fidelity,
+   documentation, and idempotency.
+1. Merge with `--merge`, not squash or rebase.
+1. Normalize and transfer issues before publishing-only sync disables issues
+   and pull requests in the legacy repositories.
+1. Copy and verify historical annotated tags and Releases. Do not dispatch a
+   new module release yet.
+1. From Tools `main`, dispatch one repository with all other toggles off:
+   `plan_only=true`, review, then `plan_only=false`. Expect about 2 add, 5
+   change, and 75 destroy resources. The first apply completes Terraform, then
+   its policy-file push is expected to fail while the temporary freeze rulesets
+   protect `main`.
+1. After verifying the marker and publishing policy, use JIT admin to delete the
+   two named freeze rulesets. The apply removes ordinary grants, including an
+   earlier JIT grant.
+1. Remove the JIT elevation.
+1. Rerun the apply; expect Terraform 0/0/0 and a successful shared-policy commit.
+1. Open a separate Tools PR to unpause the migrated repositories.
+1. Release the new module versions after the legacy baseline tags exist.
+1. Allow the automatic catalog and module-list syncs to restore the new
+   dropdown entries; no publishing-only gate is required.
+
+The catalog moves a module to `Azure/avm` as soon as its metadata is on
+`Azure/avm` `main`. The four-hourly module-metadata-sync publication then runs
+module-list sync; module-list sync also runs independently on `13 */6` with an
+admin auto-merge. The dropdown can drop new entries for up to ~4h after the
+import merges, until the next catalog publication restores them automatically.
+Commit-message rewrites must not reinterpret URL fragments as issue references.
+They do not rewrite `#N` when preceded by a word character, `.`, `/`, or `-`,
+for example
+`(?<![A-Za-z0-9_./-])#(?=\d)`.
+
+#### Implementation details
+
+These references support the batch steps above; they do not replace the
+per-step approval requirements or define a separate order.
+Do not turn the migration into an always-running framework.
+
+- **Batch steps 1-3: pause and inventory.** Isolate the selected repository
+   without disabling fleet sync. Add it to a
    group with `syncPaused: true`, such as `migration-paused`, to keep it
    out of fleet matrices. Let its in-flight jobs finish and account for reruns from old
    workflow revisions before freezing. Snapshot repository settings, rulesets,
    Actions, environments, variables, default branch, HEAD, and tags.
-1. Apply the temporary branch and tag freeze. It must prevent create, update,
+- **Batch step 3: freeze.** Apply the temporary branch and tag freeze. It must
+   prevent create, update,
    and delete for ordinary identities without adding a broad bypass. Before
    using the intended rule JSON, verify in the live repository API that the
    selected GitHub ruleset capabilities and bypass actor semantics support
    every required operation; the capability is not assumed by Tools.
-1. Disable Actions and let in-flight runs drain. Capture final refs only after
+- **Batch step 3: drain Actions.** Disable Actions and let in-flight runs drain.
+   Capture final refs only after
    the queue is empty.
-1. Import the reviewed history into the exact mapped module path. Resolve every
+- **Batch steps 4 and 11: import and tags.** Import the reviewed history into
+   the exact mapped module path. Resolve every
    existing standalone release to an annotated `<module-path>/X.Y.Z` tag
    in the monorepo. Preserve existing annotation text; for a lightweight
    legacy tag, annotate the new tag with its original repository and ref.
@@ -484,7 +540,8 @@ Do not turn it into an always-running migration framework.
    can share a module tree. The latest valid tag is the release baseline; the
    publisher skips versions with a corresponding legacy tag and published
    GitHub Release. Resolve any missing historical Releases during inventory.
-1. In the import PR's final cleanup commit, review the legacy doc fragments at
+- **Batch step 4: clean the import.** In the import PR's final cleanup commit,
+   review the legacy doc fragments at
    the module root, in examples, and in submodules. Move useful guidance and
    example descriptions from `_header.md` into the corresponding
    `README.notes.md`. Omit legacy headings and boilerplate; the renderer supplies
@@ -499,16 +556,19 @@ Do not turn it into an always-running migration framework.
    The publishing-only repository receives shared policy files separately.
    Run `avm pre-commit` twice; stop if any removed file is recreated or the
    second run changes the generated docs.
-1. Rebuild docs and verify metadata, local source projection, tag ancestry,
+- **Batch step 4: verify the import.** Rebuild docs and verify metadata, local
+   source projection, tag ancestry,
    annotation bytes, release bodies, policy files, and the shared environment,
    OIDC claims. A failed check stops the batch before merge.
-1. Open the import pull request from an `Azure/avm` branch, not a fork. The
+- **Batch steps 4-5: identity sync.** Open the import pull request from an
+   `Azure/avm` branch, not a fork. The
    shared monorepo identity workflow scans `main` and open same-repository
    pull requests for every `tf/` `metadata.json`. Wait for its four-hourly run
    or use an approved protected-main dispatch with `ecosystem=Terraform` and
    `plan_only=false`. Confirm `TEST_CLIENT_IDS` contains the expected module
    path and client ID before relying on credentialed checks.
-1. Submit and merge the import only with approval. Repository sync then derives
+- **Batch steps 9-15: merge and publishing-only.** Submit and merge the import
+   only with approval. Repository sync then derives
    publishing-only from the merged metadata, writes the persistent migration
    marker, synchronizes policy state, and retires the legacy test identity and
    its credentials. While still paused, run it with a single-repository
@@ -517,7 +577,8 @@ Do not turn it into an always-running migration framework.
    Transfer every open issue and close every open pull request before this
    cutover, because publishing-only disables their repository tabs and hides
    any remaining items.
-1. After the approved historical tags are pushed and verified, copy their
+- **Batch step 11: copy Releases.** After the approved historical tags are
+   pushed and verified, copy their
    Release notes to `Azure/avm` with separate approval. Use the reviewed
    version list and the authenticated GitHub CLI. Title each Release with
    its full monorepo tag and preserve the legacy body except for compare
@@ -575,10 +636,13 @@ Do not turn it into an always-running migration framework.
    Read back each Release with `gh release view "$modulePath/$version"
    --repo Azure/avm --json tagName,name,body,isDraft` and verify the tag title,
    rewritten source notes or migration note, and published state.
-1. Verify the marker, environment, federated credential, required
-   `Report check status`, registry publication state, and absent
-   standalone writers before removing the temporary freeze. Before enabling
-   the module, run    the release planner against the actual imported tags on `Azure/avm` main.
+- **Batch steps 13-17: handoff.** Before removing the temporary freeze, verify
+   the marker, publishing policy, required `Report check status`, and registry
+   publication state. In `Azure/avm`, verify the `avm-validation` environment
+   and the module path's federated credential and `TEST_CLIENT_IDS` entry. The
+   legacy repository should have no managed test environments or credentials;
+   #580 and #585 remove them. Before enabling the module, run the release planner
+   against the actual imported tags on `Azure/avm` main.
    Publishing-only
    sync preserves temporary repository rulesets; retry any policy commit
    blocked by the freeze only after its approved removal. After handoff,
