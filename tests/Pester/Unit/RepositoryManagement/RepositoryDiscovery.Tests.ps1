@@ -127,6 +127,7 @@ Describe "Repository discovery regex filtering" {
         }.GetNewClosure())
         Mock Import-Csv { throw 'Repository discovery must not read CSV.' }
         Mock ConvertFrom-Csv { throw 'Repository discovery must not read CSV.' }
+        Mock Get-Content { '{"repositoryGroups":[]}' } -ParameterFilter { $LiteralPath -like '*repository-config*config.json' }
         Remove-Item (Join-Path $TestDrive "issues.log.json") -ErrorAction SilentlyContinue
     }
 

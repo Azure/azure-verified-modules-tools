@@ -67,6 +67,15 @@
       ]
     },
     {
+      "name": "migration-paused",
+      "syncPaused": true,
+      "repositories": [
+        "avm-utl-naming",
+        "avm-utl-regions",
+        "avm-utl-roledefinitions"
+      ]
+    },
+    {
       "name": "canary-ring-0",
       "order": 20,
       "testTenant": "bami",
