@@ -482,9 +482,9 @@ Describe "Repository discovery regex filtering" {
         $metadata.canonicalType = 'naming'
         $metadata.owners = @()
         $metadata.Remove('telemetryIdPrefix')
-        $script:discoveryState.Metadata['Azure/terraform-azure-avm-utl-naming'] = $metadata | ConvertTo-Json -Depth 10
+        $script:discoveryState.Metadata['Azure/terraform-azure-avm-utl-fixture'] = $metadata | ConvertTo-Json -Depth 10
         $repositories = @(Invoke-RepositoryDiscovery -InstalledRepositories @(
-                (New-TestRepository -Name 'terraform-azure-avm-utl-naming')
+                (New-TestRepository -Name 'terraform-azure-avm-utl-fixture')
             ))
         $repositories | Should -HaveCount 1
         $repositories[0].repoSubType | Should -BeExactly 'utility'
