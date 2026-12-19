@@ -127,6 +127,7 @@ Describe "Repository discovery regex filtering" {
         }.GetNewClosure())
         Mock Import-Csv { throw 'Repository discovery must not read CSV.' }
         Mock ConvertFrom-Csv { throw 'Repository discovery must not read CSV.' }
+        Mock Get-Content { '{"repositoryGroups":[]}' } -ParameterFilter { $LiteralPath -like '*repository-config*config.json' }
         Remove-Item (Join-Path $TestDrive "issues.log.json") -ErrorAction SilentlyContinue
     }
 
@@ -482,9 +483,9 @@ Describe "Repository discovery regex filtering" {
         $metadata.canonicalType = 'naming'
         $metadata.owners = @()
         $metadata.Remove('telemetryIdPrefix')
-        $script:discoveryState.Metadata['Azure/terraform-azure-avm-utl-fixture'] = $metadata | ConvertTo-Json -Depth 10
+        $script:discoveryState.Metadata['Azure/terraform-azure-avm-utl-naming'] = $metadata | ConvertTo-Json -Depth 10
         $repositories = @(Invoke-RepositoryDiscovery -InstalledRepositories @(
-                (New-TestRepository -Name 'terraform-azure-avm-utl-fixture')
+                (New-TestRepository -Name 'terraform-azure-avm-utl-naming')
             ))
         $repositories | Should -HaveCount 1
         $repositories[0].repoSubType | Should -BeExactly 'utility'
