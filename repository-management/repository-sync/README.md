@@ -636,11 +636,13 @@ Do not turn the migration into an always-running framework.
    Read back each Release with `gh release view "$modulePath/$version"
    --repo Azure/avm --json tagName,name,body,isDraft` and verify the tag title,
    rewritten source notes or migration note, and published state.
-- **Batch steps 14-17: handoff.** Verify the marker, environment, federated
-   credential, required `Report check status`, registry publication state, and
-   absent standalone writers before removing the temporary freeze. Before
-   enabling the module, run the release planner against the actual imported tags
-   on `Azure/avm` main.
+- **Batch steps 13-17: handoff.** Before removing the temporary freeze, verify
+   the marker, publishing policy, required `Report check status`, and registry
+   publication state. In `Azure/avm`, verify the `avm-validation` environment
+   and the module path's federated credential and `TEST_CLIENT_IDS` entry. The
+   legacy repository should have no managed test environments or credentials;
+   #580 and #585 remove them. Before enabling the module, run the release planner
+   against the actual imported tags on `Azure/avm` main.
    Publishing-only
    sync preserves temporary repository rulesets; retry any policy commit
    blocked by the freeze only after its approved removal. After handoff,
