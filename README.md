@@ -80,12 +80,9 @@ user or system PowerShell module installation is needed. `AVM_OFFLINE=1` and
 `AVM_NO_AUTO_INSTALL=1` remain effective. Use `avm tool list` to inspect
 availability or `avm tool install Pester` to populate a prerequisite explicitly.
 
-PowerShell prerequisites use `Get-PSResourceRepository` registrations in priority
-order. If the Azure Artifacts Credential Provider is missing, AVM warns and
-retries the same feed anonymously, allowing public feeds to work without the
-plugin. HTTP 401/403 and unrelated failures do not trigger this recovery.
-Pinned versions, checksum verification, and stored repository settings remain
-unchanged; authenticated feeds still require valid credentials.
+PowerShell prerequisites use configured `Get-PSResourceRepository` registrations
+in priority order, preserving pinned versions and checksum verification without
+modifying repository settings.
 
 An optional repository-root `.avm/tool-version-overrides.json` selects versions
 of known tools without replacing their download definitions:
