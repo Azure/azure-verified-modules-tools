@@ -181,18 +181,123 @@ Describe 'Component: runtime prerequisites' -Tag Component {
         }
     }
 
-    It 'fails closed on a proxy checksum mismatch without trying another repository or replacing a verified cache' {
+    It 'recovers a public feed with a missing credential provider: <ProviderError>' -ForEach @(
+        @{ ProviderError = 'CredentialProviderPathIsNullOrEmpty'; MissingFile = $false }
+        @{ ProviderError = 'CredentialProviderFileNotFound'; MissingFile = $true }
+    ) {
+        InModuleScope Avm.Authoring -Parameters @{ F = $script:fixture; ProviderError = $ProviderError; MissingFile = $MissingFile } {
+            param($F, $ProviderError, $MissingFile)
+            $script:providerErrorId = $ProviderError
+            $script:providerMissingFile = $MissingFile
+            $script:providerRepository = [pscustomobject]@{
+                Name = 'PublicProxy'; Priority = 10
+                Uri = [uri]'https://proxy.example.invalid/v3/index.json'; CredentialProvider = 'AzArtifacts'
+            }
+            Mock Get-PSResourceRepository { $script:providerRepository }
+            Mock Save-PSResource {
+                $exception = if ($script:providerMissingFile) {
+                    [IO.FileNotFoundException]::new('Credential provider file not found.')
+                }
+                else { [ArgumentNullException]::new('Credential provider path is empty.') }
+                throw [Management.Automation.ErrorRecord]::new(
+                    $exception, $script:providerErrorId, [Management.Automation.ErrorCategory]::InvalidArgument, $null)
+            } -ParameterFilter { $null -eq $Credential }
+            Mock Write-AvmLog {}
+            $result = Install-AvmTool -Name AvmFixtureDependency -PinsPath $F.PinsPath -Path $F.Root
+            $result.Action | Should -BeExactly 'installed'
+            $metadata = Get-Content (Join-Path (Split-Path $result.Path) '.meta.json') -Raw | ConvertFrom-Json
+            $metadata.url | Should -BeExactly 'https://proxy.example.invalid/v3/index.json'
+            $metadata.sha256 | Should -BeExactly $F.Dependency.Sha256
+            $metadata.checksumVerified | Should -BeTrue
+            Should -Invoke Save-PSResource -Exactly 2
+            Should -Invoke Save-PSResource -Exactly 1 -ParameterFilter {
+                $Repository -eq 'PublicProxy' -and $Credential -eq [pscredential]::Empty -and
+                $Name -eq 'AvmFixtureDependency' -and $Version -eq '1.0.0' -and $AsNupkg -and $SkipDependencyCheck
+            }
+            Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter {
+                $Level -eq 'Warning' -and $Message -like '*PublicProxy*retrying*anonymously*'
+            }
+            $script:providerRepository.CredentialProvider | Should -BeExactly 'AzArtifacts'
+            @(Get-ChildItem -LiteralPath $env:AVM_HOME -Directory -Filter 'repository-*' -Recurse).Count | Should -Be 0
+        }
+    }
+
+    It 'does not retry anonymously after <Failure>' -ForEach @(
+        @{ Failure = 'HTTP 401'; Status = 401 }
+        @{ Failure = 'HTTP 403'; Status = 403 }
+        @{ Failure = 'an unrelated argument error'; Status = 0 }
+    ) {
+        InModuleScope Avm.Authoring -Parameters @{ F = $script:fixture; Status = $Status } {
+            param($F, $Status)
+            $script:providerHttpStatus = $Status
+            Mock Get-PSResourceRepository {
+                [pscustomobject]@{
+                    Name = 'PrivateProxy'; Priority = 10
+                    Uri = [uri]'https://proxy.example.invalid/v3/index.json'; CredentialProvider = 'AzArtifacts'
+                }
+            }
+            Mock Save-PSResource {
+                if ($script:providerHttpStatus -eq 0) {
+                    throw [ArgumentNullException]::new('Credential provider path is empty.')
+                }
+                throw [Net.Http.HttpRequestException]::new(
+                    "HTTP $script:providerHttpStatus", $null, [Net.HttpStatusCode]$script:providerHttpStatus)
+            }
+            { Install-AvmTool -Name AvmFixtureDependency -PinsPath $F.PinsPath -Path $F.Root } | Should -Throw
+            Should -Invoke Save-PSResource -Exactly 1
+            Should -Invoke Save-PSResource -Exactly 0 -ParameterFilter { $null -ne $Credential }
+        }
+    }
+
+    It 'does not repeat anonymous recovery when the feed requires authentication' {
         InModuleScope Avm.Authoring -Parameters @{ F = $script:fixture } {
             param($F)
+            Mock Get-PSResourceRepository {
+                [pscustomobject]@{
+                    Name = 'PrivateProxy'; Priority = 10
+                    Uri = [uri]'https://proxy.example.invalid/v3/index.json'; CredentialProvider = 'AzArtifacts'
+                }
+            }
+            Mock Save-PSResource {
+                throw [Net.Http.HttpRequestException]::new('HTTP 401', $null, [Net.HttpStatusCode]::Unauthorized)
+            }
+            Mock Save-PSResource {
+                throw [Management.Automation.ErrorRecord]::new(
+                    [ArgumentNullException]::new('Credential provider path is empty.'),
+                    'CredentialProviderPathIsNullOrEmpty', [Management.Automation.ErrorCategory]::InvalidArgument, $null)
+            } -ParameterFilter { $null -eq $Credential }
+            { Install-AvmTool -Name AvmFixtureDependency -PinsPath $F.PinsPath -Path $F.Root } |
+                Should -Throw '*HTTP 401*'
+            Should -Invoke Save-PSResource -Exactly 2
+            Should -Invoke Save-PSResource -Exactly 1 -ParameterFilter { $Credential -eq [pscredential]::Empty }
+            @(Get-ChildItem -LiteralPath $env:AVM_HOME -Filter '.verified' -Recurse -Force).Count | Should -Be 0
+        }
+    }
+
+    It 'fails closed on a proxy checksum mismatch without trying another repository or replacing a verified cache with anonymous recovery <AnonymousRecovery>' -ForEach @(
+        @{ AnonymousRecovery = $false }, @{ AnonymousRecovery = $true }
+    ) {
+        InModuleScope Avm.Authoring -Parameters @{ F = $script:fixture; AnonymousRecovery = $AnonymousRecovery } {
+            param($F, $AnonymousRecovery)
             $installed = Install-AvmTool -Name AvmFixtureDependency -PinsPath $F.PinsPath -Path $F.Root
             $originalHash = (Get-FileHash -LiteralPath $installed.Path).Hash
             Mock Get-PSResourceRepository {
-                [pscustomobject]@{ Name = 'Altered'; Priority = 10; Uri = [uri]'https://altered.example.invalid/v3/index.json' }
+                [pscustomobject]@{
+                    Name = 'Altered'; Priority = 10; Uri = [uri]'https://altered.example.invalid/v3/index.json'
+                    CredentialProvider = 'AzArtifacts'
+                }
                 [pscustomobject]@{ Name = 'Backup'; Priority = 20; Uri = [uri]'https://backup.example.invalid/v3/index.json' }
             }
             Mock Save-PSResource {
                 [IO.File]::WriteAllText((Join-Path $Path "$Name.$Version.nupkg"), 'repackaged content')
             } -ParameterFilter { $Repository -eq 'Altered' }
+            if ($AnonymousRecovery) {
+                Mock Save-PSResource {
+                    throw [Management.Automation.ErrorRecord]::new(
+                        [ArgumentNullException]::new('Credential provider path is empty.'),
+                        'CredentialProviderPathIsNullOrEmpty', [Management.Automation.ErrorCategory]::InvalidArgument, $null)
+                } -ParameterFilter { $Repository -eq 'Altered' -and $null -eq $Credential }
+            }
             { Install-AvmTool -Name AvmFixtureDependency -PinsPath $F.PinsPath -Path $F.Root -Force } |
                 Should -Throw '*SHA256 mismatch*'
             Should -Invoke Save-PSResource -Exactly 0 -ParameterFilter { $Repository -eq 'Backup' }
