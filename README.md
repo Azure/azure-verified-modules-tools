@@ -81,24 +81,11 @@ user or system PowerShell module installation is needed. `AVM_OFFLINE=1` and
 availability or `avm tool install Pester` to populate a prerequisite explicitly.
 
 PowerShell prerequisites use `Get-PSResourceRepository` registrations in priority
-order. `Install-Module` uses separate PowerShellGet registrations and can therefore
-work even when an AVM prerequisite download fails. When all feeds fail, AVM reports
-each repository's error rather than only the last failure; verbose output also
-shows failures before a successful fallback.
-
-Inspect feed authentication with
-`Get-PSResourceRepository | Format-List Name, Uri, Priority, CredentialProvider`.
-If an `AzArtifacts` credential provider setting points to a missing provider,
-AVM warns and retries the same repository anonymously for that download.
-This lets public feeds work without an unnecessary credential-provider plugin.
-The retry still requires the exact package version and pinned checksum; AVM does
-not retry anonymously after authentication or authorization rejection (HTTP
-401/403). Authenticated feeds still require their configured credentials.
-
-To correct a public feed that was incorrectly configured to require that provider, use
-`Set-PSResourceRepository -Name '<feed-name>' -CredentialProvider None`.
-Do not disable a provider required by an authenticated feed. AVM does not change
-repository registrations or stored authentication settings automatically.
+order. If the Azure Artifacts Credential Provider is missing, AVM warns and
+retries the same feed anonymously, allowing public feeds to work without the
+plugin. HTTP 401/403 and unrelated failures do not trigger this recovery.
+Pinned versions, checksum verification, and stored repository settings remain
+unchanged; authenticated feeds still require valid credentials.
 
 An optional repository-root `.avm/tool-version-overrides.json` selects versions
 of known tools without replacing their download definitions:
