@@ -116,6 +116,74 @@ Describe 'Configured PowerShell repository operations' {
         }
     }
 
+    It 'reports every repository failure in priority order when All is <CollectAll>' -ForEach @(
+        @{ CollectAll = $false }, @{ CollectAll = $true }
+    ) {
+        InModuleScope Avm.Authoring -Parameters @{ CollectAll = $CollectAll } {
+            param($CollectAll)
+            Mock Get-PSResourceRepository {
+                [pscustomobject]@{ Name = 'Registry'; Priority = 20 }
+                [pscustomobject]@{ Name = 'Proxy'; Priority = 10 }
+            }
+            $failure = {
+                Invoke-AvmPSRepositoryOperation -All:$CollectAll -Action {
+                    param($RepositoryName)
+                    if ($RepositoryName -eq 'Proxy') {
+                        throw [ArgumentNullException]::new('Path to the Azure Artifacts Credential Provider is null or empty.')
+                    }
+                    throw [IO.FileNotFoundException]::new('Package not found.')
+                }
+            } | Should -Throw -PassThru
+            $failure.Exception | Should -BeOfType ([IO.FileNotFoundException])
+            $failure.ErrorDetails.Message | Should -Match (
+                "(?s)No configured PowerShell repository.*'Proxy'.*Credential Provider.*'Registry'.*Package not found")
+            $failure.ErrorDetails.Message | Should -Match 'authentication settings'
+        }
+    }
+
+    It 'preserves client error details and redacts secrets in the final diagnostic' {
+        InModuleScope Avm.Authoring {
+            Mock Get-PSResourceRepository {
+                [pscustomobject]@{ Name = 'Proxy'; Priority = 10 }
+            }
+            $failure = {
+                Invoke-AvmPSRepositoryOperation -Action {
+                    $record = [Management.Automation.ErrorRecord]::new(
+                        [InvalidOperationException]::new('Low-level failure'), 'ProxyFailure',
+                        [Management.Automation.ErrorCategory]::AuthenticationError, $null)
+                    $record.ErrorDetails = [Management.Automation.ErrorDetails]::new(
+                        'Credential provider unavailable; token=private-token')
+                    throw $record
+                }
+            } | Should -Throw -PassThru
+            $failure.ErrorDetails.Message | Should -Match 'Credential provider unavailable'
+            $failure.ErrorDetails.Message | Should -Match 'token=\[REDACTED\]'
+            $failure.ErrorDetails.Message | Should -Not -Match 'private-token'
+        }
+    }
+
+    It 'reports a redacted failure in verbose output when a later repository succeeds' {
+        InModuleScope Avm.Authoring {
+            Mock Get-PSResourceRepository {
+                [pscustomobject]@{ Name = 'Proxy'; Priority = 10 }
+                [pscustomobject]@{ Name = 'Backup'; Priority = 20 }
+            }
+            Mock Write-Verbose {}
+            $result = Invoke-AvmPSRepositoryOperation -Action {
+                param($RepositoryName)
+                if ($RepositoryName -eq 'Proxy') {
+                    throw [InvalidOperationException]::new('Authentication failed; password=private-password')
+                }
+                'downloaded'
+            }
+            $result | Should -BeExactly 'downloaded'
+            Should -Invoke Write-Verbose -Exactly 1 -ParameterFilter {
+                $Message -match "'Proxy'.*Authentication failed" -and
+                $Message -match 'password=\[REDACTED\]' -and $Message -notmatch 'private-password'
+            }
+        }
+    }
+
     It 'does not try another repository after cancellation' {
         InModuleScope Avm.Authoring {
             Mock Get-PSResourceRepository {

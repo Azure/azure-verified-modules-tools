@@ -30,6 +30,7 @@ function Invoke-AvmPSRepositoryOperation {
     }
 
     $succeeded = $false
+    $repositoryFailureMessages = [Collections.Generic.List[string]]::new()
     foreach ($configuredRepository in $repositories) {
         try {
             if (-not $All) {
@@ -44,10 +45,23 @@ function Invoke-AvmPSRepositoryOperation {
         }
         catch {
             $lastFailure = $_
-            Write-Verbose "PowerShell repository '$($configuredRepository.Name)' could not complete the operation; trying the next configured repository."
+            $repositoryFailureDetail = if ($null -ne $_.ErrorDetails -and -not [string]::IsNullOrWhiteSpace($_.ErrorDetails.Message)) {
+                $_.ErrorDetails.Message
+            }
+            else {
+                $_.Exception.Message
+            }
+            $repositoryFailureMessage = Protect-AvmBicepDiagnosticText -Text (
+                "PowerShell repository '$($configuredRepository.Name)' failed: $repositoryFailureDetail")
+            $repositoryFailureMessages.Add($repositoryFailureMessage)
+            Write-Verbose $repositoryFailureMessage
         }
     }
     if (-not $succeeded) {
+        $lastFailure.ErrorDetails = [System.Management.Automation.ErrorDetails]::new(
+            "No configured PowerShell repository could complete the operation.`n" +
+            ($repositoryFailureMessages -join "`n") +
+            "`nCheck the failing repositories' availability and authentication settings. Install-Module uses separate PowerShellGet repository settings.")
         throw $lastFailure
     }
 }

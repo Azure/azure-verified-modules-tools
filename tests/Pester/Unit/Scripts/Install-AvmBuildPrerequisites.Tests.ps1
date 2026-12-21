@@ -166,7 +166,7 @@ Describe 'Install-AvmBuildPrerequisites.ps1' {
         }
     }
 
-    It 'preserves the original ErrorDetails for an exhausted rendered Gallery 404' {
+    It 'includes the original ErrorDetails and repository in an exhausted rendered Gallery 404' {
         $requestUri = 'https://www.powershellgallery.com/api/v2/FindPackagesById()?%24filter=Id+eq+%27Pester%27+and+NormalizedVersion+eq+%275.7.1%27'
         $global:AvmPrereqInstallCalls = [System.Collections.Generic.List[string]]::new()
         Mock Install-PSResource {
@@ -197,7 +197,8 @@ Describe 'Install-AvmBuildPrerequisites.ps1' {
         }
 
         [object]::ReferenceEquals($thrown.Exception, $global:AvmPrereqLastException) | Should -BeTrue
-        $thrown.ErrorDetails.Message | Should -Be "Response status code does not indicate success: 404 (Not Found). Request sent: '$requestUri'"
+        $thrown.ErrorDetails.Message | Should -Match (
+            [regex]::Escape("PowerShell repository 'UserFeed' failed: Response status code does not indicate success: 404 (Not Found). Request sent: '$requestUri'"))
         $thrown.ErrorDetails.Message | Should -Match ([regex]::Escape($requestUri))
         Should -Invoke Install-PSResource -Times 4 -Exactly
         @($global:AvmPrereqInstallCalls | Where-Object { $_ -eq 'Pester|5.7.1' }).Count | Should -Be 3

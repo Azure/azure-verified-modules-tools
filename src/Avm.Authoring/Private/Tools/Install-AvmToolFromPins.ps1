@@ -105,9 +105,10 @@ function Install-AvmToolFromPins {
             'raw' { '' }
         }
         $url = $url.Replace('{ext}', $extToken)
-        Write-AvmLog ("install: source = {0}" -f $url) -Level Verbose | Out-Null
         $expectedSha256 = if ($overridden) { $null } else { $Tool.sha256[$Platform] }
         $useRepositoryDownload = $isModule -and -not $url.StartsWith('file://') -and [string]::IsNullOrWhiteSpace($env:AVM_MIRROR)
+        $downloadSource = if ($useRepositoryDownload) { 'configured PowerShell repositories' } else { $url }
+        Write-AvmLog ("install: source = {0}" -f $downloadSource) -Level Verbose | Out-Null
         Write-AvmLog ("install: archive = {0}; expected sha256 = {1}" -f $resolvedArchive, ($expectedSha256 ?? 'disabled by tool-version-overrides.json')) -Level Verbose | Out-Null
 
         $stagingRoot = Join-Path $toolDir '.staging'

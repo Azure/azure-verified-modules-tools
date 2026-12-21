@@ -155,6 +155,7 @@ Describe 'Component: runtime prerequisites' -Tag Component {
     It 'downloads the original pinned package through configured repositories in priority order' {
         InModuleScope Avm.Authoring -Parameters @{ F = $script:fixture } {
             param($F)
+            Mock Write-AvmLog {}
             Mock Get-PSResourceRepository {
                 [pscustomobject]@{ Name = 'Backup'; Priority = 20; Uri = [uri]'https://proxy.example.invalid/v3/index.json' }
                 [pscustomobject]@{ Name = 'Preferred'; Priority = 10; Uri = [uri]'https://primary.example.invalid/api/v2' }
@@ -169,6 +170,12 @@ Describe 'Component: runtime prerequisites' -Tag Component {
             Should -Invoke Save-PSResource -Exactly 1 -ParameterFilter {
                 $Repository -eq 'Backup' -and $Name -eq 'AvmFixtureDependency' -and $Version -eq '1.0.0' -and
                 $AsNupkg -and $SkipDependencyCheck
+            }
+            Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter {
+                $Message -eq 'install: source = configured PowerShell repositories'
+            }
+            Should -Invoke Write-AvmLog -Exactly 0 -ParameterFilter {
+                $Message -like '*powershellgallery.com*'
             }
             @(Get-ChildItem -LiteralPath $env:AVM_HOME -Directory -Filter 'repository-*' -Recurse).Count | Should -Be 0
         }
