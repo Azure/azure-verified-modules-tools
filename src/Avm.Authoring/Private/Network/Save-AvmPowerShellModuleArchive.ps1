@@ -44,9 +44,31 @@ function Save-AvmPowerShellModuleArchive {
             $null = New-Item -ItemType Directory -Path $temporary
             try {
                 Write-AvmLog "Downloading $Name $Version from configured PowerShell repository '$RepositoryName'." -Level Verbose | Out-Null
-                $null = Invoke-AvmRetry -RetryActivity "Downloading $Name $Version from $RepositoryName" -RetryAction {
-                    Save-PSResource -Name $Name -Version $Version.ToString() -Repository $RepositoryName `
-                        -Path $temporary -AsNupkg -SkipDependencyCheck -TrustRepository -Quiet -ErrorAction Stop
+                $saveArguments = @{
+                    Name = $Name; Version = $Version.ToString(); Repository = $RepositoryName
+                    Path = $temporary; AsNupkg = $true; SkipDependencyCheck = $true
+                    TrustRepository = $true; Quiet = $true; ErrorAction = 'Stop'
+                }
+                $saveAction = { Save-PSResource @saveArguments }
+                try {
+                    $null = Invoke-AvmRetry -RetryActivity "Downloading $Name $Version from $RepositoryName" -RetryAction $saveAction
+                }
+                catch [System.ArgumentNullException], [System.IO.FileNotFoundException] {
+                    $provider = $Repository.PSObject.Properties['CredentialProvider']
+                    if ($null -eq $provider) { throw }
+                    $resourceRoot = Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath @('..', 'Resources')
+                    $policyJson = [IO.File]::ReadAllText((Join-Path $resourceRoot 'powershell-repositories.json'))
+                    if (-not (Test-Json -Json $policyJson -SchemaFile (Join-Path $resourceRoot 'powershell-repositories.schema.json') -ErrorAction SilentlyContinue)) {
+                        throw [AvmConfigurationException]::new('The PowerShell repository recovery policy is invalid.')
+                    }
+                    $policy = ConvertFrom-Json -InputObject $policyJson -AsHashtable
+                    $errorId = $_.FullyQualifiedErrorId.Split(',')[0]
+                    if ([string]$provider.Value -cne $policy.credentialProvider -or $errorId -cnotin $policy.anonymousRetryErrorIds) {
+                        throw
+                    }
+                    Write-AvmLog ("PowerShell repository '$RepositoryName' credential provider is unavailable; retrying the same repository anonymously without changing its registration.") -Level Warning | Out-Null
+                    $saveArguments.Credential = [pscredential]::Empty
+                    $null = Invoke-AvmRetry -RetryActivity "Downloading $Name $Version anonymously from $RepositoryName" -RetryAction $saveAction
                 }
                 $packages = @(Get-ChildItem -LiteralPath $temporary -Filter '*.nupkg' -File -Recurse)
                 if ($packages.Count -ne 1 -or $packages[0].Name -ine "$Name.$Version.nupkg") {

@@ -1,0 +1,7 @@
+{
+  "credentialProvider": "AzArtifacts",
+  "anonymousRetryErrorIds": [
+    "CredentialProviderPathIsNullOrEmpty",
+    "CredentialProviderFileNotFound"
+  ]
+}

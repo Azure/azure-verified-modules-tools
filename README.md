@@ -80,6 +80,10 @@ user or system PowerShell module installation is needed. `AVM_OFFLINE=1` and
 `AVM_NO_AUTO_INSTALL=1` remain effective. Use `avm tool list` to inspect
 availability or `avm tool install Pester` to populate a prerequisite explicitly.
 
+PowerShell prerequisites use configured `Get-PSResourceRepository` registrations
+in priority order, preserving pinned versions and checksum verification without
+modifying repository settings.
+
 An optional repository-root `.avm/tool-version-overrides.json` selects versions
 of known tools without replacing their download definitions:
 
