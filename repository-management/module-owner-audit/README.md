@@ -1,10 +1,15 @@
 # Module owner audit
 
 [`Invoke-AvmModuleOwnerAudit.ps1`](scripts/Invoke-AvmModuleOwnerAudit.ps1)
-checks that every owner of every AVM root module is still an active Microsoft
-FTE. It reports modules that would be orphaned or lose owners, and reconciles
-open "Orphaned Module" issues. It can optionally remediate both ecosystems
-through pull requests and issues.
+checks the owners of every AVM root module against `Azure` GitHub organization
+membership. Membership is the audit signal that an owner is still an active
+Microsoft FTE. It is a signal, not proof of FTE status. The audit reports
+modules that would be orphaned or lose owners, and modules that already have no
+owners. It can optionally remediate both ecosystems through metadata pull
+requests.
+
+It does not read, create, update or close GitHub issues, and it does not change
+project boards. Orphaned modules are reported from the module catalog.
 
 This is an operator tool for the AVM core team. It is not run on a schedule
 and has no workflow. The default mode is report-only.
@@ -14,8 +19,12 @@ and has no workflow. The default mode is report-only.
 The audit reads the published catalog
 (`Azure/Azure-Verified-Modules` `docs/static/module-indexes/v1/modules.json` on
 `main`) using the same integrity-verified reader as
-[reviewer routing](../reviewer-routing/). It audits only root modules: child
-modules inherit owners and must not declare them.
+[reviewer routing](../reviewer-routing/). The catalog is the source of truth for
+the report. A sync job builds it, so it can lag or go stale if that job fails.
+When a result looks wrong, check the module's root `metadata.json`. A catalog
+entry without an `owners` array stops the audit instead of counting as no owners.
+The audit covers only root modules: child modules inherit owners and must not
+declare them.
 
 | Owner status | Meaning | Action |
 | --- | --- | --- |
@@ -24,6 +33,8 @@ modules inherit owners and must not declare them.
 | `NotInOrg` | GitHub account exists but is not in the `Azure` org | Remove |
 | `AccountNotFound` | GitHub account deleted or renamed | Remove |
 | `Exempt` | Listed in `-ExemptHandles` or `-ExemptHandlesPath` | Keep |
+| `TeamOwner` | Owner is a team that exists in the `Azure` org. Its members are not checked | Keep |
+| `TeamNotFound` | Owner is a team that does not exist in the `Azure` org | Remove |
 
 `Azure` org membership requires a Microsoft identity linked through the Open
 Source Portal, so the audit uses it as the FTE signal. A removed owner who is
@@ -33,29 +44,20 @@ still an FTE can rejoin the org and the team, and then be re-added.
 
 Each root module gets one verdict. They are listed below in priority order.
 Proposed modules are reported in their own section and are never changed.
-Deprecated modules are used only to check issue hygiene.
+Deprecated modules are not audited.
 
 | Verdict | Condition | `-Apply` action |
 | --- | --- | --- |
-| `WouldOrphan` | Available module with no active owner left | Set `owners` to `[]`, then raise or reuse an orphaned module issue |
-| `OrphanMissingIssue` | Orphaned module with no open orphaned module issue | Raise an issue |
+| `WouldOrphan` | Available module with no active owner left | Set `owners` to `[]` |
 | `OwnerReduction` | Inactive owners present, at least one active owner remains | Remove the inactive owners |
-| `OrphanIssueCanClose` | Open orphan issue, but the module is Available. Every owner is `Active` and the live root `metadata.json` has owners | With `-CloseResolvedIssues`: post the standard closing remarks, relabel and close the issue |
-| `OrphanIssueNeedsReview` | Open orphan issue and the module has owners, but auto-close conditions are not met | None |
+| `Orphaned` | The catalog lists no owners | None (report only) |
 | `NeedsTeamJoin` | All owners active, at least one is `ActiveNotInTeam` | None (contact the owner) |
-| `IssueHygiene` | Open orphan issue that is unmatched, duplicated, or for a deprecated or proposed module | None |
-| `OK` | Nothing to do. Includes orphaned modules that already have an open issue | None |
-
-Open issues labelled `Status: Module Orphaned 🟡` are matched to modules using
-the title, the issue form's "Module Name" field, module names, Terraform
-repository names, and registry or repository URLs in the body. Bicep child
-modules map to their root module. Closed issues are never reused, because a
-module that becomes orphaned again needs a new issue.
+| `OK` | Nothing to do | None |
 
 ## Usage
 
 The script needs PowerShell 7.4+ and `gh` authenticated as an `Azure` org
-member with the `repo`, `read:org` and `project` scopes. Import Avm.Authoring
+member with the `repo` and `read:org` scopes. Import Avm.Authoring
 first. `-Apply` needs version 0.20.0 or later, or this repository's `src` build.
 
 ```pwsh
@@ -83,30 +85,30 @@ proposed modules.
 | `-ExemptHandles`, `-ExemptHandlesPath` | Never treat these handles as inactive |
 | `-Apply` | Make changes. Each change asks for confirmation unless `-Force` is set. `-WhatIf` previews |
 | `-MaxChanges n` | Cap module-level changes |
-| `-CloseResolvedIssues` | Also close `OrphanIssueCanClose` issues |
-| `-TargetRepoOverride`, `-IssueRepoOverride` | Test against a sandbox repository. Both must be set together |
+| `-TargetRepoOverride` | Test against a sandbox repository |
 
 ## What `-Apply` changes
 
 1. Before editing, it re-reads the live root `metadata.json` on the default
-   branch. It replaces only the text of the `owners` array, keeping the rest
-   of the formatting, and validates the result with `Test-AvmModuleMetadata`.
-2. For orphaned modules it creates the issue first, using the
-   `5_orphaned_module.yml` form fields and labels, or reuses an open one. It
-   adds the issue to projects 529 (`Status: Orphaned`) and 1011
-   (`Status: Needs: Triage`).
-3. It pushes an `avm-owner-audit/<yyyyMMdd>` branch directly to each
+   branch. It uses the live owners, not the catalog list, so an owner added
+   since the last catalog sync is kept. It skips the module when the file or its
+   `owners` array cannot be read, or when the inactive owners are already gone.
+   It replaces only the text of the `owners` array, keeping the rest of the
+   formatting, and validates the result with `Test-AvmModuleMetadata`. It
+   writes the file to the new branch only if its blob SHA still matches the
+   live read, so a change that lands before the branch is created is never
+   overwritten. That module is skipped and left for the next run.
+2. It pushes an `avm-owner-audit/<yyyyMMdd>` branch directly to each
    repository and opens one pull request per repository. That means one batch
    PR for `Azure/bicep-registry-modules` and one PR per Terraform repository.
-4. Each PR is titled
+3. Each PR is titled
    `chore(metadata): remove inactive module owners [AVM owner audit]`. It
    gets the `Type: AVM` and `Needs: Core Team` labels where those exist, and
    requests review from `@Azure/azure-verified-modules-module-owners` and
-   `@Azure/azure-verified-modules-engineering-owners`. The body links the
-   orphan issues and @mentions the removed owners, and each orphan issue gets
-   a comment linking the PR.
-5. A repository that already has an open `avm-owner-audit/*` PR is skipped.
+   `@Azure/azure-verified-modules-engineering-owners`. The body lists the
+   removed owners and @mentions them.
+4. A repository that already has an open `avm-owner-audit/*` PR is skipped.
 
 These are metadata-only changes, so no module release is needed. The catalog
 sync publishes the new ownership. Labels are never created, child metadata is
-never edited, and the tool does not change repository permissions.
+never edited, and the tool does not change repository permissions or issues.

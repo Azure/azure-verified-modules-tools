@@ -1,33 +1,23 @@
 #Requires -Version 7.4
 
 # AVM module owner audit: classifies root module owners in the published module catalog
-# and optionally remediates (metadata.json pull requests, orphaned module issues).
+# and optionally remediates (metadata.json pull requests).
 # Dot-source after repository-sync RetryHelpers.ps1 and RepoTree.ps1, and reviewer-routing
 # RepositoryFileAccess.ps1 and ModuleOwners.ps1.
 
 #region Constants
 $script:VerdictPriority = [ordered]@{
-    WouldOrphan            = 1
-    OrphanMissingIssue     = 2
-    OwnerReduction         = 3
-    OrphanIssueCanClose    = 4
-    OrphanIssueNeedsReview = 5
-    NeedsTeamJoin          = 6
-    IssueHygiene           = 7
-    OK                     = 8
+    WouldOrphan    = 1
+    OwnerReduction = 2
+    Orphaned       = 3
+    NeedsTeamJoin  = 4
+    OK             = 5
 }
 $script:BicepRepository = 'Azure/bicep-registry-modules'
 $script:AuditBranchPrefix = 'avm-owner-audit/'
 $script:PrTitle = 'chore(metadata): remove inactive module owners [AVM owner audit]'
-$script:OrphanLabels = @('Status: Module Orphaned :yellow_circle:', 'Needs: Module Owner :mega:', 'Needs: Triage :mag:')
-$script:AvailableLabels = @('Status: Module Available :green_circle:', 'Status: Owners Identified :metal:')
 $script:PrLabels = @('Type: AVM :a: :v: :m:', 'Needs: Core Team :genie:')
 $script:PrReviewerTeams = @('azure-verified-modules-module-owners', 'azure-verified-modules-engineering-owners')
-$script:IssueProjects = @(
-    @{ Number = 529; Status = 'Orphaned' }
-    @{ Number = 1011; Status = 'Needs: Triage' }
-)
-$script:ClosingRemarksPath = 'docs/static/includes/msg-final-reply-new-orph-mod-owners.md'
 $script:ToolSource = '[`repository-management/module-owner-audit`](https://github.com/Azure/azure-verified-modules-tools/tree/main/repository-management/module-owner-audit) in Azure/azure-verified-modules-tools'
 $script:DefaultBranchCache = @{}
 $script:LogFile = $null
@@ -163,7 +153,8 @@ function Get-AvmModuleFamilyKey {
 
 function Get-AvmRootModule {    <#
     .SYNOPSIS
-    Flatten the module index into root module objects (all statuses), plus a child-to-root lookup.
+    Flatten the module index into root module objects (all statuses).
+    Throws when an audited root module has no owners array: missing data is never treated as an empty owners list.
     #>
     [CmdletBinding()]
     param ([Parameter(Mandatory)] [hashtable] $Index)
@@ -173,15 +164,16 @@ function Get-AvmRootModule {    <#
         }
     }
     $childCount = @{}
-    $children = [System.Collections.Generic.List[object]]::new()
     foreach ($e in $entries) {
         if ($e.parentModule) {
             $key = Get-AvmModuleFamilyKey -Module $e
             $childCount[$key] = 1 + [int]$childCount[$key]
-            $children.Add($e)
         }
     }
     $roots = foreach ($e in $entries | Where-Object { -not $_.parentModule }) {
+        if ($e.moduleStatus -in 'Available', 'Orphaned', 'Proposed' -and (-not $e.Contains('owners') -or $null -eq $e.owners)) {
+            throw [System.IO.InvalidDataException]::new("Catalog entry '$($e.modulePath)' in '$($e.repository)' has no owners array.")
+        }
         $isTf = $e.ecosystem -eq 'terraform'
         $key = Get-AvmModuleFamilyKey -Module $e
         [pscustomobject]@{
@@ -199,7 +191,7 @@ function Get-AvmRootModule {    <#
             ChildModuleCount = [int]$childCount[$key]
         }
     }
-    return [pscustomobject]@{ Roots = @($roots); Children = $children.ToArray() }
+    return [pscustomobject]@{ Roots = @($roots) }
 }
 
 function Test-AvmModuleFilter {
@@ -287,119 +279,13 @@ function Get-AvmOwnerStatus {
 }
 #endregion
 
-#region Orphan issue matching
-function ConvertTo-AvmNormalizedModuleToken {
-    [CmdletBinding()]
-    [OutputType([string])]
-    param ([AllowEmptyString()] [string] $Token)
-    if (-not $Token) { return '' }
-    $t = $Token.Trim().ToLowerInvariant()
-    $t = $t -replace '[`"''<>\*\(\)\[\]]', '' -replace '\\', '/'
-    $t = $t -replace '^https?://github\.com/azure/bicep-registry-modules/(tree|blob)/[^/]+/', ''
-    $t = $t -replace '^https?://github\.com/azure/terraform-azurerm-', ''
-    $t = $t -replace '^https?://registry\.terraform\.io/modules/azure/', ''
-    $t = $t -replace '^br/public:', '' -replace '^br:mcr\.microsoft\.com/bicep/', ''
-    $t = $t -replace ':[0-9x]+\.[0-9x]+\.[0-9x]+.*$', ''
-    $t = $t -replace '^terraform-azurerm-', ''
-    $t = $t -replace '/(main\.bicep|metadata\.json|readme\.md)$', ''
-    $t = $t -replace '/azurerm(/latest)?$', ''
-    return $t.Trim().TrimEnd('/', '.', ',', ';', ':').Trim()
-}
-
-function Get-AvmModuleLookup {
-    <#
-    .SYNOPSIS
-    Build 'ecosystem|normalized-name' -> list of @{ Root; Via } for all root modules and Bicep child modules.
-    #>
-    [CmdletBinding()]
-    param ([object[]] $Roots, [object[]] $Children = @())
-    $lookup = @{}
-    $add = {
-        param($key, $root, $via)
-        if (-not $lookup.ContainsKey($key)) { $lookup[$key] = [System.Collections.Generic.List[object]]::new() }
-        if (-not ($lookup[$key] | Where-Object { $_.Root -eq $root })) { $lookup[$key].Add([pscustomobject]@{ Root = $root; Via = $via }) }
-    }
-    $bicepRoots = @{}
-    foreach ($r in $Roots) {
-        if ($r.Ecosystem -eq 'terraform') {
-            & $add "terraform|$($r.ModuleName.ToLowerInvariant())" $r 'root'
-            $repoName = ($r.Repository -split '/')[-1].ToLowerInvariant() -replace '^terraform-azurerm-', ''
-            & $add "terraform|$repoName" $r 'root'
-        }
-        else {
-            & $add "bicep|$($r.ModuleName.ToLowerInvariant())" $r 'root'
-            $bicepRoots["$($r.Repository)|$($r.FamilyModule)".ToLowerInvariant()] = $r
-        }
-    }
-    foreach ($c in $Children | Where-Object { $_.ecosystem -eq 'bicep' }) {
-        $root = $bicepRoots["$($c.repository)|$($c.familyModule)".ToLowerInvariant()]
-        if ($root) { & $add "bicep|$($c.modulePath.ToLowerInvariant())" $root 'child' }
-    }
-    return $lookup
-}
-
-function Get-AvmIssueModuleCandidate {
-    [CmdletBinding()]
-    param ([Parameter(Mandatory)] [object] $Issue)
-    $title = [string]$Issue.title
-    $body = [string]$Issue.body
-    $raw = [System.Collections.Generic.List[string]]::new()
-    foreach ($m in [regex]::Matches($title, '`([^`]+)`')) { $raw.Add($m.Groups[1].Value) }
-    if ($body -match '(?is)###\s*Module Name\s*\r?\n\s*([^\r\n]+)') { $raw.Add($Matches[1]) }
-    $text = "$title`n$body"
-    foreach ($m in [regex]::Matches($text, '(?i)https?://\S+')) { $raw.Add($m.Value) }
-    foreach ($m in [regex]::Matches($text, '(?i)avm/(?:res|ptn|utl)/[a-z0-9][a-z0-9\-]*(?:/[a-z0-9][a-z0-9\-]*)*')) { $raw.Add($m.Value) }
-    foreach ($m in [regex]::Matches($text, '(?i)(?:terraform-azurerm-)?avm-(?:res|ptn|utl)-[a-z0-9][a-z0-9\-]*[a-z0-9]')) { $raw.Add($m.Value) }
-    # Title without the template prefix, as a last resort.
-    $raw.Add(($title -replace '(?i)^\s*\[orphaned module\]\s*:\s*', ''))
-    $language = $null
-    if ($body -match '(?is)###\s*Bicep or Terraform\?\s*(Bicep|Terraform)\b') { $language = $Matches[1].ToLowerInvariant() }
-    $seen = [System.Collections.Generic.HashSet[string]]::new()
-    $tokens = foreach ($r in $raw) {
-        $n = ConvertTo-AvmNormalizedModuleToken -Token $r
-        if ($n -and $n -match '^avm[/-]' -and $seen.Add($n)) { $n }
-    }
-    return [pscustomobject]@{ Language = $language; Tokens = @($tokens) }
-}
-
-function Resolve-AvmOrphanIssueModule {
-    <#
-    .SYNOPSIS
-    Match an orphan issue to a root module. Returns @{ Root; MatchedBy; Via } or $null.
-    #>
-    [CmdletBinding()]
-    param ([Parameter(Mandatory)] [object] $Issue, [Parameter(Mandatory)] [hashtable] $Lookup)
-    $cand = Get-AvmIssueModuleCandidate -Issue $Issue
-    foreach ($n in $cand.Tokens) {
-        $shapeEco = if ($n -match '^avm/') { 'bicep' } else { 'terraform' }
-        $keys = [System.Collections.Generic.List[string]]::new()
-        if ($cand.Language -and $cand.Language -ne $shapeEco -and $shapeEco -eq 'bicep') {
-            # Bicep-style name in a Terraform issue: avm/res/network/private-link-service -> avm-res-network-privatelinkservice
-            $seg = $n -split '/'
-            if ($seg.Count -ge 4) { $keys.Add("terraform|avm-$($seg[1])-$($seg[2] -replace '-','')-$($seg[3] -replace '-','')") }
-        }
-        $keys.Add("$shapeEco|$n")
-        if ($n.EndsWith('s')) { $keys.Add("$shapeEco|$($n.Substring(0, $n.Length - 1))") }
-        foreach ($k in $keys) {
-            $hits = $Lookup[$k]
-            if ($hits -and $hits.Count -eq 1) {
-                return [pscustomobject]@{ Root = $hits[0].Root; MatchedBy = $n; Via = $hits[0].Via }
-            }
-        }
-    }
-    return $null
-}
-#endregion
-
 #region Audit
 function New-AvmAuditRow {
     param (
         [object] $Module,
         [string] $Verdict,
         [string[]] $Flags = @(),
-        [object[]] $OwnerDetails = @(),
-        [int[]] $Issues = @(),
-        [string] $Notes = ''
+        [object[]] $OwnerDetails = @()
     )
     $inactive = @($OwnerDetails | Where-Object { -not $_.IsActive })
     $active = @($OwnerDetails | Where-Object { $_.IsActive })
@@ -420,57 +306,25 @@ function New-AvmAuditRow {
         InactiveOwners   = @($inactive | ForEach-Object Handle)
         NotInTeamOwners  = @($OwnerDetails | Where-Object { $_.Status -eq 'ActiveNotInTeam' } | ForEach-Object Handle)
         ExemptOwners     = @($OwnerDetails | Where-Object { $_.Status -eq 'Exempt' } | ForEach-Object Handle)
-        OpenOrphanIssues = @($Issues)
         Module           = $Module
-        Notes            = $Notes
     }
 }
 
 function Get-AvmAuditResult {
     <#
     .SYNOPSIS
-    Pure classification of root modules and orphan issues. All external data is passed in.
-    .PARAMETER LiveOwnersProvider
-    Scriptblock (module) returning the owners array from the live root metadata.json, used to confirm
-    'OrphanIssueCanClose' candidates.
+    Pure classification of root modules. All external data is passed in.
     #>
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)] [object[]] $Roots,
-        [object[]] $Children = @(),
         [Parameter(Mandatory)] [hashtable] $OwnerStatus,
-        [object[]] $OpenIssues = @(),
         [string[]] $ModuleFilter,
         [string[]] $Ecosystem,
-        [string[]] $ModuleType,
-        [scriptblock] $LiveOwnersProvider
+        [string[]] $ModuleType
     )
     $scope = @{ Filter = $ModuleFilter; Ecosystem = $Ecosystem; ModuleType = $ModuleType }
-    $filtered = $ModuleFilter -or ($Ecosystem -and @('bicep', 'terraform' | Where-Object { $_ -notin $Ecosystem })) -or ($ModuleType -and @('resource', 'pattern', 'utility' | Where-Object { $_ -notin $ModuleType }))
-    $lookup = Get-AvmModuleLookup -Roots $Roots -Children $Children
-    $issuesByModule = @{}
     $rows = [System.Collections.Generic.List[object]]::new()
-    $hygiene = [System.Collections.Generic.List[object]]::new()
-
-    foreach ($issue in $OpenIssues | Sort-Object -Property number) {
-        $match = Resolve-AvmOrphanIssueModule -Issue $issue -Lookup $lookup
-        if (-not $match) {
-            if (-not $filtered) {
-                $pseudo = [pscustomobject]@{ ModuleStatus = 'Unknown'; Ecosystem = ''; ModuleType = ''; ModuleName = [string]$issue.title; Repository = ''; RepoURL = ''; MetadataPath = ''; ChildModuleCount = 0 }
-                $hygiene.Add((New-AvmAuditRow -Module $pseudo -Verdict 'IssueHygiene' -Flags 'UnmatchedIssue' -Issues $issue.number -Notes "Issue #$($issue.number) could not be matched to a module in the index."))
-            }
-            continue
-        }
-        $root = $match.Root
-        if (-not (Test-AvmModuleFilter -Module $root @scope)) { continue }
-        if ($root.ModuleStatus -in 'Deprecated', 'Proposed') {
-            $hygiene.Add((New-AvmAuditRow -Module $root -Verdict 'IssueHygiene' -Flags "IssueFor$($root.ModuleStatus)Module" -Issues $issue.number -Notes "Open orphan issue #$($issue.number) relates to a $($root.ModuleStatus.ToLower()) module."))
-            continue
-        }
-        $key = "$($root.Ecosystem)|$($root.ModuleName)"
-        if (-not $issuesByModule.ContainsKey($key)) { $issuesByModule[$key] = [System.Collections.Generic.List[object]]::new() }
-        $issuesByModule[$key].Add([pscustomobject]@{ Number = [int]$issue.number; Via = $match.Via })
-    }
 
     foreach ($m in $Roots | Where-Object { $_.ModuleStatus -in 'Available', 'Orphaned', 'Proposed' }) {
         if (-not (Test-AvmModuleFilter -Module $m @scope)) { continue }
@@ -478,17 +332,7 @@ function Get-AvmAuditResult {
                 $s = $OwnerStatus[$_.Handle]
                 if ($s) { $s } else { [pscustomobject]@{ Handle = $_.Handle; DisplayName = $_.DisplayName; Status = 'Unknown'; InAzureOrg = $null; InAvmTeam = $null; IsActive = $true } }
             })
-        $key = "$($m.Ecosystem)|$($m.ModuleName)"
-        $issueInfo = @(if ($issuesByModule.ContainsKey($key)) { $issuesByModule[$key] })
-        $issueNumbers = @($issueInfo | ForEach-Object Number)
         $flags = [System.Collections.Generic.List[string]]::new()
-        $notes = [System.Collections.Generic.List[string]]::new()
-        if ($issueNumbers.Count -gt 0) { $flags.Add('OrphanIssueOpen') }
-        if ($issueInfo | Where-Object Via -EQ 'child') { $notes.Add('Orphan issue references a child module; mapped to its root module.') }
-        if ($issueNumbers.Count -gt 1) {
-            $flags.Add('DuplicateOrphanIssues')
-            $hygiene.Add((New-AvmAuditRow -Module $m -Verdict 'IssueHygiene' -Flags 'DuplicateOrphanIssues' -Issues $issueNumbers -Notes "Multiple open orphan issues for the same module: $(($issueNumbers | ForEach-Object { "#$_" }) -join ', ')."))
-        }
         $active = @($details | Where-Object IsActive)
         $inactive = @($details | Where-Object { -not $_.IsActive })
         $notInTeam = @($details | Where-Object Status -EQ 'ActiveNotInTeam')
@@ -498,11 +342,8 @@ function Get-AvmAuditResult {
             if ($m.ModuleStatus -eq 'Proposed') {
                 $verdict = 'OK'; $flags.Add('NoOwners')
             }
-            elseif ($issueNumbers.Count -eq 0) {
-                $verdict = 'OrphanMissingIssue'
-            }
             else {
-                $verdict = 'OK'; $flags.Add('OrphanTracked')
+                $verdict = 'Orphaned'
             }
         }
         elseif ($active.Count -eq 0) {
@@ -511,37 +352,15 @@ function Get-AvmAuditResult {
         elseif ($inactive.Count -gt 0) {
             $verdict = 'OwnerReduction'
         }
-        elseif ($issueNumbers.Count -gt 0 -and $m.ModuleStatus -ne 'Proposed') {
-            $allInTeam = -not ($details | Where-Object { $_.Status -notin 'Active', 'TeamOwner' })
-            if (-not $allInTeam) {
-                $verdict = 'OrphanIssueNeedsReview'
-                $notes.Add('Not every owner is an active member of the AVM module contributors team.')
-            }
-            elseif ($m.ModuleStatus -ne 'Available') {
-                $verdict = 'OrphanIssueNeedsReview'
-                $notes.Add("Module status in the index is '$($m.ModuleStatus)'.")
-            }
-            else {
-                $live = @(if ($LiveOwnersProvider) { & $LiveOwnersProvider $m } else { 'unchecked' })
-                if ($live.Count -gt 0) {
-                    $verdict = 'OrphanIssueCanClose'
-                }
-                else {
-                    $verdict = 'OrphanIssueNeedsReview'
-                    $notes.Add('Live root metadata.json has no owners.')
-                }
-            }
-        }
         elseif ($notInTeam.Count -gt 0) {
             $verdict = 'NeedsTeamJoin'
         }
         else {
             $verdict = 'OK'
         }
-        $rows.Add((New-AvmAuditRow -Module $m -Verdict $verdict -Flags $flags -OwnerDetails $details -Issues $issueNumbers -Notes ($notes -join ' ')))
+        $rows.Add((New-AvmAuditRow -Module $m -Verdict $verdict -Flags $flags -OwnerDetails $details))
     }
-    $all = @($rows) + @($hygiene)
-    return @($all | Sort-Object -Property @{ Expression = { if ($_.ModuleStatus -eq 'Proposed') { 1 } else { 0 } } }, Priority, Ecosystem, ModuleName)
+    return @($rows | Sort-Object -Property @{ Expression = { if ($_.ModuleStatus -eq 'Proposed') { 1 } else { 0 } } }, Priority, Ecosystem, ModuleName)
 }
 #endregion
 
@@ -586,12 +405,10 @@ function Export-AvmAuditCsv {
             NotInTeamOwners  = $_.NotInTeamOwners -join '; '
             ExemptOwners     = $_.ExemptOwners -join '; '
             RemainingOwners  = $_.ActiveOwners -join '; '
-            OpenOrphanIssues = ($_.OpenOrphanIssues | ForEach-Object { "#$_" }) -join '; '
             ChildModuleCount = $_.ChildModuleCount
-            Notes            = $_.Notes
         }
     } | Export-Csv -Path $modulesCsv -NoTypeInformation -Encoding utf8 -WhatIf:$false -Confirm:$false
-    $ownerRows = foreach ($r in $Results | Where-Object Verdict -NE 'IssueHygiene') {
+    $ownerRows = foreach ($r in $Results) {
         foreach ($o in $r.OwnerDetails) {
             [pscustomobject]@{
                 Priority         = $r.Priority
@@ -634,10 +451,8 @@ function Format-AvmReportLine {
     if ($ShowVerdict) { $line += "  $($Row.Verdict)" }
     if ($Row.Flags -contains 'NoOwners') { $line += ' (no owners)' }
     if ($Row.InactiveOwners) { $line += "  remove: $(Format-AvmOwnerList ($Row.OwnerDetails | Where-Object { -not $_.IsActive }))" }
-    if ($Row.ActiveOwners -and $Row.Verdict -in 'OwnerReduction', 'OrphanIssueCanClose', 'OrphanIssueNeedsReview') { $line += "  keep: $($Row.ActiveOwners -join ', ')" }
+    if ($Row.ActiveOwners -and $Row.Verdict -eq 'OwnerReduction') { $line += "  keep: $($Row.ActiveOwners -join ', ')" }
     if ($Row.NotInTeamOwners) { $line += "  needs team join: $($Row.NotInTeamOwners -join ', ')" }
-    if ($Row.OpenOrphanIssues) { $line += "  issues: $(($Row.OpenOrphanIssues | ForEach-Object { "#$_" }) -join ', ')" }
-    if ($Row.Notes) { $line += "  ($($Row.Notes))" }
     return $line
 }
 
@@ -652,10 +467,10 @@ function Write-AvmGroupedRow {
 function Write-AvmAuditReport {
     [CmdletBinding()]
     param ([Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Results, [Parameter(Mandatory)] [hashtable] $OwnerStatus, [string] $Source)
-    $colors = @{ WouldOrphan = 'Red'; OrphanMissingIssue = 'Red'; OwnerReduction = 'Yellow'; OrphanIssueCanClose = 'Green'; OrphanIssueNeedsReview = 'Yellow'; NeedsTeamJoin = 'Cyan'; IssueHygiene = 'Magenta'; OK = 'Gray' }
+    $colors = @{ WouldOrphan = 'Red'; OwnerReduction = 'Yellow'; Orphaned = 'Magenta'; NeedsTeamJoin = 'Cyan'; OK = 'Gray' }
     $main = @($Results | Where-Object ModuleStatus -NE 'Proposed')
     $proposed = @($Results | Where-Object ModuleStatus -EQ 'Proposed')
-    $modules = @($Results | Where-Object Verdict -NE 'IssueHygiene')
+    $modules = @($Results)
 
     Write-Host ''
     Write-Host "AVM module owner audit - $(Get-Date -Format 'yyyy-MM-dd HH:mm')" -ForegroundColor White
@@ -690,10 +505,10 @@ function Write-AvmAuditReport {
         Write-AvmGroupedRow -Rows $items
     }
 
-    $teamJoin = @($main | Where-Object { $_.Verdict -ne 'IssueHygiene' } | ForEach-Object { $row = $_; $_.OwnerDetails | Where-Object Status -EQ 'ActiveNotInTeam' | ForEach-Object { [pscustomobject]@{ Owner = $_; Row = $row } } })
+    $teamJoin = @($main | ForEach-Object { $row = $_; $_.OwnerDetails | Where-Object Status -EQ 'ActiveNotInTeam' | ForEach-Object { [pscustomobject]@{ Owner = $_; Row = $row } } })
     if ($teamJoin) {
         Write-Host ''
-        Write-Host "== Owners to contact: active FTEs not in the AVM module contributors team ($(@($teamJoin | ForEach-Object { $_.Owner.Handle } | Select-Object -Unique).Count)) ==" -ForegroundColor $colors.NeedsTeamJoin
+        Write-Host "== Owners to contact: Azure organization members not in the AVM module contributors team ($(@($teamJoin | ForEach-Object { $_.Owner.Handle } | Select-Object -Unique).Count)) ==" -ForegroundColor $colors.NeedsTeamJoin
         Write-Host '   Ask them to join the AVM Module Contributors access package: https://aka.ms/avm/id/access-package/module-contributor' -ForegroundColor DarkGray
         foreach ($g in $teamJoin | Group-Object { $_.Owner.Handle } | Sort-Object Name) {
             $display = $g.Group[0].Owner.DisplayName
@@ -760,7 +575,8 @@ function Get-AvmRemoteFile {
     <#
     .SYNOPSIS
     Read a file on the repository's default branch (or -Ref) with the shared integrity-verified reader.
-    Returns @{ Text; Sha; Owners } or $null when it does not exist. Owners is $null if the JSON cannot be parsed.
+    Returns @{ Text; Sha; Owners } or $null when it does not exist. Owners is $null if the JSON cannot be parsed
+    or has no owners array: missing data is never treated as an empty owners list.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -775,7 +591,7 @@ function Get-AvmRemoteFile {
     $owners = $null
     try {
         $json = $file.Content | ConvertFrom-Json -AsHashtable -Depth 64
-        $owners = if ($json.ContainsKey('owners')) { @($json.owners | Where-Object { $_ }) } else { @() }
+        if ($json.ContainsKey('owners') -and $json.owners -is [System.Collections.IList]) { $owners = @($json.owners | Where-Object { $_ }) }
     }
     catch {
         Write-Verbose "Could not parse $Repository/$Path : $_"
@@ -807,7 +623,6 @@ function Test-AvmMetadataText {
 
 #region Apply helpers
 $script:LabelCache = @{}
-$script:ProjectCache = @{}
 
 function Get-AvmExistingLabel {
     <#
@@ -824,100 +639,6 @@ function Get-AvmExistingLabel {
     $existing = @($Name | Where-Object { $script:LabelCache[$Repository].Contains($_) })
     foreach ($missing in $Name | Where-Object { $_ -notin $existing }) { Write-AvmAuditLog "Label '$missing' does not exist in $Repository; skipped." -Warn }
     return $existing
-}
-
-function New-AvmOrphanIssueBody {
-    [CmdletBinding()]
-    [OutputType([string])]
-    param ([Parameter(Mandatory)] [object] $Row, [Parameter(Mandatory)] [string] $Details)
-    $language = if ($Row.Ecosystem -eq 'terraform') { 'Terraform' } else { 'Bicep' }
-    $classification = switch ($Row.ModuleType) { 'pattern' { 'Pattern Module' } 'utility' { 'Utility Module' } default { 'Resource Module' } }
-    return @"
-### Bicep or Terraform?
-
-$language
-
-### Module Classification?
-
-$classification
-
-### Module Name
-
-$($Row.ModuleName)
-
-### Module Details
-
-$Details
-
-### Do you want to be the new owner of this module?
-
-No
-
-### Newly proposed Module Owner's GitHub Username (handle)
-
-_No response_
-
-### (Optional) Newly proposed Secondary Module Owner's GitHub Username (handle)
-
-_No response_
-"@
-}
-
-function Get-AvmOrphanIssueDetail {
-    param ([object] $Row, [string[]] $RemovedOwners, [string] $Organization = 'Azure')
-    $stamp = Get-Date -Format 'yyyy-MM-dd'
-    $intro = "Raised automatically on $stamp by the AVM module owner audit ($script:ToolSource)."
-    if ($RemovedOwners) {
-        $list = ($Row.OwnerDetails | Where-Object { $_.Handle -in $RemovedOwners } | ForEach-Object {
-                $why = if ($_.Status -eq 'AccountNotFound') { 'GitHub account not found' } else { "not a member of the ``$Organization`` GitHub organization" }
-                "- ``$($_.Handle)`` ($why)"
-            }) -join "`n"
-        return "$intro`n`nNone of the module's listed owners is still an active Microsoft FTE (membership of the ``$Organization`` GitHub organization is required for AVM module owners). The following owners are being removed from the module's root ``metadata.json``, which leaves the module without owners:`n`n$list"
-    }
-    return "$intro`n`nThe module's root ``metadata.json`` has no owners and no open orphaned module issue was found."
-}
-
-function Add-AvmIssueToProject {
-    [CmdletBinding()]
-    param ([Parameter(Mandatory)] [string] $IssueUrl, [Parameter(Mandatory)] [int] $ProjectNumber, [Parameter(Mandatory)] [string] $StatusName, [string] $Organization = 'Azure')
-    if (-not $script:ProjectCache.ContainsKey($ProjectNumber)) {
-        $view = Invoke-AvmOwnerAuditGh -Arguments @('project', 'view', "$ProjectNumber", '--owner', $Organization, '--format', 'json')
-        $fields = Invoke-AvmOwnerAuditGh -Arguments @('project', 'field-list', "$ProjectNumber", '--owner', $Organization, '--format', 'json', '--limit', '100')
-        if (-not ($view.Success -and $fields.Success)) { throw "Unable to read project $ProjectNumber : $($view.Error) $($fields.Error)" }
-        $script:ProjectCache[$ProjectNumber] = @{ Id = ($view.Output | ConvertFrom-Json).id; Fields = ($fields.Output | ConvertFrom-Json).fields }
-    }
-    $project = $script:ProjectCache[$ProjectNumber]
-    $add = Invoke-AvmOwnerAuditGh -Arguments @('project', 'item-add', "$ProjectNumber", '--owner', $Organization, '--url', $IssueUrl, '--format', 'json')
-    if (-not $add.Success) { throw "Unable to add $IssueUrl to project $ProjectNumber : $($add.Error)" }
-    $itemId = ($add.Output | ConvertFrom-Json).id
-    $field = $project.Fields | Where-Object { $_.name -eq 'Status' } | Select-Object -First 1
-    $option = $field.options | Where-Object { $_.name -eq $StatusName } | Select-Object -First 1
-    if (-not $option) { Write-AvmAuditLog "Project $ProjectNumber has no Status option '$StatusName'; item added without status." -Warn; return }
-    $edit = Invoke-AvmOwnerAuditGh -Arguments @('project', 'item-edit', '--id', $itemId, '--project-id', $project.Id, '--field-id', $field.id, '--single-select-option-id', $option.id)
-    if (-not $edit.Success) { throw "Unable to set Status '$StatusName' on project $ProjectNumber item: $($edit.Error)" }
-}
-
-function New-AvmOrphanIssue {
-    [CmdletBinding()]
-    param ([Parameter(Mandatory)] [object] $Row, [Parameter(Mandatory)] [string] $Repository, [string[]] $RemovedOwners, [switch] $SkipProjects, [string] $Organization = 'Azure')
-    $body = New-AvmOrphanIssueBody -Row $Row -Details (Get-AvmOrphanIssueDetail -Row $Row -RemovedOwners $RemovedOwners -Organization $Organization)
-    $payload = @{
-        title  = "[Orphaned Module]: ``$($Row.ModuleName)``"
-        body   = $body
-        labels = @(Get-AvmExistingLabel -Repository $Repository -Name $script:OrphanLabels)
-    }
-    $issue = Invoke-AvmOwnerAuditGhApi -Endpoint "repos/$Repository/issues" -Method POST -Body $payload
-    Write-AvmAuditLog "Created orphan issue $Repository#$($issue.number) for $($Row.ModuleName): $($issue.html_url)"
-    if ($SkipProjects) {
-        Write-AvmAuditLog "Project assignment skipped for $($issue.html_url) (issue repository override)."
-    }
-    else {
-        foreach ($p in $script:IssueProjects) {
-            try { Add-AvmIssueToProject -IssueUrl $issue.html_url -ProjectNumber $p.Number -StatusName $p.Status -Organization $Organization }
-            catch { Write-AvmAuditLog "Failed to add $($issue.html_url) to project $($p.Number): $_" -Warn }
-        }
-    }
-    return [pscustomobject]@{ Number = [int]$issue.number; Url = $issue.html_url }
 }
 
 function Get-AvmOpenAuditPullRequest {
@@ -942,12 +663,20 @@ function New-AvmAuditBranch {
 }
 
 function Set-AvmRemoteFile {
+    <#
+    .SYNOPSIS
+    Write a file on the audit branch. With -ExpectedSha, skip the write unless the file on the branch still has the
+    blob SHA of the live read the new text was built from. Returns $true when written, $false when skipped.
+    #>
     [CmdletBinding()]
-    param ([string] $Repository, [string] $Path, [string] $Branch, [string] $Text, [string] $Message)
+    [OutputType([bool])]
+    param ([string] $Repository, [string] $Path, [string] $Branch, [string] $Text, [string] $Message, [string] $ExpectedSha)
     $existing = Invoke-AvmOwnerAuditGhApi -Endpoint "repos/$Repository/contents/$Path`?ref=$([uri]::EscapeDataString($Branch))" -AllowStatus 404
+    if ($ExpectedSha -and (-not $existing -or $existing.sha -cne $ExpectedSha)) { return $false }
     $body = @{ message = $Message; branch = $Branch; content = [Convert]::ToBase64String([System.Text.UTF8Encoding]::new($false).GetBytes($Text)) }
     if ($existing) { $body.sha = $existing.sha }
     Invoke-AvmOwnerAuditGhApi -Endpoint "repos/$Repository/contents/$Path" -Method PUT -Body $body | Out-Null
+    return $true
 }
 
 function New-AvmPullRequestBody {
@@ -958,17 +687,17 @@ function New-AvmPullRequestBody {
     $sb = [System.Text.StringBuilder]::new()
     [void]$sb.AppendLine('## Description').AppendLine()
     [void]$sb.AppendLine("Automated [AVM](https://aka.ms/avm) module owner audit ($script:ToolSource).").AppendLine()
-    [void]$sb.AppendLine("The owners below are no longer members of the ``$Organization`` GitHub organization (required for AVM module owners, who must be Microsoft FTEs), or their GitHub account no longer exists. They are removed from the module's root ``metadata.json``.").AppendLine()
+    [void]$sb.AppendLine("The owners below are not members of the ``$Organization`` GitHub organization, or their GitHub account no longer exists. AVM uses membership of the organization as the audit signal that an owner is still an active Microsoft FTE. The signal is not proof of FTE status. These owners are removed from the module's root ``metadata.json``.").AppendLine()
     $orphans = @($Changes | Where-Object Orphan)
     $reductions = @($Changes | Where-Object { -not $_.Orphan })
     if ($orphans) {
-        [void]$sb.AppendLine('### Modules becoming orphaned (no active owners remain)').AppendLine()
-        [void]$sb.AppendLine('| Module | Removed owner(s) | Orphan issue |').AppendLine('| --- | --- | --- |')
-        foreach ($c in $orphans) { [void]$sb.AppendLine("| ``$($c.Row.ModuleName)`` | $(& $mention $c.Removed) | $(if ($c.IssueRef) { $c.IssueRef } else { 'n/a' }) |") }
+        [void]$sb.AppendLine('### Modules becoming orphaned (no owners remain)').AppendLine()
+        [void]$sb.AppendLine('| Module | Removed owner(s) |').AppendLine('| --- | --- |')
+        foreach ($c in $orphans) { [void]$sb.AppendLine("| ``$($c.Row.ModuleName)`` | $(& $mention $c.Removed) |") }
         [void]$sb.AppendLine()
     }
     if ($reductions) {
-        [void]$sb.AppendLine('### Owner reductions (at least one active owner remains)').AppendLine()
+        [void]$sb.AppendLine('### Owner reductions (at least one owner remains)').AppendLine()
         [void]$sb.AppendLine('| Module | Removed owner(s) | Remaining owner(s) |').AppendLine('| --- | --- | --- |')
         foreach ($c in $reductions) {
             $keep = (@($c.Remaining) | ForEach-Object { '`' + $_ + '`' }) -join ', '
@@ -1002,44 +731,6 @@ function New-AvmAuditPullRequest {
     }
     return $pr
 }
-
-function Get-AvmClosingRemark {
-    param ([string[]] $Owners, [string] $IssueRepository = 'Azure/Azure-Verified-Modules')
-    $template = $null
-    try {
-        $file = Get-AvmRepositoryFileAtRef -Repository $IssueRepository -Path $script:ClosingRemarksPath -Ref (Get-AvmDefaultBranch -Repository $IssueRepository) -AllowMissing
-        if ($file) {
-            $template = $file.Content
-        }
-    }
-    catch {
-        Write-Verbose "Falling back to built-in closing remarks: $_"
-    }
-    if (-not $template) {
-        $template = @'
-- [x] Module Contributors access package approved for all incoming module owners.
-- [x] Root metadata ownership change approved by either metadata code-owner team, merged, and linked to this issue through the [metadata review process](https://azure.github.io/Azure-Verified-Modules/contributing/module-metadata/).
-
-The module index is regenerated automatically every four hours, so the ownership change should appear shortly.
-
-Thank you for your work @replace_with_author! I'm closing this issue now.
-'@
-    }
-    return $template.Replace('@replace_with_author', ((@($Owners) | ForEach-Object { "@$_" }) -join ', '))
-}
-
-function Close-AvmOrphanIssue {
-    [CmdletBinding()]
-    param ([string] $Repository, [int] $Number, [string[]] $Owners)
-    foreach ($l in $script:OrphanLabels | Where-Object { $_ -ne 'Needs: Triage :mag:' }) {
-        Invoke-AvmOwnerAuditGhApi -Endpoint "repos/$Repository/issues/$Number/labels/$([uri]::EscapeDataString($l))" -Method DELETE -AllowStatus 404 | Out-Null
-    }
-    $add = @(Get-AvmExistingLabel -Repository $Repository -Name $script:AvailableLabels)
-    if ($add) { Invoke-AvmOwnerAuditGhApi -Endpoint "repos/$Repository/issues/$Number/labels" -Method POST -Body @{ labels = $add } | Out-Null }
-    Invoke-AvmOwnerAuditGhApi -Endpoint "repos/$Repository/issues/$Number/comments" -Method POST -Body @{ body = (Get-AvmClosingRemark -Owners $Owners -IssueRepository $Repository) } | Out-Null
-    Invoke-AvmOwnerAuditGhApi -Endpoint "repos/$Repository/issues/$Number" -Method PATCH -Body @{ state = 'closed'; state_reason = 'completed' } | Out-Null
-    Write-AvmAuditLog "Closed orphan issue $Repository#$Number."
-}
 #endregion
 
 #region Apply orchestration
@@ -1055,25 +746,20 @@ function Invoke-AvmAuditApply {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Results,
         [Parameter(Mandatory)] [System.Management.Automation.PSCmdlet] $Cmdlet,
         [string] $Organization = 'Azure',
-        [string] $IssueRepository = 'Azure/Azure-Verified-Modules',
-        [string] $IssueRepoOverride,
         [string] $TargetRepoOverride,
         [int] $MaxChanges = [int]::MaxValue,
-        [switch] $CloseResolvedIssues,
         [switch] $Force
     )
     $approve = {
         param($target, $action)
         $Cmdlet.ShouldProcess($target, $action) -and ($Force -or $Cmdlet.ShouldContinue("$action ($target)", 'AVM module owner audit'))
     }
-    $issueRepo = if ($IssueRepoOverride) { $IssueRepoOverride } else { $IssueRepository }
-    $skipProjects = [bool]$IssueRepoOverride
     $changes = 0
     $summary = [System.Collections.Generic.List[object]]::new()
     $note = { param($action, $target, $result, $url) $summary.Add([pscustomobject]@{ Action = $action; Target = $target; Result = $result; Url = $url }) }
     $main = @($Results | Where-Object { $_.ModuleStatus -ne 'Proposed' })
 
-    # 1. Remove inactive owners: one PR per repository (Bicep batch PR, one PR per Terraform module repo).
+    # Remove inactive owners: one PR per repository (Bicep batch PR, one PR per Terraform module repo).
     $edits = @($main | Where-Object { $_.Verdict -in 'WouldOrphan', 'OwnerReduction' -and $_.ModuleStatus -eq 'Available' })
     foreach ($g in $edits | Group-Object Repository | Sort-Object { ($_.Group | Measure-Object Priority -Minimum).Minimum }, Name) {
         if ($changes -ge $MaxChanges) { break }
@@ -1089,11 +775,14 @@ function Invoke-AvmAuditApply {
         foreach ($row in $g.Group | Sort-Object Priority, ModuleName) {
             if ($changes -ge $MaxChanges) { break }
             $action = "Remove inactive owner(s) [$($row.InactiveOwners -join ', ')] from root metadata.json in $targetRepo"
-            if ($row.Verdict -eq 'WouldOrphan') { $action += ' and raise an orphaned module issue' }
             if (-not (& $approve "$($row.Ecosystem) module $($row.ModuleName)" $action)) { continue }
             try {
                 $live = Get-AvmRemoteFile -Repository $sourceRepo -Path $row.MetadataPath
-                if (-not $live -or $null -eq $live.Owners) { Write-AvmAuditLog "No readable root metadata.json for $($row.ModuleName) at $sourceRepo/$($row.MetadataPath); skipped." -Warn; continue }
+                if (-not $live -or $null -eq $live.Owners) {
+                    Write-AvmAuditLog "No readable owners array in root metadata.json for $($row.ModuleName) at $sourceRepo/$($row.MetadataPath); skipped." -Warn
+                    & $note 'MetadataEdit' $row.ModuleName 'Skipped - live owners unreadable' ''
+                    continue
+                }
                 $removeSet = [System.Collections.Generic.HashSet[string]]::new([string[]]$row.InactiveOwners, [System.StringComparer]::OrdinalIgnoreCase)
                 $removed = @($live.Owners | Where-Object { $removeSet.Contains($_) })
                 if (-not $removed) { Write-AvmAuditLog "$($row.ModuleName): inactive owners already removed in live metadata.json; skipped."; & $note 'MetadataEdit' $row.ModuleName 'Skipped - already up to date' ''; continue }
@@ -1102,7 +791,7 @@ function Invoke-AvmAuditApply {
                 $validation = Test-AvmMetadataText -Text $newText -Ecosystem $row.Ecosystem -ModuleType $row.ModuleType
                 if ($validation) { Write-AvmAuditLog "$($row.ModuleName): Avm.Authoring validation failed, skipped. $validation" -Warn; & $note 'MetadataEdit' $row.ModuleName 'Failed - validation' ''; continue }
                 $targetPath = if ($TargetRepoOverride -and $row.Ecosystem -eq 'terraform') { "terraform/$(($sourceRepo -split '/')[-1])/metadata.json" } else { $row.MetadataPath }
-                $pending.Add([pscustomobject]@{ Row = $row; NewText = $newText; TargetPath = $targetPath; Removed = $removed; Remaining = $remaining; Orphan = ($remaining.Count -eq 0); IssueNumber = $null; IssueRef = $null })
+                $pending.Add([pscustomobject]@{ Row = $row; NewText = $newText; TargetPath = $targetPath; Removed = $removed; Remaining = $remaining; Orphan = ($remaining.Count -eq 0); ExpectedSha = $(if ($TargetRepoOverride) { $null } else { $live.Sha }) })
                 $changes++
             }
             catch {
@@ -1112,82 +801,30 @@ function Invoke-AvmAuditApply {
         }
         if ($pending.Count -eq 0) { continue }
 
-        foreach ($c in $pending | Where-Object Orphan) {
-            $existing = @($c.Row.OpenOrphanIssues) | Select-Object -First 1
-            if ($existing -and -not $IssueRepoOverride) {
-                $c.IssueNumber = $existing; $c.IssueRef = "$IssueRepository#$existing"
-                Write-AvmAuditLog "Reusing open orphan issue $($c.IssueRef) for $($c.Row.ModuleName)."
-                & $note 'OrphanIssue' $c.Row.ModuleName 'Reused existing' "https://github.com/$IssueRepository/issues/$existing"
-                continue
-            }
-            try {
-                $issue = New-AvmOrphanIssue -Row $c.Row -Repository $issueRepo -RemovedOwners $c.Removed -SkipProjects:$skipProjects -Organization $Organization
-                $c.IssueNumber = $issue.Number; $c.IssueRef = "$issueRepo#$($issue.Number)"
-                & $note 'OrphanIssue' $c.Row.ModuleName 'Created' $issue.Url
-            }
-            catch {
-                Write-AvmAuditLog "Failed to create orphan issue for $($c.Row.ModuleName): $_" -Warn
-                & $note 'OrphanIssue' $c.Row.ModuleName "Failed - $_" ''
-            }
-        }
-
         try {
             $branch = New-AvmAuditBranch -Repository $targetRepo
+            $written = [System.Collections.Generic.List[object]]::new()
             foreach ($c in $pending) {
-                Set-AvmRemoteFile -Repository $targetRepo -Path $c.TargetPath -Branch $branch.Name -Text $c.NewText -Message "chore(metadata): remove inactive owners from $($c.Row.ModuleName) [AVM owner audit]"
+                $message = "chore(metadata): remove inactive owners from $($c.Row.ModuleName) [AVM owner audit]"
+                if (Set-AvmRemoteFile -Repository $targetRepo -Path $c.TargetPath -Branch $branch.Name -Text $c.NewText -Message $message -ExpectedSha $c.ExpectedSha) {
+                    $written.Add($c)
+                }
+                else {
+                    Write-AvmAuditLog "$($c.Row.ModuleName): metadata.json changed after it was read; skipped." -Warn
+                    & $note 'MetadataEdit' $c.Row.ModuleName 'Skipped - metadata.json changed since it was read' ''
+                }
             }
-            $pr = New-AvmAuditPullRequest -Repository $targetRepo -Branch $branch -Changes $pending -Organization $Organization
-            & $note 'MetadataPR' $sourceRepo "Opened ($($pending.Count) module(s))" $pr.html_url
-            foreach ($c in $pending | Where-Object IssueNumber) {
-                $repoOfIssue = ($c.IssueRef -split '#')[0]
-                try { Invoke-AvmOwnerAuditGhApi -Endpoint "repos/$repoOfIssue/issues/$($c.IssueNumber)/comments" -Method POST -Body @{ body = "Metadata pull request removing the inactive owner(s): $($pr.html_url)" } | Out-Null }
-                catch { Write-AvmAuditLog "Failed to comment on $($c.IssueRef): $_" -Warn }
+            if ($written.Count -eq 0) {
+                try { Invoke-AvmOwnerAuditGhApi -Endpoint "repos/$targetRepo/git/refs/heads/$($branch.Name)" -Method DELETE | Out-Null }
+                catch { Write-AvmAuditLog "Failed to delete unused branch $($branch.Name) in $targetRepo : $_" -Warn }
+                continue
             }
+            $pr = New-AvmAuditPullRequest -Repository $targetRepo -Branch $branch -Changes $written -Organization $Organization
+            & $note 'MetadataPR' $sourceRepo "Opened ($($written.Count) module(s))" $pr.html_url
         }
         catch {
             Write-AvmAuditLog "Failed to open PR for $sourceRepo : $_" -Warn
             & $note 'MetadataPR' $sourceRepo "Failed - $_" ''
-        }
-    }
-
-    # 2. Orphaned modules without an open orphan issue.
-    foreach ($row in $main | Where-Object Verdict -EQ 'OrphanMissingIssue') {
-        if ($changes -ge $MaxChanges) { break }
-        if (-not (& $approve "$($row.Ecosystem) module $($row.ModuleName)" "Create orphaned module issue in $issueRepo")) { continue }
-        try {
-            $live = Get-AvmRemoteFile -Repository $row.Repository -Path $row.MetadataPath
-            if ($live -and @($live.Owners).Count -gt 0) {
-                Write-AvmAuditLog "$($row.ModuleName): live metadata.json has owners again ($($live.Owners -join ', ')); no issue created."
-                & $note 'OrphanIssue' $row.ModuleName 'Skipped - owners present in live metadata' ''
-                continue
-            }
-            $issue = New-AvmOrphanIssue -Row $row -Repository $issueRepo -SkipProjects:$skipProjects -Organization $Organization
-            & $note 'OrphanIssue' $row.ModuleName 'Created' $issue.Url
-            $changes++
-        }
-        catch {
-            Write-AvmAuditLog "Failed to create orphan issue for $($row.ModuleName): $_" -Warn
-            & $note 'OrphanIssue' $row.ModuleName "Failed - $_" ''
-        }
-    }
-
-    # 3. Close orphan issues for modules that are owned again (opt-in).
-    if ($CloseResolvedIssues) {
-        foreach ($row in $main | Where-Object Verdict -EQ 'OrphanIssueCanClose') {
-            foreach ($n in $row.OpenOrphanIssues) {
-                if ($changes -ge $MaxChanges) { break }
-                if ($IssueRepoOverride) { Write-AvmAuditLog "Not closing $IssueRepository#$n (issue repository override in use)." -Warn; continue }
-                if (-not (& $approve "$IssueRepository#$n ($($row.ModuleName))" "Close orphan issue; module is owned by $($row.ActiveOwners -join ', ')")) { continue }
-                try {
-                    Close-AvmOrphanIssue -Repository $IssueRepository -Number $n -Owners $row.ActiveOwners
-                    & $note 'CloseIssue' $row.ModuleName 'Closed' "https://github.com/$IssueRepository/issues/$n"
-                    $changes++
-                }
-                catch {
-                    Write-AvmAuditLog "Failed to close $IssueRepository#$n : $_" -Warn
-                    & $note 'CloseIssue' $row.ModuleName "Failed - $_" "https://github.com/$IssueRepository/issues/$n"
-                }
-            }
         }
     }
     return $summary.ToArray()
@@ -1197,10 +834,7 @@ function Write-AvmDryRunPlan {
     param ([object[]] $Results)
     foreach ($r in $Results | Where-Object { $_.ModuleStatus -ne 'Proposed' }) {
         switch ($r.Verdict) {
-            'WouldOrphan' { Write-AvmAuditLog "WOULD remove [$($r.InactiveOwners -join ', ')] from $($r.Repository)/$($r.MetadataPath) and raise/reuse an orphan issue." }
-            'OwnerReduction' { Write-AvmAuditLog "WOULD remove [$($r.InactiveOwners -join ', ')] from $($r.Repository)/$($r.MetadataPath)." }
-            'OrphanMissingIssue' { Write-AvmAuditLog "WOULD create an orphan issue for $($r.ModuleName)." }
-            'OrphanIssueCanClose' { Write-AvmAuditLog "WOULD close orphan issue(s) $(($r.OpenOrphanIssues | ForEach-Object { "#$_" }) -join ', ') for $($r.ModuleName) (with -CloseResolvedIssues)." }
+            { $_ -in 'WouldOrphan', 'OwnerReduction' } { Write-AvmAuditLog "WOULD remove [$($r.InactiveOwners -join ', ')] from $($r.Repository)/$($r.MetadataPath)." }
         }
     }
 }
@@ -1220,7 +854,6 @@ function Invoke-AvmModuleOwnerAudit {
         [string] $IndexPath,
         [string] $Organization = 'Azure',
         [string] $ContributorTeam = 'azure-verified-modules-module-contributors',
-        [string] $IssueRepository = 'Azure/Azure-Verified-Modules',
         [string[]] $ExemptHandles = @(),
         [string] $ExemptHandlesPath,
         [string[]] $ModuleFilter,
@@ -1230,12 +863,10 @@ function Invoke-AvmModuleOwnerAudit {
         [string[]] $ModuleType = @('resource', 'pattern', 'utility'),
         [string] $OutputPath = (Join-Path ([System.IO.Path]::GetTempPath()) 'avm-owner-audit'),
         [switch] $Apply,
-        [switch] $CloseResolvedIssues,
         [switch] $Force,
         [ValidateRange(1, [int]::MaxValue)]
         [int] $MaxChanges = [int]::MaxValue,
         [string] $TargetRepoOverride,
-        [string] $IssueRepoOverride,
         [version] $MinimumAvmAuthoringVersion = '0.20.0',
         [switch] $PassThru
     )
@@ -1244,13 +875,6 @@ function Invoke-AvmModuleOwnerAudit {
         $ErrorActionPreference = 'Stop'
     }
     process {
-        if ([bool]$TargetRepoOverride -ne [bool]$IssueRepoOverride) {
-            throw [System.ArgumentException]::new('-TargetRepoOverride and -IssueRepoOverride must be used together.')
-        }
-        if ($CloseResolvedIssues -and -not $Apply) {
-            Write-Warning '-CloseResolvedIssues has no effect without -Apply.'
-        }
-
         New-Item -ItemType Directory -Path $OutputPath -Force -WhatIf:$false -Confirm:$false | Out-Null
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
         $script:LogFile = Join-Path $OutputPath "avm-owner-audit-$stamp.log"
@@ -1273,7 +897,7 @@ function Invoke-AvmModuleOwnerAudit {
             $headers = Invoke-AvmOwnerAuditGh -Arguments @('api', '--hostname', 'github.com', 'user', '--include')
             if ($headers.Output -match '(?im)^X-Oauth-Scopes:\s*(.*)$') {
                 $scopes = $Matches[1].Split(',').Trim()
-                $missing = @('repo', 'read:org', 'project' | Where-Object { $_ -notin $scopes -and -not ($_ -eq 'read:org' -and 'admin:org' -in $scopes) })
+                $missing = @('repo', 'read:org' | Where-Object { $_ -notin $scopes -and -not ($_ -eq 'read:org' -and 'admin:org' -in $scopes) })
                 if ($missing) {
                     throw [System.InvalidOperationException]::new("gh token is missing scope(s): $($missing -join ', '). Run: gh auth refresh -s $($missing -join ',')")
                 }
@@ -1293,18 +917,8 @@ function Invoke-AvmModuleOwnerAudit {
         Write-Host "Checking $(@($owners | ForEach-Object Handle | Sort-Object -Unique).Count) unique owners across $($inScope.Count) root modules..." -ForegroundColor DarkGray
         $ownerStatus = Get-AvmOwnerStatus -Owners $owners -Organization $Organization -Team $ContributorTeam -Exempt $exempt
 
-        Write-Host 'Reading open orphaned module issues...' -ForegroundColor DarkGray
-        $labelQuery = [uri]::EscapeDataString($script:OrphanLabels[0])
-        $openIssues = @(Invoke-AvmOwnerAuditGhApi -Endpoint "repos/$IssueRepository/issues?state=open&labels=$labelQuery&per_page=100" -Paginate |
-                Where-Object { -not $_.PSObject.Properties['pull_request'] })
-
-        $liveOwners = {
-            param($m)
-            $f = Get-AvmRemoteFile -Repository $m.Repository -Path $m.MetadataPath
-            if ($f -and $null -ne $f.Owners) { @($f.Owners) } else { @() }
-        }
-        $results = @(Get-AvmAuditResult -Roots $flat.Roots -Children $flat.Children -OwnerStatus $ownerStatus -OpenIssues $openIssues `
-                -ModuleFilter $ModuleFilter -Ecosystem $Ecosystem -ModuleType $ModuleType -LiveOwnersProvider $liveOwners)
+        $results = @(Get-AvmAuditResult -Roots $flat.Roots -OwnerStatus $ownerStatus `
+                -ModuleFilter $ModuleFilter -Ecosystem $Ecosystem -ModuleType $ModuleType)
 
         Write-AvmAuditReport -Results $results -OwnerStatus $ownerStatus -Source $(if ($IndexPath) { $IndexPath } else { "$($script:AvmReviewerRoutingCatalogRepository)/$($script:AvmReviewerRoutingCatalogPath)@$($script:AvmReviewerRoutingCatalogRef)" })
         $csv = Export-AvmAuditCsv -Results $results -OutputPath $OutputPath -Stamp $stamp
@@ -1313,15 +927,12 @@ function Invoke-AvmModuleOwnerAudit {
             Write-Host ''
             Write-Host '== Applying changes ==' -ForegroundColor White
             $applyParams = @{
-                Results             = $results
-                Cmdlet              = $PSCmdlet
-                Organization        = $Organization
-                IssueRepository     = $IssueRepository
-                IssueRepoOverride   = $IssueRepoOverride
-                TargetRepoOverride  = $TargetRepoOverride
-                MaxChanges          = $MaxChanges
-                CloseResolvedIssues = $CloseResolvedIssues
-                Force               = ($Force -or $ConfirmPreference -eq 'None')
+                Results            = $results
+                Cmdlet             = $PSCmdlet
+                Organization       = $Organization
+                TargetRepoOverride = $TargetRepoOverride
+                MaxChanges         = $MaxChanges
+                Force              = ($Force -or $ConfirmPreference -eq 'None')
             }
             $summary = @(Invoke-AvmAuditApply @applyParams)
             if ($summary) {
@@ -1334,7 +945,7 @@ function Invoke-AvmModuleOwnerAudit {
         else {
             Write-AvmDryRunPlan -Results $results
             Write-Host ''
-            Write-Host 'Dry run: no changes made. Re-run with -Apply (optionally -WhatIf, -Ecosystem, -ModuleType, -ModuleFilter, -MaxChanges, -CloseResolvedIssues) to remediate.' -ForegroundColor DarkGray
+            Write-Host 'Dry run: no changes made. Re-run with -Apply (optionally -WhatIf, -Ecosystem, -ModuleType, -ModuleFilter, -MaxChanges) to remediate.' -ForegroundColor DarkGray
         }
         Write-Host ''
         Write-Host "Modules CSV: $($csv.ModulesCsv)"
