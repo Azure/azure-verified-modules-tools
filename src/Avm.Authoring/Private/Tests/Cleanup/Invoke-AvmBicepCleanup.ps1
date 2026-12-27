@@ -68,6 +68,9 @@ function Invoke-AvmBicepCleanup {
             throw [AvmConfigurationException]::new('Cleanup state belongs to a different Azure cloud.')
         }
         Assert-AvmBicepAzureIdentity -AzPath $az.Source -SubscriptionId $SubscriptionId -TenantId $TenantId
+        if ($state.Contains('azureLocalConsumer')) {
+            Assert-AvmAzureLocalConsumer -Context $state['azureLocalConsumer'] -ProtectedResourceIds $state['protectedResourceIds']
+        }
         $state['status'] = 'CleanupPending'
         Save-AvmBicepCleanupState -State $state -Path $StatePath -Confirm:$false
         $readiness = Get-AvmBicepPendingDeployment -State $state `

@@ -85,6 +85,16 @@ BeforeAll {
             }
         }
     }
+
+    function Initialize-SharedWorkflowFixture {
+        $directory = Join-Path $script:workingRoot '.github' 'workflows'
+        Remove-Item -LiteralPath (Join-Path $directory 'avm.res.mock.widget.yml')
+        $path = Join-Path $directory 'pr-check.yml'
+        Copy-Item -LiteralPath (Join-Path $script:repoRoot 'tests' 'fixtures' 'bicep-shared-pr-check.yml') -Destination $path
+        [IO.File]::WriteAllText((Join-Path $script:workingRoot '.reserved-test-subscriptions.json'),
+            '{"avm/res/mock/widget":"Azure Local"}')
+        return $path
+    }
 }
 
 AfterAll {
@@ -615,6 +625,64 @@ Describe 'Bicep static convention checks' -Tag 'Component' {
 
         $result = Invoke-AvmCheckConvention -Path $script:modulePath -SkipModuleVersionCheck
         $result.Status | Should -Be 'pass' -Because (@($result.Issues | ForEach-Object Message) -join '; ')
+    }
+
+    It 'validates shared PR routing instead of requiring a retired reserved-module workflow' {
+        $null = Initialize-SharedWorkflowFixture
+        $result = Invoke-AvmCheckConvention -Path $script:modulePath -SkipModuleVersionCheck
+        $result.Status | Should -Be 'pass' -Because (@($result.Issues | ForEach-Object Message) -join '; ')
+
+        [IO.File]::WriteAllText((Join-Path $script:modulePath 'version.json'), '{invalid')
+        $invalid = Invoke-AvmCheckConvention -Path $script:modulePath -SkipModuleVersionCheck
+        $invalid.Issues.Code | Should -Contain 'avm.bicep.version-invalid'
+    }
+
+    It 'rejects incomplete shared workflow wiring: <Case>' -ForEach @(
+        @{ Case = 'missing initializer'; Find = 'id: initialize'; Replacement = 'id: other'; Code = 'avm.bicep.workflow-initializer' }
+        @{ Case = 'discarded required E2E errors'; Find = '${{ steps.initialize.outputs.requiredErrors }}'; Replacement = "'[]'"; Code = 'avm.bicep.workflow-initializer' }
+        @{ Case = 'disabled deployment selection'; Find = '${{ inputs.runE2E && ''true'' || ''false'' }}'; Replacement = "'false'"; Code = 'avm.bicep.workflow-initializer' }
+        @{ Case = 'missing runtime'; Find = '  check:'; Replacement = '  other-check:'; Code = 'avm.bicep.workflow-runtime' }
+        @{ Case = 'hardcoded module'; Find = '${{ matrix.modulePath }}'; Replacement = 'avm/res/mock/other'; Code = 'avm.bicep.workflow-module-path' }
+        @{ Case = 'discarded E2E route'; Find = '${{ matrix.e2eRoute }}'; Replacement = 'none'; Code = 'avm.bicep.workflow-module-path' }
+        @{ Case = 'missing Azure Local routing'; Find = 'id: route'; Replacement = 'id: other-route'; Code = 'avm.bicep.workflow-azure-local-route' }
+        @{ Case = 'discarded routed matrix'; Find = '${{ steps.route.outputs.moduleMatrix || steps.initialize.outputs.moduleMatrix }}'; Replacement = '${{ steps.initialize.outputs.moduleMatrix }}'; Code = 'avm.bicep.workflow-azure-local-route' }
+        @{ Case = 'skipped failure gate'; Find = 'if: always()'; Replacement = 'if: success()'; Code = 'avm.bicep.workflow-gate' }
+        @{ Case = 'fabricated gate results'; Find = '${{ toJSON(needs) }}'; Replacement = "'{}'"; Code = 'avm.bicep.workflow-gate' }
+        @{ Case = 'disabled required E2E gate'; Find = '${{ github.event_name == ''pull_request'' || inputs.runE2E }}'; Replacement = "'false'"; Code = 'avm.bicep.workflow-gate' }
+    ) {
+        $path = Initialize-SharedWorkflowFixture
+        $source = [IO.File]::ReadAllText($path)
+        $source.Contains($Find) | Should -BeTrue
+        [IO.File]::WriteAllText($path, $source.Replace($Find, $Replacement))
+        $result = Invoke-AvmCheckConvention -Path $script:modulePath -SkipModuleVersionCheck
+        $result.Status | Should -Be 'fail'
+        $result.Issues.Code | Should -Contain $Code
+    }
+
+    It 'rejects a malformed or mis-cased shared workflow: <Case>' -ForEach @(
+        @{ Case = 'malformed YAML'; Code = 'avm.bicep.workflow-parse' }
+        @{ Case = 'wrong casing'; Code = 'avm.bicep.workflow-file' }
+    ) {
+        $path = Initialize-SharedWorkflowFixture
+        if ($Case -eq 'malformed YAML') {
+            [IO.File]::WriteAllText($path, 'on: [unterminated')
+        }
+        else {
+            Rename-Item -LiteralPath $path -NewName 'PR-check.yml'
+        }
+        $result = Invoke-AvmCheckConvention -Path $script:modulePath -SkipModuleVersionCheck
+        $result.Status | Should -Be 'fail'
+        $result.Issues.Code | Should -Contain $Code
+    }
+
+    It 'does not let a shared workflow hide an invalid existing per-module workflow' {
+        $directory = Join-Path $script:workingRoot '.github' 'workflows'
+        Copy-Item -LiteralPath (Join-Path $script:repoRoot 'tests' 'fixtures' 'bicep-shared-pr-check.yml') `
+            -Destination (Join-Path $directory 'pr-check.yml')
+        [IO.File]::WriteAllText((Join-Path $directory 'avm.res.mock.widget.yml'), 'on: [unterminated')
+        $result = Invoke-AvmCheckConvention -Path $script:modulePath -SkipModuleVersionCheck
+        $result.Status | Should -Be 'fail'
+        $result.Issues.Code | Should -Contain 'avm.bicep.workflow-parse'
     }
 
     It 'allows an ordinary module without a workflows directory' {

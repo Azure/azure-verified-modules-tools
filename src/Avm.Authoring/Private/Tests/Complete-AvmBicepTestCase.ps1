@@ -57,6 +57,9 @@ function Complete-AvmBicepTestCase {
             throw [AvmConfigurationException]::new('Completion state belongs to a different Azure cloud.')
         }
         Assert-AvmBicepAzureIdentity -AzPath $completionOptions.AzPath -SubscriptionId $SubscriptionId -TenantId $TenantId
+        if ($state.Contains('azureLocalConsumer')) {
+            Assert-AvmAzureLocalConsumer -Context $state['azureLocalConsumer'] -ProtectedResourceIds $state['protectedResourceIds']
+        }
         $issues = [System.Collections.Generic.List[object]]::new()
         $assertions = [System.Collections.Generic.List[object]]::new()
         $posts = [System.Collections.Generic.List[object]]::new()
@@ -119,6 +122,9 @@ function Complete-AvmBicepTestCase {
                     if ($null -ne $deployment) {
                         $post = Invoke-AvmBicepAzureContext -SubscriptionId $SubscriptionId -TenantId $TenantId -ScriptBlock {
                             Assert-AvmBicepAzureIdentity -AzPath $completionOptions.AzPath -SubscriptionId $SubscriptionId -TenantId $TenantId
+                            if ($state.Contains('azureLocalConsumer')) {
+                                Assert-AvmAzureLocalConsumer -Context $state['azureLocalConsumer'] -ProtectedResourceIds $state['protectedResourceIds']
+                            }
                             Invoke-AvmBicepE2ePostHook -Item $Item -ModuleRoot $Item.Case.ModuleRoot `
                                 -SubscriptionId $SubscriptionId.ToString('D') -TenantId $TenantId.ToString('D') `
                                 -ManagementGroupId $case['managementGroupId'] -ResourceGroupName $case['resourceGroupName'] `

@@ -160,6 +160,7 @@ jobs:
             .github/actions/azure-local-environment-lease
             scripts/bicep-workflows
             repository-management/shared
+            ${{ inputs.e2eRoute == 'azure-local' && 'src/Avm.Authoring' || '' }}
       - name: Check selected test and install Azure tools
         id: context
         if: ${{ !fromJSON(inputs.testCase).E2eIgnore }}
@@ -350,6 +351,8 @@ jobs:
           TEST_SUBSCRIPTION_IDS: ${{ vars.VALIDATE_SUBSCRIPTION_IDS || vars.TEST_SUBSCRIPTION_IDS || secrets.VALIDATE_SUBSCRIPTION_IDS || secrets.TEST_SUBSCRIPTION_IDS }}
           VALIDATE_TENANT_ID: ${{ steps.context.outputs.TenantId }}
           HCI_RUN_IDENTITY: ${{ github.repository }}|${{ github.run_id }}
+          HCI_GENERATION: ${{ steps.hci-lease-acquire.outputs.generation }}
+          HCI_LOCK_CONFIG: ${{ vars.AVM_AZURE_LOCAL_ENVIRONMENT_LOCK }}
           AVM_CI_VARIABLES: ${{ toJSON(vars) }}
           AVM_CI_SECRETS: ${{ toJSON(secrets) }}
           AVM_SECRETS_CONTEXT: ${{ secrets.AVM_SECRETS_CONTEXT }}
@@ -370,6 +373,29 @@ jobs:
             -RunIdentity $env:HCI_RUN_IDENTITY -RunnerTempPath $env:RUNNER_TEMP `
             -GitHubVariables $env:AVM_CI_VARIABLES -GitHubSecrets $env:AVM_CI_SECRETS `
             -KeyVaultName $env:CI_KEY_VAULT_NAME
+          $consumer = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'avm-hci-test-context.json') -Raw |
+            ConvertFrom-Json -AsHashtable
+          $lock = ConvertFrom-Json -InputObject $env:HCI_LOCK_CONFIG -AsHashtable
+          $testCase = ConvertFrom-Json -InputObject $env:TEST_CASE -AsHashtable
+          $contextPath = Join-Path $env:RUNNER_TEMP 'avm-azure-local-consumer.json'
+          [ordered]@{
+            schemaVersion = 1
+            storageAccountResourceId = $lock.storageAccountResourceId
+            fixtureResourceGroupId = $lock.fixtureResourceGroupId
+            containerName = $lock.containerName
+            blobName = $lock.blobName
+            subscriptionId = $consumer.SubscriptionId
+            tenantId = $consumer.TenantId
+            ownerHash = $consumer.Owner
+            generation = $env:HCI_GENERATION
+            runIdentity = $env:HCI_RUN_IDENTITY
+            modulePath = $env:MODULE_PATH
+            testPath = $testCase.Path
+            testResourceGroupId = $consumer.TestResourceGroupId
+            imageVersionResourceId = $consumer.ImageVersionResourceId
+            contractHash = $consumer.Tags['avm-contract']
+          } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $contextPath -Encoding utf8NoBOM
+          "AVM_AZURE_LOCAL_CONSUMER_CONTEXT=$contextPath" >> $env:GITHUB_ENV
       - name: Validate (What-If) and deploy test to Azure
         id: deploy
         if: ${{ !fromJSON(inputs.testCase).E2eIgnore && (inputs.e2eRoute != 'azure-local' || steps.hci-consumer.outcome == 'success') }}
@@ -419,6 +445,8 @@ jobs:
             $arguments += '--subscription-cleanup-management-group-id', $env:SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_ID
           }
           if ($env:E2E_ROUTE -ceq 'azure-local') {
+            # Azure Local consumers are subscription-scoped, not CI management-group targets.
+            $arguments += '--management-group-id='
             $data = Get-Content -LiteralPath $env:HCI_DATA_PATH -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable
             if ($data.parameterOverrides -isnot [Collections.IDictionary] -or $data.parameterOverrides.Count -eq 0) {
               throw [InvalidOperationException]::new('The Azure Local consumer did not provide deployment parameter overrides.')

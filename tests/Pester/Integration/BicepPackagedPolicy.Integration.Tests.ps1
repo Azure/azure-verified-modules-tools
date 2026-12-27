@@ -97,6 +97,34 @@ Describe 'Integration: packaged Bicep policy' -Tag Integration {
         $result.Evaluations.Baseline | Should -Contain 'CB.AVM.WAF.Security'
     }
 
+    It 'expands required prepared foundation inputs offline without adding deployment defaults: KubernetesVersion=<KubernetesVersion>' -ForEach @(
+        @{ KubernetesVersion = $false }
+        @{ KubernetesVersion = $true }
+    ) {
+        $sourcePath = Join-Path $script:modulePath 'tests' 'e2e' 'defaults' 'main.test.bicep'
+        $source = [IO.File]::ReadAllText($sourcePath) + @'
+
+param preparedHciEnvironment {
+  customLocationResourceId: string
+  vSwitchName: string
+}
+
+output customLocationResourceId string = preparedHciEnvironment.customLocationResourceId
+output vSwitchName string = preparedHciEnvironment.vSwitchName
+'@
+        if ($KubernetesVersion) {
+            $source = $source.Replace('  vSwitchName: string', "  vSwitchName: string`n  kubernetesVersion: string")
+            $source += "`noutput kubernetesVersion string = preparedHciEnvironment.kubernetesVersion`n"
+        }
+        [IO.File]::WriteAllText($sourcePath, $source)
+        $result = Invoke-AvmCheckPolicy -Path $script:modulePath -SkipModuleVersionCheck
+        $result.Status | Should -Be 'pass' -Because (@($result.Issues | ForEach-Object Message) -join '; ')
+        $result.TestsSelected | Should -Be 2
+        $result.BaselinesExecuted | Should -Be 8
+        @($result.Evaluations | Where-Object { $_.ProcessedRules -gt 0 }).Count | Should -Be 8
+        [IO.File]::ReadAllText($sourcePath) | Should -BeExactly $source
+    }
+
     It 'evaluates scoped defaults and WAF fixtures through the packaged input filters' {
         $e2e = Join-Path $script:modulePath 'tests' 'e2e'
         Rename-Item -LiteralPath (Join-Path $e2e 'defaults') -NewName 'mg.defaults'

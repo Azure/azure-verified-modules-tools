@@ -63,7 +63,8 @@ Describe 'Bicep runtime resource retention' {
         $saved = @{}
         foreach ($name in @(
                 'TOOLS_REF', 'EVENT_NAME', 'REMOVE_DEPLOYMENT', 'ISOLATION_MODE', 'E2E_ROUTE',
-                'HCI_DATA_PATH', 'RUNNER_TEMP'
+                'HCI_DATA_PATH', 'RUNNER_TEMP', 'HCI_GENERATION', 'HCI_LOCK_CONFIG',
+                'HCI_RUN_IDENTITY', 'MODULE_PATH', 'TEST_CASE', 'GITHUB_ENV'
             )) {
             $saved[$name] = [Environment]::GetEnvironmentVariable($name)
         }
@@ -121,7 +122,33 @@ Describe 'Bicep runtime resource retention' {
             & ([scriptblock]::Create($command))
             $script:cliArguments | Should -Contain "--keep-resources=$Keep"
             $script:cliArguments | Should -Contain '--cleanup-state-path'
+            $script:cliArguments | Should -Not -Contain '--management-group-id='
         }
+    }
+
+    It 'binds the Azure Local engine handoff to the acquired lease and initialized consumer' {
+        $env:RUNNER_TEMP = $TestDrive
+        $env:GITHUB_ENV = Join-Path $TestDrive 'env'
+        $env:HCI_GENERATION = 'd' * 32
+        $env:HCI_RUN_IDENTITY = 'Azure/bicep-registry-modules|123'
+        $env:MODULE_PATH = 'avm/res/test/widget'
+        $env:TEST_CASE = '{"Path":"tests/e2e/defaults/main.test.bicep"}'
+        $env:HCI_LOCK_CONFIG = '{"storageAccountResourceId":"storage","fixtureResourceGroupId":"control","containerName":"locks","blobName":"lock"}'
+        @{
+            SubscriptionId = 'subscription'; TenantId = 'tenant'; Owner = 'a' * 64
+            TestResourceGroupId = 'disposable'; ImageVersionResourceId = 'image'
+            Tags = @{ 'avm-contract' = 'c' * 64 }
+        } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $TestDrive 'avm-hci-test-context.json')
+        $initializer = $steps | Where-Object { $_['id'] -ceq 'hci-consumer' }
+        & ([scriptblock]::Create($initializer.run.Substring($initializer.run.IndexOf('$consumer = Get-Content'))))
+        $contextPath = Join-Path $TestDrive 'avm-azure-local-consumer.json'
+        $context = Get-Content -LiteralPath $contextPath -Raw | ConvertFrom-Json -AsHashtable
+        $context.ownerHash | Should -BeExactly ('a' * 64)
+        $context.generation | Should -BeExactly $env:HCI_GENERATION
+        $context.runIdentity | Should -BeExactly $env:HCI_RUN_IDENTITY
+        $context.testPath | Should -BeExactly 'tests/e2e/defaults/main.test.bicep'
+        $context.testResourceGroupId | Should -BeExactly 'disposable'
+        (Get-Content -LiteralPath $env:GITHUB_ENV -Raw).Trim() | Should -BeExactly "AVM_AZURE_LOCAL_CONSUMER_CONTEXT=$contextPath"
     }
 
     It 'converts the Azure Local environment projection to a typed Bicep parameter' {
@@ -156,6 +183,7 @@ Describe 'Bicep runtime resource retention' {
         $document.parameters.preparedHciEnvironment.value.vSwitchName | Should -BeExactly 'vmswitch'
         $script:cliArguments | Should -Contain '--protected-resource-ids'
         $script:cliArguments | Should -Contain '["/subscriptions/fixture/resourceGroups/control"]'
+        $script:cliArguments | Should -Contain '--management-group-id='
     }
 }
 

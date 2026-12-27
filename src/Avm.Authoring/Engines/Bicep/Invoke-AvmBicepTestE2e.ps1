@@ -155,6 +155,10 @@ function Invoke-AvmBicepTestE2e {
     }
     $repoRoot = Get-AvmBicepTestRepositoryRoot -Context $Context
     $registryLayout = $Context.Kind -eq 'bicep-monorepo' -or $repoRoot -cne $Context.Root
+    $azureLocalConsumer = $null
+    if ($null -ne $state -and $state.Contains('azureLocalConsumer')) {
+        $azureLocalConsumer = $state['azureLocalConsumer']
+    }
     $selections = @(
         for ($index = 0; $index -lt $cases.Count; $index++) {
             $selectionOptions = @{
@@ -166,9 +170,41 @@ function Invoke-AvmBicepTestE2e {
                     $repoRoot, $cases[$index].ModuleRoot).Replace('\', '/')
                 $requiredTag = Get-AvmBicepTestSubscriptionTag -RepositoryRoot $repoRoot `
                     -ModulePath $modulePath
-                if ($requiredTag -cne 'General') {
+                $hasConsumerContext = $null -ne $azureLocalConsumer -or
+                ($UseCiInputs -and -not [string]::IsNullOrWhiteSpace($env:AVM_AZURE_LOCAL_CONSUMER_CONTEXT))
+                if ($requiredTag -cne 'General' -and ($requiredTag -cne 'Azure Local' -or -not $hasConsumerContext)) {
                     throw [AvmConfigurationException]::new(
-                        "Native Bicep e2e rejects reserved tag '$requiredTag': protected whole-lifecycle locking is not implemented. No registry fallback is invoked.")
+                        "Native Bicep e2e rejects reserved tag '$requiredTag': a supported, verified whole-lifecycle lease context is required. No registry fallback is invoked.")
+                }
+                if ($requiredTag -ceq 'Azure Local') {
+                    if ($cases.Count -ne 1) {
+                        throw [AvmConfigurationException]::new('A verified Azure Local consumer must select exactly one test case.')
+                    }
+                    if ($null -eq $azureLocalConsumer) {
+                        $azureLocalConsumer = ConvertTo-AvmAzureLocalConsumerContext -Context (
+                            ConvertFrom-AvmStrictJson -Json ([IO.File]::ReadAllText($env:AVM_AZURE_LOCAL_CONSUMER_CONTEXT)))
+                    }
+                    $testPath = [IO.Path]::GetRelativePath($cases[$index].ModuleRoot, $cases[$index].Path).Replace('\', '/')
+                    if ($azureLocalConsumer.modulePath -cne $modulePath -or $azureLocalConsumer.testPath -cne $testPath -or
+                        $azureLocalConsumer.subscriptionId -ine $SubscriptionId -or $azureLocalConsumer.tenantId -ine $TenantId) {
+                        throw [AvmConfigurationException]::new('The Azure Local consumer does not match the selected case, subscription and tenant.')
+                    }
+                    if ($Phase -ne 'Complete') {
+                        $pool = if ($TestSubscriptionIds) { $TestSubscriptionIds } else { $ci.PoolJson }
+                        $reservedSubscriptions = @(ConvertFrom-AvmBicepTestSubscriptionPool -PoolJson $pool |
+                                Where-Object { $_.Tag -ceq 'Azure Local' -and $_.SubscriptionId -ieq $SubscriptionId })
+                        if ($reservedSubscriptions.Count -ne 1) {
+                            throw [AvmConfigurationException]::new('The Azure Local consumer requires its exact subscription in the tagged test pool.')
+                        }
+                    }
+                    $selectionOptions.RepositoryRoot = $repoRoot
+                    $selectionOptions.ModulePath = $modulePath
+                    $selectionOptions.PoolJson = ConvertTo-Json -InputObject @(@{
+                            id = $SubscriptionId; name = 'Azure Local consumer'; tag = 'Azure Local'
+                        }) -Compress
+                }
+                elseif ($null -ne $azureLocalConsumer) {
+                    throw [AvmConfigurationException]::new('A recorded Azure Local consumer cannot resume as an unreserved case.')
                 }
             }
             Select-AvmBicepWorkflowSubscription @selectionOptions
@@ -212,6 +248,10 @@ function Invoke-AvmBicepTestE2e {
     if (-not $PSCmdlet.ShouldProcess(
             "$($cases.Count) Bicep case(s) in the explicitly selected test targets", "Run Bicep e2e phase $Phase")) {
         return [pscustomobject]$result
+    }
+    if ($null -ne $azureLocalConsumer) {
+        $protected = if ($null -ne $state) { $state['protectedResourceIds'] } else { $protectedResourceIds }
+        Assert-AvmAzureLocalConsumer -Context $azureLocalConsumer -ProtectedResourceIds $protected
     }
     Assert-AvmBicepAzureDependency
     $az = Get-Command -Name az -CommandType Application -ErrorAction Stop | Select-Object -First 1
@@ -340,6 +380,7 @@ function Invoke-AvmBicepTestE2e {
                     -SubscriptionCleanupManagementGroupId $SubscriptionCleanupManagementGroupId `
                     -ResourceGroupPrefix $ResourceGroupPrefix -ResourceLocation $ResourceLocation -StatePath $CleanupStatePath `
                     -ProtectedResourceIds $protectedResourceIds `
+                    -AzureLocalConsumer $azureLocalConsumer `
                     -Phase $Phase -DeploymentRetryLimit $DeploymentRetryLimit -ValidationRetryLimit $ValidationRetryLimit `
                     -KeepResources:$KeepResources -Confirm:$false
                 $runs.Add($run)

@@ -10,11 +10,13 @@ function ConvertTo-AvmBicepCleanupState {
     $ErrorActionPreference = 'Stop'
 
     $hasProtectedResourceIds = $State.Contains('protectedResourceIds')
+    $hasAzureLocalConsumer = $State.Contains('azureLocalConsumer')
     if (($State['schemaVersion'] -isnot [int] -and $State['schemaVersion'] -isnot [long]) -or
-        $State['schemaVersion'] -notin @(1, 2, 3) -or
+        $State['schemaVersion'] -notin @(1, 2, 3, 4) -or
         ($State['schemaVersion'] -eq 2 -and -not $State.Contains('isolationBoundary')) -or
-        ($State['schemaVersion'] -eq 3 -and -not $hasProtectedResourceIds) -or
-        ($hasProtectedResourceIds -and $State['schemaVersion'] -ne 3)) {
+        ($State['schemaVersion'] -in @(3, 4) -and -not $hasProtectedResourceIds) -or
+        ($hasProtectedResourceIds -and $State['schemaVersion'] -notin @(3, 4)) -or
+        (($State['schemaVersion'] -eq 4) -ne $hasAzureLocalConsumer)) {
         throw [AvmConfigurationException]::new('Unsupported Bicep cleanup state version.')
     }
     foreach ($name in @('runId', 'tenantId', 'subscriptionId', 'environment', 'status')) {
@@ -168,7 +170,7 @@ function ConvertTo-AvmBicepCleanupState {
         $document['protectedResourceIds'] = $protected.ToArray()
     }
     if ($State.Contains('isolationBoundary')) {
-        if ($State['schemaVersion'] -notin @(2, 3) -or $State['isolationBoundary'] -cnotin @('Empty', 'OwnedResourceGroup') -or
+        if ($State['schemaVersion'] -notin @(2, 3, 4) -or $State['isolationBoundary'] -cnotin @('Empty', 'OwnedResourceGroup') -or
             -not $State.Contains('case') -or
             ($State['isolationBoundary'] -ceq 'OwnedResourceGroup' -and $State['case']['scope'] -cne 'group') -or
             @($groups | Where-Object { $_['runId'] -cne $State['runId'] -or
@@ -203,6 +205,13 @@ function ConvertTo-AvmBicepCleanupState {
                 }
             }
         }
+    }
+    if ($hasAzureLocalConsumer) {
+        if ($State['azureLocalConsumer'] -isnot [System.Collections.IDictionary]) {
+            throw [AvmConfigurationException]::new('Azure Local cleanup requires its recorded consumer context.')
+        }
+        $document['azureLocalConsumer'] = ConvertTo-AvmAzureLocalConsumerContext -Context $State['azureLocalConsumer']
+        Assert-AvmAzureLocalCleanupBoundary -State $document
     }
     return $document
 }

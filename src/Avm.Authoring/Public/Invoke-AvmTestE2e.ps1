@@ -160,14 +160,17 @@ function Invoke-AvmTestE2e {
         When ManagementGroupId is omitted, the same source order resolves
         VALIDATE_MANAGEMENT_GROUP_ID before ARM_MGMTGROUP_ID within each source.
         Management-group cases still require a valid resolved target.
+        The shared Azure Local workflow supplies AVM_AZURE_LOCAL_CONSUMER_CONTEXT.
+        Reserved execution verifies its live lease, owning run, fixture generation
+        and protected resources, and records the context for completion and cleanup.
         Nothing logs in.
     .PARAMETER TestSubscriptionIds
         Optional Bicep JSON array of id/name objects with an optional tag.
-        Missing tags mean General. Cases use only General subscriptions in a
+        Missing tags mean General. Ordinary cases use General subscriptions in a
         stable seeded ordering, independent of JSON ordering. Registry-layout
         modules require the exact root .reserved-test-subscriptions.json map.
-        Non-General reservations fail closed before authentication because native
-        whole-lifecycle locking is not yet implemented; no registry fallback runs.
+        Azure Local requires the shared workflow's verified consumer context and
+        exact tagged subscription. Other reservations fail closed; no registry fallback runs.
     .PARAMETER SubscriptionSelectionSeed
         Shared nonnegative seed for deterministic subscription ordering.
     .PARAMETER SubscriptionJobIndex
