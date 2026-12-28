@@ -16,25 +16,9 @@ BeforeAll {
         $module = Join-Path $root 'avm' 'res' 'storage' 'storage-account'
         $null = New-Item -ItemType Directory -Path $module -Force
         Copy-Item -Path (Join-Path $script:fixtureRoot '*') -Destination $module -Recurse
-        $template = Join-Path $root 'docs' 'templates' 'avm-readme-v1.scriban'
-        $null = New-Item -ItemType Directory -Path (Split-Path -Path $template -Parent) -Force
-        Copy-Item -LiteralPath (Join-Path $script:moduleRoot 'Resources' 'bicep' 'avm-readme-v1.scriban') `
-            -Destination $template
-        $config = @'
-{
-  "documentation": {
-    "template": { "file": "docs/templates/avm-readme-v1.scriban" },
-    "examples": {
-      "reassignments": [
-        { "from": { "include": ["**/rg-scope.*/**"] }, "to": "rg-scope" }
-      ]
-    }
-  }
-}
-'@
         [System.IO.File]::WriteAllText(
-            (Join-Path $root 'bicepconfig.json'), $config, [System.Text.UTF8Encoding]::new($false))
-        return [pscustomobject]@{ Root = $root; Module = $module; Template = $template }
+            (Join-Path $root 'bicepconfig.json'), '{}', [System.Text.UTF8Encoding]::new($false))
+        return [pscustomobject]@{ Root = $root; Module = $module }
     }
 
     function New-BicepDocsGroupedReadme {
@@ -156,11 +140,13 @@ Describe 'Component: Bicep docs source rendering' -Tag Component {
             param($F)
             $script:customPaths = [System.Collections.Generic.List[string]]::new()
             $script:references = [System.Collections.Generic.List[string]]::new()
+            $script:workingDirectories = [System.Collections.Generic.List[string]]::new()
             Mock Resolve-AvmTool {
                 [pscustomobject]@{ Name = 'bicep'; Version = 'test'; Path = 'mock-bicep'; Source = 'test' }
             }
             Mock Invoke-AvmProcess {
                 $script:customPaths.Add($ArgumentList[5])
+                $script:workingDirectories.Add($WorkingDirectory)
                 $data = [System.IO.File]::ReadAllText($ArgumentList[5]) | ConvertFrom-Json -AsHashtable
                 $script:references.Add($data.moduleReference)
                 $body = if ($WorkingDirectory -match 'child$') { "# Child`r`n" } else { "# Root`r`n" }
@@ -217,6 +203,9 @@ Describe 'Component: Bicep docs source rendering' -Tag Component {
             [System.IO.File]::GetLastWriteTimeUtc($rootReadme) | Should -Be $before
             $script:references | Should -Contain 'avm/res/storage/storage-account'
             $script:references | Should -Contain 'avm/res/storage/storage-account/child'
+            $script:workingDirectories.Count | Should -BeGreaterThan 0
+            $script:workingDirectories | Should -Contain $F.Module
+            $script:workingDirectories | Should -Contain (Join-Path $F.Module 'child')
             foreach ($path in $script:customPaths) {
                 Test-Path -LiteralPath $path | Should -BeFalse
             }
@@ -230,7 +219,7 @@ Describe 'Component: Bicep docs source rendering' -Tag Component {
         }
     }
 
-    It 'preserves caller files and cleans package-default render inputs: <Mode>' -ForEach @(
+    It 'preserves caller files and cleans temporary render inputs: <Mode>' -ForEach @(
         @{ Mode = 'drift without config'; Json = $null }
         @{ Mode = 'drift with config'; Json = '{"analyzers":{"core":{"enabled":true}}}' }
         @{ Mode = 'WhatIf'; Json = '{"documentation":{"examples":{"sources":[]}}}' }
@@ -239,7 +228,6 @@ Describe 'Component: Bicep docs source rendering' -Tag Component {
     ) {
         $fixture = New-BicepDocsFixture -Name $Mode
         $configPath = Join-Path $fixture.Root 'bicepconfig.json'
-        Remove-Item -LiteralPath $fixture.Template
         if ($null -eq $Json) {
             Remove-Item -LiteralPath $configPath
         }
@@ -255,23 +243,16 @@ Describe 'Component: Bicep docs source rendering' -Tag Component {
                 $script:originalFiles[$file.FullName] = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file.FullName))
             }
             $script:temporaryInputs = [System.Collections.Generic.List[string]]::new()
-            $script:sourceStages = [System.Collections.Generic.HashSet[string]]::new()
+            $script:workingDirectories = [System.Collections.Generic.List[string]]::new()
             Mock Resolve-AvmTool {
                 [pscustomobject]@{ Name = 'bicep'; Version = 'test'; Path = 'mock-bicep'; Source = 'test' }
             }
             Mock Invoke-AvmProcess {
                 $ArgumentList | Should -Not -Contain '--template-file'
-                $script:temporaryInputs.Add($ArgumentList[2])
                 $script:temporaryInputs.Add($ArgumentList[5])
                 [IO.File]::Exists($ArgumentList[2]) | Should -BeTrue
-                $directory = [IO.DirectoryInfo]::new($WorkingDirectory)
-                while (-not [IO.File]::Exists((Join-Path $directory.FullName 'bicepconfig.json'))) {
-                    $directory = $directory.Parent
-                }
-                $null = $script:sourceStages.Add($directory.FullName)
-                $config = [IO.File]::ReadAllText((Join-Path $directory.FullName 'bicepconfig.json')) |
-                    ConvertFrom-Json -AsHashtable
-                $config.documentation.template.file | Should -BeExactly (Get-AvmBicepDocsTemplate).Path
+                [IO.Path]::GetDirectoryName($ArgumentList[2]) | Should -BeExactly $WorkingDirectory
+                $script:workingDirectories.Add($WorkingDirectory)
                 foreach ($path in $script:originalFiles.Keys) {
                     [Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) |
                         Should -BeExactly $script:originalFiles[$path]
@@ -307,8 +288,13 @@ Describe 'Component: Bicep docs source rendering' -Tag Component {
                     $result.Issues.Code | Should -Contain 'avm.bicep.docs-missing'
                 }
             }
-            $script:sourceStages.Count | Should -Be 1
-            foreach ($path in @($script:temporaryInputs) + @($script:sourceStages)) {
+            $expectedRenders = if ($Mode -eq 'launch failure') { 1 } else { 2 }
+            $script:workingDirectories.Count | Should -Be $expectedRenders
+            $script:workingDirectories | Should -Contain $F.Module
+            if ($Mode -ne 'launch failure') {
+                $script:workingDirectories | Should -Contain (Join-Path $F.Module 'child')
+            }
+            foreach ($path in $script:temporaryInputs) {
                 Test-Path -LiteralPath $path | Should -BeFalse
             }
             $after = @(Get-ChildItem -LiteralPath $F.Root -Recurse -File)
@@ -349,15 +335,8 @@ Describe 'Component: Bicep docs source rendering' -Tag Component {
         }
     }
 
-    It 'warns only for missing generated JSON comments and writes the unmodified renderer output: package default <PackageDefault>' -ForEach @(
-        @{ PackageDefault = $false }
-        @{ PackageDefault = $true }
-    ) {
-        $fixture = New-BicepDocsFixture -Name "grouped-json-comments-$PackageDefault"
-        if ($PackageDefault) {
-            Remove-Item -LiteralPath $fixture.Template
-            [IO.File]::WriteAllText((Join-Path $fixture.Root 'bicepconfig.json'), '{}')
-        }
+    It 'warns only for missing generated JSON comments and writes the unmodified renderer output' {
+        $fixture = New-BicepDocsFixture -Name 'grouped-json-comments'
         $generated = New-BicepDocsGroupedReadme
         $custom = New-BicepDocsGroupedCustomValues -Content $generated
         $tracked = Remove-BicepDocsJsonGroupingComments -Content $generated
@@ -368,9 +347,9 @@ Describe 'Component: Bicep docs source rendering' -Tag Component {
             (Join-Path $fixture.Module 'child' 'README.md'), "# Child`n", $utf8)
         InModuleScope 'Avm.Authoring' -Parameters @{
             F = $fixture; Expected = $generated; Authored = $tracked
-            Custom = $custom; PackageDefault = $PackageDefault
+            Custom = $custom
         } {
-            param($F, $Expected, $Authored, $Custom, $PackageDefault)
+            param($F, $Expected, $Authored, $Custom)
             $script:expectedReadme = $Expected
             $script:originalJson = $Custom.Fragment
             $script:customValues = $Custom.Values
@@ -417,9 +396,7 @@ Describe 'Component: Bicep docs source rendering' -Tag Component {
             foreach ($invocation in $script:renderArgs) {
                 ($invocation -contains '--no-restore') | Should -BeTrue
                 ($invocation -contains '--template-file') | Should -BeFalse
-                if ($PackageDefault) {
-                    Test-Path -LiteralPath $invocation[2] | Should -BeFalse
-                }
+                Test-Path -LiteralPath $invocation[2] | Should -BeTrue
             }
             $script:renderArgs[0][2] | Should -BeExactly $script:renderArgs[1][2]
             foreach ($path in $script:renderPaths) {
@@ -1012,19 +989,32 @@ Describe 'Component: Bicep docs source rendering' -Tag Component {
         $result.headerType | Should -BeExactly 'Microsoft.Storage/storageaccounts'
     }
 
-    It 'requires an unmodified versioned template relative to the nearest config' {
-        $fixture = New-BicepDocsFixture -Name 'template-guard'
-        [System.IO.File]::AppendAllText($fixture.Template, "`nunauthorized edit")
+    It 'accepts a caller-owned template relative to bicepconfig.json' {
+        $fixture = New-BicepDocsFixture -Name 'customer-template'
+        $templatePath = Join-Path $fixture.Root 'docs' 'customer-template.scriban'
+        $null = New-Item -ItemType Directory -Path (Split-Path $templatePath -Parent) -Force
+        $template = "# {{ moduleReference }}`n"
+        $config = '{"documentation":{"template":{"file":"docs/customer-template.scriban"}}}'
+        [System.IO.File]::WriteAllText($templatePath, $template)
+        [System.IO.File]::WriteAllText((Join-Path $fixture.Root 'bicepconfig.json'), $config)
         InModuleScope 'Avm.Authoring' -Parameters @{ F = $fixture } {
             param($F)
             Mock Resolve-AvmTool {
                 [pscustomobject]@{ Name = 'bicep'; Version = 'test'; Path = 'mock-bicep'; Source = 'test' }
             }
-            Mock Invoke-AvmProcess { throw 'should not run with mismatched template' }
-            { Invoke-AvmDocs -Path $F.Root -SkipModuleVersionCheck } |
-                Should -Throw '*differs from the packaged*'
-            Should -Invoke Invoke-AvmProcess -Exactly 0
+            Mock Invoke-AvmProcess {
+                [IO.File]::ReadAllText((Join-Path $F.Root 'bicepconfig.json')) |
+                    Should -BeExactly '{"documentation":{"template":{"file":"docs/customer-template.scriban"}}}'
+                [IO.File]::ReadAllText((Join-Path $F.Root 'docs' 'customer-template.scriban')) |
+                    Should -BeExactly "# {{ moduleReference }}`n"
+                [pscustomobject]@{ ExitCode = 0; StdOut = "# Generated`n"; StdErr = '' }
+            }
+            $result = Invoke-AvmDocs -Path $F.Root -SkipModuleVersionCheck
+            $result.Status | Should -BeExactly 'pass'
+            $result.FilesProcessed | Should -Be 2
         }
+        [IO.File]::ReadAllText($templatePath) | Should -BeExactly $template
+        [IO.File]::ReadAllText((Join-Path $fixture.Root 'bicepconfig.json')) | Should -BeExactly $config
     }
 
     It 'includes remote imports across local sources and external local module references' {

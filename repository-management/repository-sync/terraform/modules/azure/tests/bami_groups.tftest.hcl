@@ -1,5 +1,6 @@
 mock_provider "azapi" {}
 mock_provider "azuread" {}
+mock_provider "time" {}
 
 override_data {
   target = data.azapi_client_config.current
@@ -100,7 +101,6 @@ variables {
   github_job_workflow_path            = "Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml"
   github_organization_id              = "6844498"
   github_repository_id                = "1234"
-  repository_sync_repository_id       = "1239632211"
   entra_group_names                   = ["repository-readers", "repository-owners"]
   expected_identity_context = {
     tenant_id            = "10000000-0000-4000-8000-000000000001"
@@ -112,6 +112,14 @@ variables {
 
 run "configured_names_create_only_individual_group_edges" {
   command = plan
+
+  assert {
+    condition = (
+      length(time_sleep.identity_propagation) == 1 &&
+      time_sleep.identity_propagation[0].create_duration == "60s"
+    )
+    error_message = "The propagation delay must run once for the managed identity principal."
+  }
 
   assert {
     condition     = !contains(keys(azapi_resource.federated_credentials), "bicep-registry")
@@ -187,8 +195,11 @@ run "shared_identity_validation_credential_has_one_owner" {
   }
 
   assert {
-    condition     = !contains(keys(azapi_resource.federated_credentials), "validation")
-    error_message = "Only the group-edge owner of a shared identity may manage its validation credential."
+    condition = (
+      length(time_sleep.identity_propagation) == 0 &&
+      !contains(keys(azapi_resource.federated_credentials), "validation")
+    )
+    error_message = "Externally managed identities need no propagation delay or Tools validation credential."
   }
 }
 run "registry_environment_federation_rejects_terraform_repositories" {
@@ -344,6 +355,9 @@ run "seed_legacy_terraform_identity" {
     identity_name                       = "Azure-terraform-azurerm-avm-ptn-azuremonitorw5sagent"
     github_repository_name              = "terraform-azurerm-avm-ptn-azuremonitorwindowsagent"
     github_repository_environment_names = ["pr-check", "integration-test", "examples-test-execution"]
+    github_monorepo_repository_id       = "9999"
+    github_monorepo_repository_name     = "fixture"
+    github_monorepo_environment_names   = ["validation"]
   }
 
   override_resource {
@@ -383,10 +397,9 @@ run "seed_legacy_terraform_identity" {
     }
   }
   override_resource {
-    target = azapi_resource.federated_credentials["validation"]
+    target = azapi_resource.federated_credentials["monorepo-validation"]
     values = {
-      name = "Azure-terraform-azurerm-avm-ptn-azuremonitorw5sagent-avm-validation"
-      id   = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/Azure-terraform-azurerm-avm-ptn-azuremonitorw5sagent/federatedIdentityCredentials/Azure-terraform-azurerm-avm-ptn-azuremonitorw5sagent-avm-validation"
+      id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/Azure-terraform-azurerm-avm-ptn-azuremonitorw5sagent/federatedIdentityCredentials/Azure-terraform-azurerm-avm-ptn-azuremonitorw5sagent-avm-validation"
     }
   }
 }
@@ -421,7 +434,6 @@ run "rename_legacy_terraform_identity" {
       azapi_resource.federated_credentials["module-pr-check"],
       azapi_resource.federated_credentials["module-integration-test"],
       azapi_resource.federated_credentials["module-examples-test-execution"],
-      azapi_resource.federated_credentials["validation"],
       azuread_group_member.test_permissions["repository-readers"],
       azuread_group_member.test_permissions["repository-owners"]
     ]
@@ -484,8 +496,8 @@ run "seed_legacy_bicep_identity" {
     github_repository_name              = "bicep-registry-modules"
     github_repository_id                = "447791597"
     github_repository_environment_names = ["avm-validation"]
-    github_workflow_ref                 = "Azure/bicep-registry-modules/.github/workflows/avm.res.fabric.capacity.yml@refs/heads/main"
-    github_job_workflow_path            = "Azure/bicep-registry-modules/.github/workflows/avm.template.module.deployment.yml"
+    github_module_federation_enabled    = false
+    bicep_registry_federation_enabled   = true
   }
 
   override_resource {
@@ -503,17 +515,9 @@ run "seed_legacy_bicep_identity" {
     }
   }
   override_resource {
-    target = azapi_resource.federated_credentials["module-avm-validation"]
+    target = azapi_resource.federated_credentials["bicep-registry-workflow"]
     values = {
-      name = "id-avm-bicep-avm-res-fabric-capacity-32f81a9a-module-avm-validation"
-      id   = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-avm-bicep-avm-res-fabric-capacity-32f81a9a/federatedIdentityCredentials/id-avm-bicep-avm-res-fabric-capacity-32f81a9a-module-avm-validation"
-    }
-  }
-  override_resource {
-    target = azapi_resource.federated_credentials["validation"]
-    values = {
-      name = "id-avm-bicep-avm-res-fabric-capacity-32f81a9a-avm-validation"
-      id   = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-avm-bicep-avm-res-fabric-capacity-32f81a9a/federatedIdentityCredentials/id-avm-bicep-avm-res-fabric-capacity-32f81a9a-avm-validation"
+      id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-avm-bicep-avm-res-fabric-capacity-32f81a9a/federatedIdentityCredentials/id-avm-bicep-avm-res-fabric-capacity-32f81a9a-fic-rw-avm-validation"
     }
   }
 }
@@ -528,15 +532,13 @@ run "rename_legacy_bicep_identity" {
     github_repository_name              = "bicep-registry-modules"
     github_repository_id                = "447791597"
     github_repository_environment_names = ["avm-validation"]
-    github_workflow_ref                 = "Azure/bicep-registry-modules/.github/workflows/avm.res.fabric.capacity.yml@refs/heads/main"
-    github_job_workflow_path            = "Azure/bicep-registry-modules/.github/workflows/avm.template.module.deployment.yml"
+    github_module_federation_enabled    = false
   }
 
   plan_options {
     replace = [
       azapi_resource.identity[0],
-      azapi_resource.federated_credentials["module-avm-validation"],
-      azapi_resource.federated_credentials["validation"],
+      azapi_resource.federated_credentials["bicep-registry-workflow"],
       azuread_group_member.test_permissions["repository-readers"],
       azuread_group_member.test_permissions["repository-owners"]
     ]
@@ -561,11 +563,9 @@ run "rename_legacy_bicep_identity" {
     condition = (
       azapi_resource.identity[0].name == "id-test-bicep-avm-res-fabric-capacity" &&
       output.client_id == "10000000-0000-4000-8000-000000000006" &&
-      azapi_resource.federated_credentials["module-avm-validation"].name ==
-      "id-test-bicep-avm-res-fabric-capacity-fic-m-avm-validation" &&
-      azapi_resource.federated_credentials["bicep-registry"].body.properties.claimsMatchingExpression.value ==
-      "claims['sub'] matches 'repository_owner_id:6844498:repository_id:447791597:environment:avm-validation' and claims['repository_id'] eq '447791597' and claims['repository_owner_id'] eq '6844498'"
+      azapi_resource.federated_credentials["bicep-registry-workflow"].name ==
+      "id-test-bicep-avm-res-fabric-capacity-fic-rw-avm-validation"
     )
-    error_message = "Renaming must preserve staged caller-bound federation and add the current three-claim registry subject separately."
+    error_message = "Renaming must preserve only the restricted registry credential on the new identity."
   }
 }

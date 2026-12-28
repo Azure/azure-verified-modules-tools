@@ -19,12 +19,15 @@
         'Get-AvmCatalogTelemetryPrefix',
         'Get-AvmE2eScenarioSelection',
         'Get-AvmModuleContext',
+        'Get-AvmTerraformMonorepoModuleIndex',
         'Get-AvmTool',
         'Get-AvmVersion',
+        'Export-AvmTerraformModule',
         'Initialize-AvmModule',
         'Initialize-AvmModuleMetadata',
         'Initialize-AvmBicepReleaseMatrix',
         'Initialize-AvmBicepWorkflowMatrix',
+        'Initialize-AvmTerraformReleaseMatrix',
         'Install-AvmTool',
         'New-AvmTelemetryIdPrefix',
         'Invoke-Avm',
@@ -47,8 +50,12 @@
         'Invoke-AvmTransform',
         'Get-AvmModuleMetadata',
         'Register-AvmFeature',
+        'Register-AvmProvider',
         'Select-AvmTestSubscription',
         'Set-AvmBicepReleaseTags',
+        'Set-AvmTerraformReleaseTags',
+        'Test-AvmMetadataOnlyModule',
+        'Test-AvmModuleMetadataTree',
         'Test-AvmModuleMetadata',
         'Update-AvmAuthoring',
         'Write-AvmError'
@@ -58,14 +65,18 @@
     AliasesToExport      = @('avm')
     PrivateData          = @{
         AvmCapabilities = @{
-            BicepTestSubscriptionSelection  = 1
-            BicepPackagedCompliance         = 1
-            BicepRequiredResourceProviders  = 1
-            PowerShellModuleArchiveRecovery = 1
-            BicepWorkflowOrchestration      = 1
-            BicepReleaseSelection           = 1
-            BicepWorkflowE2eRuntime         = 1
-            BicepAzureDependencyInventory   = 1
+            BicepTestSubscriptionSelection          = 1
+            BicepPackagedCompliance                 = 1
+            BicepRequiredResourceProviders          = 1
+            PowerShellModuleArchiveRecovery         = 1
+            BicepWorkflowOrchestration              = 1
+            BicepReleaseSelection                   = 1
+            TerraformMonorepoRelease                = 8
+            TerraformMonorepoReleaseNotes           = 1
+            TerraformMonorepoReleaseApprovalSummary = 1
+            BicepAzureDependencyInventory           = 1
+            PublicProviderRegistration              = 1
+            MetadataOnlyWorkflowRouting             = 1
         }
         PSData          = @{
             Tags         = @('Azure', 'AVM', 'AzureVerifiedModules', 'Bicep', 'Terraform', 'Authoring', 'CLI', 'PSEdition_Core')

@@ -15,10 +15,7 @@ function Write-AvmBicepDeploymentDiagnostic {
     if ($null -ne $Failure) {
         $response = Get-AvmBicepErrorResponse -ErrorRecord $Failure
         if ($null -ne $response) { $nodes.Enqueue($response) }
-        else {
-            $message = Protect-AvmBicepDiagnosticText -Text $Failure.Exception.Message -SensitiveValues $SensitiveValues
-            Write-AvmLog -Level Warning -Message "Azure submission error: $message"
-        }
+        $nodes.Enqueue($Failure)
     }
     $outcome = ''
     if ($ReadDeployment) {
@@ -58,12 +55,21 @@ function Write-AvmBicepDeploymentDiagnostic {
                     if (-not $visited.Add($nextPath) -or $visited.Count -gt 40) {
                         throw [AvmProcessException]::new('Deployment diagnostic operation pagination exceeded its limit.')
                     }
-                    $page = Invoke-AvmBicepRead -Activity 'Read deployment diagnostic operations' -RetryAuthorizationPropagation -Read {
-                        Invoke-AzRestMethod -Method GET -Path $nextPath @profileOptions -ErrorAction Stop
+                    try {
+                        $page = Invoke-AvmBicepRead -Activity 'Read deployment diagnostic operations' -RetryAuthorizationPropagation -Read {
+                            Invoke-AzRestMethod -Method GET -Path $nextPath @profileOptions -ErrorAction Stop
+                        }
+                        $result = ConvertFrom-AvmBicepRestResponse -Response $page -Activity 'Read deployment diagnostic operations'
+                        if ($result['value'] -isnot [array]) {
+                            throw [AvmProcessException]::new('Deployment diagnostic operations were malformed.')
+                        }
                     }
-                    $result = ConvertFrom-AvmBicepRestResponse -Response $page -Activity 'Read deployment diagnostic operations'
-                    if ($result['value'] -isnot [array]) {
-                        throw [AvmProcessException]::new('Deployment diagnostic operations were malformed.')
+                    catch {
+                        if ((Get-AvmBicepDeploymentErrorKind -ErrorRecord $_) -eq 'Cancellation') { throw }
+                        $detail = Protect-AvmBicepDiagnosticText -Text $_.Exception.Message -SensitiveValues $SensitiveValues
+                        Write-AvmLog -Level Warning -Message "Azure deployment diagnostic operations for '$current' could not be read: $detail"
+                        $nodes.Enqueue($_)
+                        break
                     }
                     foreach ($operation in $result['value']) {
                         $operationProperties = Get-AvmPropertyValue -InputObject $operation -Name 'properties' -NoEnumerate
@@ -97,12 +103,34 @@ function Write-AvmBicepDeploymentDiagnostic {
         }
         catch {
             if ((Get-AvmBicepDeploymentErrorKind -ErrorRecord $_) -eq 'Cancellation') { throw }
-            Write-AvmLog -Level Warning -Message 'Azure deployment diagnostics could not be read completely; the original outcome and cleanup safeguards are unchanged.'
+            $detail = Protect-AvmBicepDiagnosticText -Text $_.Exception.Message -SensitiveValues $SensitiveValues
+            Write-AvmLog -Level Warning -Message (
+                "Azure deployment diagnostics for '$DeploymentId' could not be read completely: $detail " +
+                'The original outcome and cleanup safeguards are unchanged.')
+            $nodes.Enqueue($_)
         }
     }
+    $seen = [System.Collections.Generic.HashSet[object]]::new([System.Collections.Generic.ReferenceEqualityComparer]::Instance)
+    $messages = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     for ($visited = 0; $nodes.Count -gt 0 -and $visited -lt 100; $visited++) {
         $node = $nodes.Dequeue()
-        if ($null -eq $node -or $node -is [string] -or $node -is [ValueType]) { continue }
+        if ($null -eq $node -or $node -is [ValueType] -or -not $seen.Add($node)) { continue }
+        if ($node -is [System.Management.Automation.ErrorRecord]) {
+            $response = Get-AvmBicepErrorResponse -ErrorRecord $node
+            if ($null -ne $response) { $nodes.Enqueue($response) }
+            $nodes.Enqueue($node.Exception)
+            if ($null -ne $node.ErrorDetails) { $nodes.Enqueue($node.ErrorDetails.Message) }
+            continue
+        }
+        if ($node -is [string]) {
+            try { $parsed = ConvertFrom-AvmStrictJson -Json $node -RejectCaseInsensitiveDuplicates -AllowArray }
+            catch [System.ArgumentException] { $parsed = $null }
+            if ($parsed -is [System.Collections.IDictionary] -or $parsed -is [array]) {
+                $nodes.Enqueue($parsed)
+                continue
+            }
+            $node = @{ message = $node }
+        }
         if ($node -is [System.Collections.IEnumerable] -and $node -isnot [System.Collections.IDictionary]) {
             foreach ($child in $node) { $nodes.Enqueue($child) }
             continue
@@ -120,10 +148,19 @@ function Write-AvmBicepDeploymentDiagnostic {
                 $parts.Add("$($name): $safe")
             }
         }
-        if ($parts.Count -gt 0) { Write-AvmLog -Level Warning -Message "Azure deployment error: $($parts -join '; ')" }
-        foreach ($name in @('error', 'details', 'innererror')) {
+        $message = $parts -join '; '
+        if ($parts.Count -gt 0 -and $messages.Add($message)) {
+            Write-AvmLog -Level Error -Message "Azure deployment '$DeploymentId' error: $message"
+        }
+        foreach ($name in @('error', 'details', 'innererror', 'errors', 'additionalInfo', 'info')) {
             $child = Get-AvmPropertyValue -InputObject $node -Name $name -NoEnumerate
             if ($null -ne $child) { $nodes.Enqueue($child) }
+        }
+        if ($node -is [System.Exception]) {
+            foreach ($name in @('Body', 'InnerException', 'InnerExceptions', 'ErrorRecord')) {
+                $child = Get-AvmPropertyValue -InputObject $node -Name $name -NoEnumerate
+                if ($null -ne $child) { $nodes.Enqueue($child) }
+            }
         }
     }
     if ($nodes.Count -gt 0) { Write-AvmLog -Level Warning -Message 'Azure deployment diagnostics were truncated.' }

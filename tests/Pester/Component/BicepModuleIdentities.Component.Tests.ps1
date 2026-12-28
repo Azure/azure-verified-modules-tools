@@ -10,6 +10,9 @@ BeforeAll {
     . (Join-Path $script:root 'tests' 'fixtures' 'BicepIdentities.ps1')
     $script:originalEnvironment = @{}
     $script:values = Get-AvmBamiSettings -Values (New-AvmTestBamiSettings)
+    $pool = ConvertFrom-AvmTestTenantJson -Json $script:values.TEST_BAMI_SUBSCRIPTION_IDS
+    $pool[0]['tag'] = 'Azure Local'
+    $script:values.TEST_BAMI_SUBSCRIPTION_IDS = ConvertTo-Json -InputObject $pool -Depth 5 -Compress
     $script:values.TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_RESOURCE_ID =
         '/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-avm-managed-identities/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-avm-subscription-vending'
     $script:values.TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_CLIENT_ID = '10000000-0000-4000-8000-000000000006'
@@ -45,7 +48,6 @@ Describe 'Bicep module identity entry points with real files and mocked services
         $script:publisherPath = Join-Path $script:toolsRoot 'repository-management' 'bicep-test-tenant-sync' 'scripts' 'Invoke-BicepTestTenantSync.ps1'
         foreach ($path in @(
             'repository-management\bicep-test-tenant-sync\scripts',
-            'repository-management\bicep-config',
             'repository-management\shared',
             'repository-management\repository-sync\scripts\lib',
             'src\Avm.Authoring\Private\Output'
@@ -55,6 +57,10 @@ Describe 'Bicep module identity entry points with real files and mocked services
             $null = New-Item -ItemType Directory -Path (Split-Path $destination) -Force
             Copy-Item -LiteralPath (Join-Path $script:root $relative) -Destination $destination -Recurse -Force
         }
+        $configDirectory = Join-Path $script:toolsRoot 'repository-management' 'repository-config'
+        $null = New-Item -ItemType Directory -Path $configDirectory
+        New-AvmTestBicepIdentityConfiguration | ConvertTo-Json -Depth 8 |
+            Set-Content -LiteralPath (Join-Path $configDirectory 'config.json') -Encoding utf8NoBOM
         $null = New-Item -ItemType Directory -Path $script:terraformRoot -Force
         foreach ($name in @('main.tf', 'locals.tf', 'outputs.tf', 'variables.tf', 'terraform.tf')) {
             Copy-Item -LiteralPath (Join-Path $script:root 'repository-management' 'bicep-test-tenant-sync' 'terraform' $name) -Destination $script:terraformRoot
@@ -65,7 +71,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
         foreach ($path in (New-AvmTestBicepIdentityModules).Keys) {
             $directory = Join-Path $script:sourceRoot ($path.Replace('/', [IO.Path]::DirectorySeparatorChar))
             $null = New-Item -ItemType Directory -Path $directory -Force
-            [IO.File]::WriteAllText((Join-Path $directory 'main.bicep'), "targetScope = 'resourceGroup'`n")
+            [IO.File]::WriteAllText((Join-Path $directory 'metadata.json'), "targetScope = 'resourceGroup'`n")
         }
         foreach ($name in $script:values.Keys) { [Environment]::SetEnvironmentVariable($name, $script:values[$name]) }
         foreach ($name in $script:backendValues.Keys) { [Environment]::SetEnvironmentVariable($name, $script:backendValues[$name]) }
@@ -76,7 +82,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
         $env:GITHUB_RUN_ID = '123456789'
         $env:GITHUB_RUN_ATTEMPT = '1'
         $env:GITHUB_SHA = '0123456789012345678901234567890123456789'
-        $env:GITHUB_WORKFLOW_REF = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/main'
+        $env:GITHUB_WORKFLOW_REF = 'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/main'
         $env:GH_TOKEN = 'fixture-token'
         $env:AVM_OFFLINE = '0'
         $env:TF_CLI_ARGS = '-destroy'
@@ -95,7 +101,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
             PullRequestFiles = @{}
             SourceRoot = $script:sourceRoot
             SourceHead = 'a' * 40
-            SourceTree = "avm/res/fabric/capacity/main.bicep`navm/res/storage/storage-account/main.bicep"
+            SourceTree = "100644 blob $('a' * 40)`tavm/res/fabric/capacity/metadata.json`n100644 blob $('b' * 40)`tavm/res/storage/storage-account/metadata.json"
             SourceRefCalls = 0
             MoveSourceAfterPlan = $false
             RequestPaths = [System.Collections.Generic.List[string]]::new()
@@ -116,6 +122,13 @@ Describe 'Bicep module identity entry points with real files and mocked services
                 name = $name; value = $script:values[$sources[$name]]
                 created_at = '2026-10-01T00:00:00Z'; updated_at = '2026-10-01T00:00:00Z'
             }
+        }
+        $hciReceiptName = Get-AvmHciImageReceiptStorageAccount -Settings $script:values
+        $script:state.Variables.HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT = @{
+            name = 'HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT'
+            value = $hciReceiptName
+            created_at = '2026-10-01T00:00:00Z'
+            updated_at = '2026-10-01T00:00:00Z'
         }
         $script:beforeVariables = ConvertTo-Json -InputObject $script:state.Variables -Depth 5 -Compress
         $state = $script:state
@@ -156,6 +169,13 @@ Describe 'Bicep module identity entry points with real files and mocked services
                 }
                 elseif ($ArgumentList[-1] -match '^repos/Azure/bicep-registry-modules/pulls/([0-9]+)/files\?') {
                     $body = $state.PullRequestFiles[[int]$Matches[1]]
+                }
+                elseif ($ArgumentList[-1] -cmatch '/git/trees/[a-f0-9]{40}\?recursive=1$') {
+                    $body = @{ truncated = $false; tree = @(
+                        $state.PullRequestFiles.Values | ForEach-Object {
+                            @{ path = $_.filename; mode = '100644'; type = 'blob' }
+                        }
+                    ) }
                 }
                 elseif ($ArgumentList[-1] -match '^repos/Azure/bicep-registry-modules/pulls/([0-9]+)$') {
                     $body = $state.PullRequestDetails[[int]$Matches[1]]
@@ -235,6 +255,10 @@ Describe 'Bicep module identity entry points with real files and mocked services
                             '    sensitive_attribute = (sensitive value)'
                         ) -join "`n"
                     }
+                    elseif ($ArgumentList.Count -eq 2) {
+                        $ArgumentList | Should -Be @('show', '-json')
+                        $body = ConvertTo-Json -InputObject @{ values = $state.Plan.prior_state.values } -Depth 100 -Compress
+                    }
                     else {
                         $ArgumentList | Should -Be @('show', '-json', $state.PlanPath)
                         $body = ConvertTo-Json -InputObject $state.Plan -Depth 100 -Compress
@@ -295,7 +319,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
         )) {
             $directory = Join-Path $script:sourceRoot ($path.Replace('/', [IO.Path]::DirectorySeparatorChar))
             $null = New-Item -ItemType Directory -Path $directory -Force
-            [IO.File]::WriteAllText((Join-Path $directory 'main.bicep'), 'throw "source must never execute"')
+            [IO.File]::WriteAllText((Join-Path $directory 'metadata.json'), 'throw "source must never execute"')
         }
         $paths = Get-AvmBicepModulePath -BicepRoot $script:sourceRoot
         $paths | Should -Be @('avm/res/fabric/capacity', 'avm/res/storage/storage-account')
@@ -323,14 +347,14 @@ Describe 'Bicep module identity entry points with real files and mocked services
         ($information | Out-String) | Should -Match '\(sensitive value\)'
         ($information | Out-String) | Should -Not -Match 'raw-plan-sentinel|fixture-token|unused-secret-sentinel'
         @($script:state.Calls | Where-Object Command -CEQ 'terraform' | ForEach-Object { $_.Arguments[0] }) |
-            Should -Be @('init', 'plan', 'show', 'show')
+            Should -Be @('init', 'show', 'plan', 'show', 'show')
     }
 
     It 'plans the complete identity inventory from a manually dispatched trusted branch' {
         $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
         $env:GITHUB_REF = 'refs/heads/jaredholgate-microsoft-subscription-vending-identity-sync'
         $env:GITHUB_WORKFLOW_REF =
-            'Azure/azure-verified-modules-tools/.github/workflows/repository-management-bicep-sync.yml@refs/heads/jaredholgate-microsoft-subscription-vending-identity-sync'
+            'Azure/azure-verified-modules-tools/.github/workflows/repository-management-monorepo-identities.yml@refs/heads/jaredholgate-microsoft-subscription-vending-identity-sync'
 
         $result = & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath |
             ConvertFrom-Json -AsHashtable
@@ -341,22 +365,18 @@ Describe 'Bicep module identity entry points with real files and mocked services
             Should -Be @('avm/res/fabric/capacity', 'avm/res/storage/storage-account')
     }
 
-    It 'applies only additive registry credentials to existing identities through the guarded entry point' {
+    It 'blocks retired broad registry credential deletes before apply' {
         $script:state.Plan = New-AvmTestBicepIdentityPlan -KnownClient
-        foreach ($change in $script:state.Plan.resource_changes) {
-            if ($change.address.EndsWith('.azapi_resource.federated_credentials["bicep-registry"]')) {
-                $change.change.before = $null
-                $change.change.actions = @('create')
-            }
+        foreach ($module in $script:state.Plan.planned_values.root_module.child_modules) {
+            $identity = @($module.resources | Where-Object { $_.address.EndsWith('.azapi_resource.identity[0]') })[0].values
+            $script:state.Plan.resource_changes += New-AvmTestRetiredBicepRegistryFederationChange `
+                -ModuleAddress $module.address -IdentityName $identity.name -IdentityId $identity.id
         }
-        $result = & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -Apply |
-            ConvertFrom-Json -AsHashtable
-        $result.Status | Should -BeExactly 'Applied'
-        $mapping = Get-Content -LiteralPath $script:mappingPath -Raw | ConvertFrom-Json -AsHashtable
-        $mapping['avm/res/fabric/capacity'] | Should -BeExactly '10000000-0000-4000-8000-000000000006'
-        $mapping['avm/res/storage/storage-account'] | Should -BeExactly '10000000-0000-4000-8000-000000000016'
+        { & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -Apply } |
+            Should -Throw '*plans may only manage dedicated identities*'
         @($script:state.Calls | Where-Object Command -CEQ 'terraform' | ForEach-Object { $_.Arguments[0] }) |
-            Should -Be @('init', 'plan', 'show', 'show', 'apply', 'output')
+            Should -Not -Contain 'apply'
+        Test-Path -LiteralPath $script:mappingPath | Should -BeFalse
         $script:state.Writes | Should -HaveCount 0
     }
 
@@ -387,15 +407,15 @@ Describe 'Bicep module identity entry points with real files and mocked services
             name = 'VALIDATE_MODULE_CLIENT_IDS'; value = ConvertTo-AvmBicepModuleClientIdJson -ClientIds $oldMapping
             created_at = '2026-10-01T00:00:00Z'; updated_at = '2026-10-01T00:00:00Z'
         }
-        Remove-Item -LiteralPath (Join-Path $script:sourceRoot 'avm' 'res' 'storage' 'storage-account' 'main.bicep')
-        if (-not $Partial) { $script:state.SourceTree = 'avm/res/fabric/capacity/main.bicep' }
+        Remove-Item -LiteralPath (Join-Path $script:sourceRoot 'avm' 'res' 'storage' 'storage-account' 'metadata.json')
+        if (-not $Partial) { $script:state.SourceTree = "100644 blob $('a' * 40)`tavm/res/fabric/capacity/metadata.json" }
         $script:state.MoveSourceAfterPlan = $Moved
         if ($Reopened) {
             $head = @{ repo = @{ full_name = 'Azure/bicep-registry-modules'; id = '447791597'; fork = $false }; sha = 'a' * 40; ref = 'add-module' }
             $base = @{ repo = @{ full_name = 'Azure/bicep-registry-modules'; id = '447791597' }; sha = 'c' * 40 }
             $script:state.PullRequestsAfterPlan = @(@{ number = 21; state = 'open'; base = $base; head = $head })
             $script:state.PullRequestDetails[21] = @{ number = 21; state = 'open'; base = $base; head = $head; changed_files = 1 }
-            $script:state.PullRequestFiles[21] = @(@{ filename = "$removedPath/main.bicep"; status = 'added' })
+            $script:state.PullRequestFiles[21] = @(@{ filename = "$removedPath/metadata.json"; status = 'added' })
         }
 
         if ($Partial -or $Moved -or $Reopened) {
@@ -423,14 +443,14 @@ Describe 'Bicep module identity entry points with real files and mocked services
     }
 
     It 'rejects a missing registry credential before apply or publication' {
-        $address = 'module.bicep["avm/res/fabric/capacity"].azapi_resource.federated_credentials["bicep-registry"]'
+        $address = 'module.bicep["avm/res/fabric/capacity"].azapi_resource.federated_credentials["bicep-registry-workflow"]'
         $module = $script:state.Plan.planned_values.root_module.child_modules[0]
         $module.resources = @($module.resources | Where-Object address -CNE $address)
         $script:state.Plan.resource_changes = @($script:state.Plan.resource_changes | Where-Object address -CNE $address)
         { & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -Apply } |
             Should -Throw '*complete dedicated repository identity*'
         @($script:state.Calls | Where-Object Command -CEQ 'terraform' | ForEach-Object { $_.Arguments[0] }) |
-            Should -Be @('init', 'plan', 'show')
+            Should -Be @('init', 'show', 'plan', 'show')
         Test-Path -LiteralPath $script:mappingPath | Should -BeFalse
         $script:state.Writes | Should -HaveCount 0
     }
@@ -471,14 +491,14 @@ Describe 'Bicep module identity entry points with real files and mocked services
         }
         ConvertTo-Json -InputObject $remaining -Depth 5 -Compress | Should -BeExactly $script:beforeVariables
         @($script:state.Calls | Where-Object Command -CEQ 'terraform' | ForEach-Object { $_.Arguments[0] }) |
-            Should -Be @('init', 'plan', 'show', 'show', 'apply', 'output')
+            Should -Be @('init', 'show', 'plan', 'show', 'show', 'apply', 'output')
     }
 
     It 'preflights the exact Bicep state before plan and apply' {
         $null = & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -Apply
 
         @($script:state.Events) | Should -Be @(
-            'terraform-init', 'state-preflight', 'terraform-plan', 'terraform-show',
+            'terraform-init', 'terraform-show', 'state-preflight', 'terraform-plan', 'terraform-show',
             'terraform-show', 'state-preflight', 'terraform-apply', 'terraform-output'
         )
         [IO.Path]::GetFullPath($script:state.LockRecovery.WorkingDirectory) | Should -BeExactly $script:terraformRoot
@@ -573,7 +593,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
     It 'refuses naming receipts outside the trusted workflow run before invoking Terraform' {
         $env:GITHUB_RUN_ID = ''
         { & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -IdentityMigrationPath $script:migrationPath -Apply } |
-            Should -Throw '*current trusted Bicep Sync run*'
+            Should -Throw '*current trusted monorepo identities run*'
         $script:state.Calls | Should -HaveCount 0
     }
 
@@ -656,7 +676,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
         foreach ($path in $Paths) {
             $directory = Join-Path $script:sourceRoot ($path.Replace('/', [IO.Path]::DirectorySeparatorChar))
             $null = New-Item -ItemType Directory -Path $directory -Force
-            [IO.File]::WriteAllText((Join-Path $directory 'main.bicep'), "targetScope = 'resourceGroup'`n")
+            [IO.File]::WriteAllText((Join-Path $directory 'metadata.json'), "targetScope = 'resourceGroup'`n")
         }
         { & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -Apply } | Should -Throw $ExpectedError
         $script:state.Calls | Should -HaveCount 0
@@ -666,7 +686,7 @@ Describe 'Bicep module identity entry points with real files and mocked services
         foreach ($path in (New-AvmTestSizedBicepClientIds -ByteCount 49153).Keys) {
             $directory = Join-Path $script:sourceRoot ($path.Replace('/', [IO.Path]::DirectorySeparatorChar))
             $null = New-Item -ItemType Directory -Path $directory -Force
-            [IO.File]::WriteAllText((Join-Path $directory 'main.bicep'), "targetScope = 'resourceGroup'`n")
+            [IO.File]::WriteAllText((Join-Path $directory 'metadata.json'), "targetScope = 'resourceGroup'`n")
         }
         { & $script:entryPath -BicepRoot $script:sourceRoot -MappingPath $script:mappingPath -Apply } |
             Should -Throw '*48 KB*'

@@ -16,7 +16,7 @@ An earlier name-reservation placeholder release exported a single function, `Get
 | `Public/Update-AvmAuthoring.ps1`                  | `avm upgrade` -> update the CurrentUser installation from PowerShell Gallery. |
 | `Public/Invoke-AvmDoctor.ps1`                     | `avm doctor` -> local environment diagnosis.                                       |
 | `Public/Get-AvmModuleContext.ps1`                 | `avm context` -> classify the current directory as a Bicep or Terraform module.    |
-| `Public/Initialize-AvmModule.ps1`                 | `avm init` -> local Bicep scaffolding, or resumable Terraform repository creation and setup; Bicep `-Proposed` creates only metadata.json. |
+| `Public/Initialize-AvmModule.ps1`                 | `avm init` -> local Bicep scaffolding, or resumable setup of an existing Terraform repository; Bicep `-Proposed` creates only metadata.json. |
 | `Public/Test-AvmModuleMetadata.ps1`                | `avm metadata validate` -> validate root or child metadata using the packaged schema. |
 | `Public/Get-AvmModuleMetadata.ps1`                 | `avm metadata show` -> read and validate an existing metadata.json file. |
 | `Public/Initialize-AvmModuleMetadata.ps1`          | `avm metadata initialize` -> create metadata.json without overwriting an existing file. |
@@ -32,6 +32,7 @@ An earlier name-reservation placeholder release exported a single function, `Get
 | `Public/Invoke-AvmTestCleanup.ps1`                | `avm test cleanup` -> resume Bicep cleanup from retained local state. |
 | `Public/Invoke-AvmTestUpgrade.ps1`                | `avm test upgrade` -> deploy the latest Terraform release, upgrade it to the working tree and report unexpected changes. |
 | `Public/Register-AvmFeature.ps1`                  | `avm register-features` -> register root-declared Azure features on an explicitly selected test subscription. |
+| `Public/Register-AvmProvider.ps1`                 | `avm register-providers` -> register exact-module required resource providers on an explicitly selected test subscription. |
 | `Public/Get-AvmAuthoringPlaceholder.ps1`          | Back-compat shim from the initial placeholder release.                             |
 | `Engines/`                                        | Per-ecosystem facades over real toolchains. Loaded by the module but not exported. |
 | `Engines/Bicep/Format-AvmBicepModule.ps1`         | Runs `bicep format` over every `.bicep` / `.bicepparam` source in the module.      |
@@ -66,7 +67,6 @@ An earlier name-reservation placeholder release exported a single function, `Get
 | `Resources/PSScriptAnalyzerSettings.psd1`         | Lint rules consumed by `./build.ps1 lint`.                                         |
 | `Resources/Schemas/v1/`                           | Authoritative, packaged module metadata and catalog JSON schemas.                 |
 | `Resources/avm.pins.jsonc`                       | Bundled pins and per-platform SHA256 hashes for all six managed CLI tools. |
-| `Resources/bicep/avm-readme-v1.scriban`          | Versioned, model-driven Bicep README template; copy into the repository and select it in `bicepconfig.json`. |
 | `Resources/Scaffolds/Terraform/`                 | Minimal Terraform module files written by `avm init`.                             |
 
 ### Exception taxonomy
@@ -84,26 +84,23 @@ An earlier name-reservation placeholder release exported a single function, `Get
 ### Context resolution
 
 `Get-AvmModuleContext` (and `avm context`) classifies a directory as one of
-`bicep-monorepo`, `bicep-module`, `terraform-module-repo` or
-`terraform-module-path`. Resolution order, highest precedence first:
+`bicep-monorepo`, `bicep-module`, `terraform-monorepo`,
+`terraform-module-repo`, `terraform-module-path` or
+`terraform-monorepo-module`. Resolution order,
+highest precedence first:
 
-1. **Committed `.avm/context.psd1` override** at the authoritative root. Schema:
-   ```powershell
-   @{
-       Ecosystem = 'bicep'         # bicep | terraform   (required)
-       Kind      = 'bicep-module'  # bicep-monorepo | bicep-module |
-                                   # terraform-module-repo | terraform-module-path  (required)
-       Scope     = 'res'           # res | ptn | utl     (optional, bicep only)
-       Owner     = '@Azure/avm-core'  # optional, free-form
-   }
-   ```
-   Use this when a repo's layout needs an explicit, audit-friendly
-   classification. A conflicting `-Ecosystem` value throws.
+1. **Terraform monorepo metadata**: a `tf/.../metadata.json` root that declares
+   `moduleId` and `repository` selects
+   `terraform-monorepo-module`. The module path is derived from the metadata
+   location, and the Registry address is derived from the repository. Paths
+   and publishing identities must be unique, internally consistent and free
+   of overlap. The validated metadata controls Kind/Ecosystem/Scope.
 2. **Direct source at the root**: `*.bicep` selects `bicep-module`; `*.tf`
    selects Terraform. `terraform.tf` selects `terraform-module-repo`, otherwise
    the kind is `terraform-module-path`.
-3. **Bicep monorepo signature**: `bicepconfig.json` plus at least one
-   `avm/{res,ptn,utl}/` folder.
+3. **Monorepo root signature**: Terraform recognizes an exact
+   `tf/{res,ptn,utl}` folder; Bicep requires `bicepconfig.json` plus at least
+   one exact `avm/{res,ptn,utl}` folder.
 
 PWD, or explicit `-Path <dir>`, is the authoritative root. Parent directories
 are never searched for context. Convention folders do not participate in
@@ -111,6 +108,16 @@ detection. The full authoritative path is rejected if any directory segment is
 a known nested/admin name, with guidance to run from the module root. This can
 also reject a checkout whose higher parent directory happens to use a reserved
 name. Mixed direct Bicep and Terraform source requires explicit `-Ecosystem`.
+
+Mapped Terraform monorepo modules retain metadata, convention, transform,
+format and docs pre-commit work, but deliberately omit legacy managed-file
+sync; `avm sync` rejects monorepo roots and mapped modules. Mapped docs use
+versioned resources packaged with Avm.Authoring: a metadata-derived module introduction,
+folder-derived headings (`Example - <Title>` for examples), optional
+`README.notes.md` sidecars, and a shared footer. Mapped
+modules do not require or generate `_header.md`, `_footer.md`, or
+`.terraform-docs.yml` files in source control. Legacy repositories keep their
+existing docs configuration and managed-file sync stage until migration.
 
 ## External fork E2E handoff
 
@@ -167,6 +174,16 @@ In Actions, retain state even when deployment fails, and upload it as an
 artifact for recovery after the runner exits. Recovery is possible only
 after that upload finishes.
 
+Managed workflows renew sign-in and run bounded cleanup after cancellation.
+Bicep groups are tagged at creation; the Bicep deployment record and saved
+state provide exact recovery after a canceled job. Terraform cancellation
+cleanup reopens local state, tags all resource groups already recorded by
+Terraform, and runs `terraform destroy`. Managed Terraform jobs also log Azure
+CLI in with the same OIDC identity; tag-write failures remain warnings and
+never prevent teardown. A workflow cannot resume cleanup if
+the runner itself is lost before the post-cancel step; origin tags make the
+external reaper a reliable fallback for resources whose creation completed.
+
 To resume cleanup without replaying assertions or hooks, pass a trusted
 state file and its explicit target identity:
 
@@ -179,6 +196,14 @@ state for recovery. `--keep-resources` runs assertions but skips both the
 post hook and cleanup. `--use-ci-inputs` opts into typed CI values and token
 inputs; explicit parameters override them. See
 `Get-Help Invoke-AvmTestE2e -Full` for inputs, retries and phase options.
+
+Managed Bicep and Terraform resource groups receive `avm-source-repo`,
+`avm-module`, `avm-test`, `avm-run-id`, `avm-run-url`, `avm-run-attempt`,
+`avm-pr` when applicable, and `avm-created` tags. Bicep also retains its
+run-ownership tag. Terraform examples own their configuration, so tagging is
+performed from Terraform state before destroy rather than by injecting provider
+configuration or policy. A process terminated before any state is written
+cannot be tagged by that process.
 
 ## Terraform upgrade tests
 
@@ -204,6 +229,10 @@ exceptions with reasons, ignored or required properties, skip) and with
 MaPoTF overrides and a `pre-upgrade.ps1` hook under `tests/upgrade/<example>/`,
 plus `day2/` and `replace/` MaPoTF directories for module-specific day-2
 changes and a forced replacement.
+
+It works in standalone module repositories and from a module directory in the
+`Azure/avm` monorepo, where a module's releases are its
+`<module path>/<version>` tags.
 
 A test subscription whose Azure Policy rejects release examples as written can
 adapt them with MaPoTF files in an environment directory, passed with
@@ -354,8 +383,13 @@ rerunning either check.
 
 ## Initialize a Terraform module repository
 
-`avm init` creates and sets up a Terraform module repository in the `Azure`
-GitHub organization. Install Git and the GitHub CLI, sign in with
+`avm init` initializes an existing accessible Terraform module repository in the
+`Azure` GitHub organization. Public, private, and internal repositories are
+accepted; it never creates a repository or changes visibility. Before running
+it, create the repository through the Open Source Portal after Partner approval
+and start the separate review. An authorized operator must assign the shared
+JIT v2 tie. Elevate when initialization requires administrator access.
+Install Git and the GitHub CLI, sign in with
 `gh auth login` (the token needs the `repo`, `read:org`, and `workflow`
 scopes), then run:
 
@@ -374,10 +408,13 @@ Each stage checks what already exists, so rerunning the command after an
 interruption continues where it stopped. A failed stage is reported and
 stops the run:
 
+1. Verify that the repository exists and is accessible. Missing or inaccessible
+   repositories fail before any local or remote write, including under `-WhatIf`.
 1. Write `metadata.json` to the folder, which keeps the answers for later runs.
-1. Create the public repository if it does not exist.
-1. Wait for the open source portal setup and just-in-time (JIT) elevation,
-   printing the portal answers. A non-interactive session stops here.
+1. Wait for just-in-time (JIT) administrator elevation if the remaining changes
+   need it. A non-interactive session stops with instructions to elevate and
+   rerun the command. Completed setups need no elevation when nothing remains
+   to change.
 1. Grant `azure-verified-modules-module-contributors` push and
    `azure-verified-modules-module-readers` triage access. Higher existing
    access is kept.
@@ -399,20 +436,14 @@ stops the run:
    published `metadata.json`. The clone is made beside the folder and then
    moved into place, so a failed clone leaves the folder as it was. Otherwise
    your files are left untouched.
-1. Show the final Open Source Portal steps, which `avm init` cannot check
-   because the portal offers no API for them. Both are listed with the status
-   `manual` on every completed run:
-   1. Tie the repository to the shared
-      `service-AVM-azure-verified-modules-module-owners` just-in-time rule,
-      which also upgrades it to JIT v2. Do it after the stages above, which
-      need your elevated access. If you cannot propose the tie, email
-      avm@microsoft.com instead.
-   1. **Last, once everything else is done**, make `jaredholgate` and
-      `jatracey` the only individual Direct Owners. While elevated to
-      administrator, select **Change owners** under Direct Owners on the
-      repository overview, remove everyone else, including yourself and
-      whoever created the repository, and keep the
-      `azure-verified-modules-module-owners` fallback security group.
+1. Show the final Open Source Portal step, which `avm init` cannot check
+   because the portal offers no API for it. It is listed with the status
+   `manual` on every completed run: **last, once everything else is done**,
+   make `jaredholgate` and `jatracey` the only individual Direct Owners.
+   While elevated to administrator, select **Change owners** under Direct
+   Owners on the repository overview, remove everyone else, including yourself
+   and whoever created the repository, and keep the
+   `azure-verified-modules-module-owners` fallback security group.
 
 The organization's production ruleset requires pull requests on `main`, even
 for JIT-elevated administrators. The first push therefore runs with the
@@ -437,21 +468,14 @@ Declining a `-Confirm` prompt stops the run at that stage. Terraform
 
 An AI agent such as GitHub Copilot CLI can guide you through the whole setup
 with the
-[`avm-tf-module-repository-creation`](../../.github/skills/avm-tf-module-repository-creation/SKILL.md)
-agent skill. The skill collects the approved values from the module proposal,
-runs `avm init`, relays the Open Source Portal steps, checks the result, and
-finishes with the Direct Owners step. It asks for your approval before it
+[`avm-tf-module-repository-creation`](https://msft.ghe.com/azure-cloud-native/Azure-Verified-Modules-Docs/blob/main/.github/skills/avm-tf-module-repository-creation/SKILL.md)
+agent skill in Engineering Docs. The skill collects the approved values from
+the module proposal, uses the Open Source Portal to create the private repository
+after Partner approval, and guides the shared JIT v2 tie and elevation. It then
+runs `avm init` against the existing repository to add AVM files without changing
+visibility, checks the result,
+and finishes with the Direct Owners step. It asks for your approval before it
 creates the repository and before it changes anything in the portal for you.
-
-Install it for your user account with GitHub CLI 2.90.0 or later, then ask
-your agent to create the repository for your approved module:
-
-```pwsh
-gh skill install Azure/azure-verified-modules-tools .github/skills/avm-tf-module-repository-creation --scope user
-```
-
-`gh skill install` takes the skill from the latest release of this repository,
-so it matches the released `avm init`. `gh skill update` updates it later.
 
 ## Local smoke test
 

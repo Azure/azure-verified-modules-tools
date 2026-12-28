@@ -15,10 +15,12 @@ BeforeAll {
     function New-TestRepository {
         param(
             [Parameter(Mandatory)]
-            [string]$Name
+            [string]$Name,
+            [long]$Id = 1
         )
 
         [pscustomobject]@{
+            id        = $Id
             name      = $Name
             full_name = "Azure/$Name"
             html_url  = "https://github.com/Azure/$Name"
@@ -139,7 +141,9 @@ Describe "Repository discovery regex filtering" {
 
         BeforeEach {
             $script:matrixEnvironment = @{}
-            foreach ($key in @('AVM_REPOS_ACTION_PATH', 'OUTPUT_DIRECTORY', 'GITHUB_OUTPUT', 'REPOSITORIES', 'GITHUB_ACTIONS')) {
+            foreach ($key in @('AVM_REPOS_ACTION_PATH', 'OUTPUT_DIRECTORY', 'GITHUB_OUTPUT', 'REPOSITORIES', 'GITHUB_ACTIONS',
+                    'GITHUB_REPOSITORY', 'GITHUB_EVENT_NAME', 'GITHUB_REF', 'GITHUB_RUN_ATTEMPT', 'AVM_PAUSED_DISPATCH_SAFE_OPTIONS',
+                    'AVM_REQUIRE_SINGLE_REPOSITORY')) {
                 $script:matrixEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
             }
             $env:AVM_REPOS_ACTION_PATH = $script:actionDirectory
@@ -203,6 +207,69 @@ Describe "Repository discovery regex filtering" {
             $script:discoveryState.Requests | Should -Be @('/installation/repositories?per_page=100&page=1')
             Test-Path (Join-Path $TestDrive 'issues.log.json') | Should -BeFalse
             $global:LASTEXITCODE | Should -Be 0
+        }
+
+        It 'isolates a paused module for <Label> without losing other selected repos' -ForEach @(
+                @{ Label = 'schedule'; Event = 'schedule'; Selection = 'All'; Ref = 'main'; Attempt = '1'; Safe = 'false'; Expected = @('avm-res-normal') }
+                @{ Label = 'repository dispatch'; Event = 'repository_dispatch'; Selection = 'All'; Ref = 'main'; Attempt = '1'; Safe = 'true'; Expected = @('avm-res-normal') }
+                @{ Label = 'unfiltered manual'; Event = 'workflow_dispatch'; Selection = 'All'; Ref = 'main'; Attempt = '1'; Safe = 'true'; Expected = @('avm-res-normal') }
+                @{ Label = 'manual list'; Event = 'workflow_dispatch'; Selection = 'avm-ptn-example-repo,avm-res-normal'; Ref = 'main'; Attempt = '1'; Safe = 'true'; Expected = @('avm-res-normal') }
+                @{ Label = 'guarded manual'; Event = 'workflow_dispatch'; Selection = 'avm-ptn-example-repo'; Ref = 'main'; Attempt = '1'; Safe = 'true'; Expected = @('avm-ptn-example-repo') }
+                @{ Label = 'arbitrary paused manual'; Event = 'workflow_dispatch'; Selection = 'avm-res-paused'; Ref = 'main'; Attempt = '1'; Safe = 'true'; Expected = @('avm-res-paused') }
+                @{ Label = 'padded selection'; Event = 'workflow_dispatch'; Selection = ' avm-res-paused'; Ref = 'main'; Attempt = '1'; Safe = 'true'; Expected = @() }
+                @{ Label = 'non-main'; Event = 'workflow_dispatch'; Selection = 'avm-ptn-example-repo'; Ref = 'Main'; Attempt = '1'; Safe = 'true'; Expected = @() }
+                @{ Label = 'rerun'; Event = 'workflow_dispatch'; Selection = 'avm-ptn-example-repo'; Ref = 'main'; Attempt = '2'; Safe = 'true'; Expected = @() }
+                @{ Label = 'unsafe options'; Event = 'workflow_dispatch'; Selection = 'avm-ptn-example-repo'; Ref = 'main'; Attempt = '1'; Safe = 'false'; Expected = @() }
+            ) {
+                $env:GITHUB_REPOSITORY = 'Azure/azure-verified-modules-tools'
+                $env:GITHUB_EVENT_NAME = $Event
+                $env:GITHUB_REF = "refs/heads/$Ref"
+                $env:GITHUB_RUN_ATTEMPT = $Attempt
+                $env:AVM_PAUSED_DISPATCH_SAFE_OPTIONS = $Safe
+                $env:REPOSITORIES = $Selection
+                $pausedConfig = '{"repositoryGroups":[{"name":"migration-paused","syncPaused":true,"repositories":["avm-ptn-example-repo","avm-res-paused"]}]}'
+                Mock Get-Content -MockWith ({ $pausedConfig }.GetNewClosure()) -ParameterFilter { $LiteralPath -like '*repository-config*config.json' }
+                $script:discoveryState.Metadata['Azure/terraform-azurerm-avm-res-paused'] = New-DiscoveryMetadata | ConvertTo-Json -Depth 10
+                $script:discoveryState.Installation = @{
+                    repositories = @(
+                        (New-TestRepository -Name 'terraform-azurerm-avm-ptn-example-repo' -Id 1015344414)
+                        (New-TestRepository -Name 'terraform-azurerm-avm-res-paused' -Id 555)
+                        (New-TestRepository -Name 'terraform-azurerm-avm-res-normal' -Id 987)
+                    )
+                    total_count = 3
+                }
+                $null = & $script:matrixCode 6>&1
+                $line = Get-Content -LiteralPath $env:GITHUB_OUTPUT | Where-Object { $_ -clike 'matrix=*' }
+                $rows = ConvertFrom-Json -InputObject $line.Substring('matrix='.Length) -NoEnumerate
+                $rows | Should -HaveCount $Expected.Count
+                if ($Expected.Count -gt 0) { $rows.repoId | Should -BeExactly $Expected }
+            }
+
+        It 'rejects a single-repository dispatch that resolves to two provider repositories: <Label>' -ForEach @(
+            @{ Label = 'branch apply'; Paused = $false }
+            @{ Label = 'paused bootstrap'; Paused = $true }
+        ) {
+            $env:GITHUB_REPOSITORY = 'Azure/azure-verified-modules-tools'
+            $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
+            $env:GITHUB_REF = 'refs/heads/main'
+            $env:GITHUB_RUN_ATTEMPT = '1'
+            $env:AVM_PAUSED_DISPATCH_SAFE_OPTIONS = ([string]$Paused).ToLowerInvariant()
+            $env:AVM_REQUIRE_SINGLE_REPOSITORY = ([string](-not $Paused)).ToLowerInvariant()
+            $env:REPOSITORIES = 'avm-res-normal'
+            $groups = if ($Paused) { '[{"name":"migration-paused","syncPaused":true,"repositories":["avm-res-normal"]}]' } else { '[]' }
+            $config = "{`"repositoryGroups`":$groups}"
+            Mock Get-Content -MockWith ({ $config }.GetNewClosure()) -ParameterFilter { $LiteralPath -like '*repository-config*config.json' }
+            $script:discoveryState.Metadata['Azure/terraform-azapi-avm-res-normal'] = New-DiscoveryMetadata | ConvertTo-Json -Depth 10
+            $script:discoveryState.Installation = @{
+                repositories = @(
+                    (New-TestRepository -Name 'terraform-azurerm-avm-res-normal' -Id 987)
+                    (New-TestRepository -Name 'terraform-azapi-avm-res-normal' -Id 988)
+                )
+                total_count = 2
+            }
+            { & $script:matrixCode 6>$null } | Should -Throw '*exactly one verified repository*'
+            @(Get-Content -LiteralPath $env:GITHUB_OUTPUT -ErrorAction SilentlyContinue | Where-Object { $_ -clike 'matrix=*' }) |
+                Should -HaveCount 0
         }
 
         It 'rejects mixed All and empty explicit lists before discovery: <Selection>' -ForEach @(

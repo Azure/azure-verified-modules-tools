@@ -3,11 +3,6 @@ function Get-AvmBicepTestTenantVariableNames {
     [OutputType([string])]
     param()
 
-    'VALIDATE_TENANT_ID'
-    'VALIDATE_CLIENT_ID'
-    'VALIDATE_SUBSCRIPTION_IDS'
-    'VALIDATE_MANAGEMENT_GROUP_ID'
-    'VALIDATE_PERSISTENT_SUBSCRIPTION_ID'
     'VALIDATE_MODULE_CLIENT_IDS'
     'VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS'
     'VALIDATE_MODULE_BILLING_SCOPES'
@@ -18,8 +13,6 @@ function Invoke-AvmBicepTestTenantVariableApi {
     param(
         [ValidateSet('GET', 'POST', 'PATCH', IgnoreCase = $false)] [string] $Method = 'GET',
         [ValidateSet(
-            'VALIDATE_TENANT_ID', 'VALIDATE_CLIENT_ID', 'VALIDATE_SUBSCRIPTION_IDS',
-            'VALIDATE_MANAGEMENT_GROUP_ID', 'VALIDATE_PERSISTENT_SUBSCRIPTION_ID',
             'VALIDATE_MODULE_CLIENT_IDS', 'VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS',
             'VALIDATE_MODULE_BILLING_SCOPES', IgnoreCase = $false
         )] [string] $Name,

@@ -65,8 +65,8 @@ run "label_gates_preserve_environments_without_reviewers" {
 
   assert {
     condition = (
-      github_repository_environment.no_approval.environment == "no-approval" &&
-      length(github_repository_environment.no_approval.reviewers) == 0
+      github_repository_environment.no_approval[0].environment == "no-approval" &&
+      length(github_repository_environment.no_approval[0].reviewers) == 0
     )
     error_message = "Subscription selection must remain independent of environment approval."
   }
@@ -161,8 +161,7 @@ run "creation_mode_still_omits_test_environments" {
       length(github_repository_environment.approval) == 0 &&
       length(github_repository_ruleset.main) == 0 &&
       length(github_actions_repository_oidc_subject_claim_customization_template.this) == 0 &&
-      github_repository_environment.no_approval.environment == "no-approval" &&
-      length(github_repository_environment.no_approval.reviewers) == 0
+      length(github_repository_environment.no_approval) == 1
     )
     error_message = "Creation mode must retain its existing environment and OIDC provisioning behavior."
   }

@@ -248,6 +248,35 @@ Describe 'Invoke-AvmTerraformTestSuite' {
         }
     }
 
+    It 'preserves an authored TF_DATA_DIR and other dotenv Terraform variables' {
+        $ctx = $script:context
+        InModuleScope 'Avm.Authoring' -Parameters @{ C = $ctx } {
+            param($C)
+            Mock Resolve-AvmTool {
+                [pscustomobject]@{
+                    Name = 'terraform'; Version = 'test'; Platform = 'linux-amd64'
+                    Source = 'cache'; Path = '/fake/terraform'
+                }
+            }
+            Mock ConvertFrom-AvmDotEnv {
+                @{
+                    TF_DATA_DIR = 'authored-data'
+                    TF_CLI_ARGS_test = '-filter=tests/unit/main.tftest.hcl'
+                    CUSTOM = 'preserved'
+                }
+            }
+            Mock Invoke-AvmProcess { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
+
+            $null = Invoke-AvmTerraformTestSuite -Context $C -Tier unit
+
+            Should -Invoke Invoke-AvmProcess -Exactly 2 -ParameterFilter {
+                $EnvVars.TF_DATA_DIR -ceq 'authored-data' -and
+                $EnvVars.TF_CLI_ARGS_test -ceq '-filter=tests/unit/main.tftest.hcl' -and
+                $EnvVars.CUSTOM -ceq 'preserved'
+            }
+        }
+    }
+
     It 'marks Status=fail and records an issue when a test_run fails' {
         $ctx = $script:context
         $failJson = @'

@@ -242,6 +242,34 @@ Describe 'Component: Bicep native attempt contexts and finalization' -Tag Compon
         (Get-Content -LiteralPath (Join-Path $script:fixture.Directory 'main.test.bicep') -Raw) | Should -BeExactly $before
     }
 
+    It 'rotates the rejected deployment location, not only the validated resource location' {
+        $script:options.Location = 'westcentralus'
+        $script:fixture.RetrySequence.Clear()
+        InModuleScope Avm.Authoring {
+            Mock Write-AvmBicepWhatIf {
+                if ($DeploymentInput.MetadataLocation -cne 'westcentralus') { return }
+                $message = "InvalidTemplateDeployment - The template deployment failed because of policy violation. " +
+                    "RequestDisallowedByAzure - Resource 'dep-dwr-msi-miuaimax' was disallowed by Azure: " +
+                    "The selected region is currently not accepting new customers: https://aka.ms/locationineligible."
+                [Management.Automation.ErrorRecord]::new(
+                    [InvalidOperationException]::new($message),
+                    'NativeDeploymentError', [Management.Automation.ErrorCategory]::InvalidResult, $null)
+            }
+        }
+
+        $result = Invoke-AvmTestE2e @script:options
+
+        $result.Status | Should -BeExactly 'pass'
+        $creates = @($script:fixture.NativeInputs | Where-Object Operation -eq 'Create')
+        $creates | Should -HaveCount 1
+        $creates[0].Location | Should -BeExactly 'eastus'
+        $creates[0].Parameters.resourceLocation | Should -BeExactly 'centralus'
+        $stored = Get-Content -LiteralPath $script:fixture.StatePath -Raw | ConvertFrom-Json
+        $stored.attempts.mode | Should -Be @('Initial', 'Fresh')
+        $stored.deployments | Should -HaveCount 2
+        $stored.deployments.status | Should -Be @('NotSubmitted', 'Succeeded')
+    }
+
     It 'preserves <FixedNames> rather than pretending Bicep-authored or caller names are isolated' -ForEach @(
         @{ FixedNames = 'Bicep-authored names' }, @{ FixedNames = 'explicit caller prefix' }
     ) {
@@ -527,6 +555,85 @@ Describe 'Component: Bicep native policy retries and retained history recovery' 
         $stored = Get-Content -LiteralPath $script:fixture.StatePath -Raw | ConvertFrom-Json
         $stored.deployments.Count | Should -Be 1
         $stored.attempts.mode | Should -Be @('Initial', 'InPlace')
+    }
+
+    It 'waits before retrying a failed private endpoint and transitioning APIM without relocation: <Evidence>' -ForEach @(
+        @{ Evidence = 'transition only'; Mixed = $false }
+        @{ Evidence = 'mixed permanent failure'; Mixed = $true }
+    ) {
+        $script:fixture.RetrySequence.Enqueue('Transient')
+        $script:fixture.TransientErrorFactory = {
+            param($Target, $Ordinal, $ErrorCode)
+            if ($Ordinal -eq 1) {
+                return @{
+                    code = 'ResourceDeploymentFailure'; target = $Target
+                    details = @(@{ code = 'InternalServerError'; message = 'Service temporarily failed.' })
+                }
+            }
+            $leaf = @{
+                code    = 'ServiceLocked'
+                message = 'The API Service apim-fixture is transitioning at this time. Please try the request again later.'
+            }
+            $details = @($leaf)
+            if ($ErrorCode -eq 'BadRequest') {
+                $details += @{ code = 'BadRequest'; message = 'Invalid configuration.' }
+            }
+            @{
+                code    = 'DeploymentFailed'
+                target  = $Target.Replace('Microsoft.Network/privateEndpoints', 'Microsoft.ApiManagement/service')
+                details = $details
+            }
+        }
+        if ($Mixed) { $script:fixture.TransientErrorCode = 'BadRequest' }
+        $result = Invoke-AvmTestE2e @script:options
+        $result.Status | Should -Be $(if ($Mixed) { 'fail' } else { 'pass' })
+        $count = if ($Mixed) { 2 } else { 3 }
+        $creates = @($script:fixture.NativeInputs | Where-Object Operation -EQ 'Create')
+        $creates.Count | Should -Be $count
+        @($creates.Parameters.resourceLocation | Select-Object -Unique) | Should -Be @('eastus')
+        @($creates.DeploymentName | Select-Object -Unique).Count | Should -Be 1
+        @($creates.Content | Select-Object -Unique).Count | Should -Be 1
+        @($creates | ForEach-Object { $_.Parameters | ConvertTo-Json -Depth 20 -Compress } | Select-Object -Unique).Count | Should -Be 1
+        @($script:fixture.NativeInputs | Where-Object Operation -EQ 'Validate').Count | Should -Be 1
+        $stored = Get-Content -LiteralPath $script:fixture.StatePath -Raw | ConvertFrom-Json
+        $stored.attempts.mode | Should -Be $(if ($Mixed) { @('Initial', 'InPlace') } else { @('Initial', 'InPlace', 'InPlace') })
+        InModuleScope Avm.Authoring -Parameters @{ Mixed = $Mixed } {
+            param($Mixed)
+            Should -Invoke Start-Sleep -Exactly 1 -ParameterFilter { $Seconds -eq 60 }
+            Should -Invoke Start-Sleep -Exactly $(if ($Mixed) { 0 } else { 1 }) -ParameterFilter { $Seconds -eq 120 }
+        }
+        @($script:fixture.Calls | Where-Object { $_ -like 'delete-record:*' }).Count | Should -Be 0
+        $script:fixture.Calls.IndexOf("remove:$($script:fixture.CreatedId)") | Should -BeGreaterThan $script:fixture.Calls.LastIndexOf('create')
+    }
+
+    It 'does not resubmit when the retry delay <Boundary> the shared recovery deadline' -ForEach @(
+        @{ Boundary = 'would exceed'; Remaining = 59; Oversleep = $false }
+        @{ Boundary = 'equals'; Remaining = 60; Oversleep = $false }
+        @{ Boundary = 'overshoots'; Remaining = 61; Oversleep = $true }
+    ) {
+        InModuleScope Avm.Authoring -Parameters @{ Remaining = $Remaining; Oversleep = $Oversleep } {
+            param($Remaining, $Oversleep)
+            $script:retryClock = [datetime]::new(2026, 11, 25, 0, 0, 0, [DateTimeKind]::Utc)
+            $script:retryRemaining = $Remaining
+            $script:retryOversleep = $Oversleep
+            $script:submitBeforeDeadline = (Get-Command New-AvmBicepNativeDeployment).ScriptBlock
+            Mock Get-Date { $script:retryClock }
+            Mock New-AvmBicepNativeDeployment {
+                $script:retryClock = $RecoveryDeadlineUtc.AddSeconds(-$script:retryRemaining)
+                & $script:submitBeforeDeadline @PesterBoundParameters
+            }
+            Mock Start-Sleep {
+                $script:retryClock = $script:retryClock.AddSeconds($Seconds + 1)
+            } -ParameterFilter { $script:retryOversleep -and $Seconds -eq 60 }
+        }
+        $result = Invoke-AvmTestE2e @script:options -Phase Deploy
+        $result.Status | Should -Be 'fail'
+        $result.Issues.Code | Should -Contain 'avm.bicep.e2e-retry-deadline-exceeded'
+        @($script:fixture.NativeInputs | Where-Object Operation -EQ 'Create').Count | Should -Be 1
+        InModuleScope Avm.Authoring -Parameters @{ Oversleep = $Oversleep } {
+            param($Oversleep)
+            Should -Invoke Start-Sleep -Exactly $(if ($Oversleep) { 1 } else { 0 }) -ParameterFilter { $Seconds -eq 60 }
+        }
     }
 
     It 'shares the submission budget across <Order> retries while revalidating only changed regions' -ForEach @(

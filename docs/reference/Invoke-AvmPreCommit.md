@@ -6,7 +6,7 @@
 
 Run the standard pre-commit gauntlet against the resolved module:
 bicep:     metadata -> format -> transform -> docs.
-terraform: metadata -> initialize -> sync -> check convention -> transform -> format -> docs.
+terraform: metadata -> initialize -> [sync] -> check convention -> transform -> format -> docs.
 
 ## Description
 
@@ -32,6 +32,8 @@ rest of the chain sees the freshest governed files; it fetches the
 managed-file source (the Azure/azure-verified-modules-tools repo by
 default, overridable or pinned to a local path - see Invoke-AvmSync)
 and writes any adds/updates/removals straight into the working tree.
+Mapped tf/... modules in a Terraform AVM monorepo omit this sync step;
+their shared files are maintained directly by the monorepo.
 Metadata validation runs after tool resolution but before the other steps.
 Missing or invalid root or child metadata aborts the chain without
 changing module files or reading indexes, regardless of StopOnFail.
@@ -40,12 +42,6 @@ initialised working directory - lint (tflint) and validate
 (`terraform validate`) - live in `avm pr-check` instead, mirroring
 upstream porch, which runs tflint and the policy/plan checks in
 pr-check rather than pre-commit.
-
-Terraform utility migrations default to migrate. Set
-AVM_TF_UTILITY_MIGRATION=preserve to retain exact authored utility
-selections and their migration-related inputs/provider bindings.
-Keep the same setting for pr-check. Exact-pin validation and all other
-transformations and checks remain enabled.
 
 Status semantics:
   - 'pass'    : step returned Status='pass' (or didn't throw for

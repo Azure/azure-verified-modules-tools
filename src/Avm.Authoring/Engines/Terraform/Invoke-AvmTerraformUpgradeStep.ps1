@@ -205,6 +205,8 @@ function Get-AvmTerraformUpgradeDay2 {
                 if ($match.Success) { $parent = $match.Groups['reference'].Value + '.id' }
             }
             $location = if ($call.Inputs.Contains('location')) { ([string]$call.Inputs['location']).Trim() } else { $null }
+            # MaPoTF drops the quotes of a plain string such as "eastus".
+            if ($location -match '^[A-Za-z0-9 ]+$') { $location = '"{0}"' -f $location }
             $skip = if ($null -eq $roles -and $Injection.RoleCalls -cnotcontains $call.Name) { 'it sets no role assignments and none were injected' }
             elseif ($null -ne $roles -and $roles -notmatch $literalMap) { 'it passes role assignments as an expression the test does not edit' }
             elseif ($call.PSObject.Properties['Iterated'] -and $call.Iterated) { 'it uses for_each or count' }
@@ -291,6 +293,40 @@ function Get-AvmTerraformUpgradeDay2 {
     return $result
 }
 
+function Read-AvmTerraformUpgradeConfiguration {
+    <#
+    .SYNOPSIS
+        Read an example's Terraform files, so a change to them can be undone.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([Parameter(Mandatory)] [string] $Directory)
+
+    $files = @{}
+    foreach ($file in @(Get-ChildItem -LiteralPath $Directory -Filter '*.tf' -File)) {
+        $files[$file.FullName] = [System.IO.File]::ReadAllText($file.FullName)
+    }
+    return $files
+}
+
+function Restore-AvmTerraformUpgradeConfiguration {
+    <#
+    .SYNOPSIS
+        Put an example's Terraform files back as they were read.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Directory,
+        [Parameter(Mandatory)] [hashtable] $Configuration
+    )
+
+    foreach ($file in @(Get-ChildItem -LiteralPath $Directory -Filter '*.tf' -File)) {
+        if (-not $Configuration.ContainsKey($file.FullName)) { Remove-Item -LiteralPath $file.FullName -Force }
+    }
+    foreach ($path in $Configuration.Keys) {
+        [System.IO.File]::WriteAllText($path, $Configuration[$path], [System.Text.UTF8Encoding]::new($false))
+    }
+}
 function Get-AvmTerraformUpgradeDay2Summary {
     <#
     .SYNOPSIS

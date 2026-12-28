@@ -10,10 +10,12 @@ function Invoke-AvmTestUpgrade {
         on. This test deploys the release a consumer already has, then
         applies the module in the working tree over the same state.
 
-        The baseline is the newest semantic-version release tag that is not
-        the checked-out commit, or -Baseline. Examples come from the release,
-        never from the working tree, because they are the configurations
-        consumers already run. By default the fewest release examples that
+        The baseline is the newest semantic-version release that is not the
+        checked-out commit, or -Baseline. In the Azure/avm monorepo, a
+        module's releases are its '<module path>/<version>' tags. Releases
+        missing from the clone are read from origin. Examples come from the
+        release, never from the working tree, because they are the
+        configurations consumers already run. By default the fewest release examples that
         together set every interface, child collection and submodule the
         examples use are selected. When the release declares lock and
         role_assignments inputs that an example leaves unset, a CanNotDelete
@@ -81,7 +83,7 @@ function Invoke-AvmTestUpgrade {
         Print the selected release examples as a JSON array and stop.
 
     .PARAMETER Baseline
-        Release tag to upgrade from instead of the latest release.
+        Release version to upgrade from instead of the latest release.
 
     .PARAMETER WorkspacePath
         Directory for the release copy, state, plans and reports. Defaults to

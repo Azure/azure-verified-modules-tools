@@ -20,7 +20,8 @@ function Get-AvmRepositoryFileAtRef {
         [Parameter(Mandatory)] [string] $Repository,
         [Parameter(Mandatory)] [string] $Path,
         [Parameter(Mandatory)] [string] $Ref,
-        [switch] $AllowMissing
+        [switch] $AllowMissing,
+        [switch] $AllowDirectory
     )
 
     Set-StrictMode -Version 3.0
@@ -46,7 +47,18 @@ function Get-AvmRepositoryFileAtRef {
         )
     }
 
-    $file = $response.output | ConvertFrom-Json -AsHashtable -Depth 64
+    $file = $response.output | ConvertFrom-Json -AsHashtable -Depth 64 -NoEnumerate
+    # The Contents API returns directories as arrays of direct children.
+    if ($AllowDirectory -and $file -is [array] -and -not @($file | Where-Object {
+            $_ -isnot [System.Collections.IDictionary] -or
+            $_['type'] -cnotin @('file', 'dir', 'symlink', 'submodule') -or
+            $_['sha'] -cnotmatch '^[0-9a-f]{40}$' -or
+            $_['path'] -isnot [string] -or
+            $_['path'] -cnotmatch ('^' + [regex]::Escape($Path) + '/[^/]+\z')
+        }).Count) {
+        Write-Warning "Ignoring directory in place of metadata at $Repository@$Ref`:$Path."
+        return $null
+    }
     if ($file -isnot [System.Collections.IDictionary] -or
         $file.type -cne 'file' -or $file.path -cne $Path -or
         $file.sha -cnotmatch '^[0-9a-f]{40}$' -or $file.size -lt 0 -or

@@ -122,7 +122,8 @@ function Invoke-AvmTerraformTestUpgrade {
     }
     $mapotf = Resolve-AvmTool -Name 'mapotf' -ModuleRoot $Context.Root -AllowPathFallback:$AllowPathFallback
     $requested = if ($Baseline) { $Baseline } else { $configuration.Baseline }
-    $tag = Resolve-AvmTerraformUpgradeBaseline -Root $Context.Root -GitPath $git.Source -Requested $requested
+    $tagPrefix = if ($Context.Kind -ceq 'terraform-monorepo-module') { (Get-AvmTerraformMonorepoModule -Path $Context.Root).ModulePath + '/' } else { '' }
+    $tag = Resolve-AvmTerraformUpgradeBaseline -Root $Context.Root -GitPath $git.Source -Requested $requested -TagPrefix $tagPrefix
     if (-not $tag) {
         if ($List) { return '[]' }
         return & $skipped 'The module has no release to upgrade from.'
@@ -547,6 +548,7 @@ function Invoke-AvmTerraformUpgradeCase {
             $day2Skipped.AddRange([string[]]$day2.Skipped)
             $day2Result = $null
             $generic = $false
+            $beforeDay2 = Read-AvmTerraformUpgradeConfiguration -Directory $exampleDir
             if ($day2.Content -or $day2Files.Count -gt 0) {
                 $afterRepeat = Get-AvmArmSnapshot -Id $armIds -Cli $Cli -ApiVersionCache $apiVersions -Policy $Policy
                 if ($day2.Content) {
@@ -571,6 +573,10 @@ function Invoke-AvmTerraformUpgradeCase {
                     -CaseRoot $caseRoot -Policy $Policy -Label $rel -Findings $findings -NoiseAddress $perpetual -KnownDestroyAddress $perpetualDestroy `
                     -SetupAddress @('azapi_resource.' + $Policy['day2']['identityResourceName']) -AllowCreate `
                     -RetryAddressSuffix ('["{0}"]' -f $Policy['day2']['newPrincipalRoleAssignmentKey']) -RetryError $Policy['day2']['newPrincipalRetryError']
+                if (-not (Test-Path -LiteralPath (Join-Path $caseRoot 'day2.tfplan') -PathType Leaf)) {
+                    # Without a plan nothing was applied, and a change that does not plan would break destroy too.
+                    Restore-AvmTerraformUpgradeConfiguration -Directory $exampleDir -Configuration $beforeDay2
+                }
                 $day2After = Get-AvmArmSnapshot -Id $armIds -Cli $Cli -ApiVersionCache $apiVersions -Policy $Policy
                 $day2Comparison = @(Compare-AvmArmSnapshot -Baseline $after -Repeat $afterRepeat -After $day2After `
                         -VolatileProperty (@($Policy['arm']['volatileProperties']) + @($Policy['day2']['ignoredProperties'])) `
@@ -1110,7 +1116,7 @@ function Get-AvmTerraformUpgradeCandidateLabel {
     )
 
     $head = Invoke-AvmProcess -FilePath $GitPath -WorkingDirectory $Root -ArgumentList @('rev-parse', '--short', 'HEAD') -Label 'git rev-parse' -IgnoreExitCode
-    $status = Invoke-AvmProcess -FilePath $GitPath -WorkingDirectory $Root -ArgumentList @('status', '--porcelain') -Label 'git status' -IgnoreExitCode
+    $status = Invoke-AvmProcess -FilePath $GitPath -WorkingDirectory $Root -ArgumentList @('status', '--porcelain', '--', '.') -Label 'git status' -IgnoreExitCode
     $label = if ($head.ExitCode -eq 0) { ([string]$head.StdOut).Trim() } else { 'working tree' }
     if ($status.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace([string]$status.StdOut)) { $label += ' + local changes' }
     return $label

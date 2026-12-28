@@ -76,6 +76,63 @@ variable "entra_group_names" {
   default     = []
 }
 
+variable "azure_local_environment_lock" {
+  type = object({
+    schemaVersion            = number
+    storageAccountResourceId = string
+    containerName            = string
+    blobName                 = string
+    fixtureResourceGroupId   = string
+  })
+  description = "Verified BRM Azure Local lock target. Present only for configured HCI/Azure Local repositories."
+  default     = null
+  nullable    = true
+
+  validation {
+    condition = var.azure_local_environment_lock == null ? true : (
+      var.azure_local_environment_lock.schemaVersion == 1 &&
+      can(regex(
+        "^/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[^/]+/providers/Microsoft\\.Storage/storageAccounts/[a-z0-9]{3,24}$",
+        var.azure_local_environment_lock.storageAccountResourceId
+      )) &&
+      can(regex(
+        "^/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[^/]+$",
+        var.azure_local_environment_lock.fixtureResourceGroupId
+      )) &&
+      can(regex("^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$", var.azure_local_environment_lock.containerName)) &&
+      !strcontains(var.azure_local_environment_lock.containerName, "--") &&
+      var.azure_local_environment_lock.blobName == try(
+        "avm-hci-${sha256(lower(regex(
+          "^/subscriptions/([0-9a-fA-F-]{36})/resourceGroups/",
+          var.azure_local_environment_lock.fixtureResourceGroupId
+        )[0]))}",
+        ""
+      )
+    )
+    error_message = "The Azure Local lock must contain the exact BRM schema and canonical fixture subscription digest."
+  }
+}
+
+variable "azure_local_environment_mode" {
+  type        = string
+  description = "Azure Local repository role. Consumer is implemented; lifecycle and migration retain the existing path pending module contracts."
+  default     = null
+  nullable    = true
+
+  validation {
+    condition = var.azure_local_environment_mode == null ? true : contains(
+      ["consumer", "lifecycle", "migration"],
+      var.azure_local_environment_mode
+    )
+    error_message = "The Azure Local environment mode must be consumer, lifecycle, or migration."
+  }
+
+  validation {
+    condition     = (var.azure_local_environment_mode == null) == (var.azure_local_environment_lock == null)
+    error_message = "The Azure Local lock and mode must be supplied together."
+  }
+}
+
 variable "existing_identity" {
   type = object({
     name                = string
@@ -171,6 +228,34 @@ variable "github_repository_no_approval_environment_name" {
   default     = "no-approval"
 }
 
+variable "terraform_monorepo_migration_state" {
+  type        = string
+  description = "Persistent publishing-only marker for repositories migrated to the Terraform monorepo."
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.terraform_monorepo_migration_state == null || var.terraform_monorepo_migration_state == "publishing-only"
+    error_message = "The Terraform monorepo migration state must be null or publishing-only."
+  }
+}
+
+variable "terraform_monorepo_module_path" {
+  type        = string
+  description = "Terraform monorepo path for a publishing-only repository."
+  default     = null
+  nullable    = true
+
+  validation {
+    condition = (
+      var.terraform_monorepo_migration_state == "publishing-only"
+      ) == (
+      (var.terraform_monorepo_module_path != null && length(trimspace(var.terraform_monorepo_module_path)) > 0)
+    )
+    error_message = "The Terraform monorepo module path must be supplied only for publishing-only repositories."
+  }
+}
+
 variable "github_teams" {
   type = map(object({
     slug                         = string
@@ -209,16 +294,6 @@ variable "is_protected_repo" {
   default     = true
 }
 
-variable "repository_sync_repository_id" {
-  type        = string
-  description = "Verified GitHub Actions repository ID for the tools repository; unused in repository creation mode."
-  default     = null
-
-  validation {
-    condition     = var.repository_creation_mode_enabled || can(regex("^[1-9][0-9]*$", var.repository_sync_repository_id))
-    error_message = "Normal sync requires the verified positive decimal GitHub ID of the tools repository."
-  }
-}
 
 variable "github_job_workflow_path" {
   type        = string

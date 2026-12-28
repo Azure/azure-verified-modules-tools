@@ -52,7 +52,8 @@ function currentRuns() {
   if (fixture.noRuns) return [];
   return clone(fixture.runs).map(run => {
     const activeRunId = fixture.activeRunId ?? fixture.runs[0].id;
-    if (fixture.activeUntilCall && runCall <= fixture.activeUntilCall && run.id === activeRunId) {
+    if (fixture.activeUntilCall && runCall >= (fixture.activeFromCall ?? 1) &&
+        runCall <= fixture.activeUntilCall && run.id === activeRunId) {
       run.status = 'in_progress';
     }
     return run;
@@ -71,6 +72,10 @@ const github = {
     issues: { listLabelsOnIssue: labelsEndpoint },
     actions: {
       getWorkflowRun: async options => {
+        if (options.run_id !== fixture.observerRunId) {
+          calls.push({ kind: 'run', options });
+          return { data: clone(fixture.rerunReadback) };
+        }
         calls.push({ kind: 'observer', options });
         if (fixture.apiErrorStage === 'observer') throw new Error('observer unavailable');
         return { data: clone(fixture.observer) };
@@ -79,7 +84,7 @@ const github = {
       listWorkflowRuns: runsEndpoint,
       reRunWorkflow: async options => {
         calls.push({ kind: 'rerun', options });
-        if (fixture.apiErrorStage === 'rerun') throw new Error('rerun denied');
+        if (fixture.apiErrorStage === 'rerun') throw new Error('Unexpected end of JSON input');
         return { data: {} };
       }
     }
@@ -89,13 +94,15 @@ const github = {
       calls.push({ kind: 'labels', options });
       if (fixture.apiErrorStage === 'labels') throw new Error('labels unavailable');
       labelCall++;
+      if (fixture.labelsAfter && labelCall >= 2) return clone(fixture.labelsAfter);
       if (fixture.labelRemovedAt && labelCall >= fixture.labelRemovedAt) return [];
       return clone(fixture.labels);
     }
     if (method === jobsEndpoint) {
       calls.push({ kind: 'jobs', options });
       if (fixture.apiErrorStage === 'jobs') throw new Error('jobs unavailable');
-      return clone(options.run_id === fixture.observerRunId ? fixture.jobs : (fixture.runJobs ?? []));
+      return clone(options.run_id === fixture.observerRunId ? fixture.jobs :
+        (fixture.runJobsById?.[options.run_id] ?? fixture.runJobs ?? []));
     }
     if (method === runsEndpoint) {
       calls.push({ kind: 'runs', options });
@@ -155,6 +162,8 @@ new AsyncFunction('github', 'core', 'context', script)(
         }
         $run = [pscustomobject]@{
             id = 100
+            run_attempt = 1
+            html_url = 'https://github.com/Azure/example-module/actions/runs/100'
             event = 'pull_request'
             path = '.github/workflows/pr-check.yml'
             head_sha = $pullRequest.head.sha
@@ -201,20 +210,49 @@ AfterAll {
 }
 
 Describe 'PR-check label observer reusable workflow' {
-    It 'is read-only and admits only same-repository E2E label changes and upgrade test label additions' {
+    It 'keeps the observer read-only without checking out PR files' {
         @($script:observerWorkflow.on.Keys) | Should -Be @('workflow_call')
         $script:observerWorkflow.permissions.Keys | Should -BeNullOrEmpty
         $job = $script:observerWorkflow.jobs.observe
         $job.name | Should -BeExactly 'Observe E2E label event'
-        $job.if | Should -Match "github\.event_name == 'pull_request'"
-        $job.if | Should -Match 'head\.repo\.id == github\.event\.pull_request\.base\.repo\.id'
-        $job.if | Should -Match '"labeled","unlabeled"'
-        $job.if | Should -Match "'PR: Run Required E2E Tests'"
-        $job.if | Should -Match "'PR: Run All E2E Tests'"
-        $job.if | Should -Match "\(github\.event\.action == 'labeled' && github\.event\.label\.name == 'PR: Run Upgrade Tests'\)"
         $job.permissions.Keys | Should -BeNullOrEmpty
         $job.steps | Should -HaveCount 1
         $job.steps[0].ContainsKey('uses') | Should -BeFalse
+    }
+
+    It 'observes only E2E changes and only on same-repository pull requests' {
+        $runner = @'
+const admits = Function('github', 'fromJSON', 'contains', `return (${process.env.AVM_OBSERVER_IF})`);
+const event = {
+  action: 'labeled', label: { name: 'PR: Run Required E2E Tests' },
+  pull_request: { head: { repo: { id: 1 } }, base: { repo: { id: 1 } } }
+};
+const github = { event, event_name: 'pull_request', repository: 'Azure/avm' };
+const observe = () => admits(github, JSON.parse, (list, value) => list.includes(value));
+const added = observe();
+event.action = 'unlabeled';
+const removed = observe();
+event.label.name = 'patch';
+const bump = observe();
+event.label.name = 'documentation';
+const unrelated = observe();
+event.label.name = 'PR: Run All E2E Tests';
+event.pull_request.head.repo.id = 2;
+const fork = observe();
+console.log(JSON.stringify({ added, removed, bump, unrelated, fork }));
+'@
+        $result = & $script:module {
+            param($Node, $Runner, $Condition)
+            Invoke-AvmProcess -FilePath $Node -ArgumentList @('-e', $Runner) `
+                -EnvVars @{ AVM_OBSERVER_IF = $Condition } -Label 'Evaluate label observer gate' -IgnoreExitCode
+        } $script:node $runner $script:observerWorkflow.jobs.observe.if
+        $result.ExitCode | Should -Be 0 -Because $result.StdErr
+        $output = $result.StdOut | ConvertFrom-Json
+        $output.added | Should -BeTrue
+        $output.removed | Should -BeTrue
+        $output.bump | Should -BeFalse
+        $output.unrelated | Should -BeFalse
+        $output.fork | Should -BeFalse
     }
 }
 
@@ -290,46 +328,45 @@ Describe 'PR-check label rerun action' {
         @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
     }
 
-    It 'reruns an E2E removal when another E2E label remains' {
+    It 'reruns the complete status-producing workflow for <Case>' -ForEach @(
+        @{ Case = 'adding required'; Labels = @('PR: Run Required E2E Tests') }
+        @{ Case = 'adding all'; Labels = @('PR: Run All E2E Tests') }
+        @{ Case = 'removing the last label'; Labels = @() }
+        @{ Case = 'all to required'; Labels = @('PR: Run Required E2E Tests') }
+        @{ Case = 'required to all'; Labels = @('PR: Run All E2E Tests') }
+        @{ Case = 'removing one of both labels'; Labels = @('PR: Run Required E2E Tests', 'PR: Run All E2E Tests') }
+    ) {
         $fixture = New-PrCheckRerunFixture
-        $fixture.labels = @([pscustomobject]@{ name = 'PR: Run Required E2E Tests' })
+        $fixture.labels = @($Labels | ForEach-Object { @{ name = $_ } })
         $result = Invoke-PrCheckRerunScript -Fixture $fixture
         $result.ExitCode | Should -Be 0
         $output = $result.StdOut | ConvertFrom-Json
         $output.outputs.outcome | Should -BeExactly 'rerun-requested'
+        $reruns = @($output.calls | Where-Object kind -EQ 'rerun')
+        $reruns | Should -HaveCount 1
+        $reruns[0].options.run_id | Should -Be 100
+        @($output.calls | Where-Object kind -EQ 'runs')[0].options.workflow_id | Should -BeExactly 'pr-check.yml'
     }
 
-    It 'skips a removal when no E2E label remains' {
+    It 'refreshes a stale completed failure in <Repository> after the last label is removed' -ForEach @(
+        @{ Repository = 'bicep-registry-modules' }
+        @{ Repository = 'avm' }
+    ) {
         $fixture = New-PrCheckRerunFixture
+        $fixture.repository = $Repository
+        $fixture.observer.head_repository.full_name = "Azure/$Repository"
         $fixture.labelRemovedAt = 1
+        $fixture.runs[0] | Add-Member -NotePropertyName conclusion -NotePropertyValue failure
+        $older = $fixture.runs[0].PSObject.Copy()
+        $older.id = 99
+        $older.created_at = '2026-11-26T09:00:00Z'
+        $fixture.runs += $older
         $result = Invoke-PrCheckRerunScript -Fixture $fixture
         $result.ExitCode | Should -Be 0
         $output = $result.StdOut | ConvertFrom-Json
-        $output.outputs.outcome | Should -BeExactly 'label-removed'
-        @($output.calls | Where-Object kind -EQ 'runs') | Should -HaveCount 0
-        @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
-    }
-
-    It 'reruns a Terraform module check for the upgrade test label alone' {
-        $fixture = New-PrCheckRerunFixture
-        $fixture.repository = 'terraform-azurerm-avm-res-example'
-        $fixture.observer.head_repository.full_name = 'Azure/terraform-azurerm-avm-res-example'
-        $fixture.labels = @([pscustomobject]@{ name = 'PR: Run Upgrade Tests' })
-        $result = Invoke-PrCheckRerunScript -Fixture $fixture
-        $result.ExitCode | Should -Be 0
-        ($result.StdOut | ConvertFrom-Json).outputs.outcome | Should -BeExactly 'rerun-requested'
-    }
-
-    It 'does not rerun outside Terraform module repositories for the upgrade test label' {
-        $fixture = New-PrCheckRerunFixture
-        $fixture.repository = 'bicep-registry-modules'
-        $fixture.observer.head_repository.full_name = 'Azure/bicep-registry-modules'
-        $fixture.labels = @([pscustomobject]@{ name = 'PR: Run Upgrade Tests' })
-        $result = Invoke-PrCheckRerunScript -Fixture $fixture
-        $result.ExitCode | Should -Be 0
-        $output = $result.StdOut | ConvertFrom-Json
-        $output.outputs.outcome | Should -BeExactly 'label-removed'
-        @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
+        $output.outputs.outcome | Should -BeExactly 'rerun-requested'
+        $output.outputs.runId | Should -BeExactly '100'
+        @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 1
     }
 
     It 'waits for matching active runs before requesting a rerun' {
@@ -342,6 +379,24 @@ Describe 'PR-check label rerun action' {
         @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 1
     }
 
+    It 'reselects when an older duplicate becomes active during final verification' {
+        $fixture = New-PrCheckRerunFixture
+        $fixture.labels = @()
+        $older = $fixture.runs[0].PSObject.Copy()
+        $older.id = 99
+        $older.created_at = '2026-11-26T09:00:00Z'
+        $fixture.runs += $older
+        $fixture.activeRunId = 99
+        $fixture.activeFromCall = 2
+        $fixture.activeUntilCall = 2
+        $result = Invoke-PrCheckRerunScript -Fixture $fixture
+        $result.ExitCode | Should -Be 0
+        $output = $result.StdOut | ConvertFrom-Json
+        $output.outputs.outcome | Should -BeExactly 'rerun-requested'
+        @($output.calls | Where-Object kind -EQ 'runs') | Should -HaveCount 4
+        @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 1
+    }
+
     It 'keeps the active <Ecosystem> run when it read labels after the observer started' -ForEach @(
         @{
             Ecosystem = 'Bicep'; Repository = 'bicep-registry-modules'
@@ -350,6 +405,14 @@ Describe 'PR-check label rerun action' {
         @{
             Ecosystem = 'Terraform'; Repository = 'terraform-azurerm-avm-res-example'
             JobName = 'run managed workflow / Discover E2E tests'; StepName = 'Read current pull request labels'
+        }
+        @{
+            Ecosystem = 'Terraform monorepo'; Repository = 'avm'
+            JobName = 'Initialize module checks'; StepName = 'Prepare module checks'
+        }
+        @{
+            Ecosystem = 'previous Terraform monorepo wrapper'; Repository = 'avm'
+            JobName = 'Terraform monorepo PR check / Initialize module checks'; StepName = 'Read current pull request labels'
         }
     ) {
         $fixture = New-PrCheckRerunFixture
@@ -369,6 +432,61 @@ Describe 'PR-check label rerun action' {
         $output.outputs.outcome | Should -BeExactly 'already-observed'
         @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
         @($output.calls | Where-Object kind -EQ 'sleep') | Should -HaveCount 0
+    }
+
+    It 'refreshes the same Azure/avm run once when an E2E label is <Change>' -ForEach @(
+        @{ Change = 'added'; Labels = @(@{ name = 'PR: Run Required E2E Tests' }) }
+        @{ Change = 'removed'; Labels = @() }
+    ) {
+        $fixture = New-PrCheckRerunFixture
+        $fixture.repository = 'avm'
+        $fixture.observer.head_repository.full_name = 'Azure/avm'
+        $fixture.labels = $Labels
+        $fixture.runJobs = @([pscustomobject]@{
+                name = 'Initialize module checks'
+                steps = @([pscustomobject]@{
+                        name = 'Prepare module checks'; status = 'completed'; conclusion = 'success'
+                        started_at = '2026-11-26T09:59:59Z'
+                    })
+            })
+
+        $result = Invoke-PrCheckRerunScript -Fixture $fixture
+
+        $result.ExitCode | Should -Be 0
+        $output = $result.StdOut | ConvertFrom-Json
+        $output.outputs.outcome | Should -BeExactly 'rerun-requested'
+        @($output.calls | Where-Object kind -EQ 'rerun').options.run_id | Should -Be @($fixture.runs[0].id)
+
+        $fixture.runJobs[0].steps[0].started_at = '2026-11-26T10:00:01Z'
+        $result = Invoke-PrCheckRerunScript -Fixture $fixture
+        $result.ExitCode | Should -Be 0
+        $output = $result.StdOut | ConvertFrom-Json
+        $output.outputs.outcome | Should -BeExactly 'already-observed'
+        @($output.calls | Where-Object kind -EQ 'rerun') | Should -BeNullOrEmpty
+    }
+
+    It 'reruns the real matrix when an ignored direct label event is <State> on the same head' -ForEach @(
+        @{ State = 'completed'; ActiveUntil = 0 }
+        @{ State = 'still running'; ActiveUntil = 1 }
+    ) {
+        $fixture = New-PrCheckRerunFixture
+        $fixture.repository = 'avm'
+        $fixture.observer.head_repository.full_name = 'Azure/avm'
+        $ignored = $fixture.runs[0].PSObject.Copy()
+        $ignored.id = 101
+        $ignored.created_at = '2026-11-26T10:00:05Z'
+        $ignored.run_started_at = '2026-11-26T10:00:06Z'
+        $fixture.runs = @($ignored, $fixture.runs[0])
+        if ($ActiveUntil) { $fixture.activeUntilCall = $ActiveUntil }
+        $fixture.runJobsById = @{
+            '101' = @(@{ name = 'Initialize module checks'; conclusion = 'skipped'; steps = @() })
+        }
+        $result = Invoke-PrCheckRerunScript -Fixture $fixture
+        $result.ExitCode | Should -Be 0 -Because $result.StdErr
+        $output = $result.StdOut | ConvertFrom-Json
+        $output.outputs.outcome | Should -BeExactly 'rerun-requested'
+        $output.outputs.runId | Should -BeExactly '100'
+        @($output.calls | Where-Object kind -EQ 'rerun').options.run_id | Should -Be @(100)
     }
 
     It 'reruns when the Bicep initializer cannot prove it read labels after the observer started' -ForEach @(
@@ -392,8 +510,12 @@ Describe 'PR-check label rerun action' {
         $output.outputs.outcome | Should -BeExactly 'rerun-requested'
     }
 
-    It 'waits for an older active run before accepting a newer observed attempt' {
+    It 'waits for an older active run before accepting a newer observed attempt with <Case>' -ForEach @(
+        @{ Case = 'E2E selected'; Removed = $false }
+        @{ Case = 'E2E deferred'; Removed = $true }
+    ) {
         $fixture = New-PrCheckRerunFixture
+        if ($Removed) { $fixture.labels = @() }
         $newer = $fixture.runs[0].PSObject.Copy()
         $newer.id = 101
         $newer.created_at = '2026-11-26T10:00:01Z'
@@ -409,9 +531,12 @@ Describe 'PR-check label rerun action' {
         @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
     }
 
-    It 'leaves a moved head to its synchronize run' {
+    It 'leaves a head moved at read <Read> to its synchronize run without E2E labels' -ForEach @(
+        @{ Read = 1 }, @{ Read = 2 }
+    ) {
         $fixture = New-PrCheckRerunFixture
-        $fixture.headChangeAt = 1
+        $fixture.labels = @()
+        $fixture.headChangeAt = $Read
         $result = Invoke-PrCheckRerunScript -Fixture $fixture
         $result.ExitCode | Should -Be 0
         $output = $result.StdOut | ConvertFrom-Json
@@ -419,14 +544,18 @@ Describe 'PR-check label rerun action' {
         @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
     }
 
-    It 'rechecks labels immediately before rerun' {
+    It 'still reruns when labels change during final verification to <Case>' -ForEach @(
+        @{ Case = 'none'; Labels = @() }
+        @{ Case = 'all'; Labels = @(@{ name = 'PR: Run All E2E Tests' }) }
+    ) {
         $fixture = New-PrCheckRerunFixture
-        $fixture.labelRemovedAt = 2
+        $fixture.labelsAfter = $Labels
         $result = Invoke-PrCheckRerunScript -Fixture $fixture
         $result.ExitCode | Should -Be 0
         $output = $result.StdOut | ConvertFrom-Json
-        $output.outputs.outcome | Should -BeExactly 'label-removed'
-        @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 0
+        $output.outputs.outcome | Should -BeExactly 'rerun-requested'
+        @($output.calls | Where-Object kind -EQ 'labels') | Should -HaveCount 2
+        @($output.calls | Where-Object kind -EQ 'rerun') | Should -HaveCount 1
     }
 
     It 'fails closed for untrusted observer metadata' -ForEach @(
@@ -450,17 +579,32 @@ Describe 'PR-check label rerun action' {
         @{ Case = 'fork'; Change = { $fixture.fork = $true }; Error = '.*from a fork.*' }
         @{ Case = 'base change'; Change = { $fixture.baseChangeAt = 1 }; Error = '.*base changed.*' }
         @{ Case = 'missing run'; Change = { $fixture.noRuns = $true }; Error = '.*No PR-check run matched.*' }
+        @{ Case = 'missing run without labels'; Change = { $fixture.noRuns = $true; $fixture.labels = @() }; Error = '.*No PR-check run matched.*' }
         @{ Case = 'observer API error'; Change = { $fixture.apiErrorStage = 'observer' }; Error = '.*Failed to read observer run.*observer unavailable.*' }
         @{ Case = 'jobs API error'; Change = { $fixture.apiErrorStage = 'jobs' }; Error = '.*Failed to list jobs.*jobs unavailable.*' }
         @{ Case = 'label API error'; Change = { $fixture.apiErrorStage = 'labels' }; Error = '.*Failed to read current labels.*labels unavailable.*' }
         @{ Case = 'run API error'; Change = { $fixture.apiErrorStage = 'runs' }; Error = '.*Failed to list PR-check runs.*runs unavailable.*' }
-        @{ Case = 'rerun API error'; Change = { $fixture.apiErrorStage = 'rerun' }; Error = '.*Failed to rerun PR-check run.*rerun denied.*' }
+        @{
+            Case = 'rerun API error without a new attempt'
+            Change = { $fixture.apiErrorStage = 'rerun'; $fixture.rerunReadback = $fixture.runs[0] }
+            Error = '.*Failed to rerun PR-check run 100: Unexpected end of JSON input.*did not start a new attempt.*re-run it manually: https://github.com/Azure/example-module/actions/runs/100.*gh run rerun 100 -R Azure/example-module.*'
+        }
     ) {
         $fixture = New-PrCheckRerunFixture
         & $Change
         $result = Invoke-PrCheckRerunScript -Fixture $fixture
         $result.ExitCode | Should -Not -Be 0
         $result.StdErr | Should -Match $Error
+    }
+
+    It 'accepts a rerun error when GitHub started a new attempt' {
+        $fixture = New-PrCheckRerunFixture
+        $fixture.apiErrorStage = 'rerun'
+        $fixture.rerunReadback = $fixture.runs[0] | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+        $fixture.rerunReadback.run_attempt = $fixture.runs[0].run_attempt + 1
+        $result = Invoke-PrCheckRerunScript -Fixture $fixture
+        $result.ExitCode | Should -Be 0
+        ($result.StdOut | ConvertFrom-Json).outputs.outcome | Should -BeExactly 'rerun-requested'
     }
 
     It 'ignores runs with a different <Case>' -ForEach @(

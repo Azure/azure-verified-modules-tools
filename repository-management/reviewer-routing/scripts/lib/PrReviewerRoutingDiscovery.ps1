@@ -8,6 +8,9 @@ function Get-AvmPrReviewerRoutingEcosystem {
     if ($Repository -ieq 'Azure/bicep-registry-modules') {
         return 'bicep'
     }
+    if ($Repository -ieq 'Azure/avm') {
+        return 'terraform'
+    }
     if ($Repository.StartsWith('Azure/', [System.StringComparison]::OrdinalIgnoreCase) -and
         (Get-RepositoryTerraformModuleIdentity -Name $Repository.Substring(6))) {
         return 'terraform'
@@ -48,7 +51,7 @@ function Get-AvmPrReviewerRoutingRepositories {
         if ($repository.archived -or $repository.full_name -ine "Azure/$($repository.name)") {
             continue
         }
-        if ($repository.name -ieq 'bicep-registry-modules' -or
+        if ($repository.name -in @('avm', 'bicep-registry-modules') -or
             (Get-RepositoryTerraformModuleIdentity -Name $repository.name)) {
             $null = $repositories.Add([string]$repository.full_name)
         }
@@ -64,6 +67,25 @@ function Get-AvmPrReviewerRoutingRepositories {
         return @($repositories | Where-Object { $_ -ieq $target.Repository })
     }
     return @($repositories)
+}
+
+function Get-AvmTerraformMonorepoRoutingPath {
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param()
+
+    $tree = Invoke-RepositoryGitHubApi -Endpoint 'repos/Azure/avm/git/trees/main?recursive=1'
+    if ($tree.truncated -isnot [bool] -or $tree.truncated -or $tree.tree -isnot [array]) {
+        throw [System.IO.InvalidDataException]::new('GitHub did not return the complete Azure/avm main tree.')
+    }
+    foreach ($entry in $tree.tree) {
+        if ($entry.type -cne 'blob' -or $entry.mode -cnotin @('100644', '100755') -or
+            $entry.path -cnotlike 'tf/*/metadata.json') {
+            continue
+        }
+        $root = Get-AvmTerraformMonorepoTopLevelModulePath -Path $entry.path
+        if ($root -and $entry.path -ceq "$root/metadata.json") { $root }
+    }
 }
 
 function Get-AvmPrReviewerRoutingSearchCandidates {
@@ -181,6 +203,9 @@ function Invoke-AvmPrReviewerRoutingSweep {
                 PullRequestUrl       = $PullRequestUrl
                 UpdatedWithinMinutes = $UpdatedWithinMinutes
                 WhatIf               = $WhatIfPreference
+            }
+            if ($name -ieq 'Azure/avm') {
+                $parameters.TerraformMonorepoModulePath = @(Get-AvmTerraformMonorepoRoutingPath)
             }
             if ($useSearch -and $ecosystems[$name] -ceq 'terraform') {
                 $parameters.PullRequests = @($searchCandidates | Where-Object { $_.Repository -ieq $name })

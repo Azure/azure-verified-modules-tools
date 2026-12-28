@@ -221,6 +221,89 @@ Describe 'Terraform reviewer routing decisions' {
         }
     }
 
+    It 'routes Azure/avm changes by each Terraform module metadata root' {
+        Mock Get-AvmRepositoryFileAtRef {
+            param($Path)
+            $owner = if ($Path -ceq 'tf/ptn/example-repo/metadata.json') {
+                'example-owner'
+            }
+            else {
+                'shared-owner'
+            }
+            [pscustomobject]@{ Content = (@{ owners = @($owner) } | ConvertTo-Json -Compress) }
+        }
+        $routing = Resolve-AvmPrReviewerRouting -PullRequest $script:terraformRoutingPr `
+            -Repository 'Azure/avm' -CatalogIndex @{} -ChangedFilePaths @(
+                'tf/ptn/example-repo/main.tf'
+                'tf/ptn/shared/modules/child/main.tf'
+                'README.md'
+            ) -Ecosystem terraform -TerraformMonorepoModulePath @(
+                'tf/ptn/example-repo', 'tf/ptn/shared'
+            )
+
+        $routing.NewReviewers | Should -Be @('example-owner', 'shared-owner')
+        $routing.Modules.ModulePath |
+            Should -Be @('tf/ptn/example-repo', 'tf/ptn/shared')
+        $routing.Modules.Source | Should -Be @('metadata.json', 'metadata.json')
+        $routing.CoreTeamPaths | Should -Be @('README.md')
+        Should -Invoke Get-AvmRepositoryFileAtRef -Exactly 2 -ParameterFilter {
+            $Repository -eq 'Azure/avm' -and $Ref -eq $script:terraformRoutingPr.headRefOid
+        }
+    }
+
+    It 'routes an Azure/avm import absent from main using only valid PR-head root metadata' {
+        Import-Module (Join-Path $root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
+        Mock Get-AvmRepositoryFileAtRef {
+            [pscustomobject]@{
+                Content = @'
+{
+  "$schema": "https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/avm-module-metadata.schema.json",
+  "moduleDisplayName": "Edge site",
+  "moduleDescription": "An edge site.",
+  "canonicalType": "Microsoft.Edge/site",
+  "owners": ["edge-owner"],
+  "telemetryIdPrefix": "46d3xtrf.res.a1b2c3d",
+  "moduleId": "avm-res-edge-site",
+  "repository": "Azure/terraform-azurerm-avm-res-edge-site"
+}
+'@
+            }
+        } -ParameterFilter { $Path -ceq 'tf/res/edge/site/metadata.json' }
+        $routing = Resolve-AvmPrReviewerRouting -PullRequest $script:terraformRoutingPr `
+            -Repository 'Azure/avm' -CatalogIndex @{} -Ecosystem terraform `
+            -TerraformMonorepoModulePath @('tf/ptn/shared') -ChangedFilePaths @(
+                'tf/res/edge/site/metadata.json', 'tf/res/edge/site/main.tf',
+                'tf/res/edge/site/examples/default/main.tf'
+            )
+
+        $routing.NewReviewers | Should -Be @('edge-owner')
+        $routing.Modules.ModulePath | Should -Be @('tf/res/edge/site')
+        $routing.Modules.Source | Should -Be @('metadata.json')
+        $routing.CoreTeamPaths | Should -HaveCount 0
+        Should -Invoke Get-AvmRepositoryFileAtRef -Exactly 1 -ParameterFilter {
+            $Repository -ceq 'Azure/avm' -and $Path -ceq 'tf/res/edge/site/metadata.json' -and
+            $Ref -ceq $script:terraformRoutingPr.headRefOid
+        }
+    }
+
+    It 'keeps an unknown Azure/avm root with <State> metadata on the core-team path' -ForEach @(
+        @{ State = 'absent'; Metadata = $null }
+        @{ State = 'invalid'; Metadata = '{"owners":["unverified-owner"]}' }
+    ) {
+        Import-Module (Join-Path $root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
+        $script:importMetadata = $Metadata
+        Mock Get-AvmRepositoryFileAtRef {
+            if ($script:importMetadata) { [pscustomobject]@{ Content = $script:importMetadata } }
+        } -ParameterFilter { $Path -ceq 'tf/ptn/example-repo/metadata.json' }
+        $routing = Resolve-AvmPrReviewerRouting -PullRequest $script:terraformRoutingPr `
+            -Repository 'Azure/avm' -CatalogIndex @{} `
+            -ChangedFilePaths @('tf/ptn/example-repo/main.tf') -Ecosystem terraform
+
+        $routing.Modules | Should -HaveCount 0
+        $routing.CoreTeamPaths | Should -Be @('tf/ptn/example-repo/main.tf')
+        Should -Invoke Get-AvmRepositoryFileAtRef -Exactly 1
+    }
+
     It 'uses the shared orphan team for an explicitly unowned root' {
         $script:terraformRoutingIndex['.'].owners = @()
         $routing = Resolve-AvmPrReviewerRouting -PullRequest $script:terraformRoutingPr `
@@ -307,10 +390,72 @@ Describe 'Terraform reviewer routing decisions' {
     }
 }
 
+Describe 'Terraform reviewer routing import file boundary' {
+    BeforeEach {
+        $script:importResponse = @{
+            success = $true
+            output = ConvertTo-Json -Compress -InputObject @(
+                @{ type = 'file'; path = 'tf/res/edge/site/metadata.json/README.md'; sha = 'a' * 40 }
+            )
+        }
+        Mock Invoke-GitHubCliWithRetry { $script:importResponse }
+        Mock Get-AvmPrReviewerRoutingEligibility { @{ Eligible = $true; Reason = $null } }
+        $script:importRouting = @{
+            PullRequest = New-TerraformRoutingPullRequest
+            Repository = 'Azure/avm'
+            CatalogIndex = @{ 'tf/ptn/shared' = @{ owners = @(@{ handle = 'shared-owner'; type = 'user' }) } }
+            ChangedFilePaths = @('tf/res/edge/site/metadata.json/README.md', 'tf/ptn/shared/main.tf')
+            Ecosystem = 'terraform'
+            TerraformMonorepoModulePath = @('tf/ptn/shared')
+        }
+    }
+
+    It 'routes a valid module even when an import metadata path is a directory' {
+        $routing = Resolve-AvmPrReviewerRouting @script:importRouting
+
+        $routing.NewReviewers | Should -Be @('shared-owner')
+        $routing.Modules.ModulePath | Should -Be @('tf/ptn/shared')
+        $routing.CoreTeamPaths | Should -Be @('tf/res/edge/site/metadata.json/README.md')
+        Should -Invoke Invoke-GitHubCliWithRetry -Exactly 1 -ParameterFilter {
+            $commands[0].Arguments[-1] -ceq "repos/Azure/avm/contents/tf/res/edge/site/metadata.json?ref=$($script:importRouting.PullRequest.headRefOid)"
+        }
+    }
+
+    It 'fails routing on <Failure> instead of treating the import metadata as missing' -ForEach @(
+        @{ Failure = 'transport error'; Expected = '*HTTP 503*' }
+        @{ Failure = 'blob integrity error'; Expected = '*blob SHA mismatch*' }
+        @{ Failure = 'malformed response'; Expected = '*complete regular file*' }
+        @{ Failure = 'unrelated listing'; Expected = '*complete regular file*' }
+    ) {
+        $script:importResponse = switch ($Failure) {
+            'transport error' { @{ success = $false; error = 'service unavailable (HTTP 503)' } }
+            'malformed response' { @{ success = $true; output = '[42]' } }
+            'unrelated listing' {
+                @{ success = $true; output = '[{"type":"file","path":"tf/ptn/shared/main.tf","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]' }
+            }
+            default {
+                @{
+                    success = $true
+                    output = @{
+                        type = 'file'
+                        path = 'tf/res/edge/site/metadata.json'
+                        sha = 'a' * 40
+                        size = 2
+                        encoding = 'base64'
+                        content = 'e30='
+                    } | ConvertTo-Json -Compress
+                }
+            }
+        }
+        { Resolve-AvmPrReviewerRouting @script:importRouting } | Should -Throw $Expected
+    }
+}
+
 Describe 'Terraform reviewer routing installed targets' {
     BeforeEach {
         $script:terraformRoutingInstalled = @(
             [pscustomobject]@{ name = 'bicep-registry-modules'; full_name = 'Azure/bicep-registry-modules'; archived = $false }
+            [pscustomobject]@{ name = 'avm'; full_name = 'Azure/avm'; archived = $false }
             [pscustomobject]@{ name = 'terraform-azure-avm-res-storage-storageaccount'; full_name = $script:terraformRoutingRepository; archived = $false }
             [pscustomobject]@{ name = 'terraform-azurerm-avm-res-keyvault-vault'; full_name = $script:secondTerraformRoutingRepository; archived = $false }
             [pscustomobject]@{ name = 'terraform-azapi-avm-utl-example'; full_name = 'Azure/terraform-azapi-avm-utl-example'; archived = $false }
@@ -324,8 +469,9 @@ Describe 'Terraform reviewer routing installed targets' {
 
     It 'includes only active installed Bicep and supported Terraform modules' {
         $repositories = @(Get-AvmPrReviewerRoutingRepositories)
-        $repositories | Should -HaveCount 4
+        $repositories | Should -HaveCount 5
         $repositories | Should -Contain 'Azure/bicep-registry-modules'
+        $repositories | Should -Contain 'Azure/avm'
         $repositories | Should -Contain $script:terraformRoutingRepository
         $repositories | Should -Contain $script:secondTerraformRoutingRepository
         $repositories | Should -Contain 'Azure/terraform-azapi-avm-utl-example'
@@ -337,6 +483,8 @@ Describe 'Terraform reviewer routing installed targets' {
             Should -Be @($script:terraformRoutingRepository)
         @(Get-AvmPrReviewerRoutingRepositories -PullRequestUrl "https://api.github.com/repos/$script:terraformRoutingRepository/pulls/42") |
             Should -Be @($script:terraformRoutingRepository)
+        @(Get-AvmPrReviewerRoutingRepositories -PullRequestUrl 'https://github.com/Azure/avm/pull/42') |
+            Should -Be @('Azure/avm')
     }
 
     It 'rejects archived, unrelated, and uninstalled URL targets' -ForEach @(

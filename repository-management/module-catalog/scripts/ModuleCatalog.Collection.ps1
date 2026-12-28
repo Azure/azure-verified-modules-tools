@@ -770,6 +770,35 @@ function Get-AvmCatalogTerraformRegistry {
     return (Get-AvmCatalogTerraformRegistrySet -Identities @($Identity))[$Identity.Repository]
 }
 
+function Get-AvmCatalogTerraformRegistryVersion {
+    [CmdletBinding()]
+    [OutputType([System.Collections.IDictionary])]
+    param(
+        [Parameter(Mandatory)][object] $Identity,
+        [Parameter(Mandatory)][string] $Version
+    )
+
+    if ($Version -cnotmatch '^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$') {
+        throw [System.ArgumentException]::new(
+            'Terraform Registry verification requires an exact stable MAJOR.MINOR.PATCH version.')
+    }
+    $uri = "https://registry.terraform.io/v1/modules/Azure/$($Identity.RepositoryId)/$($Identity.Provider)/$Version"
+    $response = (Invoke-AvmCatalogRequestSet `
+            -Activity "Terraform registry version $Version" `
+            -Requests @((New-AvmCatalogRequest -Uri $uri -AllowNotFound)))[0]
+    if ($response.StatusCode -eq 404) {
+        return $null
+    }
+    $release = Get-AvmCatalogResponseJson -Response $response
+    if ($release -isnot [System.Collections.IDictionary] -or
+        $release.version -cne $Version -or
+        $release.submodules -isnot [array]) {
+        throw [System.IO.InvalidDataException]::new(
+            "Terraform Registry returned an unexpected exact-version contract for $uri.")
+    }
+    return $release
+}
+
 function Get-AvmCatalogEnrichment {
     [CmdletBinding()]
     param([object] $Inventory, [securestring] $GitHubToken)
@@ -856,6 +885,47 @@ function Get-AvmCatalogEnrichment {
     return [pscustomobject]@{ GitHub = $github; Registry = $registry }
 }
 
+function Save-AvmCatalogTerraformSnapshotSources {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string] $MonorepoRoot,
+        [Parameter(Mandatory)][string] $Destination,
+        [Parameter(Mandatory)][string] $LegacyPath,
+        [Parameter(Mandatory)][System.Collections.IDictionary] $Configuration,
+        [Parameter(Mandatory)][securestring] $GitHubToken,
+        [Parameter(Mandatory)][string] $Git
+    )
+
+    $modules = @(Get-AvmTerraformMonorepoModuleIndex -RepositoryRoot $MonorepoRoot -SkipModuleVersionCheck)
+    $migratedRepositories = @($modules | ForEach-Object { $_.Repository })
+    $migratedRevisions = @()
+    if ($migratedRepositories.Count -gt 0) {
+        $migratedRevisions = @(Get-AvmCatalogTerraformRepositoryRevisions -Repository $migratedRepositories -GitHubToken $GitHubToken)
+    }
+    $repositories = @(
+        Get-AvmCatalogTerraformRepositories -GitHubToken $GitHubToken -LegacyPath $LegacyPath -Configuration $Configuration |
+            Where-Object { $_ -cnotin $migratedRepositories }
+    )
+    Write-AvmCatalogProgress ("Discovered {0} Terraform module repositories." -f $repositories.Count)
+    $sources = Save-AvmCatalogTerraformSourceSet -GitHubToken $GitHubToken -Confirm:$false -Target @(foreach ($repository in $repositories) {
+            @{ Repository = $repository; Destination = (Join-Path $Destination $repository.Substring('Azure/'.Length)) }
+        })
+    foreach ($source in $sources) { $source }
+    foreach ($revision in $migratedRevisions) { $revision }
+    if ($modules.Count -gt 0) {
+        Copy-AvmCatalogTerraformMonorepoSource -RepositoryRoot $MonorepoRoot `
+            -Destination $Destination -Module $modules -Confirm:$false
+        $revision = Invoke-AvmCatalogProcess -FilePath $Git -ArgumentList @('rev-parse', 'HEAD') `
+            -WorkingDirectory $MonorepoRoot
+        [ordered]@{
+            repository = 'Azure/avm'
+            commit     = $revision.StdOut.Trim()
+            status     = 'collected'
+            provenance = 'monorepo-source'
+        }
+    }
+}
+
 function Get-AvmCatalogTerraformRepositories {
     [CmdletBinding()]
     param(
@@ -902,6 +972,33 @@ function Get-AvmCatalogTerraformRepositories {
     return Get-AvmCatalogOrdinal -Values @($repositories.Keys)
 }
 
+function Get-AvmCatalogTerraformRepositoryRevisions {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyCollection()][string[]] $Repository, [securestring] $GitHubToken)
+
+    $repositories = @($Repository)
+    if ($repositories.Count -eq 0) {
+        return @()
+    }
+
+    $repositoryInfos = Invoke-AvmCatalogGraphQlBatch -Activity 'Terraform repository metadata and commits' `
+        -GitHubToken $GitHubToken -Selections (Get-AvmCatalogTerraformRepositoryGraphQlSelections -Repository $repositories)
+
+    $revisions = [System.Collections.Generic.List[object]]::new()
+    for ($index = 0; $index -lt $repositories.Count; $index++) {
+        $state = Resolve-AvmCatalogTerraformRepositoryState -Repository $repositories[$index] `
+            -RepositoryInfo $repositoryInfos[$index] -RequireRepository -MonorepoRepositoryRequired
+        $revisions.Add([ordered]@{
+                repository = $state.Repository
+                commit = $state.Commit
+                status = $state.Status
+                archived = $state.Archived
+                provenance = 'archive-only'
+            })
+    }
+    return ,$revisions.ToArray()
+}
+
 function Get-AvmCatalogTerraformSourcePath {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string] $Repository, [Parameter(Mandatory)][object] $Tree)
@@ -938,45 +1035,29 @@ function Save-AvmCatalogTerraformSourceSet {
     $repositories = @($Target | ForEach-Object { [string]$_.Repository })
     $revisions = [ordered]@{}
     $trees = [System.Collections.Generic.List[hashtable]]::new()
-    $repositoryInfos = Invoke-AvmCatalogGraphQlBatch -Activity 'Terraform repository metadata and commits' -GitHubToken $GitHubToken -Selections @(foreach ($repository in $repositories) {
-            $separator = $repository.IndexOf('/')
-            $owner = $repository.Substring(0, $separator)
-            $name = $repository.Substring($separator + 1)
-            "repository(owner: $(ConvertTo-AvmCatalogGraphQlString $owner), name: $(ConvertTo-AvmCatalogGraphQlString $name)) " +
-            '{ nameWithOwner isPrivate isArchived defaultBranchRef { target { oid ... on Commit { tree { oid } } } } }'
-        })
+    $repositoryInfos = Invoke-AvmCatalogGraphQlBatch -Activity 'Terraform repository metadata and commits' `
+        -GitHubToken $GitHubToken -Selections (Get-AvmCatalogTerraformRepositoryGraphQlSelections -Repository $repositories -IncludeTree)
     for ($index = 0; $index -lt $repositories.Count; $index++) {
-        $repository = $repositories[$index]
-        $repositoryInfo = $repositoryInfos[$index]
-        if ($null -eq $repositoryInfo) {
-            $revisions[$repository] = [ordered]@{ repository = $repository; commit = $null; status = 'not-found'; archived = $null }
+        $state = Resolve-AvmCatalogTerraformRepositoryState -Repository $repositories[$index] `
+            -RepositoryInfo $repositoryInfos[$index] -RequireTree
+        if ($state.Status -ceq 'not-found') {
+            $revisions[$state.Repository] = [ordered]@{
+                repository = $state.Repository; commit = $null; status = 'not-found'; archived = $null; provenance = 'source-snapshot'
+            }
             continue
         }
-        if ([string]$repositoryInfo['nameWithOwner'] -cne $repository -or $repositoryInfo['isPrivate']) {
-            throw [System.IO.InvalidDataException]::new("Expected a public, unrenamed repository: $repository")
-        }
-        if ($repositoryInfo['isArchived'] -isnot [bool]) {
-            throw [System.IO.InvalidDataException]::new("GitHub did not return a valid archived flag for $repository. Collect a new snapshot.")
-        }
-        $archived = $repositoryInfo['isArchived']
-        $defaultBranchRef = $repositoryInfo['defaultBranchRef']
-        $headTarget = if ($null -ne $defaultBranchRef) { $defaultBranchRef['target'] } else { $null }
-        if ($null -eq $headTarget) {
-            $revisions[$repository] = [ordered]@{ repository = $repository; commit = $null; status = 'empty'; archived = $archived }
+        if ($state.Status -ceq 'empty') {
+            $revisions[$state.Repository] = [ordered]@{
+                repository = $state.Repository; commit = $null; status = 'empty'; archived = $state.Archived; provenance = 'source-snapshot'
+            }
             continue
-        }
-        $commitSha = [string]$headTarget['oid']
-        $treeInfo = $headTarget['tree']
-        $treeSha = if ($null -ne $treeInfo) { [string]$treeInfo['oid'] } else { $null }
-        if ($commitSha -cnotmatch '^[0-9a-f]{40}$' -or $treeSha -cnotmatch '^[0-9a-f]{40}$') {
-            throw [System.IO.InvalidDataException]::new("Cannot resolve an immutable source commit for $repository.")
         }
         $trees.Add(@{
-                Repository = $repository
+                Repository = $state.Repository
                 Destination = [string]$Target[$index].Destination
-                Archived = $archived
-                Commit = $commitSha
-                TreeSha = $treeSha
+                Archived = $state.Archived
+                Commit = $state.Commit
+                TreeSha = $state.TreeSha
             })
     }
     $treeResponses = Invoke-AvmCatalogRequestSet -Activity 'Terraform repository trees' -GitHubToken $GitHubToken -Requests @(foreach ($entry in $trees) {
@@ -1001,7 +1082,9 @@ function Save-AvmCatalogTerraformSourceSet {
             $blobRequests.Add((New-AvmCatalogRequest -Uri "https://raw.githubusercontent.com/$($entry.Repository)/$($entry.Commit)/$path" -Accept 'text/plain'))
             $blobOwners.Add(@{ Entry = $entry; Path = $path; Sha = $file.sha })
         }
-        $revisions[$entry.Repository] = [ordered]@{ repository = $entry.Repository; commit = $entry.Commit; status = 'collected'; archived = $entry.Archived }
+        $revisions[$entry.Repository] = [ordered]@{
+            repository = $entry.Repository; commit = $entry.Commit; status = 'collected'; archived = $entry.Archived; provenance = 'source-snapshot'
+        }
     }
     $blobResponses = Invoke-AvmCatalogRequestSet -Activity 'Terraform metadata blobs' -GitHubToken $GitHubToken -Requests @($blobRequests)
     for ($index = 0; $index -lt $blobOwners.Count; $index++) {
@@ -1031,6 +1114,132 @@ function Save-AvmCatalogTerraformSourceSet {
         }
     }
     return , @($repositories | ForEach-Object { $revisions[$_] })
+}
+
+function Get-AvmCatalogTerraformRepositoryGraphQlSelections {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyCollection()][string[]] $Repository, [switch] $IncludeTree)
+
+    $commitSelection = if ($IncludeTree) { 'oid ... on Commit { tree { oid } }' } else { 'oid' }
+    return @($Repository | ForEach-Object {
+            $separator = $_.IndexOf('/')
+            $owner = $_.Substring(0, $separator)
+            $name = $_.Substring($separator + 1)
+            "repository(owner: $(ConvertTo-AvmCatalogGraphQlString $owner), name: $(ConvertTo-AvmCatalogGraphQlString $name)) " +
+            "{ nameWithOwner isPrivate isArchived defaultBranchRef { target { $commitSelection } } }"
+        })
+}
+
+function Resolve-AvmCatalogTerraformRepositoryState {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string] $Repository,
+        [object] $RepositoryInfo,
+        [switch] $RequireRepository,
+        [switch] $RequireTree,
+        [switch] $MonorepoRepositoryRequired
+    )
+
+    if ($null -eq $RepositoryInfo) {
+        if ($RequireRepository) {
+            if ($MonorepoRepositoryRequired) {
+                throw [System.IO.InvalidDataException]::new(
+                    "Monorepo metadata declares migrated Terraform repository '$Repository', but GitHub cannot resolve it. " +
+                    'Collect a new snapshot after restoring or correcting the publishing repository identity.')
+            }
+            throw [System.IO.InvalidDataException]::new("Expected a public, unrenamed repository: $Repository")
+        }
+        return [pscustomobject]@{ Repository = $Repository; Commit = $null; TreeSha = $null; Status = 'not-found'; Archived = $null }
+    }
+    if ([string]$RepositoryInfo['nameWithOwner'] -cne $Repository -or $RepositoryInfo['isPrivate']) {
+        throw [System.IO.InvalidDataException]::new("Expected a public, unrenamed repository: $Repository")
+    }
+    if ($RepositoryInfo['isArchived'] -isnot [bool]) {
+        throw [System.IO.InvalidDataException]::new("GitHub did not return a valid archived flag for $Repository. Collect a new snapshot.")
+    }
+    $archived = $RepositoryInfo['isArchived']
+    $defaultBranchRef = $RepositoryInfo['defaultBranchRef']
+    $headTarget = if ($null -ne $defaultBranchRef) { $defaultBranchRef['target'] } else { $null }
+    if ($null -eq $headTarget) {
+        return [pscustomobject]@{ Repository = $Repository; Commit = $null; TreeSha = $null; Status = 'empty'; Archived = $archived }
+    }
+    $commitSha = [string]$headTarget['oid']
+    $treeInfo = if ($RequireTree) { $headTarget['tree'] } else { $null }
+    $treeSha = if ($null -ne $treeInfo) { [string]$treeInfo['oid'] } else { $null }
+    if ($commitSha -cnotmatch '^[0-9a-f]{40}$' -or ($RequireTree -and $treeSha -cnotmatch '^[0-9a-f]{40}$')) {
+        throw [System.IO.InvalidDataException]::new("Cannot resolve an immutable source commit for $Repository.")
+    }
+    return [pscustomobject]@{ Repository = $Repository; Commit = $commitSha; TreeSha = $treeSha; Status = 'collected'; Archived = $archived }
+}
+
+function Copy-AvmCatalogTerraformMonorepoSource {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string] $RepositoryRoot,
+        [Parameter(Mandatory)][string] $Destination,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]] $Module
+    )
+
+    foreach ($entry in $Module) {
+        $source = Join-Path $RepositoryRoot (
+            $entry.ModulePath.Replace('/', [IO.Path]::DirectorySeparatorChar)
+        )
+        if (-not (Test-Path -LiteralPath $source -PathType Container)) {
+            throw [System.IO.FileNotFoundException]::new(
+                "Terraform monorepo module source is missing: $($entry.ModulePath)")
+        }
+        $target = Join-Path $Destination (
+            $entry.Repository.Substring('Azure/'.Length)
+        )
+        $directories = @(Get-Item -LiteralPath $source) + @(
+            Get-ChildItem -LiteralPath (Join-Path $source 'modules') `
+                -Directory -ErrorAction SilentlyContinue
+        )
+        foreach ($directory in $directories) {
+            $scope = [IO.Path]::GetRelativePath(
+                $source, $directory.FullName).Replace('\', '/')
+            if ($scope -ceq '.') { $scope = '.' }
+            $scopeTarget = if ($scope -ceq '.') {
+                $target
+            }
+            else {
+                Join-Path $target $scope
+            }
+            $hasSource = @(
+                Get-ChildItem -LiteralPath $directory.FullName -File `
+                    -Filter '*.tf' -ErrorAction SilentlyContinue
+            ).Count -gt 0 -or @(
+                Get-ChildItem -LiteralPath $directory.FullName -File `
+                    -Filter '*.tf.json' -ErrorAction SilentlyContinue
+            ).Count -gt 0
+            $metadata = Join-Path $directory.FullName 'metadata.json'
+            if (-not $hasSource -and -not (Test-Path -LiteralPath $metadata -PathType Leaf)) {
+                continue
+            }
+            if ($PSCmdlet.ShouldProcess(
+                    $scopeTarget,
+                    'Save Terraform monorepo source evidence into the catalog snapshot')) {
+                $null = New-Item -ItemType Directory -Path $scopeTarget -Force
+                $sourceModulePath = if ($scope -ceq '.') {
+                    $entry.ModulePath
+                }
+                else {
+                    "$($entry.ModulePath)/$scope"
+                }
+                if ($hasSource) {
+                    [IO.File]::WriteAllBytes(
+                        (Join-Path $scopeTarget '.avm-source-present'), [byte[]]@())
+                }
+                [IO.File]::WriteAllText(
+                    (Join-Path $scopeTarget '.avm-monorepo-path'),
+                    $sourceModulePath + "`n",
+                    [System.Text.UTF8Encoding]::new($false))
+                if (Test-Path -LiteralPath $metadata -PathType Leaf) {
+                    [IO.File]::Copy($metadata, (Join-Path $scopeTarget 'metadata.json'))
+                }
+            }
+        }
+    }
 }
 
 function Save-AvmCatalogTerraformSource {

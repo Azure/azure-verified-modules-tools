@@ -96,6 +96,15 @@ Describe 'Get-AvmTerraformUpgradeDay2' {
         $result.Content | Should -Match 'target_block_address\s+= "module\.nsg"\s+asraw \{\s+tags = merge\(local\.tags, \{ avm_upgrade_test = "day2" \}\)'
     }
 
+    It 'quotes a location the example writes as a plain string' {
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ D = $script:exampleDir; I = $script:injection } {
+            param($D, $I)
+            $call = [pscustomobject]@{ Name = 'asg'; Kind = 'root'; Inputs = [ordered]@{ parent_id = 'azurerm_resource_group.this.id'; location = 'eastus' } }
+            Get-AvmTerraformUpgradeDay2 -RootCall @($call) -Injection $I -CandidateVariable @{ role_assignments = @{} } -ExampleDirectory $D `
+                -Configuration ([pscustomobject]@{ Day2 = $true }) -Policy (Get-AvmTerraformUpgradePolicy)
+        }
+        $result.Content | Should -Match 'location  = "eastus"'
+    }
     It 'says why it cannot place the new identity' {
         $result = InModuleScope 'Avm.Authoring' -Parameters @{ D = $script:exampleDir; I = $script:injection } {
             param($D, $I)
@@ -331,5 +340,25 @@ Describe 'Invoke-AvmTerraformUpgradeCleanup' {
             ($ResourceGroupId -join ',') -eq '/subscriptions/s/resourceGroups/rg-a,/subscriptions/s/resourceGroups/rg-b'
         }
         (ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText((Join-Path $workspace 'stuck' 'case-state.json')))).Destroyed | Should -BeTrue
+    }
+}
+
+Describe 'Restore-AvmTerraformUpgradeConfiguration' {
+    It 'undoes edits to the example, including files the change added' {
+        $directory = Join-Path $TestDrive 'restore'
+        $null = New-Item -ItemType Directory -Path $directory
+        Set-Content -LiteralPath (Join-Path $directory 'main.tf') -Value 'original' -NoNewline
+        Set-Content -LiteralPath (Join-Path $directory 'terraform.tfstate') -Value 'state' -NoNewline
+        InModuleScope 'Avm.Authoring' -Parameters @{ Directory = $directory } {
+            param($Directory)
+            $configuration = Read-AvmTerraformUpgradeConfiguration -Directory $Directory
+            Set-Content -LiteralPath (Join-Path $Directory 'main.tf') -Value 'broken'
+            Set-Content -LiteralPath (Join-Path $Directory 'avm_upgrade_test.tf') -Value 'added'
+            Set-Content -LiteralPath (Join-Path $Directory 'terraform.tfstate') -Value 'newer state' -NoNewline
+            Restore-AvmTerraformUpgradeConfiguration -Directory $Directory -Configuration $configuration
+        }
+        Get-Content -LiteralPath (Join-Path $directory 'main.tf') -Raw | Should -BeExactly 'original'
+        Test-Path -LiteralPath (Join-Path $directory 'avm_upgrade_test.tf') | Should -BeFalse
+        Get-Content -LiteralPath (Join-Path $directory 'terraform.tfstate') -Raw | Should -BeExactly 'newer state'
     }
 }

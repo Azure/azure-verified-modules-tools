@@ -80,6 +80,50 @@ Describe 'Bicep cleanup state validation' {
         }
     }
 
+    It 'round-trips protected cleanup targets and rejects invalid entries' {
+        InModuleScope Avm.Authoring {
+            $state = New-TestCleanupState
+            $state.protectedResourceIds = @(
+                '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/control'
+                '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/images/providers/Microsoft.Compute/galleries/test/images/host/versions/1.0.0'
+            )
+            { ConvertTo-AvmBicepCleanupState -State $state } |
+                Should -Throw '*Unsupported Bicep cleanup state version*'
+            $state.schemaVersion = 3
+            $actual = ConvertTo-AvmBicepCleanupState -State $state
+            $actual.schemaVersion | Should -Be 3
+            $actual.protectedResourceIds | Should -Be $state.protectedResourceIds
+            $roundTrip = ConvertTo-AvmBicepCleanupState -State (
+                $actual | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable)
+            $roundTrip.protectedResourceIds | Should -Be $state.protectedResourceIds
+
+            $state.protectedResourceIds += $state.protectedResourceIds[0].ToUpperInvariant()
+            { ConvertTo-AvmBicepCleanupState -State $state } |
+                Should -Throw '*distinct targets*'
+            $state.protectedResourceIds = @(
+                '/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/foreign'
+            )
+            { ConvertTo-AvmBicepCleanupState -State $state } |
+                Should -Throw '*recorded subscription*'
+        }
+    }
+
+    It 'creates schema three state before a protected deployment starts' {
+        $file = Join-Path $TestDrive 'protected-cleanup.json'
+        InModuleScope Avm.Authoring -Parameters @{ File = $file } {
+            param($File)
+            $created = New-AvmBicepCleanupState -Path $File -Environment AzureCloud `
+                -SubscriptionId '00000000-0000-0000-0000-000000000001' `
+                -TenantId '00000000-0000-0000-0000-000000000002' `
+                -ProtectedResourceIds @(
+                    '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/control'
+                ) -Confirm:$false
+            $created.State.schemaVersion | Should -Be 3
+            (Read-AvmBicepCleanupState -Path $File).protectedResourceIds |
+                Should -Be @('/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/control')
+        }
+    }
+
     It 'rejects duplicate deployment IDs regardless of casing' {
         InModuleScope Avm.Authoring {
             $state = New-TestCleanupState
@@ -541,6 +585,26 @@ Describe 'Bicep cleanup workflow exclusions' {
             Test-AvmBicepCleanupExclusion -SubscriptionId $subscription `
                 -ResourceId "/subscriptions/$subscription/providers/Microsoft.Security/pricingsOther/default" |
                 Should -BeFalse
+        }
+    }
+
+    It 'protects an exact resource, its children, and its ancestors' {
+        InModuleScope Avm.Authoring {
+            $subscription = '00000000-0000-0000-0000-000000000001'
+            $group = "/subscriptions/$subscription/resourceGroups/control"
+            $resource = "$group/providers/Microsoft.Storage/storageAccounts/state"
+            $child = "$resource/blobServices/default"
+            foreach ($candidate in @(
+                    "/subscriptions/$subscription/resourceGroups/control"
+                    $resource
+                    $child
+                )) {
+                Test-AvmBicepCleanupExclusion -SubscriptionId $subscription -ResourceId $candidate `
+                    -ProtectedResourceIds @($resource) | Should -BeTrue
+            }
+            Test-AvmBicepCleanupExclusion -SubscriptionId $subscription `
+                -ResourceId "/subscriptions/$subscription/resourceGroups/other" `
+                -ProtectedResourceIds @($resource) | Should -BeFalse
         }
     }
 }

@@ -34,7 +34,7 @@ function Invoke-AvmMetadataValidation {
     }
     $expected = 0
     foreach ($validation in $Validations) {
-        $expected += if ($validation.ShapeValid) { 6 } else { 1 }
+        $expected += if ($validation.ShapeValid) { 7 } else { 1 }
         if ($validation.ShapeValid -and $validation.CheckSource) {
             $expected += 2
             if ($null -ne $validation.SourceText) { $expected += 2 }

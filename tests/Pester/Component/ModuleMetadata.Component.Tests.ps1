@@ -423,6 +423,36 @@ Describe 'Component: shared module metadata schema' -Tag Component {
         $result.Metadata.Contains('owners') | Should -Be (-not $Child)
     }
 
+    It 'accepts Terraform monorepo identity only at a Terraform root' {
+        $fixture = New-MetadataFixture -Ecosystem terraform
+        $fixture.Data.moduleId = 'avm-res-example'
+        $fixture.Data.repository = 'Azure/terraform-azurerm-avm-res-example'
+
+        $parameters = $fixture.Parameters
+        (Test-AvmModuleMetadata @parameters -InputObject $fixture.Data).Status |
+            Should -Be 'pass'
+        $fixture.Data.registryAddress = 'Azure/avm-res-example/azurerm'
+        (Test-AvmModuleMetadata @parameters -InputObject $fixture.Data).Status |
+            Should -Be 'fail'
+        { Initialize-AvmModuleMetadata @parameters -InputObject $fixture.Data } |
+            Should -Throw
+        $fixture.Data.Remove('registryAddress')
+
+        $parameters.Ecosystem = 'bicep'
+        $parameters.ModuleType = 'resource'
+        $fixture.Data['$schema'] = 'https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/avm-module-metadata.schema.json'
+        $fixture.Data.telemetryIdPrefix = '46d3xbcp.res.a1b2c3d'
+        (Test-AvmModuleMetadata @parameters -InputObject $fixture.Data).Status |
+            Should -Be 'fail'
+
+        $child = New-MetadataFixture -Ecosystem terraform -ChildModule
+        $child.Data.moduleId = 'avm-res-example'
+        $child.Data.repository = 'Azure/terraform-azurerm-avm-res-example'
+        $childParameters = $child.Parameters
+        (Test-AvmModuleMetadata @childParameters -InputObject $child.Data).Status |
+            Should -Be 'fail'
+    }
+
     It 'validates metadata without network access: <Ecosystem>, child=<Child>' -TestCases @(
         @{ Ecosystem = 'bicep'; Child = $false }
         @{ Ecosystem = 'bicep'; Child = $true }

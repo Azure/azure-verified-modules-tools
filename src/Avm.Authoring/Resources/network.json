@@ -24,6 +24,7 @@
     "\\b(?:provider|registry)\\b.*\\b(?:500 internal server error|502 bad gateway|503 service unavailable|504 gateway time-?out)\\b",
     "\\(http (?:408|429|5\\d\\d)\\)",
     "\\breturned error: (?:408|429|5\\d\\d)\\b",
-    "\\bstatus code does not indicate success: (?:408|429|5\\d\\d)\\b"
+    "\\bstatus code does not indicate success: (?:408|429|5\\d\\d)\\b",
+    "githubassertion:\\s*cannot request token:\\s*get\\b.*actions\\.githubusercontent\\.com.*giving up after\\s+\\d+\\s+attempt\\(s\\)"
   ]
 }

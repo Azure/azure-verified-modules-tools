@@ -22,6 +22,8 @@ function New-AvmBicepTestTemplate {
 
         [string] $SourceRoot,
 
+        [System.Collections.IDictionary] $OriginTags = @{},
+
         [switch] $DeferResourceLocation,
 
         [switch] $DeferTokens
@@ -91,7 +93,7 @@ function New-AvmBicepTestTemplate {
                 "Bicep e2e group template must be staged outside module source: $DestinationPath")
         }
         $ownership = Set-AvmBicepTestGroupOwnership -Template $template `
-            -RunId $OwnedGroupRunId -SourcePath $SourcePath -Confirm:$false
+            -RunId $OwnedGroupRunId -SourcePath $SourcePath -OriginTags $OriginTags -Confirm:$false
         $hasGroupDeployment = $ownership.HasGroupDeployment
         if ($ownership.Tagged) {
             $content = ConvertTo-Json -InputObject $template -Depth 100 -Compress `
