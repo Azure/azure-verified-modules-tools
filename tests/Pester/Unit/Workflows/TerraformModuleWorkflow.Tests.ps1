@@ -288,6 +288,7 @@ Describe 'Terraform monorepo PR classification' {
             ($script:initializer.runs.steps | Where-Object { $_['id'] -ceq 'initialize' }).run)
         $readme = Get-Content -Raw -LiteralPath (Join-Path $script:repoRoot 'repository-management' 'repository-sync' 'README.md')
         $script:caller = ConvertFrom-Yaml ([regex]::Match($readme, '(?ms)^```yaml\n(name: "\.Module - PR Check"\n.*?)^```').Groups[1].Value)
+        $script:upgradeCaller = ConvertFrom-Yaml ([regex]::Match($readme, '(?ms)^```yaml\n(name: "\.Module - Upgrade Test"\n.*?)^```').Groups[1].Value)
         $script:runtimes = @{}
         foreach ($name in @('terraform-module.yml', 'terraform-monorepo-module.yml', 'terraform-monorepo-e2e.yml', 'terraform-monorepo-upgrade.yml')) {
             $workflow = Join-Path $script:repoRoot '.github' 'workflows' $name
@@ -301,13 +302,16 @@ Describe 'Terraform monorepo PR classification' {
                 [string] $FailingJob,
                 [string] $Action = 'synchronize',
                 [string] $Label,
+                [string[]] $Labels = @(),
                 [string] $Head,
                 [switch] $Fork,
                 [switch] $Standalone,
                 [switch] $Child,
+                [switch] $Upgrade,
                 [switch] $OtherRepository
             )
-            $definitions = [ordered]@{ caller = $script:caller.jobs }
+            $caller = if ($Upgrade) { $script:upgradeCaller } else { $script:caller }
+            $definitions = [ordered]@{ caller = $caller.jobs }
             foreach ($name in $script:runtimes.Keys) { $definitions[$name] = $script:runtimes[$name] }
             $graphs = @{}
             foreach ($name in $definitions.Keys) {
@@ -324,9 +328,10 @@ Describe 'Terraform monorepo PR classification' {
             }
             $fixture = @{
                 graphs = $graphs
-                events = $script:caller.on.pull_request.types
+                events = $caller.on.pull_request.types
                 action = $Action
                 label = $Label
+                labels = $Labels
                 head = $Head
                 output = $JobOutputs
                 initialize = $InitializeOutputs
@@ -338,12 +343,14 @@ Describe 'Terraform monorepo PR classification' {
             }
             # Evaluate the conditions and matrix expressions used by these workflows, not the job payloads.
             $runner = @'
-const { graphs, events, action, label, head, output, initialize, failingJob, fork, standalone, child, otherRepository } = JSON.parse(process.env.AVM_GRAPH_FIXTURE);
+const { graphs, events, action, label, labels, head, output, initialize, failingJob, fork, standalone, child, otherRepository } = JSON.parse(process.env.AVM_GRAPH_FIXTURE);
+const repository = standalone || otherRepository ? 'Azure/terraform-azurerm-avm-ptn-example' : 'Azure/avm';
 const github = {
-  repository: standalone || otherRepository ? 'Azure/terraform-azurerm-avm-ptn-example' : 'Azure/avm',
+  repository,
   event_name: 'pull_request',
   event: { action, label: { name: label }, repository: { fork: false, name: standalone ? 'terraform-azurerm-avm-ptn-example' : 'avm' },
-    pull_request: { head: { sha: head, repo: { fork, id: fork ? 2 : 1 } }, base: { repo: { id: 1 } } } },
+    pull_request: { labels: labels.map(name => ({ name })), head: { sha: head, repo: { fork, id: fork ? 2 : 1, full_name: fork ? 'someone/fork' : repository } },
+      base: { repo: { id: 1 } } } },
 };
 const checks = [];
 const legs = [];
@@ -360,7 +367,7 @@ const execute = (graph, prefix = '', path = '', inputs = {}) => {
     const cancelled = () => dependencies.some(dep => dep.cancelled);
     const success = () => dependencies.every(dep => !dep.blocked);
     const evaluate = (source, matrix = {}) => {
-      const text = source.replace(/needs\.([\w-]+)\./g, "needs['$1'].");
+      const text = source.replace(/needs\.([\w-]+)\./g, "needs['$1'].").replace(/\.\*\.(\w+)/g, '.map(item => item.$1)');
       return Function('github', 'matrix', 'needs', 'inputs', 'fromJSON', 'fromJson', 'contains',
         'success', 'failure', 'cancelled', 'always', `return (${text})`)(
           github, matrix, needs, inputs, JSON.parse, JSON.parse, (list, item) => list.includes(item),
@@ -528,7 +535,6 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
             $env:TARGET_COMMIT = $targetCommit
             $env:TOOLS_REF = $toolsRef
             $env:REPOSITORY_ID = '1480483029'
-            $env:UPGRADE_TESTS = 'false'
             if ($ManualModuleCount -gt 0) {
                 $env:EVENT_NAME = 'workflow_dispatch'
                 $env:MODULE_PATHS = ($modules | ForEach-Object { "tf/ptn/$_" }) -join ','
@@ -557,7 +563,7 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
                 'EVENT_NAME', 'GITHUB_REPOSITORY', 'GITHUB_REPOSITORY_ID', 'GITHUB_ACTION_PATH',
                 'GITHUB_WORKSPACE', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY',
                 'MODULE_PATHS', 'PR_HEAD', 'PR_BASE', 'PR_LABELS', 'PR_TITLE',
-                'PR_BODY', 'TARGET_COMMIT', 'TOOLS_REF', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED', 'MODULE_CLIENT_IDS', 'UPGRADE_TESTS'
+                'PR_BODY', 'TARGET_COMMIT', 'TOOLS_REF', 'REPOSITORY_ID', 'CREDENTIALS_ALLOWED', 'MODULE_CLIENT_IDS'
             )) {
             $script:previousEnvironment[$name] =
                 [Environment]::GetEnvironmentVariable($name)
@@ -614,22 +620,6 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
         (ConvertFrom-Json $published.moduleMatrix).include | Should -HaveCount 0
         $published.targetCommit | Should -BeExactly ((& git rev-parse HEAD).Trim())
         $published.targetCommit | Should -Not -Be $env:PR_HEAD
-    }
-
-    It 'requests upgrade tests only for selected modules whose run may use credentials: <Case>' -ForEach @(
-        @{ Case = 'upgrade label'; File = 'tf/ptn/example-repo/main.tf'; Labels = @('PR: Run Upgrade Tests'); Credentialed = $true; Manual = 0; Opted = 'false'; Expected = 'true' }
-        @{ Case = 'E2E label only'; File = 'tf/ptn/example-repo/main.tf'; Labels = @('PR: Run All E2E Tests'); Credentialed = $true; Manual = 0; Opted = 'false'; Expected = 'false' }
-        @{ Case = 'fork'; File = 'tf/ptn/example-repo/main.tf'; Labels = @('PR: Run Upgrade Tests'); Credentialed = $false; Manual = 0; Opted = 'false'; Expected = 'false' }
-        @{ Case = 'no module change'; File = 'README.md'; Labels = @('PR: Run Upgrade Tests'); Credentialed = $true; Manual = 0; Opted = 'false'; Expected = 'false' }
-        @{ Case = 'manual run'; File = 'README.md'; Labels = @(); Credentialed = $true; Manual = 1; Opted = 'false'; Expected = 'false' }
-        @{ Case = 'opted-in manual run'; File = 'README.md'; Labels = @(); Credentialed = $true; Manual = 1; Opted = 'true'; Expected = 'true' }
-    ) {
-        New-TerraformPrClassificationFixture -Files @($File) -Labels $Labels -Credentialed:$Credentialed -ManualModuleCount $Manual
-        $env:UPGRADE_TESTS = $Opted
-        & $script:initializeScript
-        $outputs = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
-        $outputs.upgradeRequested | Should -BeExactly $Expected
-        $script:initializer.outputs.upgradeRequested.value | Should -BeExactly '${{ steps.initialize.outputs.upgradeRequested }}'
     }
 
     It 'validates metadata-only changes without scheduling module checks' {
@@ -825,38 +815,44 @@ console.log(JSON.stringify({ ...result, checks, legs, head }));
         $script:runtimes['terraform-module.yml']['e2e-test']['uses'] | Should -BeNullOrEmpty
     }
 
-    It 'runs requested upgrade tests for each changed module without letting them decide the required check' {
+    It 'starts the upgrade workflow only for the upgrade label on a same-repository pull request: <Case>' -ForEach @(
+        @{ Case = 'label added'; Action = 'labeled'; Label = 'PR: Run Upgrade Tests'; Labels = @('PR: Run Upgrade Tests'); Fork = $false; Result = 'success' }
+        @{ Case = 'push with the label'; Action = 'synchronize'; Label = ''; Labels = @('patch', 'PR: Run Upgrade Tests'); Fork = $false; Result = 'success' }
+        @{ Case = 'push without the label'; Action = 'synchronize'; Label = ''; Labels = @('PR: Run All E2E Tests'); Fork = $false; Result = 'skipped' }
+        @{ Case = 'another label added'; Action = 'labeled'; Label = 'patch'; Labels = @('patch', 'PR: Run Upgrade Tests'); Fork = $false; Result = 'skipped' }
+        @{ Case = 'fork'; Action = 'labeled'; Label = 'PR: Run Upgrade Tests'; Labels = @('PR: Run Upgrade Tests'); Fork = $true; Result = 'skipped' }
+    ) {
+        $run = Invoke-TerraformGraphFixture -Upgrade -Action $Action -Label $Label -Labels $Labels -Fork:$Fork -JobOutputs @{} `
+            -InitializeOutputs @{ hasModules = 'false'; moduleMatrix = '{"include":[]}' }
+        $run.states.initialize.result | Should -BeExactly $Result
+        $run.states.upgrade.result | Should -BeExactly 'skipped'
+        $run.states.report.result | Should -BeExactly 'skipped'
+    }
+
+    It 'upgrades every changed module and reports them all, whatever the results' {
         $modules = @('tf/ptn/example-repo', 'tf/ptn/second-repo')
-        $outputs = @{
-            hasModules = 'true'; firstModule = $modules[0]; upgradeRequested = 'true'
-            authoringArtifact = 'avm-authoring'; targetCommit = 'a' * 40
-            moduleMatrix = ConvertTo-Json -Compress -Depth 5 -InputObject @{ include = @($modules | ForEach-Object {
-                        @{ moduleId = "avm-ptn-$(Split-Path $_ -Leaf)"; modulePath = $_; moduleType = 'ptn'; environmentName = 'avm-validation' }
-                    }) }
+        $fixture = @{
+            Upgrade = $true; Action = 'labeled'; Label = 'PR: Run Upgrade Tests'; Labels = @('PR: Run Upgrade Tests')
+            InitializeOutputs = @{
+                hasModules = 'true'; firstModule = $modules[0]; authoringArtifact = 'avm-authoring'; targetCommit = 'a' * 40
+                moduleMatrix = ConvertTo-Json -Compress -Depth 5 -InputObject @{ include = @($modules | ForEach-Object {
+                            @{ moduleId = "avm-ptn-$(Split-Path $_ -Leaf)"; modulePath = $_; moduleType = 'ptn'; environmentName = 'avm-validation' }
+                        }) }
+            }
+            JobOutputs = @{ 'discover-upgrade-tests' = @{ upgradeMatrix = '[{"Name":"default","SubscriptionIndex":0}]' } }
         }
-        $jobOutputs = @{
-            'discover-examples' = @{ requiredExamples = '[]' }
-            'discover-upgrade-tests' = @{ upgradeMatrix = '[{"Name":"default","SubscriptionIndex":0}]' }
-        }
-        $run = Invoke-TerraformGraphFixture -InitializeOutputs $outputs -JobOutputs $jobOutputs -FailingJob 'upgrade-test:default'
-        $run.states.check.result | Should -BeExactly 'success'
+        $run = Invoke-TerraformGraphFixture @fixture -FailingJob 'upgrade-test:default'
         $run.states.upgrade.result | Should -BeExactly 'failure'
-        $run.states.'upgrade-report'.result | Should -BeExactly 'success'
-        $run.states.'module-gate'.result | Should -BeExactly 'success'
+        $run.states.report.result | Should -BeExactly 'success'
         foreach ($module in $modules) {
             $run.checks.name | Should -Contain "Upgrade tests: $module / Upgrade test: default"
         }
 
-        $jobOutputs.'discover-upgrade-tests'.upgradeMatrix = '[]'
-        $nothing = Invoke-TerraformGraphFixture -InitializeOutputs $outputs -JobOutputs $jobOutputs
+        $fixture.JobOutputs.'discover-upgrade-tests'.upgradeMatrix = '[]'
+        $nothing = Invoke-TerraformGraphFixture @fixture
         $nothing.states.upgrade.result | Should -BeExactly 'success'
-        $nothing.states.'upgrade-report'.result | Should -BeExactly 'success'
+        $nothing.states.report.result | Should -BeExactly 'success'
         @($nothing.checks.name -like '*Upgrade test:*') | Should -BeNullOrEmpty
-
-        $outputs.upgradeRequested = 'false'
-        $unrequested = Invoke-TerraformGraphFixture -InitializeOutputs $outputs -JobOutputs $jobOutputs
-        $unrequested.states.upgrade.result | Should -BeExactly 'skipped'
-        $unrequested.states.'upgrade-report'.result | Should -BeExactly 'skipped'
     }
 
     It 'keeps the standalone required check independent of a requested upgrade test' {
@@ -2323,6 +2319,7 @@ Describe 'Terraform upgrade test jobs' {
         }
         $jobs = $script:upgradeJobs['terraform-module.yml']
         $script:listUpgradeScript = [scriptblock]::Create(($jobs['discover-upgrade-tests'].steps | Where-Object name -EQ 'List upgrade test examples').run)
+        $script:runUpgradeScript = [scriptblock]::Create(($jobs['upgrade-test'].steps | Where-Object name -EQ 'Run upgrade test').run)
         $script:publishUpgradeScript = [scriptblock]::Create(($jobs['upgrade-test'].steps | Where-Object name -EQ 'Publish upgrade test report').run)
     }
 
@@ -2418,6 +2415,18 @@ Describe 'Terraform upgrade test jobs' {
         $script:listedUpgrades = $Json
         { & $script:listUpgradeScript } | Should -Throw -ExceptionType ([IO.InvalidDataException])
         Test-Path -LiteralPath $env:GITHUB_OUTPUT | Should -BeFalse
+    }
+
+    It 'fails the job unless the upgrade test passed, so cleanup runs too: <Status>' -ForEach @(
+        @{ Status = 'pass'; Fails = $false }
+        @{ Status = 'inconclusive'; Fails = $true }
+        @{ Status = 'skipped'; Fails = $true }
+    ) {
+        $env:UPGRADE_EXAMPLE = 'default'
+        $script:upgradeStatus = $Status
+        Mock avm { [pscustomobject]@{ Status = $script:upgradeStatus } } -ParameterFilter { $args -contains '--passthru' }
+        if ($Fails) { { & $script:runUpgradeScript } | Should -Throw "*did not pass: $Status*" }
+        else { { & $script:runUpgradeScript } | Should -Not -Throw }
     }
 
     It 'always leaves a report for this attempt to upload' {

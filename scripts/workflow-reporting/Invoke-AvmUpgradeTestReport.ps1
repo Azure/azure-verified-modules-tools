@@ -56,8 +56,8 @@ function ConvertTo-AvmUpgradeTestComment {
         $results = $reports | ForEach-Object { '- ' + ($_ -split "`n", 2)[0].TrimStart('#', ' ') }
         $body = @($heading, 'The reports are too long for a comment. They are in the job summaries.', ($results -join "`n"), $footer) -join "`n`n"
     }
-    $body = [regex]::Replace($body, '(?i)&#(?:64|x40);', '@')
-    return [regex]::Replace($body, '(?<![A-Za-z0-9_])@(?=[A-Za-z0-9])', "@$([char]0x200B)")
+    $body = [regex]::Replace($body, '(?i)&(?:commat|#0*64|#x0*40);?', '@')
+    return [regex]::Replace($body, '(?<![A-Za-z0-9])@(?=[A-Za-z0-9])', "@$([char]0x200B)")
 }
 
 function Invoke-AvmUpgradeTestReport {

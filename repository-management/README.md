@@ -299,10 +299,12 @@ example that `avm test upgrade --list` selects is deployed from the module's
 latest release, upgraded to the PR and checked in its own job, as described in
 [Terraform upgrade tests](../src/Avm.Authoring/README.md#terraform-upgrade-tests).
 One bot-owned PR comment reports the results, and the job summaries keep the
-full reports. In `Azure/avm` the comment covers every changed module. Upgrade
-tests never affect `Report check status`. Adding the label reruns the PR checks
-as the E2E labels do; removing it reruns nothing. Forks never run upgrade tests,
-and a manual dispatch runs them only with `upgradeTests` set.
+full reports. Upgrade tests never affect `Report check status`, and forks never
+run them. In `Azure/avm` the label starts a
+[separate workflow](repository-sync/README.md#azureavm-workflow-callers). In
+standalone repositories the tests are part of the PR checks: adding the label
+reruns those, an E2E label added meanwhile waits for them to finish, and a
+manual dispatch runs them only with `upgradeTests` set.
 
 The PR-check caller handles `opened`, `reopened` and `synchronize`. A read-only
 label observer handles `labeled` and `unlabeled` for either E2E label; its trusted

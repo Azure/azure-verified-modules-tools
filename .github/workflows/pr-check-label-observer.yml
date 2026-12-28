@@ -21,7 +21,7 @@ jobs:
         (
           github.event.action == 'labeled' &&
           github.event.label.name == 'PR: Run Upgrade Tests' &&
-          github.repository != 'Azure/bicep-registry-modules'
+          startsWith(github.repository, 'Azure/terraform-')
         )
       )
     runs-on: ubuntu-latest

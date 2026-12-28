@@ -222,13 +222,13 @@ Describe 'PR-check label observer reusable workflow' {
 
     It 'observes only test label changes and only on same-repository pull requests' {
         $runner = @'
-const admits = Function('github', 'fromJSON', 'contains', `return (${process.env.AVM_OBSERVER_IF})`);
+const admits = Function('github', 'fromJSON', 'contains', 'startsWith', `return (${process.env.AVM_OBSERVER_IF})`);
 const event = {
   action: 'labeled', label: { name: 'PR: Run Required E2E Tests' },
   pull_request: { head: { repo: { id: 1 } }, base: { repo: { id: 1 } } }
 };
 const github = { event, event_name: 'pull_request', repository: 'Azure/avm' };
-const observe = () => admits(github, JSON.parse, (list, value) => list.includes(value));
+const observe = () => admits(github, JSON.parse, (list, value) => list.includes(value), (text, prefix) => text.startsWith(prefix));
 const added = observe();
 event.action = 'unlabeled';
 const removed = observe();
@@ -237,15 +237,18 @@ const bump = observe();
 event.label.name = 'documentation';
 const unrelated = observe();
 event.label.name = 'PR: Run Upgrade Tests';
-const upgradeRemoved = observe();
 event.action = 'labeled';
-const upgradeAdded = observe();
+const upgradeInMonorepo = observe();
 github.repository = 'Azure/bicep-registry-modules';
 const upgradeInBicep = observe();
+github.repository = 'Azure/terraform-azurerm-avm-res-example';
+const upgradeAdded = observe();
+event.action = 'unlabeled';
+const upgradeRemoved = observe();
 event.label.name = 'PR: Run All E2E Tests';
 event.pull_request.head.repo.id = 2;
 const fork = observe();
-console.log(JSON.stringify({ added, removed, bump, unrelated, upgradeRemoved, upgradeAdded, upgradeInBicep, fork }));
+console.log(JSON.stringify({ added, removed, bump, unrelated, upgradeInMonorepo, upgradeInBicep, upgradeAdded, upgradeRemoved, fork }));
 '@
         $result = & $script:module {
             param($Node, $Runner, $Condition)
@@ -261,6 +264,7 @@ console.log(JSON.stringify({ added, removed, bump, unrelated, upgradeRemoved, up
         $output.upgradeAdded | Should -BeTrue
         $output.upgradeRemoved | Should -BeFalse
         $output.upgradeInBicep | Should -BeFalse
+        $output.upgradeInMonorepo | Should -BeFalse
         $output.fork | Should -BeFalse
     }
 }

@@ -605,12 +605,13 @@ Describe 'Upgrade test report action' {
     It 'keeps report text from notifying people' {
         $env:REPORT_MODULES = '{"include":[{"moduleId":"avm-res-a-b"}]}'
         Add-TestUpgradeArtifact -Module 'avm-res-a-b' -Examples '["default"]' -Reports @{
-            default = "### Upgrade test ``default``: PASS`n`nAsk @someone, **@bold**, >@quoted and &#64;entity; mail a.user@example.com.`n"
+            default = "### Upgrade test ``default``: PASS`n`nAsk @someone, **@bold**, _@slanted_, >@quoted, &#64;number, &#064;padded, &#x40;hex and &commat;named; mail a.user@example.com.`n"
         }
         & $script:upgradeScript
         $body = $script:upgradeComments[0].body
         $body | Should -Match '(?m)^### Upgrade test `default`: PASS$'
-        $body | Should -Not -Match '(?<![A-Za-z0-9_])@(?=[A-Za-z0-9])|&#64;'
+        $body | Should -Not -Match '(?<![A-Za-z0-9])@(?=[A-Za-z0-9])|&#|&commat;'
+        ([regex]::Matches($body, "@$([char]0x200B)")).Count | Should -Be 8
         $body | Should -Match 'a\.user@example\.com'
     }
 

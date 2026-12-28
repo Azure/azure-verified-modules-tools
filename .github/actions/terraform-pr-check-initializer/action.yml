@@ -17,9 +17,6 @@ inputs:
   authoringRef:
     description: Gallery version or Tools repository reference.
     default: ''
-  upgradeTests:
-    description: Whether a manual replay also runs upgrade tests.
-    default: 'false'
 outputs:
   moduleMatrix:
     description: JSON matrix of selected module identities and environments.
@@ -39,9 +36,6 @@ outputs:
   optionalRequested:
     description: Whether a live pull request label requests optional E2E tests.
     value: ${{ steps.initialize.outputs.optionalRequested }}
-  upgradeRequested:
-    description: Whether a live pull request label or a manual replay requests upgrade tests.
-    value: ${{ steps.initialize.outputs.upgradeRequested }}
 runs:
   using: composite
   steps:
@@ -86,7 +80,6 @@ runs:
         TARGET_COMMIT: ${{ github.sha }}
         TOOLS_REF: ${{ inputs.tools-ref }}
         REPOSITORY_ID: ${{ github.repository_id }}
-        UPGRADE_TESTS: ${{ inputs.upgradeTests }}
       run: |
         $ErrorActionPreference = 'Stop'
         if ($env:GITHUB_REPOSITORY -cne 'Azure/avm' -or
@@ -237,10 +230,6 @@ runs:
         $required = $optional -or $labels -ccontains 'PR: Run Required E2E Tests'
         "requiredRequested=$($required.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
         "optionalRequested=$($optional.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-        $upgrade = $matrix.Count -gt 0 -and $env:CREDENTIALS_ALLOWED -ceq 'true' -and (
-            $labels -ccontains 'PR: Run Upgrade Tests' -or
-            ($env:EVENT_NAME -ceq 'workflow_dispatch' -and $env:UPGRADE_TESTS -ceq 'true'))
-        "upgradeRequested=$($upgrade.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
     - name: Prepare authoring runtime
       id: authoring
       if: steps.initialize.outputs.hasModules == 'true'

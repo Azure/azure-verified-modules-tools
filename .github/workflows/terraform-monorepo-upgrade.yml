@@ -642,7 +642,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
-          avm -SkipModuleVersionCheck test upgrade --example $env:UPGRADE_EXAMPLE --workspace-path (Join-Path $env:RUNNER_TEMP 'avm-upgrade')
+          $result = avm -SkipModuleVersionCheck test upgrade --example $env:UPGRADE_EXAMPLE --workspace-path (Join-Path $env:RUNNER_TEMP 'avm-upgrade') --passthru
+          if ($result.Status -cne 'pass') {
+              throw [System.InvalidOperationException]::new("The upgrade test of '$env:UPGRADE_EXAMPLE' did not pass: $($result.Status).")
+          }
 
       - name: Renew Azure sign-in to clean up
         id: cleanup-auth
@@ -657,6 +660,8 @@ jobs:
         if: ${{ always() && steps.cleanup-auth.outcome == 'success' }}
         timeout-minutes: 20
         shell: pwsh
+        env:
+          AVM_TEST_MODULE_PATH: ${{ inputs.modulePath }}
         run: |
           $ErrorActionPreference = 'Stop'
           $workspace = Join-Path $env:RUNNER_TEMP 'avm-upgrade'
