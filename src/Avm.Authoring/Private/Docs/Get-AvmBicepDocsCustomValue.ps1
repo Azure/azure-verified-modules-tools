@@ -93,12 +93,12 @@ function Get-AvmBicepDocsCustomValue {
         $banners[$name] = ConvertTo-Json -InputObject $lines -Compress
     }
 
-    $normalized = [System.IO.Path]::GetFullPath($ModulePath).Replace('\', '/')
+    $normalized = [System.IO.Path]::GetFullPath($ModulePath).Replace('\', '/').TrimEnd('/')
     $reference = [regex]::Match($normalized, '(?:^|/)(avm/(?:res|ptn|utl)/.+)$')
     $moduleReference = if ($reference.Success) { $reference.Groups[1].Value } else { '' }
     $segments = $moduleReference.Split('/')
     $moduleName = if ($segments.Count -ge 4) { $segments[3] } else {
-        [System.IO.Path]::GetFileName([System.IO.Path]::GetFullPath($ModulePath))
+        [System.IO.Path]::GetFileName($normalized)
     }
     $specialNames = @{
         'public-ip-addresses' = 'publicIPAddresses'
