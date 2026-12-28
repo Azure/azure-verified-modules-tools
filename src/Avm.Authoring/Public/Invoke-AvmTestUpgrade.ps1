@@ -12,8 +12,8 @@ function Invoke-AvmTestUpgrade {
 
         The baseline is the newest semantic-version release that is not the
         checked-out commit, or -Baseline. In the Azure/avm monorepo, a
-        module's releases are its '<module path>/<version>' tags. Releases
-        missing from the clone are read from origin. Examples come from the
+        module's releases are its '<module path>/<version>' tags. Origin is
+        checked for releases the clone does not have. Examples come from the
         release, never from the working tree, because they are the
         configurations consumers already run. By default the fewest release examples that
         together set every interface, child collection and submodule the

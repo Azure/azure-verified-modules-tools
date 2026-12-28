@@ -301,10 +301,12 @@ function Resolve-AvmTerraformUpgradeBaseline {
         A requested version must exist, locally or on origin. Otherwise the
         highest semantic-version release that does not point at the
         checked-out commit is used, so a release commit never upgrades from
-        itself. Origin's releases are listed when none are local, and only
-        the chosen tag is fetched, at depth 1 in a shallow clone. -TagPrefix
-        names one module's releases in a monorepo, '<module path>/'. Returns
-        $null when the module has never been released.
+        itself. The clone may not have every release, so origin's are listed
+        too, and only the chosen tag is fetched, at depth 1 in a shallow
+        clone. Without origin, the clone's own releases are used with a
+        warning. -TagPrefix names one module's releases in a monorepo,
+        '<module path>/'. Returns $null when the module has never been
+        released.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -329,7 +331,11 @@ function Resolve-AvmTerraformUpgradeBaseline {
     }
     else {
         $tags = @(Get-AvmTerraformUpgradeReleaseTag @repository -TagPrefix $TagPrefix)
-        if ($tags.Count -eq 0) { $tags = @(Get-AvmTerraformUpgradeReleaseTag @repository -TagPrefix $TagPrefix -Remote) }
+        try { $tags += @(Get-AvmTerraformUpgradeReleaseTag @repository -TagPrefix $TagPrefix -Remote) }
+        catch [AvmConfigurationException] {
+            if ($tags.Count -eq 0) { throw }
+            Write-AvmLog ("upgrade: using this clone's release tags, which may be out of date. {0}" -f $_.Exception.Message) -Level Warning
+        }
         $head = ([string](Invoke-AvmTerraformUpgradeGit @repository -Argument @('rev-parse', 'HEAD')).StdOut).Trim()
         $latest = $tags | Where-Object { $_.Commit -cne $head } | Sort-Object -Property Version -Descending | Select-Object -First 1
         if ($null -eq $latest) { return $null }
@@ -438,7 +444,11 @@ function Copy-AvmTerraformUpgradeTree {
     <#
     .SYNOPSIS
         Copy a module tree, leaving out git metadata, Terraform working data and
-        the named top-level entries.
+        the named paths.
+
+    .DESCRIPTION
+        The whole tree is listed before anything is copied, so a destination
+        inside the source never copies itself.
     #>
     [CmdletBinding()]
     param(
@@ -449,22 +459,41 @@ function Copy-AvmTerraformUpgradeTree {
         [string] $Destination,
 
         [AllowEmptyCollection()]
-        [string[]] $ExcludeTopLevel = @()
+        [string[]] $ExcludePath = @()
     )
 
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
 
+    $items = @(Get-AvmTerraformUpgradeTreeItem -Directory $Source -ExcludePath $ExcludePath)
     $null = New-Item -ItemType Directory -Path $Destination -Force
-    foreach ($item in Get-ChildItem -LiteralPath $Source -Force) {
-        if ($ExcludeTopLevel -ccontains $item.Name -or (Test-AvmTerraformUpgradeCopySkip -Item $item)) { continue }
-        $target = Join-Path $Destination $item.Name
-        if ($item.PSIsContainer) {
-            Copy-AvmTerraformUpgradeTree -Source $item.FullName -Destination $target
-        }
-        else {
-            Copy-Item -LiteralPath $item.FullName -Destination $target -Force
-        }
+    foreach ($item in $items) {
+        $target = Join-Path $Destination ([System.IO.Path]::GetRelativePath($Source, $item.FullName))
+        if ($item.PSIsContainer) { $null = New-Item -ItemType Directory -Path $target -Force }
+        else { Copy-Item -LiteralPath $item.FullName -Destination $target -Force }
+    }
+}
+
+function Get-AvmTerraformUpgradeTreeItem {
+    <#
+    .SYNOPSIS
+        List a directory tree, parents first, without the named paths, git
+        metadata or Terraform working data.
+    #>
+    [CmdletBinding()]
+    [OutputType([System.IO.FileSystemInfo])]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Directory,
+
+        [AllowEmptyCollection()]
+        [string[]] $ExcludePath = @()
+    )
+
+    foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
+        if ($ExcludePath -contains $item.FullName -or (Test-AvmTerraformUpgradeCopySkip -Item $item)) { continue }
+        $item
+        if ($item.PSIsContainer) { Get-AvmTerraformUpgradeTreeItem -Directory $item.FullName -ExcludePath $ExcludePath }
     }
 }
 

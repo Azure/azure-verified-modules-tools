@@ -248,7 +248,7 @@ Describe 'Invoke-AvmTerraformUpgradeChange' {
         $findings = InModuleScope 'Avm.Authoring' -Parameters @{ Root = $TestDrive } {
             param($Root)
             $list = [System.Collections.Generic.List[object]]::new()
-            $null = Invoke-AvmTerraformUpgradeChange -Name 'day2' -TerraformPath 'terraform' -Directory $Root -EnvVars @{} -CaseRoot $Root `
+            $null = Invoke-AvmTerraformUpgradeChange -Name 'day2' -TerraformPath 'terraform' -Directory $Root -EnvVars @{} -CaseRoot $Root -Configuration @{} `
                 -Policy (Get-AvmTerraformUpgradePolicy) -Label 'examples/default' -Findings $list -NoiseAddress @('module.m.azapi_resource.role["a"]') `
                 -KnownDestroyAddress @('module.m.azapi_resource.role["b"]') -AllowCreate
             , $list.ToArray()
@@ -257,6 +257,33 @@ Describe 'Invoke-AvmTerraformUpgradeChange' {
         $findings[0].Rule | Should -Be 'day2-replace'
         $findings[0].Address | Should -Be 'module.m.azapi_resource.role["a"]'
         $findings[0].Message | Should -BeLike '*replace triggered by body.properties.roleDefinitionId*'
+    }
+
+    It 'undoes a change that cannot be applied, so destroy still works: <Case>' -ForEach @(
+        @{ Case = 'init fails'; InitExit = 1; Rule = 'day2-init-failed' }
+        @{ Case = 'plan fails'; InitExit = 0; Rule = 'day2-plan-failed' }
+    ) {
+        $script:initExit = $InitExit
+        Mock -ModuleName Avm.Authoring Invoke-AvmTerraformUpgradeInit { [pscustomobject]@{ ExitCode = $script:initExit; StdOut = ''; StdErr = 'Error: broken'; ProviderChanges = [string[]]@() } }
+        # Terraform writes the plan file even when planning fails.
+        Mock -ModuleName Avm.Authoring Invoke-AvmTerraformUpgradePlan {
+            Set-Content -LiteralPath $PlanPath -Value 'incomplete'
+            [pscustomobject]@{ ExitCode = 1; Summary = $null; Error = 'broken'; Text = 'Error: broken' }
+        }
+        $directory = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $directory
+        Set-Content -LiteralPath (Join-Path $directory 'main.tf') -Value 'original' -NoNewline
+        $findings = InModuleScope 'Avm.Authoring' -Parameters @{ Root = $directory } {
+            param($Root)
+            $configuration = Read-AvmTerraformUpgradeConfiguration -Directory $Root
+            Set-Content -LiteralPath (Join-Path $Root 'main.tf') -Value 'broken'
+            $list = [System.Collections.Generic.List[object]]::new()
+            $null = Invoke-AvmTerraformUpgradeChange -Name 'day2' -TerraformPath 'terraform' -Directory $Root -EnvVars @{} -CaseRoot $Root -Configuration $configuration `
+                -Policy (Get-AvmTerraformUpgradePolicy) -Label 'examples/default' -Findings $list
+            , $list.ToArray()
+        }
+        $findings.Rule | Should -Be $Rule
+        Get-Content -LiteralPath (Join-Path $directory 'main.tf') -Raw | Should -BeExactly 'original'
     }
 
     It 'flags a new role assignment that does not retry PrincipalNotFound' {
@@ -277,7 +304,7 @@ Describe 'Invoke-AvmTerraformUpgradeChange' {
         $findings = InModuleScope 'Avm.Authoring' -Parameters @{ Root = $TestDrive } {
             param($Root)
             $list = [System.Collections.Generic.List[object]]::new()
-            $null = Invoke-AvmTerraformUpgradeChange -Name 'day2' -TerraformPath 'terraform' -Directory $Root -EnvVars @{} -CaseRoot $Root `
+            $null = Invoke-AvmTerraformUpgradeChange -Name 'day2' -TerraformPath 'terraform' -Directory $Root -EnvVars @{} -CaseRoot $Root -Configuration @{} `
                 -Policy (Get-AvmTerraformUpgradePolicy) -Label 'examples/default' -Findings $list -AllowCreate -RetryAddressSuffix '["new"]' -RetryError 'PrincipalNotFound'
             , $list.ToArray()
         }
@@ -309,7 +336,7 @@ Describe 'Test-AvmTerraformUpgradeSetupFailure' {
 }
 
 Describe 'Invoke-AvmTerraformUpgradeCleanup' {
-    It 'destroys unfinished cases, deletes their resource groups when destroy fails and records the outcome' {
+    It 'unlocks, tags and destroys unfinished cases, deletes their resource groups when destroy fails and records the outcome' {
         $workspace = Join-Path $TestDrive 'workspace'
         foreach ($case in @(
                 @{ Example = 'done'; Destroyed = $true; ResourceGroups = @() },
@@ -326,16 +353,24 @@ Describe 'Invoke-AvmTerraformUpgradeCleanup' {
         Mock -ModuleName Avm.Authoring Get-AvmTerraformAuthenticationEnvironment { @{} }
         Mock -ModuleName Avm.Authoring Invoke-AvmTerraformUpgradeInit { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = ''; ProviderChanges = [string[]]@() } }
         Mock -ModuleName Avm.Authoring Get-AvmTerraformUpgradeState { [pscustomobject]@{ Address = 'azurerm_resource_group.extra'; Id = '/subscriptions/s/resourceGroups/rg-b' } }
-        Mock -ModuleName Avm.Authoring Invoke-AvmTerraformUpgradeDestroy { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'Error: deleting: ScopeLocked' } }
+        $script:cleanupOrder = [System.Collections.Generic.List[string]]::new()
+        Mock -ModuleName Avm.Authoring Remove-AvmUpgradeLock { $script:cleanupOrder.Add('unlock ' + ($ResourceGroupId -join ',')); 1 }
+        Mock -ModuleName Avm.Authoring Invoke-AvmTerraformE2eCleanup {
+            $script:cleanupOrder.Add('destroy')
+            [pscustomobject]@{ TagResult = @(); TagErrors = @(); DestroyResult = [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'Error: deleting: ScopeLocked' }; StatePresent = $true }
+        }
         Mock -ModuleName Avm.Authoring Remove-AvmUpgradeResourceGroup { foreach ($id in $ResourceGroupId) { [pscustomobject]@{ Name = ($id -split '/')[-1]; Outcome = 'deleted' } } }
         $result = InModuleScope 'Avm.Authoring' -Parameters @{ Workspace = $workspace } {
             param($Workspace)
             Invoke-AvmTerraformUpgradeCleanup -Workspace $Workspace -TerraformPath 'terraform' -Cli ([pscustomobject]@{}) `
-                -Policy (Get-AvmTerraformUpgradePolicy) -StartTime ([datetime]::UtcNow)
+                -Policy (Get-AvmTerraformUpgradePolicy) -ModulePath 'tf/res/x/one' -StartTime ([datetime]::UtcNow)
         }
         $result.FilesProcessed | Should -Be 1
         $result.Status | Should -Be 'pass'
-        Should -Invoke Invoke-AvmTerraformUpgradeDestroy -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter { $EnvVars['TF_VAR_enable_telemetry'] -eq 'false' }
+        $script:cleanupOrder | Should -Be @('unlock /subscriptions/s/resourceGroups/rg-a,/subscriptions/s/resourceGroups/rg-b', 'destroy')
+        Should -Invoke Invoke-AvmTerraformE2eCleanup -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
+            $Environment['TF_VAR_enable_telemetry'] -eq 'false' -and $ResourceTags['avm-module'] -eq 'tf/res/x/one' -and $ResourceTags['avm-test'] -eq 'stuck'
+        }
         Should -Invoke Remove-AvmUpgradeResourceGroup -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
             ($ResourceGroupId -join ',') -eq '/subscriptions/s/resourceGroups/rg-a,/subscriptions/s/resourceGroups/rg-b'
         }
