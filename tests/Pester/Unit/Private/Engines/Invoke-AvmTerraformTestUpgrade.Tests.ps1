@@ -180,6 +180,28 @@ Describe 'Get-AvmTerraformModuleCall' {
         $result[1].File | Should -BeExactly 'main.tf'
         @($result[1].Inputs.Keys) | Should -Be @('name', 'tags')
     }
+
+    It 'returns inputs MaPoTF evaluated to plain values as Terraform text' {
+        $result = InModuleScope 'Avm.Authoring' {
+            Get-AvmTerraformModuleCall -Inspection ([ordered]@{
+                    this = [ordered]@{
+                        source  = '"../../"'
+                        enabled = $true
+                        lock    = $null
+                        names   = @('a', 'b')
+                        rules   = 'local.rules'
+                        size    = [long]3
+                        tags    = [ordered]@{ environment = 'test' }
+                    }
+                })
+        }
+        $result.Inputs['enabled'] | Should -BeExactly 'true'
+        $result.Inputs['lock'] | Should -BeExactly 'null'
+        $result.Inputs['names'] | Should -BeExactly '["a", "b"]'
+        $result.Inputs['rules'] | Should -BeExactly 'local.rules'
+        $result.Inputs['size'] | Should -BeExactly '3'
+        $result.Inputs['tags'] | Should -BeExactly "{`n  environment = `"test`"`n}"
+    }
 }
 
 Describe 'Get-AvmTerraformUpgradeInjection' {

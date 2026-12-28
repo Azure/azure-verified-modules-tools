@@ -91,7 +91,8 @@ function Get-AvmTerraformModuleCall {
         $inputs = [ordered]@{}
         foreach ($key in @($block.Keys | Sort-Object)) {
             if ($metaArguments -ccontains $key) { continue }
-            $inputs[$key] = [string]$block[$key]
+            # MaPoTF returns maps and lists of plain values, numbers and booleans as values, and other expressions as text.
+            $inputs[$key] = if ($block[$key] -is [string]) { $block[$key] } else { ConvertTo-AvmHclValue -Value $block[$key] }
         }
         $file = $null
         if ($block.Contains('mptf') -and $block['mptf'] -is [System.Collections.IDictionary] -and
