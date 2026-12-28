@@ -503,6 +503,164 @@ Describe 'Terraform monorepo caller aggregate' {
     }
 }
 
+Describe 'Upgrade test report action' {
+    BeforeAll {
+        Import-Module powershell-yaml -ErrorAction Stop
+        $script:upgradeActionPath = Join-Path $script:reportRoot '.github' 'actions' 'report-upgrade-tests'
+        $script:upgradeAction = Get-Content -LiteralPath (Join-Path $script:upgradeActionPath 'action.yml') -Raw | ConvertFrom-Yaml
+        $script:upgradeScript = [scriptblock]::Create($script:upgradeAction.runs.steps[-1].run)
+
+        function Add-TestUpgradeArtifact {
+            param([string] $Module, [string] $Examples, [hashtable] $Reports = @{})
+            $results = New-Item -ItemType Directory -Path (Join-Path $env:REPORT_ARTIFACTS $Module)
+            [IO.File]::WriteAllText((Join-Path $results 'examples.json'), $Examples)
+            foreach ($example in $Reports.Keys) {
+                [IO.File]::WriteAllText((Join-Path $results "$example.md"), $Reports[$example])
+            }
+        }
+    }
+
+    BeforeEach {
+        $fixture = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $settings = @{
+            GITHUB_ACTION_PATH = $script:upgradeActionPath; GITHUB_REPOSITORY = 'Azure/avm'
+            GITHUB_EVENT_PATH = Join-Path $fixture 'event.json'; GITHUB_STEP_SUMMARY = Join-Path $fixture 'summary.md'
+            GITHUB_SERVER_URL = 'https://github.com'; GITHUB_RUN_ID = '9'; GITHUB_RUN_NUMBER = '100'; GITHUB_RUN_ATTEMPT = '1'
+            REPORT_ARTIFACTS = Join-Path $fixture 'artifacts'
+            REPORT_MODULES = '{"include":[{"moduleId":"avm-res-a-b","modulePath":"tf/res/a/b"}]}'
+        }
+        $script:upgradeEnvironment = @{}
+        foreach ($name in $settings.Keys) {
+            $script:upgradeEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $settings[$name], 'Process')
+        }
+        $null = New-Item -ItemType Directory -Path $env:REPORT_ARTIFACTS
+        $script:upgradeHead = 'a' * 40
+        ConvertTo-Json -Depth 4 @{ pull_request = @{ number = 42; head = @{ sha = $script:upgradeHead } } } |
+            Set-Content -LiteralPath $env:GITHUB_EVENT_PATH
+        $script:upgradeComments = [Collections.Generic.List[hashtable]]::new()
+        Mock -ModuleName Avm.Authoring Invoke-AvmGitHubApi {
+            param($Endpoint, $Method = 'GET', $Body)
+            if ($Endpoint -ceq 'repos/Azure/avm/pulls/42') { return @{ head = @{ sha = $script:upgradeHead } } }
+            if ($Method -ceq 'GET') { return $script:upgradeComments.ToArray() }
+            if ($Method -ceq 'POST') {
+                $created = @{ id = 100 + $script:upgradeComments.Count; user = @{ login = 'github-actions[bot]' }; body = $Body.body }
+                $script:upgradeComments.Add($created)
+                return $created
+            }
+            if ($Method -ceq 'DELETE') {
+                $deletedId = [long]($Endpoint.Split('/')[-1])
+                $null = $script:upgradeComments.RemoveAll({ param($comment) $comment.id -eq $deletedId })
+                return
+            }
+            throw "Unexpected comment operation: $Method $Endpoint"
+        }
+    }
+
+    AfterEach {
+        foreach ($name in $script:upgradeEnvironment.Keys) {
+            $value = $script:upgradeEnvironment[$name]
+            [Environment]::SetEnvironmentVariable($name, ($null -eq $value ? [NullString]::Value : $value), 'Process')
+        }
+    }
+
+    It 'runs trusted action source without a checkout or expression interpolation' {
+        $script:upgradeAction.runs.steps | Should -HaveCount 2
+        $download = $script:upgradeAction.runs.steps[0]
+        $download.uses | Should -Match '^actions/download-artifact@[0-9a-f]{40}$'
+        # Without merging, the action drops the artifact's folder when only one artifact matches.
+        $download.with.'merge-multiple' | Should -BeTrue
+        $publish = $script:upgradeAction.runs.steps[1]
+        $publish.run | Should -Not -Match '\$\{\{|checkout|GITHUB_WORKSPACE'
+        $publish.env.REPORT_MODULES | Should -BeExactly '${{ inputs.modules }}'
+        $publish.env.REPORT_ARTIFACTS | Should -BeExactly $download.with.path
+        $publish.env.GH_TOKEN | Should -BeExactly '${{ inputs.token }}'
+    }
+
+    It 'covers every module in one comment and never shows a missing result as a pass' {
+        $env:REPORT_MODULES = '{"include":[{"moduleId":"avm-res-a-b","modulePath":"tf/res/a/b"},{"moduleId":"avm-ptn-new","modulePath":"tf/ptn/new"},{"moduleId":"avm-utl-lost","modulePath":"tf/utl/lost"}]}'
+        Add-TestUpgradeArtifact -Module 'avm-res-a-b' -Examples '["default","complete"]' -Reports @{ default = "### Upgrade test ``default``: PASS`n`nNo changes.`n" }
+        Add-TestUpgradeArtifact -Module 'avm-ptn-new' -Examples '[]'
+        & $script:upgradeScript
+
+        $script:upgradeComments | Should -HaveCount 1
+        $body = $script:upgradeComments[0].body
+        $expected = @(
+            '## Upgrade test results for `aaaaaaa`'
+            "### ``tf/res/a/b`` upgrade test ``default``: PASS`n`nNo changes."
+            '### `tf/res/a/b` upgrade test `complete`: NO REPORT'
+            '### `tf/ptn/new` upgrade test: NOT RUN'
+            '### `tf/utl/lost` upgrade test: NOT RUN'
+            '[View the run](https://github.com/Azure/avm/actions/runs/9)'
+        )
+        $position = -1
+        foreach ($text in $expected) {
+            $next = $body.IndexOf($text, [StringComparison]::Ordinal)
+            $next | Should -BeGreaterThan $position -Because $text
+            $position = $next
+        }
+        ([regex]::Matches($body, ': PASS')).Count | Should -Be 1
+    }
+
+    It 'keeps report text from notifying people' {
+        $env:REPORT_MODULES = '{"include":[{"moduleId":"avm-res-a-b"}]}'
+        Add-TestUpgradeArtifact -Module 'avm-res-a-b' -Examples '["default"]' -Reports @{
+            default = "### Upgrade test ``default``: PASS`n`nAsk @someone, **@bold**, >@quoted and &#64;entity; mail a.user@example.com.`n"
+        }
+        & $script:upgradeScript
+        $body = $script:upgradeComments[0].body
+        $body | Should -Match '(?m)^### Upgrade test `default`: PASS$'
+        $body | Should -Not -Match '(?<![A-Za-z0-9_])@(?=[A-Za-z0-9])|&#64;'
+        $body | Should -Match 'a\.user@example\.com'
+    }
+
+    It 'replaces its own earlier comment and leaves every other comment alone' {
+        $order = '{0:D19}.{1:D19}' -f 99, 1
+        $script:upgradeComments.Add(@{ id = 1; user = @{ login = 'github-actions[bot]' }; body = "<!-- avm-terraform-upgrade-test: $order -->`n`nold" })
+        $script:upgradeComments.Add(@{ id = 2; user = @{ login = 'github-actions[bot]' }; body = "<!-- avm-terraform-monorepo-e2e-label: $order -->`n`ne2e" })
+        $script:upgradeComments.Add(@{ id = 3; user = @{ login = 'someone' }; body = "<!-- avm-terraform-upgrade-test: $order -->`n`nquoted" })
+        Add-TestUpgradeArtifact -Module 'avm-res-a-b' -Examples '[]'
+        & $script:upgradeScript
+        $script:upgradeComments.id | Should -Be @(2, 3, 103)
+    }
+
+    It 'falls back to the result lines when the reports exceed the comment limit' {
+        Add-TestUpgradeArtifact -Module 'avm-res-a-b' -Examples '["default","complete"]' -Reports @{
+            default = "### Upgrade test ``default``: FAIL`n`n$('x' * 40000)"; complete = "### Upgrade test ``complete``: PASS`n`n$('x' * 40000)"
+        }
+        & $script:upgradeScript
+        $body = $script:upgradeComments[0].body
+        $body.Length | Should -BeLessThan 1000
+        $body | Should -Match '- `tf/res/a/b` upgrade test `default`: FAIL\n- `tf/res/a/b` upgrade test `complete`: PASS\n'
+    }
+
+    It 'does not post results for a commit that is no longer the pull request head' {
+        Add-TestUpgradeArtifact -Module 'avm-res-a-b' -Examples '[]'
+        $script:upgradeHead = 'b' * 40
+        & $script:upgradeScript
+        $script:upgradeComments | Should -HaveCount 0
+        Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw | Should -Match 'moved on from `aaaaaaa`'
+    }
+
+    It 'fails without a pull request to report on instead of dropping the results' {
+        Set-Content -LiteralPath $env:GITHUB_EVENT_PATH -Value '{"inputs":{}}'
+        Add-TestUpgradeArtifact -Module 'avm-res-a-b' -Examples '[]'
+        { & $script:upgradeScript } | Should -Throw '*need the pull request that requested them*'
+        $script:upgradeComments | Should -HaveCount 0
+    }
+
+    It 'rejects names that could leave the artifact directory: <Module>, <Examples>' -ForEach @(
+        @{ Module = '../avm-res-a-b'; Examples = '[]' }
+        @{ Module = 'avm-res-a-b'; Examples = '["../default"]' }
+        @{ Module = 'avm-res-a-b'; Examples = '{"name":"default"}' }
+    ) {
+        $env:REPORT_MODULES = ConvertTo-Json -Compress -Depth 4 @{ include = @(@{ moduleId = $Module }) }
+        Add-TestUpgradeArtifact -Module 'avm-res-a-b' -Examples $Examples
+        { & $script:upgradeScript } | Should -Throw -ExceptionType ([IO.InvalidDataException])
+        $script:upgradeComments | Should -HaveCount 0
+    }
+}
+
 Describe 'Shared reporting action trust boundary' {
     BeforeAll {
         Import-Module powershell-yaml -ErrorAction Stop

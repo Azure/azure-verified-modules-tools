@@ -207,6 +207,8 @@ $discover = $discover.Replace('          IS_FORK: ${{ github.event.pull_request.
           MODULE_TYPE: ${{ inputs.moduleType }}
 '@)
 $discover = $discover.Replace('needs: bootstrap', 'needs: validate-inputs')
+$discover = $discover -creplace '(?m)^      runUpgrade: .+\n', '' `
+    -creplace '(?ms)^      - name: Check for an upgrade test request\n.*?(?=^      - name: )', ''
 
 $select = ConvertTo-MonorepoJob (Get-WorkflowJob 'select-e2e-tests')
 $select = Set-WorkflowJobIf $select @'
@@ -285,13 +287,26 @@ $subscriptions = $subscriptions.Replace($optionalFallback, @'
           else {
               throw 'No test subscriptions configured. Set the TEST_SUBSCRIPTION_IDS repository variable (JSON array of { id, name }).'
 '@)
-$child = [regex]::Replace($child, '(?m)^        run: \*([\w-]+)$', {
-        param($alias)
-        $text = if ($alias.Groups[1].Value -ceq 'select-test-subscription') { "$subscriptions`n" } else { $source }
-        (Get-WorkflowSection $text "(?ms)^        run: &$($alias.Groups[1].Value) \|\n(?:^ {10,}[^\n]*\n|^\n)*").
-            Replace(" &$($alias.Groups[1].Value)", '')
-    })
-    $child = Set-MonorepoTestIdentity $child 'steps.identity.outputs'
+function Expand-WorkflowAlias([string] $Job) {
+    [regex]::Replace($Job, '(?m)^        run: \*([\w-]+)$', {
+            param($alias)
+            $text = if ($alias.Groups[1].Value -ceq 'select-test-subscription') { "$subscriptions`n" } else { $source }
+            (Get-WorkflowSection $text "(?ms)^        run: &$($alias.Groups[1].Value) \|\n(?:^ {10,}[^\n]*\n|^\n)*").
+                Replace(" &$($alias.Groups[1].Value)", '')
+        })
+}
+$child = (Expand-WorkflowAlias $child).Replace(' &prepare-e2e-test-environment', '')
+$child = Set-MonorepoTestIdentity $child 'steps.identity.outputs'
+
+function ConvertTo-MonorepoUpgradeJob([string] $Id) {
+    $job = (ConvertTo-MonorepoJob (Get-WorkflowJob $Id)).
+        Replace('needs: [bootstrap, discover-examples]', 'needs: validate-inputs').
+        Replace('needs: [bootstrap, subscriptions,', 'needs: [validate-inputs, subscriptions,').
+        Replace('github.event.repository.name', 'inputs.moduleId')
+    Set-MonorepoTestIdentity (Expand-WorkflowAlias $job) 'needs.validate-inputs.outputs'
+}
+$discoverUpgrade = (ConvertTo-MonorepoUpgradeJob 'discover-upgrade-tests') -creplace '(?m)^    if: .+\n', ''
+$upgrade = ConvertTo-MonorepoUpgradeJob 'upgrade-test'
 $childInputs = @(
     $moduleInputs
     foreach ($name in @('subscriptionOrder', 'subscriptionName', 'exampleName')) {
@@ -307,6 +322,9 @@ $generated = @{
         $static, $integration, $discover, $select, $matrix
     )
     'terraform-monorepo-e2e.yml' = New-WorkflowText 'Terraform Monorepo E2E' $childInputs @($child)
+    'terraform-monorepo-upgrade.yml' = New-WorkflowText 'Terraform Monorepo Upgrade' $moduleInputs @(
+        $validate, $subscriptions, $discoverUpgrade, $upgrade
+    )
 }
 foreach ($name in $generated.Keys) {
     $path = Join-Path $root $name

@@ -120,7 +120,13 @@ The initializer prepares one runtime for all modules. The module workflow
 groups required and optional E2E jobs by example, as Bicep does. The aggregate
 publishes one PR comment for same-repository runs; fork feedback stays in the run.
 After changing the shared Terraform runtime, run `.\build.ps1 workflow-generate`
-to refresh the two monorepo workflows. Workflow tests check that they are current.
+to refresh the three monorepo workflows. Workflow tests check that they are current.
+
+`upgrade` runs `avm test upgrade` for each changed module when the PR has
+`PR: Run Upgrade Tests`, or when a dispatch sets `upgradeTests`. It runs beside
+`check` rather than inside it, and the aggregate does not need it, so an upgrade
+test never decides **Report check status**. `upgrade-report` posts the results
+of every module in one PR comment.
 
 #### `.github/workflows/pr-check.yml`
 
@@ -146,6 +152,11 @@ on:
         type: string
         description: "Avm.Authoring reference: gallery uses a package version; repo uses a Tools ref (writing runs require its commit on Tools main; dry runs allow other refs)."
         required: false
+      upgradeTests:
+        type: boolean
+        description: "Also upgrade each module from its latest release and report unexpected changes."
+        required: false
+        default: false
   pull_request:
     types:
       - opened
@@ -168,6 +179,7 @@ jobs:
       authoringArtifact: ${{ steps.initialize.outputs.authoringArtifact }}
       requiredRequested: ${{ steps.initialize.outputs.requiredRequested }}
       optionalRequested: ${{ steps.initialize.outputs.optionalRequested }}
+      upgradeRequested: ${{ steps.initialize.outputs.upgradeRequested }}
     steps:
       - name: "Prepare module checks"
         id: initialize
@@ -178,6 +190,7 @@ jobs:
           modulePaths: ${{ inputs.modulePaths || '' }}
           authoringSource: ${{ inputs.authoringSource || 'gallery' }}
           authoringRef: ${{ inputs.authoringRef || '' }}
+          upgradeTests: ${{ inputs.upgradeTests || 'false' }}
 
   check:
     name: "Module checks: ${{ matrix.modulePath }}"
@@ -221,6 +234,40 @@ jobs:
       moduleType: ${{ matrix.moduleType }}
       environmentName: ${{ matrix.environmentName }}
       approvedModuleSha: ${{ needs.initialize.outputs.targetCommit }}
+
+  upgrade:
+    name: "Upgrade tests: ${{ matrix.modulePath }}"
+    needs: initialize
+    if: needs.initialize.outputs.upgradeRequested == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-upgrade.yml@REVIEWED_TOOLS_SHA
+    with:
+      toolsRef: REVIEWED_TOOLS_SHA
+      authoringArtifact: ${{ needs.initialize.outputs.authoringArtifact }}
+      moduleId: ${{ matrix.moduleId }}
+      modulePath: ${{ matrix.modulePath }}
+      moduleType: ${{ matrix.moduleType }}
+      environmentName: ${{ matrix.environmentName }}
+      approvedModuleSha: ${{ needs.initialize.outputs.targetCommit }}
+    secrets: inherit
+
+  upgrade-report:
+    name: "Report upgrade tests"
+    needs: [initialize, upgrade]
+    if: always() && github.event_name == 'pull_request' && needs.upgrade.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: "Report upgrade tests"
+        uses: Azure/azure-verified-modules-tools/.github/actions/report-upgrade-tests@REVIEWED_TOOLS_SHA
+        with:
+          modules: ${{ needs.initialize.outputs.moduleMatrix }}
 
   module-gate:
     name: "Report check status"

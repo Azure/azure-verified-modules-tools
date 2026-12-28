@@ -220,7 +220,7 @@ Describe 'PR-check label observer reusable workflow' {
         $job.steps[0].ContainsKey('uses') | Should -BeFalse
     }
 
-    It 'observes only E2E changes and only on same-repository pull requests' {
+    It 'observes only test label changes and only on same-repository pull requests' {
         $runner = @'
 const admits = Function('github', 'fromJSON', 'contains', `return (${process.env.AVM_OBSERVER_IF})`);
 const event = {
@@ -236,10 +236,16 @@ event.label.name = 'patch';
 const bump = observe();
 event.label.name = 'documentation';
 const unrelated = observe();
+event.label.name = 'PR: Run Upgrade Tests';
+const upgradeRemoved = observe();
+event.action = 'labeled';
+const upgradeAdded = observe();
+github.repository = 'Azure/bicep-registry-modules';
+const upgradeInBicep = observe();
 event.label.name = 'PR: Run All E2E Tests';
 event.pull_request.head.repo.id = 2;
 const fork = observe();
-console.log(JSON.stringify({ added, removed, bump, unrelated, fork }));
+console.log(JSON.stringify({ added, removed, bump, unrelated, upgradeRemoved, upgradeAdded, upgradeInBicep, fork }));
 '@
         $result = & $script:module {
             param($Node, $Runner, $Condition)
@@ -252,6 +258,9 @@ console.log(JSON.stringify({ added, removed, bump, unrelated, fork }));
         $output.removed | Should -BeTrue
         $output.bump | Should -BeFalse
         $output.unrelated | Should -BeFalse
+        $output.upgradeAdded | Should -BeTrue
+        $output.upgradeRemoved | Should -BeFalse
+        $output.upgradeInBicep | Should -BeFalse
         $output.fork | Should -BeFalse
     }
 }
