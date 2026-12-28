@@ -9,8 +9,11 @@ BeforeAll {
 }
 
 Describe 'Standard GitHub label catalog' {
-    It 'preserves existing labels and adds both E2E authorization labels' {
-        $script:labels | Should -HaveCount 47
+    It 'preserves existing labels and adds release and E2E authorization labels' {
+        $script:labels | Should -HaveCount 50
+        $script:labels.Name | Should -Contain 'major'
+        $script:labels.Name | Should -Contain 'minor'
+        $script:labels.Name | Should -Contain 'patch'
         $script:labels.Name | Should -Contain 'PR: Run Required E2E Tests'
         $script:labels.Name | Should -Contain 'PR: Run All E2E Tests'
         $owner = @($script:labels | Where-Object Name -eq 'Needs: Module Owner :mega:')
@@ -26,7 +29,7 @@ Describe 'Standard GitHub label catalog' {
         $csv | Should -Not -Match "`r"
         $csv.EndsWith("`n") | Should -BeTrue
         $rows = @($csv | ConvertFrom-Csv)
-        $rows | Should -HaveCount 47
+        $rows | Should -HaveCount 50
         for ($index = 0; $index -lt $rows.Count; $index++) {
             $rows[$index].Name | Should -BeExactly $script:labels[$index].Name
             $rows[$index].Description | Should -BeExactly $script:labels[$index].Description
@@ -382,6 +385,9 @@ Describe 'Local Terraform label source' {
         $workflow | Should -Match "github.repository == 'Azure/azure-verified-modules-tools'"
         $workflow | Should -Match 'permission-issues: write'
         $workflow | Should -Match 'permission-pull-requests: write'
+        $workflow | Should -Match '(?m)^            avm\r?$'
+        Get-Content -Raw (Join-Path $root 'repository-management' 'labels' 'scripts' 'Sync-AvmStandardGitHubLabels.ps1') |
+            Should -Match "'Azure/avm'"
         $workflow | Should -Match 'plan_only:'
         $workflow | Should -Match 'default: true'
         $workflow | Should -Match 'persist-credentials: false'

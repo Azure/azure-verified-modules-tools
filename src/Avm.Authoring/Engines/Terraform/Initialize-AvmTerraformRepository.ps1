@@ -1,26 +1,28 @@
 function Initialize-AvmTerraformRepository {
     <#
     .SYNOPSIS
-        Create and set up an AVM Terraform module repository, resuming any incomplete stage.
+        Initialize an existing AVM Terraform module repository, resuming any incomplete stage.
     .DESCRIPTION
         Each stage checks GitHub and the local directory first, so running the
         command again continues from wherever an earlier run stopped:
 
-        1. Write metadata.json to the local directory.
-        2. Create the public repository in the Azure organization.
-        3. Wait for open source portal setup and JIT elevation.
+        1. Verify that the repository already exists in Azure and is accessible.
+        2. Write metadata.json to the local directory.
+        3. Wait for JIT administrator elevation when changes require it.
         4. Restore a ruleset opt-out that an interrupted run left changed.
         5. Grant the module contributors and readers teams access.
         6. Publish metadata.json, the packaged minimal scaffold, and the avm
            pre-commit output as the first commit on main.
         7. Request the AVM app installations in microsoft/github-operations.
         8. Clone the repository into the local directory.
-        9. Show the final open source portal steps, which this command cannot
-           check: tie the repository to the shared AVM just-in-time rule, then,
-           last, leave jaredholgate and jatracey as the only individual Direct
-           Owners.
+        9. Show the final open source portal step, which this command cannot
+           check: leave jaredholgate and jatracey as the only individual Direct
+           Owners once everything else is done.
 
-        A failed stage is reported in the result and stops the run.
+        Repository creation, Partner approval, and the shared JIT v2 tie happen
+        before this command. Public, private, and internal repositories are
+        accepted without changing visibility. A failed stage is reported in the
+        result and stops the run.
     .PARAMETER Path
         Local repository directory. Its name is the repository name.
     .PARAMETER ModuleType
@@ -58,7 +60,6 @@ function Initialize-AvmTerraformRepository {
         [pscustomobject]@{ Slug = 'azure-verified-modules-module-contributors'; Permission = 'push' }
         [pscustomobject]@{ Slug = 'azure-verified-modules-module-readers'; Permission = 'triage' }
     )
-    $jitRule = 'service-AVM-azure-verified-modules-module-owners'
     $directOwners = 'jaredholgate and jatracey'
     $target = Resolve-AvmTerraformRepositoryTarget -Path $Path -ModuleType $ModuleType
     $repository = "$organization/$($target.Name)"
@@ -66,7 +67,7 @@ function Initialize-AvmTerraformRepository {
     $metadataPath = Join-Path -Path $target.Root -ChildPath 'metadata.json'
     $metadataEndpoint = "repos/$repository/contents/metadata.json?ref=main"
     $steps = [System.Collections.Generic.List[object]]::new()
-    $state = @{ Changed = $false; Metadata = $null; PullRequest = $null; Stage = 'metadata' }
+    $state = @{ Changed = $false; Metadata = $null; PullRequest = $null; Stage = 'repository' }
     $addStep = {
         param([string] $Name, [string] $Status, [string] $Detail, [string] $ErrorText, [object] $Result)
         $step = [ordered]@{ Step = if ($Detail) { "$Name`: $Detail" } else { $Name }; Status = $Status }
@@ -129,7 +130,15 @@ function Initialize-AvmTerraformRepository {
 
     try {
         $remote = Invoke-AvmGitHubApi -Endpoint "repos/$repository" -AllowNotFound
-        $published = $null -ne $remote -and $null -ne (Invoke-AvmGitHubApi -Endpoint $metadataEndpoint -AllowNotFound)
+        if ($null -eq $remote) {
+            throw [AvmConfigurationException]::new(
+                "$repository does not exist or is not accessible. Verify your GitHub access. If the repository does not exist, " +
+                'create it through the Open Source Portal after Partner approval and complete the shared JIT v2 tie, then run avm init again.')
+        }
+        & $addStep 'repository' 'pass' "$repositoryUrl exists and is accessible"
+
+        $state.Stage = 'metadata'
+        $published = $null -ne (Invoke-AvmGitHubApi -Endpoint $metadataEndpoint -AllowNotFound)
         if (-not $published) {
             $values = [ordered]@{}
             foreach ($key in $InputObject.Keys) {
@@ -160,45 +169,6 @@ function Initialize-AvmTerraformRepository {
             }
         }
 
-        $state.Stage = 'repository'
-        $createdNow = $false
-        if ($null -eq $remote) {
-            if (-not $PSCmdlet.ShouldProcess($repository, 'Create the public GitHub repository')) {
-                & $addStep 'repository' 'planned' "create $repositoryUrl"
-                return (& $finish)
-            }
-            try {
-                $null = Invoke-AvmGitHubApi -Method POST -Endpoint "orgs/$organization/repos" `
-                    -Body @{ name = $target.Name; visibility = 'public' }
-                $createdNow = $true
-                $state.Changed = $true
-                & $addStep 'repository' 'pass' "created $repositoryUrl"
-            }
-            catch [AvmGitHubException] {
-                if ($_.Exception.StatusCode -ne 422 -or $_.Exception.Message -notmatch 'already exists') {
-                    throw
-                }
-                & $addStep 'repository' 'pass' "$repositoryUrl exists but is not accessible yet"
-            }
-        }
-        else {
-            & $addStep 'repository' 'pass' "$repositoryUrl exists"
-        }
-
-        $state.Stage = 'open source portal setup'
-        if ($WhatIfPreference -and ($null -eq $remote -or [string]$remote['visibility'] -ne 'public')) {
-            & $addStep 'open source portal setup' 'planned' 'complete the portal setup and elevate with JIT'
-            return (& $finish)
-        }
-        $remote = Wait-AvmTerraformRepositoryAccess -Repository $repository -ModuleName $target.ModuleName `
-            -Requirement PortalSetup -AlwaysPrompt:$createdNow
-        if ($null -eq $remote) {
-            & $addStep 'open source portal setup' 'fail' '' `
-                "Complete the open source portal setup for $repository and elevate with JIT, then run avm init again."
-            return (& $finish)
-        }
-        & $addStep 'open source portal setup' 'pass' 'complete'
-
         $state.Stage = 'team access'
         $metadataFile = Invoke-AvmGitHubApi -Endpoint $metadataEndpoint -AllowNotFound
         $published = $null -ne $metadataFile
@@ -211,8 +181,7 @@ function Initialize-AvmTerraformRepository {
                 & $addStep 'administrator access' 'planned' 'elevate with JIT'
                 return (& $finish)
             }
-            $remote = Wait-AvmTerraformRepositoryAccess -Repository $repository -ModuleName $target.ModuleName `
-                -Requirement Elevation
+            $remote = Wait-AvmTerraformRepositoryAccess -Repository $repository
             if ($null -eq $remote) {
                 & $addStep 'administrator access' 'fail' '' "Elevate your access to $repository with JIT, then run avm init again."
                 return (& $finish)
@@ -356,15 +325,12 @@ function Initialize-AvmTerraformRepository {
             $clone = New-AvmTerraformRepositoryClone -Path $target.Root -Repository $repository
             & $addStep 'local clone' $clone.Status $clone.Detail
 
-            # The open source portal offers no API to check these, so the steps are always shown.
-            $state.Stage = 'just-in-time rule'
+            # The open source portal offers no API to check owners, so this step is always shown.
+            $state.Stage = 'direct owners'
             $portal = "https://repos.opensource.microsoft.com/orgs/$organization/repos/$($target.Name)"
             $lines = @(
                 "Finish the setup of $repository in the open source portal: $portal"
-                "  1. If not already done, tie the repository to the shared AVM just-in-time rule. Select 'Advanced JIT options', then"
-                "     'Propose a new tie', enter the rule ID $jitRule, then select 'Review' and 'Create tie'."
-                '     If you do not have permission, skip this step and email avm@microsoft.com with the repository name.'
-                "  2. Last, once everything else is done, make $directOwners the only individual Direct Owners."
+                "  Last, once everything else is done, make $directOwners the only individual Direct Owners."
                 "     Elevate to Administrator, select 'Change owners' under Direct Owners, remove everyone else, including"
                 '     yourself and whoever created the repository, keep the azure-verified-modules-module-owners fallback'
                 '     security group, then save.'
@@ -372,8 +338,6 @@ function Initialize-AvmTerraformRepository {
             foreach ($line in $lines) {
                 Write-AvmLog $line -Level Info
             }
-            & $addStep 'just-in-time rule' 'manual' "if not already done, tie the repository to $jitRule in the open source portal"
-            $state.Stage = 'direct owners'
             & $addStep 'direct owners' 'manual' "last, make $directOwners the only individual Direct Owners in the open source portal"
         }
     }

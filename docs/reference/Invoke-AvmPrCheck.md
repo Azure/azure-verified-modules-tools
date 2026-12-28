@@ -5,7 +5,7 @@
 ## Synopsis
 
 Run the pull-request linting and drift gauntlet against the resolved module:
-metadata -> initialize -> validate -> sync (Terraform only) -> format ->
+metadata -> initialize -> validate -> sync (standalone Terraform only) -> format ->
 transform -> docs -> lint -> check policy -> check convention.
 
 ## Description
@@ -55,20 +55,14 @@ all contributors receive results without environment approval.
 The convention step requires a tests/unit/*.tftest.hcl fixture,
 preventing an empty unit tier from reading as a green gauntlet.
 
-Set AVM_TF_UTILITY_MIGRATION=preserve when pre-commit used that setting
-to retain exact utility sources, versions and migration-related
-inputs/provider bindings. Unset or migrate retains default migrations.
-Invalid nonempty values fail configuration. Preservation does not
-exclude any checks, relax exact-pin validation or approve dependency
-changes; ordinary policy evaluation remains enabled.
-
-After validation, the Terraform managed-files sync step runs in
+After validation, the standalone Terraform managed-files sync step runs in
 **drift-check mode** (-CheckDrift): unlike pre-commit,
 which reconciles the governed files by writing them, pr-check
 writes nothing and instead treats any needed add/update/remove
 as Status='fail'. This makes stale governed files a hard CI
 failure so the module is refreshed before merge rather than
-silently rewritten in CI. Bicep has no sync step. Bicep policy runs
+silently rewritten in CI. Terraform monorepo modules and Bicep have no
+managed-files sync step. Bicep policy runs
 the required and advisory PSRule baselines when its repository config
 and selected test sources are available.
 Its public namePrefix test token defaults to 'gci'; other missing

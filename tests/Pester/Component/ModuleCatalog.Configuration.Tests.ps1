@@ -6,6 +6,7 @@ BeforeAll {
     $script:catalogScripts = Join-Path $script:repoRoot 'repository-management' 'module-catalog' 'scripts'
     $script:manifestPath = Join-Path $script:catalogScripts '..' 'config.json'
     . (Join-Path $script:catalogScripts 'ModuleCatalog.ps1')
+    . (Join-Path $script:catalogScripts 'ModuleCatalog.Collection.ps1')
 
     function New-ManifestFixture {
         param([scriptblock] $Change)

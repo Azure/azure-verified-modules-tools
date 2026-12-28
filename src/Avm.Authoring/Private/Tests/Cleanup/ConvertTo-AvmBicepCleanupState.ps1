@@ -9,8 +9,12 @@ function ConvertTo-AvmBicepCleanupState {
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
 
+    $hasProtectedResourceIds = $State.Contains('protectedResourceIds')
     if (($State['schemaVersion'] -isnot [int] -and $State['schemaVersion'] -isnot [long]) -or
-        ($State['schemaVersion'] -ne 1 -and ($State['schemaVersion'] -ne 2 -or -not $State.Contains('isolationBoundary')))) {
+        $State['schemaVersion'] -notin @(1, 2, 3) -or
+        ($State['schemaVersion'] -eq 2 -and -not $State.Contains('isolationBoundary')) -or
+        ($State['schemaVersion'] -eq 3 -and -not $hasProtectedResourceIds) -or
+        ($hasProtectedResourceIds -and $State['schemaVersion'] -ne 3)) {
         throw [AvmConfigurationException]::new('Unsupported Bicep cleanup state version.')
     }
     foreach ($name in @('runId', 'tenantId', 'subscriptionId', 'environment', 'status')) {
@@ -143,8 +147,28 @@ function ConvertTo-AvmBicepCleanupState {
         ownedResourceGroups = $groups.ToArray()
         resources           = $resources.ToArray()
     }
+    if ($State.Contains('protectedResourceIds')) {
+        if ($State['protectedResourceIds'] -isnot [System.Collections.IList]) {
+            throw [AvmConfigurationException]::new('Cleanup protectedResourceIds must be an array.')
+        }
+        $protected = [System.Collections.Generic.List[string]]::new()
+        $protectedSeen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($id in $State['protectedResourceIds']) {
+            if ($id -isnot [string] -or [string]::IsNullOrWhiteSpace($id)) {
+                throw [AvmConfigurationException]::new('Cleanup protected resource IDs must be nonempty strings.')
+            }
+            $resource = ConvertTo-AvmBicepCleanupResource -ResourceIds @($id)
+            if ($resource.resourceId.Split('/')[2] -ine $State['subscriptionId'] -or
+                -not $protectedSeen.Add($resource.resourceId)) {
+                throw [AvmConfigurationException]::new(
+                    'Cleanup protected resource IDs must be distinct targets in the recorded subscription.')
+            }
+            $protected.Add($resource.resourceId)
+        }
+        $document['protectedResourceIds'] = $protected.ToArray()
+    }
     if ($State.Contains('isolationBoundary')) {
-        if ($State['schemaVersion'] -ne 2 -or $State['isolationBoundary'] -cnotin @('Empty', 'OwnedResourceGroup') -or
+        if ($State['schemaVersion'] -notin @(2, 3) -or $State['isolationBoundary'] -cnotin @('Empty', 'OwnedResourceGroup') -or
             -not $State.Contains('case') -or
             ($State['isolationBoundary'] -ceq 'OwnedResourceGroup' -and $State['case']['scope'] -cne 'group') -or
             @($groups | Where-Object { $_['runId'] -cne $State['runId'] -or

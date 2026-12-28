@@ -6,7 +6,10 @@ BeforeAll {
     $script:reportPath = Join-Path $script:reportRoot 'scripts' 'workflow-reporting' 'Invoke-AvmWorkflowReport.ps1'
 
     function Invoke-TestWorkflowReport {
-        param([string] $EventName = 'pull_request', [string] $RequireE2e = 'true', [switch] $Preview)
+        param(
+            [string] $EventName = 'pull_request', [string] $RequireE2e = 'true', [switch] $Preview,
+            [long] $RunNumber = 123, [long] $RunAttempt = 1
+        )
         $parameters = @{
             Ecosystem = $script:ecosystem
             ResultsJson = ConvertTo-Json -InputObject $script:results -Depth 20
@@ -16,7 +19,9 @@ BeforeAll {
             Repository = $script:repository
             SummaryPath = $script:summaryPath
             ServerUrl = 'https://github.com'
-            RunId = '123'
+            RunId = [string]$RunNumber
+            RunNumber = $RunNumber
+            RunAttempt = $RunAttempt
             WhatIf = $Preview
         }
         & $script:reportModule {
@@ -106,8 +111,10 @@ Describe 'Shared AVM workflow reporting' {
             @($script:api.Calls | Where-Object Method -NE GET) | Should -HaveCount 0
         }
 
-        It 'blocks missing authorization and explains both labels and the fork handoff' {
+        It 'blocks merging without authorization when required E2E tests exist, even if non-E2E checks pass' {
             Set-TestWorkflowSelection -Authorized $false
+            $script:results['select-e2e-tests'].result = 'skipped'
+            $script:results['e2e-test'].result = 'skipped'
             $report = Invoke-TestWorkflowReport
             $report.Passed | Should -BeFalse
             $report.RequiredLabelMissing | Should -BeTrue
@@ -119,7 +126,38 @@ Describe 'Shared AVM workflow reporting' {
             $body | Should -Match 'required and optional scenarios'
             $body | Should -Match 'release-branch handoff'
             $body | Should -Match '\[View PR-check run\]'
-            Get-Content -LiteralPath $script:summaryPath -Raw | Should -Match 'Merging is blocked'
+            $summary = Get-Content -LiteralPath $script:summaryPath -Raw
+            $summary | Should -Match 'Required E2E tests must run and pass before merging'
+            $summary | Should -Match 'Merging is blocked'
+            $summary | Should -Not -Match 'Applicable merge checks passed'
+        }
+
+        It 'does not hide non-E2E failures while deployment tests are deferred' {
+            Set-TestWorkflowSelection -Required $false -Authorized $false
+            if ($Ecosystem -ceq 'terraform') { $script:results['pr-check'].result = 'failure' }
+            else { $script:results.check.result = 'failure' }
+            (Invoke-TestWorkflowReport).Passed | Should -BeFalse
+        }
+
+        It 'refreshes feedback after label removal with required tests present=<Required> and gate pass=<Passed>' -ForEach @(
+            @{ Required = $true; Passed = $false }
+            @{ Required = $false; Passed = $true }
+        ) {
+            Set-TestWorkflowSelection -Required $Required -Authorized $false
+            $script:event.pull_request.labels = @(@{ name = 'PR: Run All E2E Tests' })
+            $script:api.Comments = @(@{ id = 7; user = @{ login = 'github-actions[bot]' }; body = "$script:marker`nFailed E2E" })
+            $script:results['select-e2e-tests'].result = 'skipped'
+            $script:results['e2e-test'].result = 'skipped'
+            $report = Invoke-TestWorkflowReport
+            $report.Passed | Should -Be $Passed
+            $report.CommentPublished | Should -BeTrue
+            $script:api.Calls[-1].Method | Should -BeExactly 'PATCH'
+            if ($Required) {
+                $script:api.Calls[-1].Body.body | Should -Match 'Merging is blocked: existing required E2E tests must run and pass'
+            }
+            else {
+                $script:api.Calls[-1].Body.body | Should -Match 'absence does not currently block merging'
+            }
         }
 
         It 'updates only bot-owned marked comments and preserves human comments' -ForEach @(
@@ -136,6 +174,7 @@ Describe 'Shared AVM workflow reporting' {
             @{ Optional = $false }, @{ Optional = $true }
         ) {
             Set-TestWorkflowSelection -Optional $Optional
+            $script:event.pull_request.labels = @()
             $script:api.Comments = @(@{ id = 7; user = @{ login = 'github-actions[bot]' }; body = "$script:marker`nprevious" })
             $null = Invoke-TestWorkflowReport
             $script:api.Calls[-1].Method | Should -BeExactly 'PATCH'
@@ -220,6 +259,8 @@ Describe 'Shared AVM workflow reporting' {
             Set-TestWorkflowSelection -Authorized $false
             $script:event.pull_request.head.repo.full_name = 'contributor/module'
             $script:event.pull_request.labels = @(@{ name = 'PR: Run All E2E Tests' })
+            if ($Ecosystem -ceq 'terraform') { $script:results['pr-check'].result = 'skipped' }
+            else { $script:results.check.result = 'failure' }
             (Invoke-TestWorkflowReport).Passed | Should -BeFalse
             $script:api.Calls | Should -HaveCount 0
             Get-Content -LiteralPath $script:summaryPath -Raw | Should -Match 'release-branch handoff'
@@ -338,6 +379,127 @@ Describe 'Shared AVM workflow reporting' {
             }
         }
 
+    }
+}
+
+Describe 'Terraform monorepo caller aggregate' {
+    BeforeEach {
+        $script:ecosystem = 'terraform'
+        $script:repository = 'Azure/avm'
+        $script:summaryPath = Join-Path $TestDrive "$([guid]::NewGuid()).md"
+        $script:event = @{ pull_request = @{
+                number = 42; head = @{ sha = 'current'; repo = @{ full_name = 'Azure/avm' } }; labels = @()
+            } }
+        $script:comments = [Collections.Generic.List[hashtable]]::new()
+        $script:liveLabels = @()
+        $script:nextId = 0
+        $script:concurrentPublish = $false
+        Mock -ModuleName Avm.Authoring Invoke-AvmGitHubApi {
+            param($Endpoint, $Method = 'GET', $Body)
+            if ($Endpoint -eq 'repos/Azure/avm/pulls/42') {
+                return @{ head = @{ sha = 'current' }; labels = $script:liveLabels }
+            }
+            if ($Method -ceq 'GET') { return $script:comments.ToArray() }
+            if ($Method -ceq 'POST') {
+                $created = @{ id = ++$script:nextId; user = @{ login = 'github-actions[bot]' }; body = $Body.body }
+                if ($script:concurrentPublish) {
+                    $script:concurrentPublish = $false
+                    $script:results.check.result = 'success'
+                    $null = Invoke-TestWorkflowReport -RunNumber 101
+                }
+                $script:comments.Add($created)
+                return $created
+            }
+            if ($Method -ceq 'DELETE') {
+                $id = [long]($Endpoint.Split('/')[-1])
+                $null = $script:comments.RemoveAll({ param($comment) $comment.id -eq $id })
+                return
+            }
+            throw "Unexpected comment operation: $Method $Endpoint"
+        }
+        $script:results = @{
+            initialize = @{ result = 'success'; outputs = @{
+                    hasModules = 'true'; requiredRequested = 'false'; optionalRequested = 'false'
+                } }
+            check = @{ result = 'failure' }
+            'check-fork' = @{ result = 'skipped' }
+        }
+    }
+
+    It 'keeps one current comment when the <First> run finishes first' -ForEach @(
+        @{ First = 'older'; Order = @(100, 101) }
+        @{ First = 'newer'; Order = @(101, 100) }
+    ) {
+        foreach ($run in $Order) {
+            $script:results.check.result = if ($run -eq 101) { 'success' } else { 'failure' }
+            $report = Invoke-TestWorkflowReport -RunNumber $run
+            $report.Passed | Should -Be ($run -eq 101)
+            if ($run -eq 100 -and $First -ceq 'older') {
+                $script:comments[0].body | Should -Match 'PR: Run Required E2E Tests'
+            }
+        }
+        $script:comments | Should -HaveCount 1
+        $script:comments[0].body | Should -Match 'Applicable module checks passed'
+        $script:comments[0].body | Should -Match '/actions/runs/101'
+    }
+
+    It 'does not mutate a newer comment when an older write races with it' {
+        $script:concurrentPublish = $true
+        $report = Invoke-TestWorkflowReport -RunNumber 100
+        $report.Passed | Should -BeFalse
+        $report.CommentPublished | Should -BeFalse
+        $script:comments | Should -HaveCount 1
+        $script:comments[0].body | Should -Match 'Applicable module checks passed'
+        $script:comments[0].body | Should -Match '/actions/runs/101'
+    }
+
+    It 'keeps the latest attempt when an earlier attempt of the same run reports last' {
+        $script:results.check.result = 'success'
+        (Invoke-TestWorkflowReport -RunNumber 100 -RunAttempt 2).CommentPublished | Should -BeTrue
+        $script:results.check.result = 'failure'
+        (Invoke-TestWorkflowReport -RunNumber 100 -RunAttempt 1).CommentPublished | Should -BeFalse
+        $script:comments | Should -HaveCount 1
+        $script:comments[0].body | Should -Match 'Applicable module checks passed'
+    }
+
+    It 'replaces older passing feedback when the current initializer fails before reading E2E labels' {
+        $script:liveLabels = @(@{ name = 'PR: Run Required E2E Tests' })
+        $script:results.initialize.outputs.requiredRequested = 'true'
+        $script:results.check.result = 'success'
+        (Invoke-TestWorkflowReport -RunNumber 100).CommentPublished | Should -BeTrue
+        $script:comments[0].body | Should -Match 'Applicable module checks passed'
+
+        $script:results.initialize = @{ result = 'failure'; outputs = @{} }
+        $script:results.check.result = 'skipped'
+        $report = Invoke-TestWorkflowReport -RunNumber 101
+        $report.Passed | Should -BeFalse
+        $report.CommentPublished | Should -BeTrue
+        $script:comments | Should -HaveCount 1
+        $script:comments[0].body | Should -Match 'Terraform initialization did not succeed'
+        $script:comments[0].body | Should -Not -Match 'Applicable module checks passed'
+    }
+
+    It 'reports <Case> as passed=<Passed> without requiring shard E2E outputs' -ForEach @(
+        @{ Case = 'a deliberate empty selection'; Init = 'success'; Modules = 'false'; Check = 'skipped'; Fork = 'skipped'; Passed = $true }
+        @{ Case = 'a successful module matrix'; Init = 'success'; Modules = 'true'; Check = 'success'; Fork = 'skipped'; Passed = $true }
+        @{ Case = 'a failed initializer'; Init = 'failure'; Modules = ''; Check = 'skipped'; Fork = 'skipped'; Passed = $false }
+        @{ Case = 'a failed module shard'; Init = 'success'; Modules = 'true'; Check = 'failure'; Fork = 'skipped'; Passed = $false }
+        @{ Case = 'a cancelled module matrix'; Init = 'success'; Modules = 'true'; Check = 'cancelled'; Fork = 'skipped'; Passed = $false }
+        @{ Case = 'two active routes'; Init = 'success'; Modules = 'true'; Check = 'success'; Fork = 'success'; Passed = $false }
+        @{ Case = 'an unexpected matrix'; Init = 'success'; Modules = 'false'; Check = 'success'; Fork = 'skipped'; Passed = $false }
+    ) {
+        $script:ecosystem = 'terraform'
+        $script:repository = 'Azure/avm'
+        $script:event = @{}
+        $script:summaryPath = Join-Path $TestDrive "$([guid]::NewGuid()).md"
+        $script:results = @{
+            initialize = @{ result = $Init; outputs = @{ hasModules = $Modules } }
+            check = @{ result = $Check }
+            'check-fork' = @{ result = $Fork }
+        }
+        $result = Invoke-TestWorkflowReport -EventName workflow_dispatch
+        $result.Passed | Should -Be $Passed
+        $result.RequiredLabelMissing | Should -BeFalse
     }
 }
 

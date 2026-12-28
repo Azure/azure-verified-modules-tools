@@ -1,4 +1,3 @@
-# Retain legacy values until variable-aware callers are deployed and cleanup is verified.
 removed {
   from = github_actions_secret.arm_tenant_id
   lifecycle {

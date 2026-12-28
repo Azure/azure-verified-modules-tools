@@ -247,6 +247,117 @@ Describe 'Bicep native deployment retries' {
         }
     }
 
+    It 'retries a synchronously rejected absent deployment when nested evidence is region-ineligible' {
+        InModuleScope Avm.Authoring {
+            $failure = [System.Management.Automation.ErrorRecord]::new(
+                [System.InvalidOperationException]::new('The template deployment failed with multiple errors.'),
+                'NativeDeploymentError', [System.Management.Automation.ErrorCategory]::InvalidResult, $null)
+            $failure.ErrorDetails = [System.Management.Automation.ErrorDetails]::new(
+                (ConvertTo-Json -Depth 10 -Compress -InputObject @{
+                    error = @{
+                        code = 'InvalidTemplateDeployment'
+                        message = 'The template deployment failed with multiple errors.'
+                        details = @(@{
+                            code = 'RequestDisallowedByAzure'
+                            message = 'The selected region is currently not accepting new customers: https://aka.ms/locationineligible'
+                        })
+                    }
+                })
+            )
+            Mock Invoke-AvmBicepNativeArmOperation { Write-Error -ErrorRecord $failure -ErrorAction Stop }
+            Mock Invoke-AzRestMethod {
+                @{ StatusCode = 404; Content = '{"error":{"code":"DeploymentNotFound"}}' }
+            }
+            $deploymentId = "/subscriptions/$($script:state.subscriptionId)/providers/Microsoft.Resources/deployments/attempt"
+            $rejection = Get-AvmBicepRejectedSubmissionResult -DeploymentId $deploymentId -Failure $failure `
+                -SubscriptionId $script:state.subscriptionId -ResourceLocation 'koreacentral'
+            $rejection.ConfirmedAbsent | Should -BeTrue
+            $rejection.RetryKind | Should -BeExactly 'Regional'
+            Mock Get-AvmBicepRejectedSubmissionResult { $rejection }.GetNewClosure()
+
+            $result = New-AvmBicepNativeDeployment -State $script:state -StatePath 'state.json' `
+                -DeploymentInput $script:inputOptions -Attempt 1 -ResourceLocation 'koreacentral' -ClassifyRetry
+
+            $result.RetryMode | Should -BeExactly 'Fresh'
+            $result.Outcome | Should -BeExactly 'NotSubmitted'
+            $script:state.deployments[0].status | Should -BeExactly 'NotSubmitted'
+            $pending = Get-AvmBicepPendingDeployment -State $script:state -RetryLimit 1 -RetryInterval 0
+            $pending.Pending.Count | Should -Be 0
+            Should -Invoke Invoke-AzRestMethod -Exactly 1
+            Should -Invoke Start-Sleep -Exactly 0
+        }
+    }
+
+    It 'does not retry an absent rejected deployment for unrelated RequestDisallowedByAzure policy evidence' {
+        InModuleScope Avm.Authoring {
+            $failure = [System.Management.Automation.ErrorRecord]::new(
+                [System.InvalidOperationException]::new('The template deployment failed with multiple errors.'),
+                'NativeDeploymentError', [System.Management.Automation.ErrorCategory]::InvalidResult, $null)
+            $failure.ErrorDetails = [System.Management.Automation.ErrorDetails]::new(
+                (ConvertTo-Json -Depth 10 -Compress -InputObject @{
+                    error = @{
+                        code = 'InvalidTemplateDeployment'
+                        message = 'The template deployment failed with multiple errors.'
+                        details = @(@{
+                            code = 'RequestDisallowedByAzure'
+                            message = 'This policy maintains a set of best available regions.'
+                        })
+                    }
+                })
+            )
+            Mock Invoke-AvmBicepNativeArmOperation { Write-Error -ErrorRecord $failure -ErrorAction Stop }
+            Mock Invoke-AzRestMethod {
+                @{ StatusCode = 404; Content = '{"error":{"code":"DeploymentNotFound"}}' }
+            }
+            $deploymentId = "/subscriptions/$($script:state.subscriptionId)/providers/Microsoft.Resources/deployments/attempt"
+            $rejection = Get-AvmBicepRejectedSubmissionResult -DeploymentId $deploymentId -Failure $failure `
+                -SubscriptionId $script:state.subscriptionId -ResourceLocation 'koreacentral'
+            $rejection.ConfirmedAbsent | Should -BeTrue
+            $rejection.RetryKind | Should -BeExactly 'None'
+            Mock Get-AvmBicepRejectedSubmissionResult { $rejection }.GetNewClosure()
+
+            $result = New-AvmBicepNativeDeployment -State $script:state -StatePath 'state.json' `
+                -DeploymentInput $script:inputOptions -ResourceLocation 'koreacentral' -ClassifyRetry
+
+            $result.RetryMode | Should -BeExactly ''
+            $result.Outcome | Should -BeExactly 'NotSubmitted'
+            $script:state.deployments[0].status | Should -BeExactly 'NotSubmitted'
+            Should -Invoke Invoke-AzRestMethod -Exactly 1
+            Should -Invoke Start-Sleep -Exactly 0
+        }
+    }
+
+    It 'treats the exact AzPowerShell policy-rejection summary and 404 as not submitted' {
+        InModuleScope Avm.Authoring {
+            $message = "20:10:31 - Error: Code=InvalidTemplateDeployment; Message=" +
+                "The template deployment failed because of policy violation. Please see details for more information."
+            $failure = [Management.Automation.ErrorRecord]::new(
+                [InvalidOperationException]::new($message),
+                'NativeDeploymentError', [Management.Automation.ErrorCategory]::InvalidResult, $null)
+            Mock Invoke-AvmBicepNativeArmOperation { Write-Error -ErrorRecord $failure -ErrorAction Stop }
+            Mock Invoke-AzRestMethod {
+                @{ StatusCode = 404; Content = '{"error":{"code":"DeploymentNotFound"}}' }
+            }
+            $deploymentId = "/subscriptions/$($script:state.subscriptionId)/providers/Microsoft.Resources/deployments/attempt"
+            $rejection = Get-AvmBicepRejectedSubmissionResult -DeploymentId $deploymentId -Failure $failure `
+                -SubscriptionId $script:state.subscriptionId -ResourceLocation 'westcentralus'
+            $rejection.ConfirmedAbsent | Should -BeTrue
+            $rejection.RetryKind | Should -BeExactly 'None'
+            Mock Get-AvmBicepRejectedSubmissionResult { $rejection }.GetNewClosure()
+
+            $result = New-AvmBicepNativeDeployment -State $script:state -StatePath 'state.json' `
+                -DeploymentInput $script:inputOptions -ClassifyRetry -ResourceLocation 'eastus'
+
+            $result.Outcome | Should -BeExactly 'NotSubmitted'
+            $result.RetryMode | Should -BeExactly ''
+            $script:state.deployments[0].status | Should -BeExactly 'NotSubmitted'
+            $pending = Get-AvmBicepPendingDeployment -State $script:state -RetryLimit 1 -RetryInterval 0
+            $pending.Pending.Count | Should -Be 0
+            Should -Invoke Invoke-AzRestMethod -Exactly 1
+            Should -Invoke Start-Sleep -Exactly 0
+        }
+    }
+
     It 'watches the same deployment after a submission timeout: <Recovered>' -ForEach @(
         @{ Recovered = 'Succeeded'; Status = 'pass'; Submissions = 1 }
         @{ Recovered = 'Failed'; Status = 'fail'; Submissions = 1 }
@@ -286,17 +397,23 @@ Describe 'Bicep native deployment retries' {
             param($Recovered, $Outcome, $Status)
             Mock Invoke-AvmBicepNativeArmOperation { throw [Net.Http.HttpRequestException]::new('Transport failed.') }
             Mock Wait-AvmBicepNativeDeployment {
-                if ($Recovered -eq 'unreadable') { throw [TimeoutException]::new('Recovery timed out.') }
+                if ($Recovered -eq 'unreadable') { throw [TimeoutException]::new('Recovery timed out; token=hidden-token; private-value') }
                 @{ State = $Recovered; Outputs = @{} }
             }
             Mock Get-AvmBicepDeploymentRetryKind { 'None' }
             $result = New-AvmBicepNativeDeployment -State $script:state -StatePath 'state.json' `
-                -DeploymentInput $script:inputOptions -ClassifyRetry
+                -DeploymentInput $script:inputOptions -ClassifyRetry -SensitiveValues @('private-value')
             $result.Status | Should -BeExactly $Status
             $result.Outcome | Should -BeExactly $Outcome
             $result.RetryMode | Should -BeExactly ''
             Should -Invoke Invoke-AvmBicepNativeArmOperation -Exactly 1
             Should -Invoke Wait-AvmBicepNativeDeployment -Exactly 1
+            if ($Recovered -eq 'unreadable') {
+                Should -Invoke Write-AvmLog -Exactly 1 -ParameterFilter {
+                    $Level -eq 'Warning' -and $Message -match 'Status recovery.*Recovery timed out' -and
+                    $Message -notmatch 'hidden-token|private-value'
+                }
+            }
         }
     }
 

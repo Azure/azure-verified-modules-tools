@@ -69,7 +69,7 @@ process.env.PR_NUMBER = fixture.number;
 new AsyncFunction('github', 'core', 'context', script)(
   github,
   core,
-  { repo: { owner: 'Azure', repo: 'example-module' } }
+  { repo: { owner: 'Azure', repo: fixture.repository ?? 'example-module' } }
 )
   .then(() => process.stdout.write(JSON.stringify({ outputs, calls })))
   .catch(error => { process.stderr.write(error.message); process.exitCode = 1; });

@@ -9,6 +9,9 @@ transform "reorder_attributes" "var_attrs" {
   for_each = {
     for name, variable in local.variables_for_attr_order : name => variable
     if variable.mptf.range.start_line != variable.mptf.range.end_line
+      && !(name != "enable_telemetry" && try(variable.nullable, null) == true)
+      && try(variable.sensitive, null) != false
+      && try(variable.ephemeral, null) != false
   }
   target_block_address     = "variable.${each.key}"
   head_attributes          = ["type", "default", "description", "nullable", "sensitive", "ephemeral"]
@@ -18,7 +21,7 @@ transform "reorder_attributes" "var_attrs" {
 transform "remove_block_element" "drop_nullable_true" {
   for_each = {
     for name, variable in local.variables_for_attr_order : name => variable
-    if try(variable.nullable, null) == true
+    if name != "enable_telemetry" && try(variable.nullable, null) == true
   }
   target_block_address = "variable.${each.key}"
   paths                = ["nullable"]

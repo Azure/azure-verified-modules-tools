@@ -25,8 +25,6 @@ function Get-AvmVersion {
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
 
-    Test-AvmModuleVersion -SkipModuleVersionCheck:$SkipModuleVersionCheck -WarnOnly
-
     $module = Get-Module -Name 'Avm.Authoring' |
         Sort-Object Version -Descending |
         Select-Object -First 1
@@ -35,6 +33,26 @@ function Get-AvmVersion {
             Sort-Object Version -Descending |
             Select-Object -First 1
     }
+
+    $hasHarnessRunId = -not [string]::IsNullOrWhiteSpace($env:AVM_TEST_RUN_ID)
+    $autoSkipSourceVersionLookup = (
+        -not $hasHarnessRunId -and
+        -not $SkipModuleVersionCheck -and
+        $null -ne $module -and
+        $module.Version -eq [version]'0.0.0'
+    )
+    if ($autoSkipSourceVersionLookup) {
+        Write-AvmLog 'module version check: skipping repository lookup for source-loaded Avm.Authoring (0.0.0).' -Level Verbose | Out-Null
+    }
+
+    $versionCheckArguments = @{
+        SkipModuleVersionCheck = ($SkipModuleVersionCheck -or $autoSkipSourceVersionLookup)
+        WarnOnly               = $true
+    }
+    if ($autoSkipSourceVersionLookup) {
+        $versionCheckArguments.SuppressSkipWarning = $true
+    }
+    Test-AvmModuleVersion @versionCheckArguments
 
     $privateData = Get-AvmPropertyValue -InputObject $module -Name 'PrivateData'
     $psData = Get-AvmPropertyValue -InputObject $privateData -Name 'PSData'

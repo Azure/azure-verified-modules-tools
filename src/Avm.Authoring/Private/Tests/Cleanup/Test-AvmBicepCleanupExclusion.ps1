@@ -6,9 +6,21 @@ function Test-AvmBicepCleanupExclusion {
         [string] $ResourceId,
 
         [Parameter(Mandatory)]
-        [string] $SubscriptionId
+        [string] $SubscriptionId,
+
+        [AllowEmptyCollection()]
+        [string[]] $ProtectedResourceIds = @()
     )
 
+    foreach ($protectedId in $ProtectedResourceIds) {
+        $candidate = $ResourceId.TrimEnd('/')
+        $protected = $protectedId.TrimEnd('/')
+        if ($candidate -ieq $protected -or
+            $candidate.StartsWith("$protected/", [System.StringComparison]::OrdinalIgnoreCase) -or
+            $protected.StartsWith("$candidate/", [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
     $prefix = "/subscriptions/$SubscriptionId"
     if ($ResourceId -ieq "$prefix/resourceGroups/NetworkWatcherRG") {
         return $true

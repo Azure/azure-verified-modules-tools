@@ -9,8 +9,8 @@ function Invoke-AvmLint {
           - bicep      -> Invoke-AvmBicepTest     (build and lint each Bicep file)
           - terraform  -> Invoke-AvmTerraformLint (AVM tflint rulesets, per scope)
 
-        The ecosystem is determined by Get-AvmModuleContext, which honours
-        the .avm/context.psd1 override file and the -Ecosystem filter.
+        The ecosystem is determined by Get-AvmModuleContext from exact-root
+        metadata, module sources, and monorepo signatures, with the -Ecosystem filter.
 
         Returns an envelope with structured Issue records; callers should
         treat Status='fail' as a failed lint pass.

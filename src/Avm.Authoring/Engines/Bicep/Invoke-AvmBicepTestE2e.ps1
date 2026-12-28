@@ -21,6 +21,7 @@ function Invoke-AvmBicepTestE2e {
         [System.Collections.IDictionary] $Tokens = @{},
         [string] $ParameterFile,
         [System.Collections.IDictionary] $Parameters = @{},
+        [AllowEmptyCollection()] [string[]] $ProtectedResourceIds = @(),
         [switch] $UseCiInputs,
         [string] $TestSubscriptionIds,
         [ValidateRange(0, [int]::MaxValue)]
@@ -63,6 +64,7 @@ function Invoke-AvmBicepTestE2e {
             throw [AvmConfigurationException]::new('The saved case is missing or ignored in this checkout. Use avm test cleanup without running source.')
         }
         if ($Example.Count -gt 0 -or $UseCiInputs -or $Tokens.psbase.Count -gt 0 -or $Parameters.psbase.Count -gt 0 -or
+            $ProtectedResourceIds.Count -gt 0 -or
             $TokenFile -or $ParameterFile -or $TestSubscriptionIds -or $ResourceLocation -or $ResourceGroupPrefix -or $ManagementGroupId -or
             $SubscriptionCleanupManagementGroupId) {
             throw [AvmConfigurationException]::new('Complete selects its case and deployment inputs from state; do not supply deployment-only options.')
@@ -87,6 +89,8 @@ function Invoke-AvmBicepTestE2e {
         Write-AvmLog -Level Warning -Message 'No runnable Bicep tests/e2e examples found.'
         return [pscustomobject]$result
     }
+    $protectedResourceIds = ConvertFrom-AvmBicepProtectedResourceId `
+        -ProtectedResourceIds $ProtectedResourceIds
     if ($CleanupStatePath -and $cases.Count -ne 1) {
         throw [AvmConfigurationException]::new('An explicit -CleanupStatePath requires exactly one selected Bicep case.')
     }
@@ -248,9 +252,16 @@ function Invoke-AvmBicepTestE2e {
                     -TokenFile $TokenFile -Tokens $Tokens -DefaultTokens $ci.Tokens
                 $tokenLocation = if ($tokenMap.ContainsKey('resourceLocation')) { $tokenMap['resourceLocation'] } else { '' }
                 $null = $tokenMap.Remove('resourceLocation')
+                $modulePath = if ($env:GITHUB_WORKSPACE) {
+                    [IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $case.ModuleRoot).Replace('\', '/')
+                }
+                else { [IO.Path]::GetRelativePath($Context.Root, $case.ModuleRoot).Replace('\', '/') }
+                $originTags = Get-AvmTestResourceGroupTag `
+                    -ModulePath $modulePath -TestName $case.RelativeDirectory
                 $templatePath = Join-Path $runDirectory ("$index.json")
                 $template = New-AvmBicepTestTemplate -SourcePath $case.Path -DestinationPath $templatePath `
-                    -BicepPath $bicep.Path -Tokens $tokenMap -DeferTokens -Confirm:$false
+                    -BicepPath $bicep.Path -Tokens $tokenMap -DeferTokens -OwnedGroupRunId $runId `
+                    -SourceRoot $case.ModuleRoot -OriginTags $originTags -Confirm:$false
                 $boundary = ''
                 if ($RequireResourceIsolation) {
                     $boundary = Assert-AvmBicepResourceIsolationTemplate -Template $template.Template
@@ -312,6 +323,7 @@ function Invoke-AvmBicepTestE2e {
                         Tokens = $tokenMap; TokenResourceLocation = $tokenLocation; ResourceType = $resourceType
                         SourceHash        = Get-AvmBicepTestSourceHash -Case $case
                         AssertionFiles    = [string[]]@(Get-AvmBicepE2eAssertionFile -CasePath $case.Path)
+                        OriginTags        = $originTags
                     })
             }
             $registeredFeatures = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -327,6 +339,7 @@ function Invoke-AvmBicepTestE2e {
                     -RepositoryRoot $repoRoot -AzPath $az.Source -CiInput $ci -ManagementGroupId $ManagementGroupId `
                     -SubscriptionCleanupManagementGroupId $SubscriptionCleanupManagementGroupId `
                     -ResourceGroupPrefix $ResourceGroupPrefix -ResourceLocation $ResourceLocation -StatePath $CleanupStatePath `
+                    -ProtectedResourceIds $protectedResourceIds `
                     -Phase $Phase -DeploymentRetryLimit $DeploymentRetryLimit -ValidationRetryLimit $ValidationRetryLimit `
                     -KeepResources:$KeepResources -Confirm:$false
                 $runs.Add($run)

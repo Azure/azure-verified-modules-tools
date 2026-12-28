@@ -21,6 +21,31 @@ variable "test_subscription_ids" {
   description = "List of subscription IDs to use for testing."
 }
 
+variable "azure_local_environment_lock" {
+  type = object({
+    schemaVersion            = number
+    storageAccountResourceId = string
+    containerName            = string
+    blobName                 = string
+    fixtureResourceGroupId   = string
+  })
+  description = "Verified BRM Azure Local lock target for selected HCI/Azure Local repositories."
+  default     = null
+  nullable    = true
+}
+
+variable "azure_local_environment_mode" {
+  type        = string
+  description = "Azure Local repository role: consumer, lifecycle, or migration."
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = (var.azure_local_environment_mode == null) == (var.azure_local_environment_lock == null)
+    error_message = "The Azure Local lock and mode must be supplied together."
+  }
+}
+
 variable "subscription_vending_management_group_id" {
   type        = string
   description = "Optional subscription-vending management group identifier for the selected repository."
@@ -91,6 +116,34 @@ variable "github_repository_examples_test_execution_environment_name" {
 variable "github_repository_no_approval_environment_name" {
   type        = string
   description = "Name of the environment used by jobs that do not require approval."
+}
+
+variable "terraform_monorepo_migration_state" {
+  type        = string
+  description = "Persistent publishing-only marker for repositories migrated to the Terraform monorepo."
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.terraform_monorepo_migration_state == null || var.terraform_monorepo_migration_state == "publishing-only"
+    error_message = "The Terraform monorepo migration state must be null or publishing-only."
+  }
+}
+
+variable "terraform_monorepo_module_path" {
+  type        = string
+  description = "Terraform monorepo path for a publishing-only repository."
+  default     = null
+  nullable    = true
+
+  validation {
+    condition = (
+      var.terraform_monorepo_migration_state == "publishing-only"
+      ) == (
+      (var.terraform_monorepo_module_path != null && length(trimspace(var.terraform_monorepo_module_path)) > 0)
+    )
+    error_message = "The Terraform monorepo module path must be supplied only for publishing-only repositories."
+  }
 }
 
 variable "github_teams" {

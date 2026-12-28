@@ -66,6 +66,21 @@ Describe 'Get-AvmWorkflowFailureWorkflows' {
         }
         $workflows.name | Should -Be @('avm.res.storage.storage-account', '.Module - Check and Publish')
     }
+
+    It 'selects Terraform platform workflows from Azure/avm' {
+        Mock Invoke-RepositoryGitHub {
+            @([pscustomobject]@{
+                    workflows = @(
+                        [pscustomobject]@{ id = 1; name = 'Terraform: PR check'; state = 'active' }
+                        [pscustomobject]@{ id = 2; name = 'Terraform: Publish'; state = 'active' }
+                        [pscustomobject]@{ id = 3; name = 'Other automation'; state = 'active' }
+                    )
+                })
+        }
+
+        $workflows = @(Get-AvmWorkflowFailureWorkflows -Repository 'Azure/avm')
+        $workflows.name | Should -Be @('Terraform: PR check', 'Terraform: Publish')
+    }
 }
 
 Describe 'Get-AvmWorkflowFailureRunHistory' {
@@ -102,6 +117,20 @@ Describe 'Get-AvmWorkflowFailureRunHistory' {
         @(Get-AvmWorkflowFailureRunHistory -Repository 'Azure/azure-verified-modules-tools' -WorkflowId 1 -Count 3) |
             Should -HaveCount 3
         Should -Invoke Invoke-RepositoryGitHub -Times 2 -Exactly
+    }
+
+    It 'counts only matching backfill runs so hourly successes do not reset the publisher streak' {
+        Mock Invoke-RepositoryGitHub {
+            @(
+                [pscustomobject]@{ conclusion = 'success'; event = 'schedule'; display_title = 'Repos: Terraform Publish' }
+                [pscustomobject]@{ conclusion = 'failure'; event = 'schedule'; display_title = 'Repos: Terraform Publish (backfill)' }
+                [pscustomobject]@{ conclusion = 'success'; event = 'schedule'; display_title = 'Repos: Terraform Publish (backfill)' }
+            )
+        }
+        $history = @(Get-AvmWorkflowFailureRunHistory -Repository 'Azure/azure-verified-modules-tools' -WorkflowId 1 `
+                -Count 1 -DisplayTitle 'Repos: Terraform Publish (backfill)')
+        $history | Should -HaveCount 1
+        $history[0].conclusion | Should -Be 'failure'
     }
 
     It 'does not count pull-request runs toward the maintenance failure streak' {
@@ -564,6 +593,41 @@ Describe 'Invoke-AvmWorkflowFailureIssues diagnostics' {
         $script:workflow1 = [pscustomobject]@{ id = 11; name = 'avm.res.storage.storage-account' }
     }
 
+    It 'uses pre-resolved members for individual mentions without looking up the team again' {
+        Mock Get-AvmWorkflowFailureWorkflows {
+            @([pscustomobject]@{ id = 11; name = 'Repos: Catalog Sync' })
+        }
+        Mock Get-AvmWorkflowFailureOpenIssues { @() }
+        Mock Get-AvmWorkflowFailureLatestRun {
+            [pscustomobject]@{
+                name = 'Repos: Catalog Sync'; conclusion = 'failure'
+                html_url = 'https://github.com/Azure/azure-verified-modules-tools/actions/runs/1'
+            }
+        }
+        Mock Invoke-RepositoryGitHub { 'https://github.com/Azure/azure-verified-modules-tools/issues/99' }
+
+        Invoke-AvmWorkflowFailureIssues -Repository 'Azure/azure-verified-modules-tools' `
+            -PlatformTeam 'Azure/engineering-owners' -PlatformMembers @('member-three', 'member-four')
+
+        Should -Invoke Get-AvmWorkflowFailureTeamMembers -Times 0 -Exactly
+        Should -Invoke Invoke-RepositoryGitHub -Times 1 -Exactly -ParameterFilter {
+            $Arguments[0] -eq 'issue' -and $Arguments[1] -eq 'create' -and
+            ($Arguments -join ' ') -match '@Azure/engineering-owners, @member-three, @member-four'
+        }
+    }
+
+    It 'rejects invalid pre-resolved members before contacting GitHub: <Case>' -ForEach @(
+        @{ Case = 'empty'; Members = @() }
+        @{ Case = 'invalid login'; Members = @('invalid/name') }
+        @{ Case = 'oversized login'; Members = @('a' * 40) }
+    ) {
+        Mock Get-AvmWorkflowFailureWorkflows { throw 'Unexpected GitHub request.' }
+        { Invoke-AvmWorkflowFailureIssues -Repository 'Azure/azure-verified-modules-tools' `
+                -PlatformTeam 'Azure/engineering-owners' -PlatformMembers $Members } | Should -Throw '*PlatformMembers*'
+        Should -Invoke Get-AvmWorkflowFailureWorkflows -Times 0 -Exactly
+        Should -Invoke Get-AvmWorkflowFailureTeamMembers -Times 0 -Exactly
+    }
+
     It 'applies a three-failure threshold without fetching the module catalog: <Failures> failure(s)' -ForEach @(
         @{ Failures = 1; ExpectedWrites = 0 }
         @{ Failures = 2; ExpectedWrites = 0 }
@@ -590,6 +654,37 @@ Describe 'Invoke-AvmWorkflowFailureIssues diagnostics' {
         Should -Invoke Get-AvmReviewerRoutingCatalogIndex -Times 0 -Exactly
         Should -Invoke Get-AvmWorkflowFailureTeamMembers -Times 1 -Exactly
         Should -Invoke Invoke-RepositoryGitHub -Times $ExpectedWrites -Exactly
+    }
+
+    It 'titles a new issue by workflow name so later sweeps find it when the run has a custom run-name' {
+        Mock Get-AvmWorkflowFailureWorkflows { @([pscustomobject]@{ id = 13; name = 'Repos: Terraform Sync' }) }
+        Mock Get-AvmWorkflowFailureOpenIssues { @() }
+        Mock Get-AvmWorkflowFailureLatestRun {
+            [pscustomobject]@{
+                name = 'Repos: Terraform Sync (apply: All)'; conclusion = 'failure'
+                html_url = 'https://github.com/Azure/azure-verified-modules-tools/actions/runs/1'
+            }
+        }
+        Mock Invoke-RepositoryGitHub { 'https://github.com/Azure/azure-verified-modules-tools/issues/99' }
+        Invoke-AvmWorkflowFailureIssues -Repository 'Azure/azure-verified-modules-tools' `
+            -WorkflowName @('Repos: Terraform Sync') -PlatformTeam 'Azure/azure-verified-modules-engineering-owners'
+        Should -Invoke Invoke-RepositoryGitHub -Times 1 -Exactly -ParameterFilter {
+            $Arguments[1] -eq 'create' -and
+            $Arguments[[array]::IndexOf($Arguments, '--title') + 1] -ceq '[Failed pipeline] Repos: Terraform Sync'
+        }
+    }
+
+    It 'alerts on the first failed Terraform publish backfill' {
+        Mock Get-AvmWorkflowFailureWorkflows { @([pscustomobject]@{ id = 12; name = 'Repos: Terraform Publish' }) }
+        Mock Get-AvmWorkflowFailureOpenIssues { @() }
+        Mock Get-AvmWorkflowFailureRunHistory {
+            @([pscustomobject]@{ name = 'Repos: Terraform Publish'; conclusion = 'failure'; html_url = 'https://github.com/Azure/azure-verified-modules-tools/actions/runs/1' })
+        } -ParameterFilter { $Count -eq 1 -and $DisplayTitle -ceq 'Repos: Terraform Publish (backfill)' }
+        Mock Invoke-RepositoryGitHub { 'https://github.com/Azure/azure-verified-modules-tools/issues/99' }
+        Invoke-AvmWorkflowFailureIssues -Repository 'Azure/azure-verified-modules-tools' `
+            -WorkflowName @('Repos: Terraform Publish') -PlatformTeam 'Azure/azure-verified-modules-engineering-owners' -FailureThreshold 3
+        Should -Invoke Get-AvmWorkflowFailureRunHistory -Times 1 -Exactly
+        Should -Invoke Invoke-RepositoryGitHub -Times 1 -Exactly
     }
 
     It 'emits a per-item progress marker for every workflow before it is processed' {
@@ -666,15 +761,20 @@ Describe 'Workflow failure issue management workflow safety' {
             $script:alertTriggers = [regex]::Match($script:alertWorkflow, '(?ms)^on:\n(.*?)(?=^\S)').Groups[1].Value
         }
 
-        It 'monitors all nine workflows, including the release and the old monitor but not itself' {
+        It 'monitors both sync workflows, the release, Terraform publisher and the old monitor but not itself' {
             $json = [regex]::Match($script:alertWorkflow, '(?ms)MONITORED_WORKFLOWS: >-\n(.*?)\n        run:').Groups[1].Value
             $names = @($json | ConvertFrom-Json)
-            $names | Should -HaveCount 9
+            $names | Should -HaveCount 10
             $names | Should -Contain 'Repos: Workflow Failures'
-            $releaseWorkflow = Get-Content -Raw (Join-Path $root '.github' 'workflows' 'release.yml')
-            $releaseName = [regex]::Match($releaseWorkflow, "(?m)^name: '([^']+)'\r?$").Groups[1].Value
-            $releaseName | Should -Not -BeNullOrEmpty
-            $names | Should -Contain $releaseName
+            foreach ($file in @('release.yml', 'terraform-publish.yml', 'repository-management-monorepo-identities.yml')) {
+                $workflow = Get-Content -Raw (Join-Path $root '.github' 'workflows' $file)
+                $workflowName = [regex]::Match($workflow, "(?m)^name: '([^']+)'\r?$").Groups[1].Value
+                $workflowName | Should -Not -BeNullOrEmpty
+                $names | Should -Contain $workflowName
+            }
+            Get-Content -Raw (Join-Path $root '.github' 'workflows' 'terraform-publish.yml') |
+                Should -Match ([regex]::Escape("github.event.schedule == '43 2 * * *'") + '.*' +
+                    [regex]::Escape("'Repos: Terraform Publish (backfill)'"))
             foreach ($name in $names) {
                 $script:alertTriggers | Should -Match ([regex]::Escape("- '$name'"))
             }
@@ -686,22 +786,38 @@ Describe 'Workflow failure issue management workflow safety' {
             $script:alertTriggers | Should -Not -Match 'workflow_call:'
         }
 
-        It 'uses trusted code and a scoped GitHub App token without artifact downloads' {
+        It 'separates organization membership lookup from repository operations without requiring an app installation on Tools' {
             $script:alertWorkflow | Should -Not -Match 'download-artifact'
             $script:alertWorkflow | Should -Match 'create-github-app-token'
-            $script:alertWorkflow | Should -Match '(?m)^\s+repositories: azure-verified-modules-tools$'
-            $script:alertWorkflow | Should -Match '(?m)^\s+permission-actions: read$'
-            $script:alertWorkflow | Should -Match '(?m)^\s+permission-issues: write$'
-            $script:alertWorkflow | Should -Match '(?m)^\s+permission-members: read$'
-            $script:alertWorkflow | Should -Match 'GH_TOKEN: \$\{\{ steps.app-token.outputs.token \}\}'
+            $script:alertWorkflow | Should -Match '(?m)^      actions: read$'
+            $script:alertWorkflow | Should -Match '(?m)^      issues: write$'
+            $tokenStep = [regex]::Match($script:alertWorkflow, '(?ms)^      - name: Create team membership token\n(.*?)(?=^      - name:)').Value
+            $tokenStep | Should -Match '(?m)^          owner: Azure$'
+            $tokenStep | Should -Match '(?m)^          permission-members: read$'
+            $tokenStep | Should -Not -Match 'repositories:|permission-actions:|permission-issues:'
+            $memberStep = [regex]::Match($script:alertWorkflow, '(?ms)^      - name: Resolve maintenance notification members\n(.*?)(?=^      - name:)').Value
+            $memberStep | Should -Match 'GH_TOKEN: \$\{\{ steps.app-token.outputs.token \}\}'
+            $memberStep | Should -Match 'Get-AvmWorkflowFailureTeamMembers -Team \$env:NOTIFY_TEAM'
+            $memberStep | Should -Match 'ConvertTo-Json -InputObject \$members -Compress'
+            $issueStep = [regex]::Match($script:alertWorkflow, '(?ms)^      - name: Manage shared maintenance failure issues\n(.*)$').Value
+            $issueStep | Should -Match 'GH_TOKEN: \$\{\{ github.token \}\}'
+            $issueStep | Should -Match 'PLATFORM_MEMBERS: \$\{\{ steps.team-members.outputs.members \}\}'
+            $issueStep | Should -Match '-PlatformMembers @\(\$env:PLATFORM_MEMBERS \| ConvertFrom-Json\)'
+            $issueStep | Should -Not -Match 'steps.app-token.outputs.token|AVM_APP_PRIVATE_KEY'
+        }
+
+        It 'uses trusted code without interpolating expressions into PowerShell' {
             $script:alertWorkflow | Should -Match 'head_repository.full_name == github.repository'
             $script:alertWorkflow | Should -Match "workflow_run.event != 'pull_request'"
             $script:alertWorkflow | Should -Match "workflow_run.event != 'pull_request_target'"
             $script:alertWorkflow | Should -Match 'github.event.repository.default_branch'
             $script:alertWorkflow | Should -Not -Match 'workflow_run.head_sha|workflow_run.head_branch'
-            $run = [regex]::Match($script:alertWorkflow, '(?ms)        run: \|\n(.*)$').Groups[1].Value
-            $run | Should -Not -Match '\$\{\{'
-            $run | Should -Match 'Import-Module .+ -Force -ErrorAction Stop'
+            $runs = [regex]::Matches($script:alertWorkflow, '(?ms)^        run: \|\n(.*?)(?=^      - |\z)')
+            $runs.Count | Should -Be 2
+            foreach ($run in $runs) {
+                $run.Groups[1].Value | Should -Not -Match '\$\{\{'
+                $run.Groups[1].Value | Should -Match 'Import-Module .+ -Force -ErrorAction Stop'
+            }
         }
 
         It 'configures three consecutive failures, the engineering owners team and a write-free manual default' {

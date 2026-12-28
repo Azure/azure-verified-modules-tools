@@ -577,7 +577,7 @@ Describe 'Component: Bicep shared workflow discovery and defaults' -Tag Componen
         [IO.File]::WriteAllText((Join-Path $script:root $script:modulePath 'main.bicep'), '')
         [IO.File]::WriteAllText((Join-Path $folder 'main.test.bicep'), '')
         Mock Invoke-AvmWorkflowProcess { throw 'Unexpected process invocation.' }
-        Mock Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring {
+        Mock Invoke-AvmReleaseGit -ModuleName Avm.Authoring {
             if ($Arguments[0] -eq 'rev-parse') {
                 return [pscustomobject]@{ ExitCode = 0; StdOut = 'a' * 40; StdErr = '' }
             }
@@ -725,7 +725,7 @@ on:
     }
 
     It 'uses the visible static-only all-module fallback for a missing push base' {
-        Mock Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring {
+        Mock Invoke-AvmReleaseGit -ModuleName Avm.Authoring {
             [pscustomobject]@{ ExitCode = 0; StdOut = "$script:modulePath/main.bicep"; StdErr = '' }
         } -ParameterFilter { $Arguments[0] -eq 'ls-tree' }
         $output = Initialize-AvmWorkflowMatrix -Root $script:root -EventName push -TargetCommit ('a' * 40) -BaseCommit ('0' * 40)
@@ -745,14 +745,14 @@ on:
 
     It 'fetches a missing base once and uses the recovered commit for changed-file selection' {
         $script:hasBase = $false
-        Mock Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring {
+        Mock Invoke-AvmReleaseGit -ModuleName Avm.Authoring {
             [pscustomobject]@{ ExitCode = $(if ($script:hasBase) { 0 } else { 1 }); StdOut = ''; StdErr = '' }
         } -ParameterFilter { $Arguments[0] -eq 'cat-file' }
-        Mock Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring {
+        Mock Invoke-AvmReleaseGit -ModuleName Avm.Authoring {
             $script:hasBase = $true
             [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
         } -ParameterFilter { $Arguments[0] -eq 'fetch' }
-        Mock Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring {
+        Mock Invoke-AvmReleaseGit -ModuleName Avm.Authoring {
             [pscustomobject]@{ ExitCode = 0; StdOut = "$script:modulePath/main.bicep`n"; StdErr = '' }
         } -ParameterFilter { $Arguments[0] -eq 'diff' }
         $result = Initialize-AvmWorkflowMatrix -Root $script:root -EventName pull_request -TargetCommit ('a' * 40) `
@@ -760,7 +760,7 @@ on:
         $result.baseCommit | Should -BeExactly ('b' * 40)
         $result.hasModules | Should -BeExactly 'true'
         $result.includeAllVersionedModules | Should -BeExactly 'false'
-        Should -Invoke Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
+        Should -Invoke Invoke-AvmReleaseGit -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter {
             $Arguments[0] -eq 'fetch' -and $Arguments[-1] -ceq ('b' * 40) -and $Remote -and $AllowFailure
         }
     }
@@ -770,10 +770,10 @@ on:
         @{ EventName = 'pull_request'; Enabled = $false; Expected = 1 }
         @{ EventName = 'push'; Enabled = $true; Expected = 0 }
     ) {
-        Mock Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring {
+        Mock Invoke-AvmReleaseGit -ModuleName Avm.Authoring {
             [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
         } -ParameterFilter { $Arguments[0] -eq 'cat-file' }
-        Mock Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring {
+        Mock Invoke-AvmReleaseGit -ModuleName Avm.Authoring {
             [pscustomobject]@{ ExitCode = 0; StdOut = "$script:modulePath/metadata.json`n"; StdErr = '' }
         } -ParameterFilter { $Arguments[0] -eq 'diff' }
         $result = Initialize-AvmWorkflowMatrix -Root $script:root -EventName $EventName -TargetCommit ('a' * 40) `
@@ -783,13 +783,13 @@ on:
     }
 
     It 'fails unavailable pull request bases and returns an empty matrix for no relevant changes' {
-        Mock Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring {
+        Mock Invoke-AvmReleaseGit -ModuleName Avm.Authoring {
             [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'fixture unavailable' }
         } -ParameterFilter { $Arguments[0] -in @('cat-file', 'fetch') }
         { Initialize-AvmWorkflowMatrix -Root $script:root -EventName pull_request -TargetCommit ('a' * 40) `
                 -BaseCommit ('b' * 40) -PullRequestHeadCommit ('c' * 40) } |
             Should -Throw '*base commit is unavailable*'
-        Mock Invoke-AvmBicepWorkflowGit -ModuleName Avm.Authoring {
+        Mock Invoke-AvmReleaseGit -ModuleName Avm.Authoring {
             [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
         } -ParameterFilter { $Arguments[0] -in @('cat-file', 'diff') }
         $result = Initialize-AvmWorkflowMatrix -Root $script:root -EventName push -TargetCommit ('a' * 40) -BaseCommit ('b' * 40)
@@ -917,6 +917,17 @@ Describe 'Component: Bicep shared workflow target and authentication boundaries'
                 -PoolJson $script:pool -TenantId $script:tenant } | Should -Throw '*VALIDATE_MODULE_CLIENT_IDS*'
     }
 
+    It 'authenticates the selected root when another root shares its client' {
+        $mapping = ConvertTo-Json -Compress -InputObject @{
+            $script:modulePath = $script:client
+            'avm/ptn/lz/sub-vending' = $script:client
+        }
+        $auth = Get-AvmWorkflowAuthentication -Root $script:root -ModulePath $script:modulePath -TestCase $script:case `
+            -PoolJson $script:pool -ModuleClientIds $mapping -TenantId $script:tenant
+        $auth.modulePath | Should -BeExactly $script:modulePath
+        $auth.clientId | Should -BeExactly $script:client
+    }
+
     It 'rejects partial selection and a reordered pool before authentication' {
         $parameters = @{
             Root = $script:root; ModulePath = $script:modulePath; TestCase = $script:case
@@ -944,7 +955,6 @@ Describe 'Component: Bicep shared workflow target and authentication boundaries'
         @{ Value = '{"avm/res/mock/widget":"00000000-0000-0000-0000-000000000000"}' }
         @{ Value = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006","avm/res/mock/widget":"10000000-0000-4000-8000-000000000016"}' }
         @{ Value = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006","avm/res/mock/Widget":"10000000-0000-4000-8000-000000000016"}' }
-        @{ Value = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006","avm/ptn/lz/sub-vending":"10000000-0000-4000-8000-000000000006"}' }
         @{ Value = '{"avm/res/mock/widget/child":"10000000-0000-4000-8000-000000000006"}' }
         @{ Value = '{"avm/invalid/mock/widget":"10000000-0000-4000-8000-000000000006"}' }
         @{ Value = '{"avm/res/mock/*":"10000000-0000-4000-8000-000000000006"}' }
@@ -1282,11 +1292,31 @@ Describe 'Component: Bicep workflow module identity action' -Tag Component {
         $output.identityKey | Should -BeExactly $expected.identityKey
     }
 
+    It 'emits distinct root bindings for two modules sharing one client' {
+        $otherRoot = 'avm/utl/types/avm-common-types'
+        $env:VALIDATE_MODULE_CLIENT_IDS = ConvertTo-Json -Compress -InputObject @{
+            $script:modulePath = $script:client
+            $otherRoot = $script:client
+        }
+        $identityKeys = foreach ($root in @($script:modulePath, $otherRoot)) {
+            $env:MODULE_PATH = $root
+            $env:GITHUB_OUTPUT = Join-Path $env:GITHUB_WORKSPACE ([guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE $root) -Force
+
+            & $script:identityActionScript
+            $output = Get-Content -LiteralPath $env:GITHUB_OUTPUT -Raw | ConvertFrom-StringData
+            $output.moduleRoot | Should -BeExactly $root
+            $output.clientId | Should -BeExactly $script:client
+            $output.identityKey | Should -Match '^[0-9a-f]{64}$'
+            $output.identityKey
+        }
+        $identityKeys[0] | Should -Not -BeExactly $identityKeys[1]
+    }
+
     It 'emits no partial authentication output for <Failure>' -ForEach @(
         @{ Failure = 'missing mapping' }
         @{ Failure = 'nested mapping' }
         @{ Failure = 'duplicate mapping key' }
-        @{ Failure = 'reused client' }
         @{ Failure = 'invalid tenant' }
         @{ Failure = 'missing root' }
     ) {
@@ -1294,7 +1324,6 @@ Describe 'Component: Bicep workflow module identity action' -Tag Component {
             'missing mapping' { $env:VALIDATE_MODULE_CLIENT_IDS = '' }
             'nested mapping' { $env:VALIDATE_MODULE_CLIENT_IDS = '{"avm/res/mock/widget":{"clientId":"10000000-0000-4000-8000-000000000006"}}' }
             'duplicate mapping key' { $env:VALIDATE_MODULE_CLIENT_IDS = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006","avm/res/mock/widget":"10000000-0000-4000-8000-000000000016"}' }
-            'reused client' { $env:VALIDATE_MODULE_CLIENT_IDS = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006","avm/utl/types/avm-common-types":"10000000-0000-4000-8000-000000000006"}' }
             'invalid tenant' { $env:VALIDATE_TENANT_ID = '00000000-0000-0000-0000-000000000000' }
             'missing root' { $env:MODULE_PATH = 'avm/res/mock/widget-extra' }
         }

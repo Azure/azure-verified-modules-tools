@@ -133,11 +133,16 @@ function Invoke-RepositorySyncTerraform {
         [Parameter(Mandatory)] [string] $Root,
         [hashtable] $Environment = @{},
         [switch] $Json,
+        [switch] $Capture,
         [switch] $Quiet,
         [switch] $StreamOutput,
+        [ValidateRange(1, 3600)] [int] $TimeoutSec = 1800,
         [hashtable] $LockRecovery = @{}
     )
 
+    if ($Capture -and ($Json -or $Quiet -or $StreamOutput)) {
+        throw [System.ArgumentException]::new('Capture cannot be combined with JSON parsing, quiet, or streaming output.')
+    }
     if ($StreamOutput -and ($Json -or $Quiet -or ($Arguments -cmatch '^-{1,2}json(?:=|$)'))) {
         throw [System.ArgumentException]::new('Streaming requires visible human-readable Terraform output, not Quiet or JSON output.')
     }
@@ -149,10 +154,12 @@ function Invoke-RepositorySyncTerraform {
             Write-Information (& $protectLog -Text $Line -Environment $Environment) -InformationAction Continue
         }.GetNewClosure()
     }
-    if (-not $Json -and -not $Quiet) {
+    if (-not $Json -and -not $Capture -and -not $Quiet) {
         Write-Information "Running Terraform $($Arguments[0])..." -InformationAction Continue
     }
-    if ($LockRecovery.Count -gt 0 -and $Arguments[0] -cin @('plan', 'apply')) {
+    $mutatesState = $Arguments[0] -cin @('plan', 'apply') -or
+        ($Arguments.Count -gt 1 -and $Arguments[0] -ceq 'state' -and $Arguments[1] -ceq 'rm')
+    if ($LockRecovery.Count -gt 0 -and $mutatesState) {
         try {
             if (-not (Clear-TerraformStateLock @LockRecovery -workingDirectory $Root -environment $Environment -Confirm:$false)) {
                 throw [System.InvalidOperationException]::new('State-lock preflight was declined.')
@@ -163,22 +170,65 @@ function Invoke-RepositorySyncTerraform {
             throw [System.InvalidOperationException]::new("State-lock preflight failed; Terraform $($Arguments[0]) was not started. $detail")
         }
     }
-    try {
-        $result = Invoke-RepositorySyncProcess -Command terraform -Arguments $Arguments `
-            -WorkingDirectory $Root -EnvVars $Environment -TimeoutSec 1800 @options
-    }
-    catch [System.TimeoutException] {
-        $message = "Terraform $($Arguments[0]) timed out; the child process was stopped. Inspect state ownership before retrying an interrupted apply."
-        if (-not $Json -and -not $Quiet) {
-            $message += "`n" + (Protect-RepositorySyncLogText -Text (@(
-                $_.Exception.Data['StdOut'], $_.Exception.Data['StdErr']
-            ) -join "`n") -Environment $Environment)
+    $attempt = 1
+    $retryAttempts = 0
+    $isInit = $Arguments[0] -ceq 'init'
+    while ($true) {
+        try {
+            $result = Invoke-RepositorySyncProcess -Command terraform -Arguments $Arguments `
+                -WorkingDirectory $Root -EnvVars $Environment -TimeoutSec $TimeoutSec @options
         }
-        throw [System.TimeoutException]::new($message)
+        catch [System.TimeoutException] {
+            $message = "Terraform $($Arguments[0]) timed out; the child process was stopped. Inspect state ownership before retrying an interrupted apply."
+            if (-not $Json -and -not $Capture -and -not $Quiet) {
+                $message += "`n" + (Protect-RepositorySyncLogText -Text (@(
+                    $_.Exception.Data['StdOut'], $_.Exception.Data['StdErr']
+                ) -join "`n") -Environment $Environment)
+            }
+            throw [System.TimeoutException]::new($message)
+        }
+        if ($result.ExitCode -eq 0) {
+            break
+        }
+        if (-not $isInit -or $attempt -ge 3) {
+            break
+        }
+        $errorOutput = @($result.StdOut, $result.StdErr)
+        $flattenedError = ConvertTo-FlatErrorText -text $errorOutput
+        $matchedPattern = $null
+        foreach ($pattern in Get-GitHubTransientRetryPatterns) {
+            $matchedPattern = Get-ErrorOutputMatch -errorOutput $errorOutput -flattenedError $flattenedError -pattern $pattern
+            if ($matchedPattern) {
+                break
+            }
+        }
+        if (-not $matchedPattern) {
+            break
+        }
+        $retryAttempts++
+        $attempt++
+        Start-Sleep -Seconds 2
     }
     if ($result.ExitCode -ne 0) {
-        $message = "Terraform $($Arguments[0]) failed (exit code $($result.ExitCode)); no automatic retry was attempted."
-        if (-not $Json) {
+        $finalErrorOutput = @($result.StdOut, $result.StdErr)
+        $finalFlattenedError = ConvertTo-FlatErrorText -text $finalErrorOutput
+        $finalMatchesTransientPattern = $false
+        foreach ($pattern in Get-GitHubTransientRetryPatterns) {
+            if (Get-ErrorOutputMatch -errorOutput $finalErrorOutput -flattenedError $finalFlattenedError -pattern $pattern) {
+                $finalMatchesTransientPattern = $true
+                break
+            }
+        }
+        if ($retryAttempts -gt 0 -and $attempt -ge 3 -and $finalMatchesTransientPattern) {
+            $message = "Terraform $($Arguments[0]) failed (exit code $($result.ExitCode)); transient error retry exhausted after 3 attempts."
+        }
+        elseif ($retryAttempts -gt 0) {
+            $message = "Terraform $($Arguments[0]) failed (exit code $($result.ExitCode)); retry stopped because the final error was not transient."
+        }
+        else {
+            $message = "Terraform $($Arguments[0]) failed (exit code $($result.ExitCode)); no automatic retry was attempted."
+        }
+        if (-not $Json -and -not $Capture) {
             $message += "`n" + (Protect-RepositorySyncLogText -Text (@($result.StdOut, $result.StdErr) -join "`n") -Environment $Environment)
         }
         $exception = [System.InvalidOperationException]::new($message)
@@ -197,12 +247,183 @@ function Invoke-RepositorySyncTerraform {
         }
         return $document
     }
+    if ($Capture) { return $result.StdOut }
     if ($Quiet -or $StreamOutput) { return }
     foreach ($text in @($result.StdOut, $result.StdErr)) {
         if (-not [string]::IsNullOrWhiteSpace($text)) {
             Write-Information (Protect-RepositorySyncLogText -Text $text -Environment $Environment) -InformationAction Continue
         }
     }
+}
+
+function Get-RepositorySyncBamiStateRotation {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $State,
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Settings,
+        [Parameter(Mandatory)] [ValidateSet('Repository', 'Bicep')] [string] $Kind
+    )
+
+    $values = $State['values']
+    $root = if ($values -is [System.Collections.IDictionary]) { $values['root_module'] } else { $null }
+    if ($null -eq $root) {
+        return [pscustomobject]@{ Rotated = $false; Addresses = @() }
+    }
+    if ($root -isnot [System.Collections.IDictionary]) {
+        throw [System.IO.InvalidDataException]::new('Terraform state contains an invalid root module.')
+    }
+    $modules = [System.Collections.Generic.List[System.Collections.IDictionary]]::new()
+    $visit = {
+        param([System.Collections.IDictionary] $Module)
+        if ($Module['child_modules'] -isnot [System.Collections.IList]) { return }
+        foreach ($child in $Module['child_modules']) {
+            if ($child -isnot [System.Collections.IDictionary] -or $child['address'] -isnot [string]) {
+                throw [System.IO.InvalidDataException]::new('Terraform state contains an incomplete child module.')
+            }
+            $modules.Add($child)
+            & $visit $child
+        }
+    }
+    & $visit $root
+
+    $selectedModules = @($modules | Where-Object {
+        if ($Kind -ceq 'Repository') { $_['address'] -ceq 'module.bami[0]' }
+        else { $_['address'] -cmatch '^module\.bicep\["[^"]+"\]$' }
+    })
+    $contexts = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($module in $selectedModules) {
+        $resources = $module['resources']
+        if ($resources -isnot [System.Collections.IList]) { continue }
+        foreach ($resource in $resources) {
+            if ($resource -isnot [System.Collections.IDictionary] -or
+                $resource['mode'] -notin @('managed', 'data') -or $resource['type'] -cne 'azapi_resource' -or
+                $resource['address'] -isnot [string] -or
+                $resource['address'] -cnotmatch '\.(?:azapi_resource\.identity|data\.azapi_resource\.existing_identity)(?:\[0\])?$') {
+                continue
+            }
+            $identity = $resource['values']
+            $properties = if ($identity -is [System.Collections.IDictionary] -and
+                $identity['output'] -is [System.Collections.IDictionary]) {
+                $identity['output']['properties']
+            }
+            else {
+                $null
+            }
+            $tenant = [guid]::Empty
+            $subscription = [guid]::Empty
+            $match = [regex]::Match(
+                [string]$identity['parent_id'],
+                '^/subscriptions/([0-9a-fA-F-]{36})/resourceGroups/',
+                [Text.RegularExpressions.RegexOptions]::IgnoreCase
+            )
+            if ($properties -isnot [System.Collections.IDictionary] -or
+                -not [guid]::TryParseExact([string]$properties['tenantId'], 'D', [ref]$tenant) -or
+                $tenant -eq [guid]::Empty -or -not $match.Success -or
+                -not [guid]::TryParseExact($match.Groups[1].Value, 'D', [ref]$subscription) -or
+                $subscription -eq [guid]::Empty) {
+                throw [System.IO.InvalidDataException]::new('BAMI identity state lacks verifiable tenant and subscription ownership.')
+            }
+            $null = $contexts.Add("$tenant|$subscription")
+        }
+    }
+    if ($contexts.Count -eq 0) {
+        return [pscustomobject]@{ Rotated = $false; Addresses = @() }
+    }
+    $current = "$($Settings['TEST_BAMI_TENANT_ID'])|$($Settings['TEST_BAMI_ADMIN_SUBSCRIPTION_ID'])"
+    $hasCurrent = $contexts.Contains($current)
+    if ($hasCurrent -and $contexts.Count -ne 1) {
+        throw [System.InvalidOperationException]::new(
+            'BAMI state mixes current and previous tenant ownership; refusing an ambiguous automatic state forget.'
+        )
+    }
+    if ($hasCurrent) {
+        return [pscustomobject]@{ Rotated = $false; Addresses = @() }
+    }
+    if ($contexts.Count -ne 1) {
+        throw [System.InvalidOperationException]::new(
+            'BAMI state contains identities from multiple previous tenants; refusing an ambiguous automatic state forget.'
+        )
+    }
+    return [pscustomobject]@{
+        Rotated = $true
+        Addresses = @($selectedModules | ForEach-Object { $_['address'] } | Sort-Object -Unique)
+    }
+}
+
+function Save-RepositorySyncTerraformStateBackup {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Root,
+        [Parameter(Mandatory)] [hashtable] $Environment,
+        [Parameter(Mandatory)] [object] $Backend,
+        [Parameter(Mandatory)] [string] $BlobName
+    )
+
+    $state = Invoke-RepositorySyncTerraform -Root $Root -Environment $Environment -Capture `
+        -Arguments @('state', 'pull')
+    try {
+        $document = ConvertFrom-Json -InputObject $state -AsHashtable -Depth 100 -ErrorAction Stop
+    }
+    catch {
+        throw [System.IO.InvalidDataException]::new('Pulled Terraform state is not valid JSON; rotation was not started.')
+    }
+    if ($document -isnot [System.Collections.IDictionary] -or -not $document.Contains('lineage') -or
+        -not $document.Contains('serial') -or $document['resources'] -isnot [System.Collections.IList]) {
+        throw [System.IO.InvalidDataException]::new('Pulled Terraform state lacks the required state identity and resources.')
+    }
+    $timestamp = [DateTimeOffset]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ', [Globalization.CultureInfo]::InvariantCulture)
+    $backupName = "$BlobName.bami-rotation-$timestamp"
+    $path = Join-Path $Root (".bami-state-backup-$timestamp-" + [guid]::NewGuid().ToString('N') + '.tfstate')
+    try {
+        [IO.File]::WriteAllText($path, $state, [Text.UTF8Encoding]::new($false))
+        $result = Invoke-RepositorySyncProcess -Command az -Arguments @(
+            'storage', 'blob', 'upload', '--account-name', $Backend.StorageAccountName,
+            '--container-name', $Backend.ContainerName, '--name', $backupName,
+            '--file', $path, '--auth-mode', 'login', '--subscription', $Backend.SubscriptionId,
+            '--overwrite', 'false', '--only-show-errors', '--output', 'none'
+        ) -WorkingDirectory $Root -EnvVars $Environment -TimeoutSec 300
+        if ($result.ExitCode -ne 0) {
+            $detail = Protect-RepositorySyncLogText -Text $result.StdErr -Environment $Environment
+            throw [System.InvalidOperationException]::new(
+                "Terraform state backup upload failed (exit code $($result.ExitCode)); state was not forgotten. $detail"
+            )
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            Remove-Item -LiteralPath $path -Force -ErrorAction Stop
+        }
+    }
+    return $backupName
+}
+
+function Invoke-RepositorySyncBamiStateRotation {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Root,
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Settings,
+        [Parameter(Mandatory)] [object] $Backend,
+        [Parameter(Mandatory)] [string] $BlobName,
+        [Parameter(Mandatory)] [ValidateSet('Repository', 'Bicep')] [string] $Kind,
+        [Parameter(Mandatory)] [hashtable] $Environment,
+        [hashtable] $LockRecovery = @{}
+    )
+
+    $state = Invoke-RepositorySyncTerraform -Root $Root -Environment $Environment `
+        -Arguments @('show', '-json') -Json
+    $rotation = Get-RepositorySyncBamiStateRotation -State $state -Settings $Settings -Kind $Kind
+    if (-not $rotation.Rotated) { return $false }
+    if ($rotation.Addresses.Count -eq 0) {
+        throw [System.InvalidOperationException]::new('BAMI rotation was detected without a state address to forget.')
+    }
+    $backupName = Save-RepositorySyncTerraformStateBackup `
+        -Root $Root -Environment $Environment -Backend $Backend -BlobName $BlobName
+    foreach ($address in $rotation.Addresses) {
+        Invoke-RepositorySyncTerraform -Root $Root -Environment $Environment -LockRecovery $LockRecovery -Quiet `
+            -Arguments @('state', 'rm', $address)
+    }
+    Write-Information "Forgot BAMI state after tenant rotation; original state backed up as '$backupName'." -InformationAction Continue
+    return $true
 }
 
 function Invoke-TerraformInit {
@@ -280,6 +501,9 @@ function Invoke-TerraformPlanAndApply {
         [string] $repositorySyncRepositoryId,
         [string[]] $entraGroupNames = @(),
         [AllowNull()] [System.Collections.IDictionary] $existingIdentity,
+        [string] $publishingOnlyModuleId,
+        [string] $publishingOnlyModulePath,
+        [string] $publishingOnlyModuleName,
         [string] $jobWorkflowPath
     )
 
@@ -300,6 +524,12 @@ function Invoke-TerraformPlanAndApply {
         }
     }
     $planPath = Join-Path $terraformModulePath "$repoId.tfplan"
+    if ($null -ne $bamiSettings -and $lockRecovery.Count -gt 0) {
+        $null = Invoke-RepositorySyncBamiStateRotation `
+            -Root $terraformModulePath -Settings $bamiSettings `
+            -Backend ([pscustomobject]$lockRecovery) -BlobName "$repoId.tfstate" -Kind Repository `
+            -Environment $environment -LockRecovery $lockRecovery
+    }
     Invoke-RepositorySyncTerraform -Root $terraformModulePath -Environment $environment -LockRecovery $lockRecovery -Arguments @(
         'plan', '-input=false', '-no-color', '-lock-timeout=5m', "-out=$planPath"
     )
@@ -308,6 +538,9 @@ function Invoke-TerraformPlanAndApply {
     Assert-AvmRepositorySyncPlan -Plan $plan -Settings $bamiSettings -Repository $repository `
         -RepositorySyncRepositoryId $repositorySyncRepositoryId -EntraGroupNames $entraGroupNames `
         -ExistingIdentity $existingIdentity `
+        -PublishingOnlyModuleId $publishingOnlyModuleId `
+        -PublishingOnlyModulePath $publishingOnlyModulePath `
+        -PublishingOnlyModuleName $publishingOnlyModuleName `
         -JobWorkflowPath $jobWorkflowPath `
         -ResourceTypesThatCannotBeDestroyed $resourceTypesThatCannotBeDestroyed
     if (-not $planOnly -and $PSCmdlet.ShouldProcess($orgAndRepoName, 'Apply the verified saved repository plan')) {

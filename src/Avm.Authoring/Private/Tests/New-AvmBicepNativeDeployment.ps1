@@ -50,8 +50,20 @@ function New-AvmBicepNativeDeployment {
     elseif ($entries.Count -ne 0) {
         throw [AvmConfigurationException]::new('A fresh deployment identity was already recorded.')
     }
+    $regionalWhatIfFailure = $null
     if ($ShowProgress) {
-        Write-AvmBicepWhatIf -DeploymentInput $inputOptions -SensitiveValues $SensitiveValues
+        $whatIfFailure = Write-AvmBicepWhatIf -DeploymentInput $inputOptions -SensitiveValues $SensitiveValues
+        if ($whatIfFailure -is [System.Management.Automation.ErrorRecord] -and $ClassifyRetry) {
+            $whatIfResponse = Get-AvmBicepErrorResponse -ErrorRecord $whatIfFailure
+            if ((Get-AvmBicepDeploymentErrorKind -ErrorRecord $whatIfFailure) -eq 'Other' -and
+                $null -ne $whatIfResponse -and
+                $DeploymentInput.MetadataLocation -is [string] -and
+                -not [string]::IsNullOrWhiteSpace($DeploymentInput.MetadataLocation) -and
+                (Test-AvmBicepRetryErrorNode -Node $whatIfResponse -RetryKind Regional `
+                    -SubscriptionId $State['subscriptionId'] -ResourceLocation $DeploymentInput.MetadataLocation)) {
+                $regionalWhatIfFailure = $whatIfFailure
+            }
+        }
     }
     if ($Mode -eq 'InPlace') {
         $entry = $entries[0]
@@ -78,10 +90,25 @@ function New-AvmBicepNativeDeployment {
     $failureQueryAllowed = $false
     $recoveredFailure = $false
     $notSubmitted = $false
+    $rejectedRetryKind = 'None'
+    $rejectedRegion = $null
     $submissionState = [hashtable]::Synchronized(@{ Invoked = $false })
     $observed = @{}
     $progressOptions = @{ DeploymentId = $id; Observed = $observed; SensitiveValues = $SensitiveValues }
     if ($inputOptions.ContainsKey('DefaultProfile')) { $progressOptions.DefaultProfile = $inputOptions.DefaultProfile }
+    if ($null -ne $regionalWhatIfFailure) {
+        $entry['status'] = if ($Mode -eq 'InPlace') { 'Failed' } else { 'NotSubmitted' }
+        $notSubmitted = $true
+        $rejectedRetryKind = 'Regional'
+        $rejectedRegion = $DeploymentInput.MetadataLocation
+        Save-AvmBicepCleanupState -State $State -Path $StatePath -Confirm:$false
+        return [pscustomobject]@{
+            Status = 'fail'; DeploymentName = $name; DeploymentId = $id; Outputs = @{}; Attempt = $Attempt
+            RetryMode = 'Fresh'; ErrorKind = 'Other'; Outcome = 'NotSubmitted'
+            RejectedRegion = $rejectedRegion
+            ErrorRecord = $regionalWhatIfFailure; RecoveryErrorRecord = $null
+        }
+    }
     try {
         if ($ShowProgress) {
             $command = switch ($DeploymentInput.Scope) {
@@ -159,6 +186,34 @@ function New-AvmBicepNativeDeployment {
             $entry['status'] = 'Failed'
         }
         else { $entry['status'] = 'Unknown' }
+        if ($entry['status'] -eq 'Unknown' -and -not $submissionReturned -and $kind -eq 'Other') {
+            try {
+                $rejectionOptions = @{
+                    DeploymentId = $id; Failure = $_; SubscriptionId = $State['subscriptionId']
+                    ResourceLocation = $DeploymentInput.MetadataLocation
+                }
+                if ($inputOptions.ContainsKey('DefaultProfile')) {
+                    $rejectionOptions.DefaultProfile = $inputOptions.DefaultProfile
+                }
+                $rejection = Get-AvmBicepRejectedSubmissionResult @rejectionOptions
+                if ($rejection.ConfirmedAbsent) {
+                    $notSubmitted = $true
+                    $entry['status'] = 'NotSubmitted'
+                    $rejectedRetryKind = $rejection.RetryKind
+                    $rejectedRegion = $DeploymentInput.MetadataLocation
+                    Write-AvmLog -Level Warning -Message (
+                        "Deployment attempt '$name' was not submitted; Azure rejected it and the deployment is confirmed absent."
+                    )
+                }
+            }
+            catch {
+                $recoveryFailure = $_
+                $detail = Protect-AvmBicepDiagnosticText -Text $_.Exception.Message -SensitiveValues $SensitiveValues
+                Write-AvmLog -Level Warning -Message (
+                    "Submission absence for '$name' could not be confirmed: $detail Outcome remains unknown."
+                )
+            }
+        }
         $failureQueryAllowed = -not $notSubmitted -and -not $submissionReturned -and $kind -eq 'Other' -and -not $entry['preflightRejected']
         if ($kind -eq 'Cancellation') {
             Save-AvmBicepCleanupState -State $State -Path $StatePath -Confirm:$false
@@ -198,7 +253,8 @@ function New-AvmBicepNativeDeployment {
                     Save-AvmBicepCleanupState -State $State -Path $StatePath -Confirm:$false
                     throw
                 }
-                Write-AvmLog -Level Warning -Message "Status recovery for '$name' did not confirm success; outcome '$($entry['status'])'."
+                $detail = Protect-AvmBicepDiagnosticText -Text $_.Exception.Message -SensitiveValues $SensitiveValues
+                Write-AvmLog -Level Warning -Message "Status recovery for '$name' did not confirm success: $detail Outcome '$($entry['status'])'."
             }
         }
     }
@@ -222,6 +278,9 @@ function New-AvmBicepNativeDeployment {
         }
     }
     $retryMode = ''
+    if ($ClassifyRetry -and $notSubmitted -and $rejectedRetryKind -eq 'Regional') {
+        $retryMode = 'Fresh'
+    }
     if ($ClassifyRetry -and -not $notSubmitted -and $kind -ne 'Forbidden' -and $null -eq $recoveryFailure -and
         ($entry['status'] -eq 'Failed' -or $failureQueryAllowed)) {
         $classificationFailure = $failure
@@ -243,15 +302,23 @@ function New-AvmBicepNativeDeployment {
                 throw
             }
             $recoveryFailure = $_
-            Write-AvmLog -Level Warning -Message "Failure evidence for '$name' could not be confirmed; no retry is permitted."
+            $detail = Protect-AvmBicepDiagnosticText -Text $_.Exception.Message -SensitiveValues $SensitiveValues
+            Write-AvmLog -Level Warning -Message "Failure evidence for '$name' could not be confirmed: $detail No retry is permitted."
         }
     }
     Save-AvmBicepCleanupState -State $State -Path $StatePath -Confirm:$false
     if ($null -eq $outputs) { $outputs = @{} }
     return [pscustomobject]@{
-        Status = if ($entry['status'] -eq 'Succeeded') { 'pass' } else { 'fail' }
-        DeploymentName = $name; DeploymentId = $id; Outputs = $outputs; Attempt = $Attempt
-        RetryMode = $retryMode; ErrorKind = $kind; Outcome = $entry['status']
-        ErrorRecord = $failure; RecoveryErrorRecord = $recoveryFailure
+        Status              = if ($entry['status'] -eq 'Succeeded') { 'pass' } else { 'fail' }
+        DeploymentName      = $name
+        DeploymentId        = $id
+        Outputs             = $outputs
+        Attempt             = $Attempt
+        RetryMode           = $retryMode
+        ErrorKind           = $kind
+        Outcome             = $entry['status']
+        RejectedRegion      = $rejectedRegion
+        ErrorRecord         = $failure
+        RecoveryErrorRecord = $recoveryFailure
     }
 }

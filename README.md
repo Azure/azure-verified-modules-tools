@@ -55,6 +55,21 @@ registry READMEs pass an independent raw-byte comparison, apart from eight
 historically missing JSON-example comment lines in the checked-in Key Vault
 README. The existing registry generator and CI stay in place.
 
+Native Bicep E2E retries use the packaged, schema-validated retry policy.
+`InPlace` retries preserve deployment inputs and placement, waiting 60 seconds
+before attempt two and 120 seconds before attempt three. This includes the
+exact APIM `ServiceLocked` transition message, but not other lock errors or
+mixed permanent failures. `Fresh` regional retries include `SkuNotAvailable`,
+including the Image Builder deployment-script wrapper for the selected region,
+and retain their five-second delay. No retry starts if its wait reaches the
+shared recovery deadline.
+
+Bicep deployment failures report redacted Azure error messages, nested causes
+and resource targets as errors in the log and GitHub Actions summary. Failed
+diagnostic reads include their reason without changing cleanup safeguards.
+Image Builder failures retain the Packer log location supplied by Azure;
+the runner does not download Packer logs.
+
 ## Managed prerequisites
 
 `avm pre-commit` and `avm pr-check` resolve their applicable tools before the

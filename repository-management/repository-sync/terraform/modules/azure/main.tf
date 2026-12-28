@@ -61,7 +61,7 @@ data "azapi_resource" "existing_identity" {
           lower(id) != "00000000-0000-0000-0000-000000000000"
         ]) &&
         can(regex("^[a-z][a-z0-9-]{2,31}$", var.existing_identity.federation_name_key)) &&
-        length("${var.existing_identity.name}-${var.existing_identity.federation_name_key}-registry-avm-validation") <= 120
+        length("${var.existing_identity.name}-${var.existing_identity.federation_name_key}-fic-rw-avm-validation") <= 120
       )
       error_message = "Existing identity evidence must bind a valid UAMI, nonempty client/principal GUIDs, and federation names no longer than 120 characters."
     }
@@ -120,8 +120,21 @@ data "azuread_group" "test_permissions" {
   }
 }
 
+# ARM can return a principal ID before Entra can add it to groups.
+resource "time_sleep" "identity_propagation" {
+  count           = length(azapi_resource.identity)
+  create_duration = "60s"
+  depends_on      = [azapi_resource.identity]
+
+  lifecycle {
+    replace_triggered_by = [azapi_resource.identity[count.index].output.properties.principalId]
+  }
+}
+
 resource "azuread_group_member" "test_permissions" {
   for_each = var.existing_identity == null || var.existing_identity.manage_entra_groups ? var.entra_group_names : []
+
+  depends_on = [time_sleep.identity_propagation]
 
   group_object_id  = data.azuread_group.test_permissions[each.key].object_id
   member_object_id = local.identity_properties.principalId

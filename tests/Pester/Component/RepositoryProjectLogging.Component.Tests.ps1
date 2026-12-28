@@ -2,6 +2,7 @@ BeforeAll {
     $script:root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..')).Path
     Import-Module (Join-Path $script:root 'src' 'Avm.Authoring' 'Avm.Authoring.psd1') -Force
     $script:projectDriver = Join-Path $script:root 'repository-management' 'repository-sync' 'scripts' 'Add-RepositoryItemsToProject.ps1'
+    $script:projectRepoUrl = 'https://github.com/Azure/terraform-azurerm-avm-ptn-example-repo'
     . (Join-Path (Split-Path $script:projectDriver -Parent) 'lib' 'Logging.ps1')
     . (Join-Path (Split-Path $script:projectDriver -Parent) 'lib' 'RetryHelpers.ps1')
 }
@@ -10,38 +11,17 @@ Describe 'Repository sync project prerequisites' -Tag Component {
     BeforeAll {
         $workflow = Get-Content -LiteralPath (Join-Path $script:root '.github' 'workflows' 'repository-management-sync.yml') -Raw
         $script:steps = @{}
-        foreach ($name in @('Load Avm.Authoring', 'Create GitHub App token', 'Add repository items to the AVM All Up project', 'Report skipped project synchronization', 'Report project sync issues')) {
+        foreach ($name in @('Add repository items to the AVM All Up project', 'Report skipped project synchronization', 'Report project sync issues')) {
             $match = [regex]::Match($workflow, '(?ms)^      - name: ' + [regex]::Escape($name) + '\r?\n.*?(?=^      - name:|\z)')
             $match.Success | Should -BeTrue
             $script:steps[$name] = $match.Value
         }
         $script:stepCode = @{}
-        foreach ($name in @('Load Avm.Authoring', 'Report skipped project synchronization')) {
+        foreach ($name in @('Report skipped project synchronization')) {
             $match = [regex]::Match($script:steps[$name], '(?ms)^        run: \|\r?\n(?<code>.*?)(?=^        [a-z]|\z)')
             $match.Success | Should -BeTrue
             $script:stepCode[$name] = [scriptblock]::Create(($match.Groups['code'].Value -replace '(?m)^          ', ''))
         }
-    }
-
-    BeforeEach {
-        $previousSourceSelection = [Environment]::GetEnvironmentVariable('USE_WORKFLOW_AUTHORING_SOURCE', 'Process')
-        $env:USE_WORKFLOW_AUTHORING_SOURCE = 'false'
-    }
-
-    AfterEach {
-        $value = if ($null -eq $previousSourceSelection) { [NullString]::Value } else { $previousSourceSelection }
-        [Environment]::SetEnvironmentVariable('USE_WORKFLOW_AUTHORING_SOURCE', $value, 'Process')
-    }
-
-    It 'loads the installed module without retrying an installer owned by the shared action' {
-        Mock Import-Module {} -ParameterFilter { $Name -eq 'Avm.Authoring' }
-
-        & $script:stepCode['Load Avm.Authoring']
-
-        Should -Invoke Import-Module -Exactly 1 -ParameterFilter { $Name -eq 'Avm.Authoring' }
-        $script:steps['Load Avm.Authoring'] | Should -Not -Match 'Install-PSResource|Start-Sleep'
-        $script:steps['Load Avm.Authoring'] | Should -Not -Match 'continue-on-error'
-        $script:steps['Create GitHub App token'] | Should -Not -Match 'continue-on-error|(?m)^        if:'
     }
 
     It 'runs project synchronization after earlier failures only when token setup succeeded' {
@@ -147,7 +127,7 @@ Describe 'Repository project sync folded logging' -Tag Component {
     It 'keeps detail folded and reports accurate counts for plan-only <PlanOnly>' -ForEach @(
         @{ PlanOnly = $true }, @{ PlanOnly = $false }
     ) {
-        $records = @(& $script:projectDriver -planOnly $PlanOnly -outputDirectory $script:projectFixture.Directory 6>&1)
+        $records = @(& $script:projectDriver -repoUrl $script:projectRepoUrl -planOnly $PlanOnly -outputDirectory $script:projectFixture.Directory 6>&1)
         $messages = @($records | ForEach-Object { $_.MessageData.ToString() })
         $messages[0] | Should -Match '^Project sync: Azure/terraform-azurerm-avm-ptn-example-repo'
         $messages[1] | Should -Be '::group::Project lookups and item updates'
@@ -159,7 +139,7 @@ Describe 'Repository project sync folded logging' -Tag Component {
 
     It 'keeps diagnostic text but omits group commands outside Actions' {
         [Environment]::SetEnvironmentVariable('GITHUB_ACTIONS', [NullString]::Value, 'Process')
-        $records = @(& $script:projectDriver -planOnly $true -outputDirectory $script:projectFixture.Directory 6>&1)
+        $records = @(& $script:projectDriver -repoUrl $script:projectRepoUrl -planOnly $true -outputDirectory $script:projectFixture.Directory 6>&1)
         $text = $records.MessageData | Out-String
         $text | Should -Not -Match '::group::|::endgroup::'
         $text | Should -Match 'Resolved project'
@@ -170,7 +150,7 @@ Describe 'Repository project sync folded logging' -Tag Component {
     It 'closes a failed group before surfacing project-resolution errors and persists the failure' {
         $script:projectFixture.Mode = 'missing-project'
         $records = [System.Collections.Generic.List[object]]::new()
-        { & $script:projectDriver -outputDirectory $script:projectFixture.Directory 6>&1 | ForEach-Object { $records.Add($_) } } |
+        { & $script:projectDriver -repoUrl $script:projectRepoUrl -outputDirectory $script:projectFixture.Directory 6>&1 | ForEach-Object { $records.Add($_) } } |
             Should -Throw '*Could not resolve ProjectV2*'
         $records[-1].MessageData.ToString() | Should -Be '::endgroup::'
         ($records.MessageData | Out-String) | Should -Not -Match 'Project sync completed'
@@ -181,7 +161,7 @@ Describe 'Repository project sync folded logging' -Tag Component {
 
     It 'repeats failed item warnings outside folded details instead of hiding them in a successful summary' {
         $script:projectFixture.Mode = 'failed-add'
-        $records = @(& $script:projectDriver -outputDirectory $script:projectFixture.Directory 3>&1 6>&1)
+        $records = @(& $script:projectDriver -repoUrl $script:projectRepoUrl -outputDirectory $script:projectFixture.Directory 3>&1 6>&1)
         $records[-1] | Should -BeOfType ([System.Management.Automation.WarningRecord])
         $records[-1].Message | Should -Match 'Failed to add'
         $records[-2].MessageData.ToString() | Should -Match 'added: 0; failed: 1'

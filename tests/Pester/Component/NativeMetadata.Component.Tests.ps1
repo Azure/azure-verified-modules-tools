@@ -9,6 +9,7 @@ BeforeAll {
     }
     $script:metadataFixture = Join-Path $repoRoot 'tests' 'fixtures' 'modules' 'bicep-storage' `
         'avm' 'res' 'storage' 'storage-account' 'metadata.json'
+    . (Join-Path $repoRoot 'scripts' 'workflow-reporting' 'Get-AvmMetadataOnlyModules.ps1')
 }
 
 AfterAll {
@@ -16,6 +17,75 @@ AfterAll {
 }
 
 Describe 'Component: native shared metadata assertions' -Tag Component {
+    It 'validates a metadata-only module and rejects invalid metadata' {
+        $root = Join-Path $TestDrive 'metadata-routing'
+        $path = 'avm/res/storage/storage-account'
+        $folder = Join-Path $root $path
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        & git -C $root init --quiet -b main
+        & git -C $root config user.name 'AVM Metadata Tests'
+        & git -C $root config user.email 'avm-metadata-tests@example.invalid'
+        Copy-Item -LiteralPath $script:metadataFixture -Destination (Join-Path $folder 'metadata.json')
+        Copy-Item -LiteralPath (Join-Path (Split-Path $script:metadataFixture) 'main.bicep') -Destination $folder
+        & git -C $root add --all
+        & git -C $root commit --quiet -m 'base'
+        $base = (& git -C $root rev-parse HEAD).Trim()
+        $metadata = Get-Content -LiteralPath (Join-Path $folder 'metadata.json') -Raw | ConvertFrom-Json -AsHashtable
+        $metadata.owners += 'metadata-owner'
+        $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $folder 'metadata.json') `
+            -Encoding utf8NoBOM
+        & git -C $root add --all
+        & git -C $root commit --quiet -m 'metadata update'
+        $head = (& git -C $root rev-parse HEAD).Trim()
+        $authoring = Get-Module Avm.Authoring
+        $parameters = @{
+            ChangedFiles = @("$path/metadata.json")
+            ModulePaths = @($path)
+            Root = $root
+            Ecosystem = 'bicep'
+            Authoring = $authoring
+            BaseCommit = $base
+            HeadCommit = $head
+        }
+        @(Test-AvmWorkflowMetadataOnlyModules @parameters) | Should -Be @($path)
+        $metadata.owners += 'METADATA-OWNER'
+        $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $folder 'metadata.json') `
+            -Encoding utf8NoBOM
+        & git -C $root add --all
+        & git -C $root commit --quiet -m 'invalid metadata update'
+        $parameters.HeadCommit = (& git -C $root rev-parse HEAD).Trim()
+        { Test-AvmWorkflowMetadataOnlyModules @parameters } |
+            Should -Throw '*Metadata validation failed*'
+    }
+
+    It 'validates Terraform monorepo metadata without running module checks' {
+        $root = Join-Path $TestDrive 'terraform-metadata-routing'
+        $path = 'tf/res/mock/mock'
+        $folder = Join-Path $root $path
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        $fixture = Join-Path $repoRoot 'tests' 'fixtures' 'modules' 'terraform-azurerm-avm-res-mock' 'metadata.json'
+        $metadata = Get-Content -LiteralPath $fixture -Raw | ConvertFrom-Json -AsHashtable
+        $metadata.moduleId = 'avm-res-mock'
+        $metadata.repository = 'Azure/terraform-azurerm-avm-res-mock'
+        $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $folder 'metadata.json') -Encoding utf8NoBOM
+        Set-Content -LiteralPath (Join-Path $folder 'main.tf') -Value 'terraform {}' -Encoding utf8NoBOM
+        & git -C $root init --quiet -b main
+        & git -C $root config user.name 'AVM Metadata Tests'
+        & git -C $root config user.email 'avm-metadata-tests@example.invalid'
+        & git -C $root add --all
+        & git -C $root commit --quiet -m 'base'
+        $base = (& git -C $root rev-parse HEAD).Trim()
+        $metadata.owners += 'metadata-owner'
+        $metadata | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $folder 'metadata.json') `
+            -Encoding utf8NoBOM
+        & git -C $root add --all
+        & git -C $root commit --quiet -m 'metadata update'
+        @(Test-AvmWorkflowMetadataOnlyModules -ChangedFiles @("$path/metadata.json") `
+                -ModulePaths @($path) -Root $root -Ecosystem terraform -Authoring (Get-Module Avm.Authoring) `
+                -BaseCommit $base -HeadCommit ((& git -C $root rev-parse HEAD).Trim())) |
+            Should -Be @($path)
+    }
+
     It 'shows metadata assertions only with verbose output enabled: <Detailed>' -TestCases @(
         @{ Detailed = $false }
         @{ Detailed = $true }
@@ -57,7 +127,7 @@ Describe 'Component: native shared metadata assertions' -Tag Component {
                 -Ecosystem bicep -ModuleType resource
             $warnings = @()
             $result = Invoke-AvmMetadataValidation -Validations @($inputData) -WarningVariable warnings
-            $result.Tests | Should -HaveCount 6
+            $result.Tests | Should -HaveCount 7
             $result.Issues | Should -HaveCount 0
             @($warnings) | Should -HaveCount 0
             Should -Invoke Import-Module -Times 2 -Exactly -ParameterFilter {
@@ -66,7 +136,7 @@ Describe 'Component: native shared metadata assertions' -Tag Component {
         }
     }
 
-    It 'runs the same six independent requirements for both ecosystems in one suite' {
+    It 'runs the same seven independent requirements for both ecosystems in one suite' {
         InModuleScope Avm.Authoring -Parameters @{ Fixture = $script:metadataFixture } {
             param($Fixture)
             $json = Get-Content -LiteralPath $Fixture -Raw
@@ -77,16 +147,17 @@ Describe 'Component: native shared metadata assertions' -Tag Component {
             )
             $result = Invoke-AvmMetadataValidation -Validations $inputs
             $result.Issues | Should -HaveCount 0
-            $result.Tests | Should -HaveCount 12
+            $result.Tests | Should -HaveCount 14
             @($result.Tests | Where-Object Result -NE 'Passed') | Should -HaveCount 0
             foreach ($ecosystem in @('bicep', 'terraform')) {
                 $names = @($result.Tests | Where-Object Name -Like "Module metadata: $ecosystem.*" | ForEach-Object Name)
-                $names | Should -HaveCount 6
+                $names | Should -HaveCount 7
                 $names | Should -Contain "Module metadata: $ecosystem.matches the packaged root or child schema"
                 $names | Should -Contain "Module metadata: $ecosystem.identifies the requested module kind"
                 $names | Should -Contain "Module metadata: $ecosystem.uses the ecosystem and module-kind telemetry marker"
                 $names | Should -Contain "Module metadata: $ecosystem.does not repeat the current telemetry prefix in its history"
                 $names | Should -Contain "Module metadata: $ecosystem.supplies telemetry when required for this scope"
+                $names | Should -Contain "Module metadata: $ecosystem.reserves monorepo identity for Terraform roots"
                 $names | Should -Contain "Module metadata: $ecosystem.has unique owner handles ignoring case"
             }
         }

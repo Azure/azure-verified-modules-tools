@@ -1,8 +1,8 @@
 # Bicep test identities
 
-The existing [Bicep Sync workflow](../../.github/workflows/repository-management-bicep-sync.yml)
-provisions one dedicated user-assigned managed identity per source-backed
-root Bicep module. It discovers `avm/{res,ptn,utl}/{namespace}/{module}/main.bicep`
+The [Monorepo Identities workflow](../../.github/workflows/repository-management-monorepo-identities.yml)
+currently provisions Bicep identities only. It creates one dedicated user-assigned managed identity per source-backed
+root Bicep module. It discovers `avm/{res,ptn,utl}/{namespace}/{module}/metadata.json`
 from the registry's trusted `main` checkout, including roots without their own
 workflow. It also inventories all open same-repository pull requests and
 provisions identities for added module roots not yet present on `main`; fork
@@ -14,17 +14,16 @@ Identity resources and individual Entra membership edges use the same
 [Azure Terraform module](../repository-sync/terraform/modules/azure) as Terraform
 repository sync. Bicep has one state key, `bicep-module-identities.tfstate`, in
 the existing backend. The job uses the five `ARM_BACKEND_*` settings for the
-state-only identity and the existing eight-field BAMI bundle for provisioning.
-Only the identity job can request OpenID Connect (OIDC) tokens; the mapping
-publisher uses a separate, target-scoped Actions Variables token.
+state-only identity and resolves the BAMI control plus shared variables from
+`Azure/avm` and `Azure/bicep-registry-modules` before OIDC. Only the identity
+job can request OpenID Connect (OIDC) tokens; the mapping publisher uses a
+separate, target-scoped Actions Variables write token.
 
-Preview identities receive federation only for the matching
-`refs/pull/<number>/merge` module workflow. Multiple open
-pull requests adding the same module share one identity. When the last
+Preview and main identities use the same registry environment federation.
+Multiple open pull requests adding the same module share one identity. When the last
 qualifying pull request closes without merging, the next successful scheduled
 or manual sync removes its identity and federation, then removes only its
-verified client-ID mapping entry. A merged module keeps its identity and
-promotes it to the trusted `main` workflow.
+verified client-ID mapping entry. A merged module keeps its identity and federation.
 
 When a module is removed from `main`, sync verifies the checkout against the
 current Git tree, then removes its dedicated identity, federation and verified
@@ -42,14 +41,17 @@ The existing canonical-path limit remains 68 characters; identity names retain
 the repository's 90-character bound. These are repository policies, not Azure's
 absolute limits: Azure allows [3-128 identity name characters](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/resource-name-rules#microsoftmanagedidentity)
 and [3-120 federated credential name characters](https://learn.microsoft.com/en-us/azure/templates/microsoft.managedidentity/userassignedidentities/federatedidentitycredentials).
-Terraform checks complete credential names, including the `module-` and
-`registry-` discriminators.
+Terraform checks complete credential names, including their federation suffixes.
 
 ## Group configuration
 
-[`bicep-config/config.json`](../bicep-config/config.json) mirrors Terraform's
-ordered group structure using `moduleGroups[].modules` selectors and flat
-`entraGroups` arrays. Selectors are exact canonical module paths or `*`.
+[`repository-config/config.json`](../repository-config/config.json) uses the
+shared `repositoryGroups[].modules` selectors and flat
+`entraGroups` arrays. Use `bp/*` or an exact `bp/` path for Bicep, and `tf/*`
+or an exact `tf/` path for Terraform. The Bicep prefix applies only to
+configuration; identity names, state and client-ID keys still use `avm/`.
+The `repositories` array targets standalone repositories independently of module
+selectors. Set it to `[]` for groups that only select module folders.
 Matching group lists accumulate and deduplicate; a later match cannot replace
 the defaults. New modules inherit Directory Readers and conditional Owner
 through `avm-test-entra-readers` and `avm-test-management-group-owners`.
@@ -77,6 +79,25 @@ HCI credentials and persistent HSM/network dependencies still require separate
 readiness checks before the consumer cutover; these groups do not claim to
 make those tests deployable.
 
+## HCI receipt storage binding
+
+Bicep test-tenant sync publishes `HCI_IMAGE_RECEIPT_STORAGE_ACCOUNT` from the
+same complete BAMI bundle as the execution identity and subscription inventory.
+The source must contain exactly one subscription whose case-sensitive tag is
+`Azure Local`. Tools canonicalize the tenant and selected subscription GUIDs to
+their `D` representations and publish:
+
+```text
+sthcircp + first 13 lowercase hex characters of SHA256("<tenant>|<subscription>")
+```
+
+The derived value is an Actions Variable in the Bicep Registry, not a storage
+resource declaration or migration instruction. A routine, operator-approved
+sync may replace only this exact existing variable with the newly derived name.
+It never adopts a foreign name, deletes an old account, checks ownership by
+DNS/global uniqueness, copies receipts, or migrates lease state. Existing
+resources in the previous tenant remain untouched.
+
 ## Mapping and safety
 
 After applying one verified saved plan, the job validates every output's
@@ -94,6 +115,12 @@ putting the mapping on the command line. Existing variables are protected by
 the shared pre-write and readback checks; unacknowledged writes are never
 retried or rolled back automatically.
 
+A full BAMI tenant rotation may retarget an unchanged module only when a
+BAMI-controller Graph batch proves every old client ID is absent from the
+current tenant and every applied replacement client is present. Mixed evidence,
+removal, or any old client still present fails before publication. The exception
+does not permit routine retargets to unverified IDs.
+
 ### Subscription-vending billing scope handoff
 
 When the exact `avm/ptn/lz/sub-vending` selector remains configured and the
@@ -103,10 +130,16 @@ Bicep Registry. Its compact JSON value contains only that canonical root and
 its invoice-section resource ID. If the selector is removed, it publishes
 `{}` so a previous scope cannot be reused.
 
-The Bicep Registry workflow must select this variable only by the canonical
-`avm/ptn/lz/sub-vending` root, then fall back to its legacy Key Vault lookup.
-No generic management-group selector or CI Key Vault/permission change is
-part of this handoff.
+Avm.Authoring uses the single published scope for any test fixture that
+accepts a `subscriptionBillingScope` secure string from CI. The map key is
+retained for compatibility and does not select consumers. An empty map
+fails those fixtures without falling back to a previous scope.
+
+To share the bootstrap identity, use a separate module group with the same
+`existingIdentity` and `manageEntraGroups: false`. The original group remains
+the only Entra membership and registry credential owner. Secondary modules
+use the owner's registry federation without adding credentials. Publish shared client IDs only after the registry's workflow
+pin and Authoring package both support them.
 
 The plan guard rejects foreign state, unrelated identity deletion or replacement, direct
 role assignments, moved/imported identities, widened federation and incomplete
@@ -114,6 +147,25 @@ group/provider evidence. Removing a configured membership is allowed only for
 that module's verified principal. Removed modules require a complete checkout
 and verified identity and federation evidence. The bootstrap-owned subscription-vending
 identity is not deleted; its module removal currently requires manual intervention.
+
+After initialization and before plan, Bicep identity sync reads state without
+refreshing it and compares BAMI identity tenant/subscription evidence with the
+configured `TEST_BAMI_*` values. Matching or empty state is unchanged. When all
+managed identities belong to one previous tenant, sync saves `terraform state pull`
+to a timestamped `bicep-module-identities.tfstate.bami-rotation-*` blob in the
+same TME container, then forgets each `module.bicep["<path>"]` address under
+the backend lock. No provider is called and no Azure identity is deleted.
+
+The normal plan guard then permits the resulting pure BAMI creates, and apply
+publishes the new `VALIDATE_MODULE_CLIENT_IDS` mapping. Mixed current/previous
+or multiple-previous-tenant evidence fails closed. The backup and old variables
+remain the rollback evidence while old-tenant resources await separate cleanup.
+
+The Bicep job writes only `VALIDATE_MODULE_CLIENT_IDS`,
+`VALIDATE_MODULE_SUBSCRIPTION_CLEANUP_MANAGEMENT_GROUP_IDS`, and
+`VALIDATE_MODULE_BILLING_SCOPES`. The BAMI lifecycle pipeline owns the shared
+execution variables and HCI storage binding.
+
 After verification, `terraform show -no-color`
 displays the saved plan's resource actions and attribute differences in the
 job log, including plan-only runs. Apply streams resource progress as it
@@ -123,10 +175,10 @@ remain intact. Saved plan files, machine-readable plan/output JSON and raw
 state remain private. Before each plan and saved-plan apply, the identity job
 checks the exact state blob. A held lease is broken once, conditional on its
 observed ETag, and must be verified released before Terraform starts. The
-preflight requires the configured state backend identity and exact Bicep Sync
+preflight requires the configured state backend identity and exact Monorepo Identities
 workflow. Failures or uncertainty stop the operation; Terraform lock metadata
-and state contents are never downloaded or rewritten, and native operations
-are not retried.
+and state contents are never downloaded or rewritten by the lock preflight,
+and native operations are not retried.
 
 Workflow concurrency does not exclude external Terraform writers. This
 recovery accepts that unknown-owner risk and requires recorded SFI sign-off
@@ -174,18 +226,18 @@ identity replacement changes client IDs and invalidates the old federation.
 
 Registry and Tools use `include_claim_keys` in this order:
 `repository_owner_id`, `repository_id`, `context`. Neither workflow claim is
-included. The producer adds one `<identity>-fic-r-avm-validation` credential
-per module for the registry's current subject:
+included. The producer keeps `<identity>-fic-rw-avm-validation`, which uses the
+registry's current subject:
 
 ```text
 repository_owner_id:{Azure ID}:repository_id:{registry ID}:environment:avm-validation
 ```
 
 The issuer remains `https://token.actions.githubusercontent.com`, and the sole
-audience is `api://AzureADTokenExchange`. The flexible credential matches this
-exact subject plus the immutable owner and repository IDs; it needs no GitHub
-subject change or tools-SHA-bound credential. Future workflow restrictions are
-a separate change.
+audience is `api://AzureADTokenExchange`. The credential also checks
+`job_workflow_ref` against
+`Azure/azure-verified-modules-tools/.github/workflows/bicep-module-*.yml@*`.
+This needs no change to the GitHub subject template.
 
 The same registry subject is accepted by every module identity. Strict workflow
 selection of `VALIDATE_MODULE_CLIENT_IDS` is therefore a code-level control,
@@ -194,36 +246,9 @@ select the canonical root's client for both Azure CLI and PowerShell; child
 modules share that entry. Existing opt-in labels and internal-fork controls
 remain unchanged, including generic pull-request runs.
 
-The `<identity>-fic-m-avm-validation` credential uses the flexible federation
-API. Its reusable workflow path comes from `bicep-config/config.json` without
-a Git ref; the `@*` pattern allows the caller's reviewed workflow pin while
-requiring that exact path:
-
-```text
-claims['sub'] matches 'repository_owner_id:{Azure ID}:repository_id:{registry ID}:environment:avm-validation:*'
-and claims['job_workflow_ref'] matches '{configured workflow path}@*'
-and claims['sub'] matches '*:workflow_ref:Azure/bicep-registry-modules/.github/workflows/*'
-and claims['sub'] matches '*:workflow_ref:*/.github/workflows/{module.path}.yml@refs/heads/main'
-and claims['repository_id'] eq '{registry ID}'
-```
-
-Every comparand remains within 128 characters. GitHub's caller `workflow_ref`
-has one repository followed by `.github/workflows/<filename>@<ref>`; workflow
-files cannot be nested below that directory. Both caller clauses must match
-the same final subject field: the first fixes the repository and directory,
-and the second fixes the complete filename and trusted `main` ref. Together
-they do not wildcard the caller filename. Inputs reject nested paths, wildcard
-filenames, other repositories and non-main caller refs. The subject binds both
-immutable owner and repository IDs, with the repository ID also checked as a
-separate claim to stay within Azure's five-clause limit. GitHub `workflow_ref`
-itself is not an
-[FFL-supported claim](https://learn.microsoft.com/entra/workload-id/workload-identities-flexible-federated-identity-credentials#issuer-urls-supported-claims-and-operators-by-platform),
-so caller matching stays in the customized subject instead of an unsupported
-raw-claim comparison.
-
-The distinct `<identity>-fic-v-avm-validation` credential still binds the Tools
-repository ID, not the registry, and cannot substitute for registry
-authentication. The producer leaves `VALIDATE_CLIENT_ID`, the shared
+Bicep module identities use only registry federation. Reconciliation removes
+the former Tools-only `<identity>-fic-v-avm-validation` credential. The producer
+leaves `VALIDATE_CLIENT_ID`, the shared
 `id-avm-bicep` identity, its federation and permissions untouched.
 
 Source qualification and branch publication do not apply these credentials or

@@ -217,9 +217,9 @@
   // there is no unverified-download path.
   "policyLibrary": {
     "repository": "Azure/policy-library-avm",
-    "ref": "v1.0.0",
+    "ref": "v1.0.1",
     "urlTemplate": "https://github.com/{repository}/archive/refs/tags/{ref}.tar.gz",
-    "sha256": "b1a044e47af535f90c9cc735261327cb31971196847ac1ae9d57939da16e3362",
+    "sha256": "7ee2208a1b9bc9ac749c48e4ca4a9f0610b94cff763eed15e61930b4fa1e4457",
     "archiveRoot": "policy-library-avm-{version}",
     "bundles": {
       "avm-policy-aprl": "policy/Azure-Proactive-Resiliency-Library-v2",

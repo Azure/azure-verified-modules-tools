@@ -215,6 +215,47 @@ Describe 'Bicep registry structured retry evidence' {
         }
     }
 
+    It 'retries Image Builder SKU capacity only with complete regional evidence: <Mutation>' -ForEach @(
+        @{ Mutation = 'none'; Expected = $true }
+        @{ Mutation = 'different region'; Expected = $false }
+        @{ Mutation = 'other error code'; Expected = $false }
+        @{ Mutation = 'mixed errors'; Expected = $false }
+        @{ Mutation = 'malformed JSON'; Expected = $false }
+        @{ Mutation = 'unrelated script'; Expected = $false }
+        @{ Mutation = 'unknown sibling'; Expected = $false }
+    ) {
+        InModuleScope Avm.Authoring -Parameters @{ Mutation = $Mutation; Expected = $Expected } {
+            param($Mutation, $Expected)
+            $leaf = @{
+                code = 'SkuNotAvailable'
+                message = "The requested VM size for resource 'Following SKUs have failed for Capacity Restrictions: Standard_A1_v2' " +
+                "is currently not available in location 'NewZealandNorth'. Please try another size or deploy to a different location " +
+                'or different zone. See https://aka.ms/azureskunotavailable for details.'
+            }
+            if ($Mutation -eq 'other error code') { $leaf.code = 'InvalidParameter' }
+            $json = $leaf | ConvertTo-Json -Compress
+            if ($Mutation -eq 'mixed errors') { $json += ',{"code":"InvalidParameter","message":"Invalid image."}' }
+            if ($Mutation -eq 'malformed JSON') { $json = $json.Replace('"code":', '"code":"Other","code":') }
+            $node = @{
+                code = 'DeploymentScriptError'
+                message = 'The provided script failed with the following error:  System.Management.Automation.RuntimeException: ' +
+                'Image Template [it-aib-fixture] build failed with status [Failed]. API reply: [Validation failed: ' +
+                'resources.DeploymentsClient#Validate: Failure sending request: StatusCode=400 -- Original Error: ' +
+                'Code="InvalidTemplateDeployment" Message="The template deployment is not valid. See inner errors for details." ' +
+                "Details=[$json]]  at <ScriptBlock><Process>, /mnt/azscripts/azscriptinput/userscript.ps1: line 81 " +
+                ' at <ScriptBlock>, <No file>: line 1  at <ScriptBlock>, /mnt/azscripts/azscriptinput/DeploymentScript.ps1: line 321. ' +
+                'Please refer to https://aka.ms/DeploymentScriptsTroubleshoot for more deployment script information.'
+            }
+            if ($Mutation -eq 'unrelated script') { $node.message = 'SkuNotAvailable in region NewZealandNorth.' }
+            $node = @{ code = 'DeploymentFailed'; details = @($node) }
+            if ($Mutation -eq 'unknown sibling') { $node.details += @{ code = 'Unknown'; message = 'Other failure.' } }
+            $region = if ($Mutation -eq 'different region') { 'eastus' } else { 'newzealandnorth' }
+            Test-AvmBicepRetryErrorNode -Node $node -SubscriptionId $script:subscription -ResourceLocation $region |
+                Should -Be $Expected
+            Test-AvmBicepRetryErrorNode -Node $node -RetryKind Transient -ResourceLocation $region | Should -BeFalse
+        }
+    }
+
     It 'accepts null SDK optional members without mutating <Shape> evidence' -ForEach @(
         @{ Shape = 'aks'; Location = 'swedencentral' }
         @{ Shape = 'providerLocation'; Location = 'norwayeast' }

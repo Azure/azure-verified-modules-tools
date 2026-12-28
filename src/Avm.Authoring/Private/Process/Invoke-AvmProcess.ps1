@@ -35,6 +35,10 @@ function Invoke-AvmProcess {
         Optional UTF-8 text file to copy to the child process's standard
         input. The path is not passed to the child as an argument.
 
+    .PARAMETER StandardOutputPath
+        Optional file that receives standard output as raw bytes. It cannot be
+        combined with streaming output or stdout line hooks.
+
     .PARAMETER TimeoutSec
         Maximum runtime in seconds. 0 (default) means no timeout.
 
@@ -93,6 +97,7 @@ function Invoke-AvmProcess {
         [string] $WorkingDirectory,
         [hashtable] $EnvVars,
         [string] $StandardInputPath,
+        [string] $StandardOutputPath,
         [int] $TimeoutSec = 0,
         [switch] $IgnoreExitCode,
         [switch] $StreamOutput,
@@ -112,6 +117,11 @@ function Invoke-AvmProcess {
     if ($PSBoundParameters.ContainsKey('StandardInputPath') -and
         -not (Test-Path -LiteralPath $StandardInputPath -PathType Leaf)) {
         throw [System.IO.FileNotFoundException]::new("Standard input file '$StandardInputPath' does not exist.", $StandardInputPath)
+    }
+    if ($PSBoundParameters.ContainsKey('StandardOutputPath') -and
+        ($StreamOutput -or $null -ne $OnStdOutLine)) {
+        throw [ArgumentException]::new(
+            'StandardOutputPath cannot be combined with streaming output or a stdout line hook.')
     }
 
     $displayLabel = if (-not [string]::IsNullOrWhiteSpace($Label)) {
@@ -196,6 +206,7 @@ function Invoke-AvmProcess {
     $stderrTask = $null
     $stdoutBuilder = [System.Text.StringBuilder]::new()
     $stderrBuilder = [System.Text.StringBuilder]::new()
+    $standardOutputFile = $null
     $startTime = [datetime]::UtcNow
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
@@ -210,6 +221,18 @@ function Invoke-AvmProcess {
         try {
             $null = $process.Start()
             $started = $true
+            if ($PSBoundParameters.ContainsKey('StandardOutputPath')) {
+                $standardOutputParent = Split-Path -Path $StandardOutputPath -Parent
+                if (-not [string]::IsNullOrWhiteSpace($standardOutputParent)) {
+                    $null = New-Item -ItemType Directory `
+                        -Path $standardOutputParent -Force
+                }
+                $standardOutputFile = [IO.File]::Open(
+                    $StandardOutputPath,
+                    [IO.FileMode]::Create,
+                    [IO.FileAccess]::Write,
+                    [IO.FileShare]::None)
+            }
             if ($PSBoundParameters.ContainsKey('StandardInputPath')) {
                 $standardInputContent = [System.IO.File]::ReadAllText($StandardInputPath, [System.Text.UTF8Encoding]::new($false))
                 $process.StandardInput.Write($standardInputContent)
@@ -282,7 +305,12 @@ function Invoke-AvmProcess {
             }
         }
         else {
-            $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+            $stdoutTask = if ($null -ne $standardOutputFile) {
+                $process.StandardOutput.BaseStream.CopyToAsync($standardOutputFile)
+            }
+            else {
+                $process.StandardOutput.ReadToEndAsync()
+            }
             $stderrTask = $process.StandardError.ReadToEndAsync()
 
             if ($TimeoutSec -gt 0) {
@@ -303,6 +331,9 @@ function Invoke-AvmProcess {
                 $process.WaitForExit()
             }
             catch { Write-AvmLog "Failed to stop process after output handling failed: $($_.Exception.Message)" -Level Verbose }
+        }
+        if ($null -ne $standardOutputFile) {
+            $standardOutputFile.Dispose()
         }
         $process.Dispose()
         throw
@@ -327,12 +358,24 @@ function Invoke-AvmProcess {
             $stdErr = $stderrBuilder.ToString()
         }
         else {
-            try { $stdOut = $stdoutTask.GetAwaiter().GetResult() } catch { $stdOut = '' }
+            try {
+                if ($null -ne $standardOutputFile) {
+                    $null = $stdoutTask.GetAwaiter().GetResult()
+                    $standardOutputFile.Flush()
+                }
+                else {
+                    $stdOut = $stdoutTask.GetAwaiter().GetResult()
+                }
+            }
+            catch { $stdOut = '' }
             try { $stdErr = $stderrTask.GetAwaiter().GetResult() } catch { $stdErr = '' }
         }
     }
 
     $exitCode = if ($started) { $process.ExitCode } else { -1 }
+    if ($null -ne $standardOutputFile) {
+        $standardOutputFile.Dispose()
+    }
     $process.Dispose()
 
     if ($timedOut) {

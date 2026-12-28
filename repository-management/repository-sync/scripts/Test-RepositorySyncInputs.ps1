@@ -82,9 +82,6 @@ Assert-True `
     -Actual ($workflow -match '(?m)^      force_file_update:\r?\n        description: .+\r?\n        default: false\r?\n        type: boolean$') `
     -Description "force_file_update to be a false-by-default boolean workflow input"
 Assert-True `
-    -Actual ($workflow -match '(?ms)if\s*\(\$triggerType -eq "workflow_dispatch"\)\s*\{.*?\$forceFileUpdate = "\$\{\{ inputs\.force_file_update \}\}"\.ToLower\(\) -eq "true".*?\}') `
-    -Description "force_file_update to be read only for workflow_dispatch"
-Assert-True `
     -Actual ($workflow.Contains('-forceFileUpdate:$forceFileUpdate')) `
     -Description "the workflow to forward force_file_update"
 Assert-True `

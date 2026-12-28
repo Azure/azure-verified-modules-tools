@@ -43,7 +43,7 @@ variable "identity_resource_group_name" {
 
 variable "identity_name" {
   type        = string
-  description = "Optional dedicated Bicep module identity name; Terraform names use id-test-terraform- and the repository stem with reserved windows replaced by w5s."
+  description = "Explicit path-based monorepo identity name. Standalone Terraform falls back to its repository-based name."
   default     = null
 
   validation {
@@ -70,22 +70,6 @@ variable "existing_identity" {
   }
 }
 
-variable "github_workflow_ref" {
-  type        = string
-  description = "Optional exact trusted-main caller in this repository, matched by bounded repository and complete workflow-path subject clauses."
-  default     = null
-
-  validation {
-    condition = var.github_workflow_ref == null ? true : (
-      can(regex("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/\\.github/workflows/[A-Za-z0-9][A-Za-z0-9_.-]*\\.ya?ml@refs/heads/main$", var.github_workflow_ref)) &&
-      startswith(var.github_workflow_ref, "${var.github_repository_owner}/${var.github_repository_name}/.github/workflows/") &&
-      length("*:workflow_ref:${split("/.github/workflows/", var.github_workflow_ref)[0]}/.github/workflows/*") <= 128 &&
-      length("*:workflow_ref:*/.github/workflows/${try(split("/.github/workflows/", var.github_workflow_ref)[1], "")}") <= 128
-    )
-    error_message = "The caller workflow must be an exact fully qualified trusted-main workflow in this repository; each subject comparand must be at most 128 characters."
-  }
-}
-
 variable "github_module_federation_enabled" {
   type        = bool
   description = "Create the configured caller's trusted-main module federation credential."
@@ -93,33 +77,9 @@ variable "github_module_federation_enabled" {
   nullable    = false
 }
 
-variable "github_pull_request_numbers" {
-  type        = set(string)
-  description = "Same-repository pull request numbers allowed to call the exact module workflow."
-  default     = []
-
-  validation {
-    condition = length(var.github_pull_request_numbers) == 0 || (
-      var.bicep_registry_federation_enabled &&
-      var.github_repository_owner == "Azure" &&
-      var.github_repository_name == "bicep-registry-modules" &&
-      var.github_repository_environment_names == toset(["avm-validation"]) &&
-      !var.github_module_federation_enabled &&
-      var.github_workflow_ref != null &&
-      alltrue([
-        for number in var.github_pull_request_numbers :
-        can(regex("^[1-9][0-9]{0,9}$", number)) &&
-        length("${local.federation_identity_name}-fic-m-avm-validation-pr-${number}") <= 120 &&
-        length("*:workflow_ref:*/${replace(try(split("/.github/workflows/", var.github_workflow_ref)[1], ""), "@refs/heads/main", "@refs/pull/${number}/merge")}") <= 128
-      ])
-    )
-    error_message = "Pull request federation is limited to the Bicep Registry avm-validation environment and exact workflow paths, with bounded PR IDs and Azure credential names."
-  }
-}
-
 variable "bicep_registry_federation_enabled" {
   type        = bool
-  description = "Add the registry's owner/repository/environment subject while retaining staged workflow-bound credentials."
+  description = "Add the restricted Bicep registry credential."
   default     = false
   nullable    = false
 
@@ -129,7 +89,7 @@ variable "bicep_registry_federation_enabled" {
       var.github_repository_owner == "Azure" &&
       var.github_repository_name == "bicep-registry-modules" &&
       var.github_repository_environment_names == toset(["avm-validation"]) &&
-      can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{2,119}$", "${local.owner_repo_name}-fic-r-avm-validation"))
+      can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{2,119}$", "${local.federation_identity_name}-fic-rw-avm-validation"))
     )
     error_message = "Registry federation requires a named Azure/bicep-registry-modules identity, only avm-validation, and a canonical credential name within 120 characters."
   }
@@ -169,6 +129,50 @@ variable "github_repository_environment_names" {
   }
 }
 
+variable "github_monorepo_repository_id" {
+  type        = string
+  description = "Optional Azure/avm numeric repository ID for module federation."
+  default     = null
+  nullable    = true
+}
+
+variable "github_monorepo_repository_name" {
+  type        = string
+  description = "Case-sensitive monorepo repository name for the immutable GitHub OIDC subject."
+  default     = null
+
+  validation {
+    condition     = var.github_monorepo_repository_name == null || can(regex("^[A-Za-z0-9_.-]+$", var.github_monorepo_repository_name))
+    error_message = "The monorepo repository name must be an unqualified GitHub repository name."
+  }
+}
+
+variable "github_monorepo_environment_names" {
+  type        = set(string)
+  description = "Stable credential suffixes (formerly environment names) for the shared Azure/avm validation environment."
+  default     = []
+
+  validation {
+    condition = (
+      length(var.github_monorepo_environment_names) == 0 ?
+      var.github_monorepo_repository_id == null && var.github_monorepo_repository_name == null :
+      var.github_monorepo_repository_id != null && var.github_monorepo_repository_name != null
+    )
+    error_message = "Supply the monorepo repository name and ID together with at least one credential suffix, or omit all three."
+  }
+
+  validation {
+    condition = alltrue([
+      for name in var.github_monorepo_environment_names :
+      can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{2,119}$",
+        "${local.owner_repo_name}-fic-mm-${name}"
+      )) &&
+      try(length("${local.monorepo_subject_prefix}:environment:avm-validation") <= 128, false)
+    ])
+    error_message = "Monorepo credential suffixes must keep canonical federated credential names and subject comparands within platform limits."
+  }
+}
+
 variable "location" {
   type        = string
   description = "Location of the resources."
@@ -182,9 +186,10 @@ variable "is_protected_repo" {
 variable "github_job_workflow_path" {
   type        = string
   description = "Configured reusable workflow path, excluding its mutable Git reference, used for module federation."
+  default     = null
 
   validation {
-    condition = (
+    condition = var.github_job_workflow_path == null ? !var.github_module_federation_enabled : (
       can(regex("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/\\.github/workflows/[A-Za-z0-9][A-Za-z0-9_.-]*\\.ya?ml$", var.github_job_workflow_path)) &&
       length("${var.github_job_workflow_path}@*") <= 128
     )
@@ -200,14 +205,4 @@ variable "github_organization_id" {
 variable "github_repository_id" {
   type        = string
   description = "ID of the GitHub repository."
-}
-
-variable "repository_sync_repository_id" {
-  type        = string
-  description = "Verified numeric ID of the tools repository running repository sync."
-
-  validation {
-    condition     = can(regex("^[1-9][0-9]*$", var.repository_sync_repository_id))
-    error_message = "repository_sync_repository_id must be a positive decimal GitHub repository ID."
-  }
 }

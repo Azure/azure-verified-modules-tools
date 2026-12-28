@@ -3,8 +3,8 @@ BeforeAll {
     $syncRoot = Join-Path $repoRoot 'repository-management' 'repository-sync'
     . (Join-Path $syncRoot 'scripts' 'lib' 'TerraformCodeowners.ps1')
     $template = Get-Content -LiteralPath (Join-Path $syncRoot 'CODEOWNERS.template') -Raw
-    $script:content = ConvertTo-TerraformCodeowners -Organization Azure -DefaultTeams @('module-reviewers') `
-        -FileProtectionTeams @('engineering-reviewers') -Template $template
+    $script:content = ConvertTo-TerraformCodeowners -Organization Azure `
+        -DefaultTeams @() -FileProtectionTeams @('engineering-reviewers') -Template $template
 }
 
 Describe 'Terraform CODEOWNERS filesystem contract' -Tag Component {

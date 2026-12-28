@@ -130,16 +130,17 @@ function Test-AvmRule {
         Schema:
           - Id          : required, lowercase kebab/dot identifier
                           (^[a-z][a-z0-9.-]*$), unique within the loaded set.
-                          - Kind        : required, one of the four primitive kinds:
+                          - Kind        : required, one of the primitive kinds:
                           FileMustNotExist, FileMustExist, DirectoryMustExist,
-                          TerraformScopesMustBeDirectChildren.
+                          TerraformScopesMustBeDirectChildren, MetadataFilesMustBeInScopes.
           - Description : required, non-empty string.
           - Severity    : optional, 'error' | 'warning' (default 'error').
           - AppliesTo   : optional, 'root' | 'examples' | 'modules' | 'all',
                           or an array of those (default 'root'). 'all' cannot
                           be combined with other scopes.
           - Parameters  : required hashtable; per-kind required keys:
-              FileMustNotExist     : Path (string). Optional: FixRenameTo (string).
+              FileMustNotExist     : Path (string) or Paths (non-empty string array).
+                                     Optional for Path: FixRenameTo (string).
               FileMustExist        : Path (string). Optional: FixContentTemplate (string).
               DirectoryMustExist   : Path (string). Optional: MinimumChildDirectories
                                      (positive integer), FixCreateFile (leaf file name).
@@ -163,6 +164,7 @@ function Test-AvmRule {
             'FileMustExist'
             'DirectoryMustExist'
             'TerraformScopesMustBeDirectChildren'
+            'MetadataFilesMustBeInScopes'
         )
         $validSeverities = @('error', 'warning')
         $validAppliesTo = @('root', 'examples', 'modules', 'all')
@@ -237,13 +239,35 @@ function Test-AvmRule {
 
         switch ($kind) {
             'FileMustNotExist' {
-                if (-not $params.ContainsKey('Path') -or [string]::IsNullOrWhiteSpace([string]$params.Path)) {
+                $hasPath = $params.ContainsKey('Path')
+                $hasPaths = $params.ContainsKey('Paths')
+                if ($hasPath -and $hasPaths) {
                     throw [System.Data.DataException]::new(
-                        "avm-rule '$id': FileMustNotExist requires Parameters.Path.")
+                        "avm-rule '$id': FileMustNotExist cannot combine Parameters.Path and Parameters.Paths.")
+                }
+                if (-not $hasPath -and -not $hasPaths) {
+                    throw [System.Data.DataException]::new(
+                        "avm-rule '$id': FileMustNotExist requires Parameters.Path or Parameters.Paths.")
+                }
+                if ($hasPath -and [string]::IsNullOrWhiteSpace([string]$params.Path)) {
+                    throw [System.Data.DataException]::new(
+                        "avm-rule '$id': FileMustNotExist Parameters.Path must not be empty.")
+                }
+                if ($hasPaths) {
+                    $paths = @($params.Paths)
+                    if ($paths.Count -eq 0 -or @($paths | Where-Object {
+                                [string]::IsNullOrWhiteSpace([string]$_) }).Count -gt 0) {
+                        throw [System.Data.DataException]::new(
+                            "avm-rule '$id': FileMustNotExist Parameters.Paths must contain only non-empty paths.")
+                    }
                 }
                 if ($params.ContainsKey('FixRenameTo') -and [string]::IsNullOrWhiteSpace([string]$params.FixRenameTo)) {
                     throw [System.Data.DataException]::new(
                         "avm-rule '$id': FileMustNotExist FixRenameTo must not be empty when provided.")
+                }
+                if ($params.ContainsKey('FixRenameTo') -and $hasPaths) {
+                    throw [System.Data.DataException]::new(
+                        "avm-rule '$id': FileMustNotExist FixRenameTo cannot be combined with Parameters.Paths.")
                 }
             }
             'FileMustExist' {
@@ -296,6 +320,7 @@ function Test-AvmRule {
                         "avm-rule '$id': TerraformScopesMustBeDirectChildren ScopeDirectories must contain only modules and/or examples.")
                 }
             }
+            'MetadataFilesMustBeInScopes' { }
         }
 
         return $true
@@ -328,6 +353,9 @@ function Test-AvmRuleFixable {
             return $Rule.Parameters.ContainsKey('FixCreateFile')
         }
         'TerraformScopesMustBeDirectChildren' {
+            return $false
+        }
+        'MetadataFilesMustBeInScopes' {
             return $false
         }
         default {

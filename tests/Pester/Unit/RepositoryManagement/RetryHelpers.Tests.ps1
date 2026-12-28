@@ -426,6 +426,52 @@ Describe 'Invoke-RepositoryGitHub retry policy' {
     }
 }
 
+Describe 'Repository Terraform monorepo migration marker' {
+    It 'returns false when the marker is absent' {
+        Mock Invoke-RepositoryGitHubApi {
+            @{ total_count = 0; variables = @() }
+        }
+
+        Get-RepositoryTerraformMonorepoMigrationState `
+            -Repository 'Azure/example' | Should -BeFalse
+    }
+
+    It 'requires the publishing-only marker value' {
+        Mock Invoke-RepositoryGitHubApi {
+            @{
+                total_count = 1
+                variables = @(
+                    @{
+                        name = 'AVM_TERRAFORM_MONOREPO_MIGRATION'
+                        value = 'publishing-only'
+                    }
+                )
+            }
+        }
+
+        Get-RepositoryTerraformMonorepoMigrationState `
+            -Repository 'Azure/example' | Should -BeTrue
+    }
+
+    It 'rejects invalid marker state' {
+        Mock Invoke-RepositoryGitHubApi {
+            @{
+                total_count = 1
+                variables = @(
+                    @{
+                        name = 'AVM_TERRAFORM_MONOREPO_MIGRATION'
+                        value = 'legacy'
+                    }
+                )
+            }
+        }
+
+        { Get-RepositoryTerraformMonorepoMigrationState `
+                -Repository 'Azure/example' } |
+            Should -Throw '*invalid Terraform monorepo migration state*'
+    }
+}
+
 Describe 'Existing retry transport literal-argv mode' {
     BeforeEach {
         Mock Invoke-RepositorySyncProcess { [pscustomobject]@{ ExitCode = 0; StdOut = '{"ok":true}'; StdErr = '' } }

@@ -34,6 +34,7 @@ Describe 'Invoke-AvmGitHubApi' {
                 $EnvVars.ContainsKey('GH_DEBUG') -and $null -eq $EnvVars.GH_DEBUG
             }
         }
+
     }
 
     It 'requests the given media type' {
@@ -46,6 +47,7 @@ Describe 'Invoke-AvmGitHubApi' {
                 $ArgumentList -notcontains 'Accept: application/vnd.github+json'
             }
         }
+
     }
 
     It 'writes list responses to the pipeline one item at a time' {
@@ -126,5 +128,29 @@ Describe 'Invoke-AvmGitHubApi' {
 
         $probe.StatusCode | Should -Be 0
         $probe.Message | Should -Match 'GET user failed: To get started with GitHub CLI'
+    }
+}
+
+Describe 'Invoke-AvmGitHubApiCollection' {
+    It 'requests every page while preserving existing query parameters' {
+        InModuleScope 'Avm.Authoring' {
+            Mock Invoke-AvmGitHubApi {
+                if ($Endpoint.EndsWith('page=1')) { return @(1..100) }
+                if ($Endpoint.EndsWith('page=2')) { return @(101, 102) }
+                throw "Unexpected endpoint $Endpoint."
+            }
+
+            $items = @(Invoke-AvmGitHubApiCollection `
+                    -Endpoint 'repos/Azure/avm/pulls?state=closed' `
+                    -Accept 'application/vnd.github+json')
+
+            $items | Should -HaveCount 102
+            Should -Invoke Invoke-AvmGitHubApi -Exactly 1 -ParameterFilter {
+                $Endpoint -eq 'repos/Azure/avm/pulls?state=closed&per_page=100&page=1'
+            }
+            Should -Invoke Invoke-AvmGitHubApi -Exactly 1 -ParameterFilter {
+                $Endpoint -eq 'repos/Azure/avm/pulls?state=closed&per_page=100&page=2'
+            }
+        }
     }
 }

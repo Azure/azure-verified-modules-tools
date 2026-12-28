@@ -90,7 +90,7 @@ Describe 'Independent CI workflows' {
             'src/Avm.Authoring/Private/Output/**'
         ) }
         @{ File = 'repository-management-config-test.yml'; Required = @(
-            'repository-management/**', 'infra/**', 'src/Avm.Authoring/**', 'build/**', 'build.ps1',
+            'repository-management/**', 'src/Avm.Authoring/**', 'build/**', 'build.ps1',
             'scripts/Install-AvmBuildPrerequisites.ps1', 'scripts/Import-AvmNetworkRetry.ps1',
             'tests/Pester/Unit/RepositoryManagement/**', 'tests/Pester/Unit/Module/TerraformInitUpgrade.Tests.ps1',
             'tests/Pester/Component/BicepModuleIdentities*.Tests.ps1', 'tests/Pester/Component/BicepTestTenantSync*.Tests.ps1',
@@ -123,6 +123,7 @@ Describe 'Independent CI workflows' {
             @{ Path = '.github/actions/install-avm-authoring/Install-AvmAuthoring.ps1'; Expected = @('Workflows') }
             @{ Path = '.github/workflows/ci-authoring.yml'; Expected = @('Workflows') }
             @{ Path = 'scripts/bicep-workflows/Common.ps1'; Expected = @('Workflows') }
+            @{ Path = 'scripts/issue-triage/lib/Shared/Get-AvmIssueTriageConfiguration.ps1'; Expected = @('Workflows') }
             @{ Path = 'tests/Pester/Component/AuthoringBootstrap.Component.Tests.ps1'; Expected = @('Workflows') }
             @{ Path = 'tests/Pester/Unit/Scripts/Install-AvmBuildPrerequisites.Tests.ps1'; Expected = @('Workflows') }
             @{ Path = 'tests/Pester/Unit/Private/Config/Get-AvmConfig.Tests.ps1'; Expected = @('Authoring') }
@@ -184,11 +185,11 @@ Describe 'Independent CI workflows' {
             }
         }
         $jobs = $script:definitions['repository-management-config-test.yml'].jobs
-        @($jobs.Keys | Sort-Object) | Should -Be @('infra', 'pester', 'report', 'test')
+        @($jobs.Keys | Sort-Object) | Should -Be @('pester', 'report', 'terraform', 'test')
         @($jobs.pester.steps | Where-Object { $_.Contains('run') } | ForEach-Object { $_.run }) |
             Should -Contain './build.ps1 test,component -TestGroup RepositoryManagement'
-        @($jobs.infra.steps | Where-Object { $_.Contains('run') } | ForEach-Object { $_.run }) |
-            Should -Contain './build.ps1 infra,test-tenant-terraform'
+        @($jobs.terraform.steps | Where-Object { $_.Contains('run') } | ForEach-Object { $_.run }) |
+            Should -Contain './build.ps1 test-tenant-terraform'
         $scripts = ($jobs.test.steps | Where-Object { $_.Contains('run') } | ForEach-Object { $_.run }) -join "`n"
         foreach ($name in @('Test-RepositoryConfig', 'Test-AvmPreCommit', 'Test-ManagedFilesUpgrade', 'Test-RepositorySyncInputs')) {
             $scripts | Should -Match ([regex]::Escape("$name.ps1"))
@@ -277,17 +278,19 @@ Describe 'Independent CI workflows' {
         }
     }
 
-    It 'uses the repository-sync executor <Variable> in both provider and login settings' -ForEach @(
-        @{ Name = 'ARM_CLIENT_ID'; LoginInput = 'client-id'; Variable = 'TEST_BAMI_CONTROLLER_CLIENT_ID' }
-        @{ Name = 'ARM_TENANT_ID'; LoginInput = 'tenant-id'; Variable = 'TEST_BAMI_TENANT_ID' }
-        @{ Name = 'ARM_SUBSCRIPTION_ID'; LoginInput = 'subscription-id'; Variable = 'TEST_BAMI_ADMIN_SUBSCRIPTION_ID' }
+    It 'uses the resolved repository-sync executor <Output> for <LoginInput> login' -ForEach @(
+        @{ LoginInput = 'client-id'; Output = 'client-id' }
+        @{ LoginInput = 'tenant-id'; Output = 'tenant-id' }
+        @{ LoginInput = 'subscription-id'; Output = 'subscription-id' }
     ) {
         $job = $script:definitions['ci-authoring.yml'].jobs.integration
         $login = @($job.steps | Where-Object { $_.Contains('uses') -and $_.uses -clike 'azure/login@*' })
         $login | Should -HaveCount 1
-        $expected = '${{ vars.' + $Variable + ' }}'
-        $job.env[$Name] | Should -BeExactly $expected
-        $login[0].with[$LoginInput] | Should -BeExactly $expected
+        $login[0].with[$LoginInput] | Should -BeExactly ('${{ steps.bami-config.outputs.' + $Output + ' }}')
+        @($job.steps | Where-Object { $_.Contains('id') -and $_.id -ceq 'bami-config' }) | Should -HaveCount 1
+        $job.env.Contains('ARM_CLIENT_ID') | Should -BeFalse
+        $job.env.Contains('ARM_TENANT_ID') | Should -BeFalse
+        $job.env.Contains('ARM_SUBSCRIPTION_ID') | Should -BeFalse
     }
 
     It 'requires authoring OIDC without backend, module identity or test-pool substitutions' {

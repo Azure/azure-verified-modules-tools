@@ -77,7 +77,7 @@ function New-AvmTestBamiIdentity {
 function New-AvmTestBamiPlan {
     param(
         [switch] $KnownClient,
-        [switch] $ValidationPending,
+        [switch] $RetireValidation,
         [switch] $OwnerMigration,
         [switch] $LegacyMembershipMigration,
         [switch] $NamingMigration,
@@ -95,7 +95,6 @@ function New-AvmTestBamiPlan {
         [string] $ClientId = '10000000-0000-4000-8000-000000000006',
         [string] $PrincipalId = '10000000-0000-4000-8000-000000000007',
         [string] $WorkflowRef,
-        [AllowEmptyCollection()] [string[]] $PullRequestNumbers = @(),
         [switch] $IncludeMainWorkflow = $true,
         [System.Collections.IDictionary] $IdentityTags = @{},
         [switch] $BicepRegistryFederation,
@@ -164,12 +163,14 @@ AND
     }
     $credentials = @(
         if ($BicepRegistryFederation) {
-            @{
-                Address = 'module.azure.azapi_resource.federated_credentials["bicep-registry"]'
-                Name = "$IdentityName-fic-r-avm-validation"
-                Expression = Get-AvmBamiFederationExpression `
-                    -SubjectPattern "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation" `
-                    -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositoryId
+            $registry = Get-AvmBicepRegistryFederation -IdentityName $IdentityName `
+                -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId
+            foreach ($key in $registry.Keys) {
+                @{
+                    Address = "module.azure.azapi_resource.federated_credentials[`"$key`"]"
+                    Name = $registry[$key].Name
+                    Expression = $registry[$key].Expression
+                }
             }
         }
         if ($IncludeMainWorkflow) {
@@ -182,23 +183,14 @@ AND
                 }
             }
         }
-        foreach ($number in $PullRequestNumbers) {
-            $pullRequestWorkflowRef = [regex]::Replace($WorkflowRef, '@refs/heads/main$', "@refs/pull/$number/merge")
-            foreach ($environment in $Environments) {
-                @{
-                    Address = "module.azure.azapi_resource.federated_credentials[`"module-$environment-pr-$number`"]"
-                    Name = "$IdentityName-fic-m-$environment-pr-$number"
-                    Expression = Get-AvmBamiModuleFederationExpression -RepositoryOwnerId $RepositoryOwnerId `
-                        -RepositoryId $RepositoryId -Environment $environment -JobWorkflowPath $JobWorkflowPath -WorkflowRef $pullRequestWorkflowRef
-                }
+        if ($RetireValidation) {
+            @{
+                Address = 'module.azure.azapi_resource.federated_credentials["validation"]'
+                Name = "$IdentityName-fic-v-avm-validation"
+                Expression = Get-AvmBamiFederationExpression `
+                    -SubjectPattern "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositorySyncRepositoryId}:environment:avm-validation" `
+                    -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositorySyncRepositoryId
             }
-        }
-        @{
-            Address = 'module.azure.azapi_resource.federated_credentials["validation"]'
-            Name = "$IdentityName-fic-v-avm-validation"
-            Expression = Get-AvmBamiFederationExpression `
-                -SubjectPattern "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositorySyncRepositoryId}:environment:avm-validation" `
-                -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositorySyncRepositoryId
         }
     )
     foreach ($credential in $credentials) {
@@ -225,8 +217,7 @@ AND
         }
     }
     $changes = @($resources | ForEach-Object {
-            $actions = @(if ($KnownClient -and (-not $ValidationPending -or
-                    $_.address -cne 'module.azure.azapi_resource.federated_credentials["validation"]')) {
+            $actions = @(if ($KnownClient) {
                 'no-op'
             }
             else {
@@ -249,6 +240,13 @@ AND
                 }
             }
         })
+    if ($RetireValidation) {
+        $address = 'module.azure.azapi_resource.federated_credentials["validation"]'
+        $credential = $changes | Where-Object address -CEQ $address
+        $credential.change.actions = @('delete')
+        $credential.change.after = $null
+        $resources = @($resources | Where-Object address -CNE $address)
+    }
     if ($OwnerMigration) {
         $assignmentName = Get-AvmBamiOwnerAssignmentName -Repository 'Azure/terraform-azurerm-avm-ptn-example-repo' -Settings $settings
         $scope = "/providers/Microsoft.Management/managementGroups/$($settings.TEST_BAMI_MANAGEMENT_GROUP_ID)"
@@ -309,7 +307,7 @@ AND
         $previous = New-AvmTestBamiPlan -KnownClient -IdentityName $PreviousIdentityName -ModuleAddress $ModuleAddress `
             -ClientId $PreviousClientId -PrincipalId $PreviousPrincipalId -GroupNames $GroupNames `
             -RepositoryOwnerId $RepositoryOwnerId -RepositoryId $RepositoryId -RepositorySyncRepositoryId $RepositorySyncRepositoryId `
-            -JobWorkflowPath $JobWorkflowPath -WorkflowRef $WorkflowRef -PullRequestNumbers $PullRequestNumbers `
+            -JobWorkflowPath $JobWorkflowPath -WorkflowRef $WorkflowRef `
             -IncludeMainWorkflow:$IncludeMainWorkflow -IdentityTags $IdentityTags -Environments $Environments -BicepRegistryFederation:$BicepRegistryFederation `
             -OwnerMigration:$OwnerMigration -LegacyMembershipMigration:$LegacyMembershipMigration -RemovedGroup $RemovedGroup
         foreach ($change in $changes) {
@@ -340,20 +338,79 @@ AND
     }
 }
 
+function New-AvmTestRetiredBicepRegistryFederationChange {
+    param(
+        [Parameter(Mandatory)] [string] $ModuleAddress,
+        [Parameter(Mandatory)] [string] $IdentityName,
+        [Parameter(Mandatory)] [string] $IdentityId,
+        [string] $RepositoryId = '447791597',
+        [string] $RepositoryOwnerId = '6844498',
+        [switch] $Legacy
+    )
+
+    $name = if ($Legacy) { "$IdentityName-registry-avm-validation" } else { "$IdentityName-fic-r-avm-validation" }
+    $properties = @{
+        audiences = @('api://AzureADTokenExchange')
+        issuer = 'https://token.actions.githubusercontent.com'
+    }
+    if ($Legacy) {
+        $properties['subject'] = "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation"
+    }
+    else {
+        $properties['claimsMatchingExpression'] = @{
+            languageVersion = 1
+            value = Get-AvmBamiFederationExpression `
+                -SubjectPattern "repository_owner_id:${RepositoryOwnerId}:repository_id:${RepositoryId}:environment:avm-validation" `
+                -RepositoryId $RepositoryId -RepositoryOwnerId $RepositoryOwnerId
+        }
+    }
+    $address = if ($Legacy) {
+        "$ModuleAddress.azapi_resource.bicep_registry_federated_credential[0]"
+    }
+    else {
+        "$ModuleAddress.azapi_resource.federated_credentials[`"bicep-registry`"]"
+    }
+    return @{
+        address = $address
+        mode = 'managed'
+        type = 'azapi_resource'
+        provider_name = 'registry.terraform.io/azure/azapi'
+        change = @{
+            actions = @('delete')
+            after = $null
+            before = @{
+                type = if ($Legacy) {
+                    'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-07-31-preview'
+                }
+                else {
+                    'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2025-01-31-preview'
+                }
+                name = $name
+                parent_id = $IdentityId
+                id = "$IdentityId/federatedIdentityCredentials/$name"
+                body = @{ properties = $properties }
+            }
+        }
+    }
+}
+
 function New-AvmTestRepositorySyncPlan {
     param(
         [switch] $KnownClient,
-        [switch] $ValidationPending,
+        [switch] $RetireValidation,
         [switch] $OwnerMigration,
         [switch] $LegacyMembershipMigration,
         [switch] $NamingMigration,
         [string] $Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo',
         [string] $IdentityName = 'id-test-terraform-azurerm-avm-ptn-example-repo',
-        [string] $PreviousIdentityName = 'Azure-terraform-azurerm-avm-ptn-example-repo'
+        [string] $PreviousIdentityName = 'Azure-terraform-azurerm-avm-ptn-example-repo',
+        [string] $PublishingOnlyModuleId,
+        [string] $PublishingOnlyModulePath,
+        [string] $PublishingOnlyModuleName = 'Example'
     )
 
     $plan = New-AvmTestBamiPlan -ModuleAddress 'module.bami[0]' -KnownClient:$KnownClient `
-        -ValidationPending:$ValidationPending -OwnerMigration:$OwnerMigration `
+        -RetireValidation:$RetireValidation -OwnerMigration:$OwnerMigration `
         -LegacyMembershipMigration:$LegacyMembershipMigration -NamingMigration:$NamingMigration `
         -IdentityName $IdentityName -PreviousIdentityName $PreviousIdentityName
     $repositoryName = $Repository.Split('/')[1]
@@ -365,15 +422,38 @@ function New-AvmTestRepositorySyncPlan {
         values = @{
             id = $repositoryName; repo_id = 1234
             name = $repositoryName; full_name = $Repository
+            description = 'Terraform Azure Verified Pattern Module for Example'
+            homepage_url = 'https://registry.terraform.io/modules/Azure/avm-ptn-example-repo'
+            has_issues = $true
         }
+    }
+    if ($PublishingOnlyModulePath) {
+        $url = "https://github.com/Azure/avm/tree/main/$PublishingOnlyModulePath"
+        $moduleType = $PublishingOnlyModuleId.Split('-')[1]
+        $moduleTypeName = $moduleType -ceq 'res' ? 'Resource' : ($moduleType -ceq 'ptn' ? 'Pattern' : 'Utility')
+        $description = "Terraform Azure Verified $moduleTypeName Module for $PublishingOnlyModuleName"
+        if ($description.Length -gt 350) { $description = $description.Substring(0, 350) }
+        $description = $description.Trim()
+        $withSource = "$description Source: $url"
+        $github.values.description = $withSource.Length -le 350 ? $withSource : $description
+        $github.values.homepage_url = "https://registry.terraform.io/modules/Azure/$PublishingOnlyModuleId"
+        $github.values.has_issues = $false
     }
     $plan.planned_values.root_module.child_modules += @{
         address = 'module.github'
         resources = @($github)
     }
+    $before = $github.values.Clone()
+    $actions = @('no-op')
+    if ($PublishingOnlyModulePath) {
+        $url = "https://github.com/Azure/avm/tree/main/$PublishingOnlyModulePath"
+        $before.description = "Moved to $url. This repository only publishes releases to the Terraform Registry."
+        $before.homepage_url = $url
+        $actions = @('update')
+    }
     $plan.resource_changes += @{
         address = $github.address; mode = $github.mode; type = $github.type; provider_name = $github.provider_name
-        change = @{ actions = @('no-op'); before = $github.values.Clone(); after = $github.values; after_unknown = @{} }
+        change = @{ actions = $actions; before = $before; after = $github.values; after_unknown = @{} }
     }
     return $plan
 }
