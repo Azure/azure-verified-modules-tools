@@ -221,45 +221,89 @@ Describe 'Get-AvmTerraformUpgradeInjection' {
 }
 
 Describe 'Resolve-AvmTerraformUpgradeBaseline' {
-    It 'starts from the highest release by version that is not the checked-out commit: <Case>' -ForEach @(
-        @{ Case = 'unreleased commit'; Head = 'c00'; Expected = 'v0.10.0' }
-        @{ Case = 'commit of the newest release'; Head = 'c10'; Expected = 'v0.9.0' }
+    BeforeAll {
+        $script:git = (Get-Command -Name git -CommandType Application | Select-Object -First 1).Source
+        $script:origin = Join-Path $TestDrive 'origin'
+        $script:identity = @('-c', 'user.name=avm', '-c', 'user.email=avm@example.com', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false')
+        function script:Add-Release {
+            param([string] $Content, [string[]] $Annotated = @(), [string[]] $Lightweight = @())
+            foreach ($module in 'one', 'two') {
+                $directory = Join-Path $script:origin 'tf' 'res' 'x' $module
+                $null = New-Item -ItemType Directory -Path $directory -Force
+                Set-Content -LiteralPath (Join-Path $directory 'main.tf') -Value "# $module $Content"
+            }
+            & $script:git -C $script:origin add -A
+            & $script:git -C $script:origin @script:identity commit -q -m $Content
+            foreach ($tag in $Annotated) { & $script:git -C $script:origin @script:identity tag -a $tag -m $tag }
+            foreach ($tag in $Lightweight) { & $script:git -C $script:origin tag $tag }
+        }
+        function script:New-ShallowClone {
+            $clone = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            & $script:git clone -q --depth 1 --no-tags ([uri]::new($script:origin)).AbsoluteUri $clone
+            $clone
+        }
+        $null = New-Item -ItemType Directory -Path $script:origin
+        & $script:git -C $script:origin init -q -b main
+        Add-Release -Content 'first' -Annotated 'tf/res/x/one/0.9.0', 'v0.9.0'
+        Add-Release -Content 'second' -Annotated 'tf/res/x/one/0.10.0', 'v0.10.0' -Lightweight 'tf/res/x/two/1.0.0', 'tf/res/x/one/1.0.0-rc.1', 'latest'
+        Add-Release -Content 'unreleased'
+    }
+
+    It 'finds the newest release on origin from a shallow clone and fetches only that tag: <Case>' -ForEach @(
+        @{ Case = 'standalone repository'; Prefix = ''; Directory = '.'; Expected = 'v0.10.0'; File = 'tf/res/x/one/main.tf' }
+        @{ Case = 'monorepo module'; Prefix = 'tf/res/x/one/'; Directory = 'tf/res/x/one'; Expected = 'tf/res/x/one/0.10.0'; File = 'main.tf' }
     ) {
-        $result = InModuleScope 'Avm.Authoring' -Parameters @{ Head = $Head } {
-            param($Head)
-            Mock Invoke-AvmTerraformUpgradeGit {
-                [pscustomobject]@{ ExitCode = 0; StdOut = "v0.9.0|c09|`nv0.10.0|t10|c10`nv1.0.0-rc.1|c11|`nlatest|c12|`n"; StdErr = '' }
-            } -ParameterFilter { $Argument[0] -ceq 'for-each-ref' }
-            Mock Invoke-AvmTerraformUpgradeGit { [pscustomobject]@{ ExitCode = 0; StdOut = "$Head`n"; StdErr = '' } } -ParameterFilter { $Argument[0] -ceq 'rev-parse' }
-            Resolve-AvmTerraformUpgradeBaseline -Root 'module' -GitPath 'git'
+        $clone = New-ShallowClone
+        $export = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ Git = $script:git; Root = (Join-Path $clone $Directory); Prefix = $Prefix; Export = $export } {
+            param($Git, $Root, $Prefix, $Export)
+            $tag = Resolve-AvmTerraformUpgradeBaseline -Root $Root -GitPath $Git -TagPrefix $Prefix
+            Export-AvmTerraformUpgradeTree -Root $Root -GitPath $Git -Revision $tag -Destination $Export
+            $tag
         }
         $result | Should -BeExactly $Expected
+        @(& $script:git -C $clone tag --list) | Should -Be @($Expected)
+        & $script:git -C $clone rev-parse --is-shallow-repository | Should -BeExactly 'true'
+        Get-Content -LiteralPath (Join-Path $export $File) | Should -BeExactly '# one second'
     }
 
-    It 'fetches tags when none are local, and has no baseline for a module that was never released' {
-        $result = InModuleScope 'Avm.Authoring' {
-            Mock Invoke-AvmTerraformUpgradeGit { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
-            [pscustomobject]@{ Baseline = Resolve-AvmTerraformUpgradeBaseline -Root 'module' -GitPath 'git' }
-        }
-        $result.Baseline | Should -BeNullOrEmpty
-        InModuleScope 'Avm.Authoring' {
-            Should -Invoke Invoke-AvmTerraformUpgradeGit -Exactly 1 -ParameterFilter { $Network -and $Argument[0] -ceq 'fetch' -and $Argument -ccontains '--tags' }
+    It 'never upgrades a release commit from itself' {
+        $clone = New-ShallowClone
+        & $script:git -C $clone fetch -q --depth 1 origin 'refs/tags/tf/res/x/one/0.10.0'
+        & $script:git -C $clone checkout -q FETCH_HEAD
+        InModuleScope 'Avm.Authoring' -Parameters @{ Git = $script:git; Root = $clone } {
+            param($Git, $Root)
+            Resolve-AvmTerraformUpgradeBaseline -Root $Root -GitPath $Git -TagPrefix 'tf/res/x/one/' | Should -BeExactly 'tf/res/x/one/0.9.0'
         }
     }
 
-    It 'looks for a requested release on origin and rejects one that does not exist' {
-        {
-            InModuleScope 'Avm.Authoring' {
-                Mock Invoke-AvmTerraformUpgradeGit { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = '' } }
-                Resolve-AvmTerraformUpgradeBaseline -Root 'module' -GitPath 'git' -Requested 'v0.2.0'
-            }
-        } | Should -Throw "*Baseline release tag 'v0.2.0' does not exist locally or on origin*"
-        InModuleScope 'Avm.Authoring' {
-            Should -Invoke Invoke-AvmTerraformUpgradeGit -Exactly 1 -ParameterFilter { $Network -and $Argument -ccontains 'refs/tags/v0.2.0:refs/tags/v0.2.0' }
+    It 'has no baseline for a module that was never released' {
+        InModuleScope 'Avm.Authoring' -Parameters @{ Git = $script:git; Root = (New-ShallowClone) } {
+            param($Git, $Root)
+            Resolve-AvmTerraformUpgradeBaseline -Root $Root -GitPath $Git -TagPrefix 'tf/res/x/new/' | Should -BeNullOrEmpty
+        }
+    }
+
+    It 'uses a requested release and rejects one that does not exist' {
+        $clone = New-ShallowClone
+        InModuleScope 'Avm.Authoring' -Parameters @{ Git = $script:git; Root = $clone } {
+            param($Git, $Root)
+            Resolve-AvmTerraformUpgradeBaseline -Root $Root -GitPath $Git -TagPrefix 'tf/res/x/one/' -Requested 'v0.9.0' | Should -BeExactly 'tf/res/x/one/0.9.0'
+            Resolve-AvmTerraformUpgradeBaseline -Root $Root -GitPath $Git -Requested 'v0.9.0' | Should -BeExactly 'v0.9.0'
+            { Resolve-AvmTerraformUpgradeBaseline -Root $Root -GitPath $Git -TagPrefix 'tf/res/x/one/' -Requested '0.2.0' } |
+                Should -Throw "*Baseline release tag 'tf/res/x/one/0.2.0' does not exist locally or on origin*"
+        }
+    }
+
+    It 'fails instead of reporting no release when origin cannot be read' {
+        $clone = New-ShallowClone
+        & $script:git -C $clone remote set-url origin (Join-Path $TestDrive 'missing')
+        InModuleScope 'Avm.Authoring' -Parameters @{ Git = $script:git; Root = $clone } {
+            param($Git, $Root)
+            { Resolve-AvmTerraformUpgradeBaseline -Root $Root -GitPath $Git -TagPrefix 'tf/res/x/one/' } | Should -Throw '*Cannot list release tags*'
         }
     }
 }
-
 Describe 'Export-AvmUpgradeReport' {
     It 'redacts subscription IDs in the Markdown report and keeps them in the JSON report' {
         $result = InModuleScope 'Avm.Authoring' -Parameters @{ Directory = $TestDrive } {

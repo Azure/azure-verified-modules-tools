@@ -297,10 +297,13 @@ function Resolve-AvmTerraformUpgradeBaseline {
         Resolve the release tag an upgrade test starts from.
 
     .DESCRIPTION
-        A requested tag must exist, locally or on origin. Otherwise the
-        highest semantic-version release tag that does not point at the
+        A requested version must exist, locally or on origin. Otherwise the
+        highest semantic-version release that does not point at the
         checked-out commit is used, so a release commit never upgrades from
-        itself. Returns $null when the module has never been released.
+        itself. Origin's releases are listed when none are local, and only
+        the chosen tag is fetched, at depth 1 in a shallow clone. -TagPrefix
+        names one module's releases in a monorepo, '<module path>/'. Returns
+        $null when the module has never been released.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -311,36 +314,38 @@ function Resolve-AvmTerraformUpgradeBaseline {
         [Parameter(Mandatory)]
         [string] $GitPath,
 
-        [string] $Requested
+        [string] $Requested,
+
+        [string] $TagPrefix
     )
 
     Set-StrictMode -Version 3.0
     $ErrorActionPreference = 'Stop'
 
+    $repository = @{ Root = $Root; GitPath = $GitPath }
     if ($Requested) {
-        $verify = Invoke-AvmTerraformUpgradeGit -Root $Root -GitPath $GitPath -Argument @('rev-parse', '--verify', '--quiet', "refs/tags/$Requested^{commit}")
-        if ($verify.ExitCode -ne 0) {
-            $null = Invoke-AvmTerraformUpgradeGit -Root $Root -GitPath $GitPath -Network `
-                -Argument @('fetch', '--quiet', '--no-tags', 'origin', "refs/tags/${Requested}:refs/tags/$Requested")
-            $verify = Invoke-AvmTerraformUpgradeGit -Root $Root -GitPath $GitPath -Argument @('rev-parse', '--verify', '--quiet', "refs/tags/$Requested^{commit}")
-        }
-        if ($verify.ExitCode -ne 0) {
-            throw [AvmConfigurationException]::new("Baseline release tag '$Requested' does not exist locally or on origin.")
-        }
-        return $Requested
+        $name = if ($TagPrefix) { $TagPrefix + $Requested.TrimStart('v') } else { $Requested }
+    }
+    else {
+        $tags = @(Get-AvmTerraformUpgradeReleaseTag @repository -TagPrefix $TagPrefix)
+        if ($tags.Count -eq 0) { $tags = @(Get-AvmTerraformUpgradeReleaseTag @repository -TagPrefix $TagPrefix -Remote) }
+        $head = ([string](Invoke-AvmTerraformUpgradeGit @repository -Argument @('rev-parse', 'HEAD')).StdOut).Trim()
+        $latest = $tags | Where-Object { $_.Commit -cne $head } | Sort-Object -Property Version -Descending | Select-Object -First 1
+        if ($null -eq $latest) { return $null }
+        $name = $latest.Name
     }
 
-    $tags = @(Get-AvmTerraformUpgradeReleaseTag -Root $Root -GitPath $GitPath)
-    if ($tags.Count -eq 0) {
-        $null = Invoke-AvmTerraformUpgradeGit -Root $Root -GitPath $GitPath -Network -Argument @('fetch', '--quiet', '--tags', 'origin')
-        $tags = @(Get-AvmTerraformUpgradeReleaseTag -Root $Root -GitPath $GitPath)
+    $verify = @('rev-parse', '--verify', '--quiet', "refs/tags/$name^{commit}")
+    if ((Invoke-AvmTerraformUpgradeGit @repository -Argument $verify).ExitCode -ne 0) {
+        $shallow = ([string](Invoke-AvmTerraformUpgradeGit @repository -Argument @('rev-parse', '--is-shallow-repository')).StdOut).Trim() -ceq 'true'
+        $fetch = [string[]]@(@('fetch', '--quiet', '--no-tags') + @(if ($shallow) { '--depth=1' }) + @('origin', "refs/tags/${name}:refs/tags/$name"))
+        $null = Invoke-AvmTerraformUpgradeGit @repository -Network -Argument $fetch
+        if ((Invoke-AvmTerraformUpgradeGit @repository -Argument $verify).ExitCode -ne 0) {
+            throw [AvmConfigurationException]::new("Baseline release tag '$name' does not exist locally or on origin.")
+        }
     }
-    $head = ([string](Invoke-AvmTerraformUpgradeGit -Root $Root -GitPath $GitPath -Argument @('rev-parse', 'HEAD')).StdOut).Trim()
-    $latest = $tags | Where-Object { $_.Commit -cne $head } | Sort-Object -Property Version -Descending | Select-Object -First 1
-    if ($null -eq $latest) { return $null }
-    return $latest.Name
+    return $name
 }
-
 function Invoke-AvmTerraformUpgradeGit {
     <#
     .SYNOPSIS
@@ -362,30 +367,37 @@ function Invoke-AvmTerraformUpgradeGit {
 function Get-AvmTerraformUpgradeReleaseTag {
     <#
     .SYNOPSIS
-        List local semantic-version release tags with the commits they point at.
+        List semantic-version release tags with the commits they point at.
+
+    .DESCRIPTION
+        Reads the clone's tags, or origin's with -Remote. -TagPrefix selects
+        one module's releases in a monorepo.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory)] [string] $Root,
-        [Parameter(Mandatory)] [string] $GitPath
+        [Parameter(Mandatory)] [string] $GitPath,
+        [string] $TagPrefix,
+        [switch] $Remote
     )
 
-    $output = Invoke-AvmTerraformUpgradeGit -Root $Root -GitPath $GitPath -Argument @('for-each-ref', '--format=%(refname:strip=2)|%(objectname)|%(*objectname)', 'refs/tags')
+    $argument = if ($Remote) { @('ls-remote', '--tags', 'origin', "refs/tags/$TagPrefix*") }
+    else { @('for-each-ref', '--format=%(objectname) %(refname)%0a%(*objectname) %(refname)^{}', "refs/tags/$TagPrefix".TrimEnd('/')) }
+    $output = Invoke-AvmTerraformUpgradeGit -Root $Root -GitPath $GitPath -Argument $argument -Network:$Remote
     if ($output.ExitCode -ne 0) {
         throw [AvmConfigurationException]::new("Cannot list release tags in '$Root': $(([string]$output.StdErr).Trim())")
     }
+    $pattern = '^(?<commit>[0-9a-f]+)\s+refs/tags/(?<name>{0}v?(?<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)))(?<peeled>\^\{{\}})?$' -f [regex]::Escape($TagPrefix)
+    $tags = [ordered]@{}
     foreach ($line in ([string]$output.StdOut -split "`r?`n")) {
-        $parts = $line.Split('|')
-        if ($parts.Count -ne 3 -or $parts[0] -notmatch '^v?(?<major>0|[1-9][0-9]*)\.(?<minor>0|[1-9][0-9]*)\.(?<patch>0|[1-9][0-9]*)$') { continue }
-        [pscustomobject]@{
-            Name    = $parts[0]
-            Version = [version]::new([int]$Matches['major'], [int]$Matches['minor'], [int]$Matches['patch'])
-            Commit  = if ($parts[2]) { $parts[2] } else { $parts[1] }
-        }
+        if ($line -cnotmatch $pattern) { continue }
+        # An annotated tag is listed twice; the peeled line names the commit it points at.
+        if ($tags.Contains($Matches['name']) -and -not $Matches['peeled']) { continue }
+        $tags[$Matches['name']] = [pscustomobject]@{ Name = $Matches['name']; Version = [version]$Matches['version']; Commit = $Matches['commit'] }
     }
+    return $tags.Values
 }
-
 function Export-AvmTerraformUpgradeTree {
     <#
     .SYNOPSIS

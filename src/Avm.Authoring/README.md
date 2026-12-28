@@ -230,6 +230,10 @@ MaPoTF overrides and a `pre-upgrade.ps1` hook under `tests/upgrade/<example>/`,
 plus `day2/` and `replace/` MaPoTF directories for module-specific day-2
 changes and a forced replacement.
 
+It works in standalone module repositories and from a module directory in the
+`Azure/avm` monorepo, where a module's releases are its
+`<module path>/<version>` tags.
+
 A test subscription whose Azure Policy rejects release examples as written can
 adapt them with MaPoTF files in an environment directory, passed with
 `--environment-path` or `AVM_UPGRADE_TEST_ENVIRONMENT`. After an interrupted

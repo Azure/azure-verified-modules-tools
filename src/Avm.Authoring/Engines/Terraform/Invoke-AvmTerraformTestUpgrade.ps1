@@ -122,7 +122,8 @@ function Invoke-AvmTerraformTestUpgrade {
     }
     $mapotf = Resolve-AvmTool -Name 'mapotf' -ModuleRoot $Context.Root -AllowPathFallback:$AllowPathFallback
     $requested = if ($Baseline) { $Baseline } else { $configuration.Baseline }
-    $tag = Resolve-AvmTerraformUpgradeBaseline -Root $Context.Root -GitPath $git.Source -Requested $requested
+    $tagPrefix = if ($Context.Kind -ceq 'terraform-monorepo-module') { (Get-AvmTerraformMonorepoModule -Path $Context.Root).ModulePath + '/' } else { '' }
+    $tag = Resolve-AvmTerraformUpgradeBaseline -Root $Context.Root -GitPath $git.Source -Requested $requested -TagPrefix $tagPrefix
     if (-not $tag) {
         if ($List) { return '[]' }
         return & $skipped 'The module has no release to upgrade from.'
@@ -1110,7 +1111,7 @@ function Get-AvmTerraformUpgradeCandidateLabel {
     )
 
     $head = Invoke-AvmProcess -FilePath $GitPath -WorkingDirectory $Root -ArgumentList @('rev-parse', '--short', 'HEAD') -Label 'git rev-parse' -IgnoreExitCode
-    $status = Invoke-AvmProcess -FilePath $GitPath -WorkingDirectory $Root -ArgumentList @('status', '--porcelain') -Label 'git status' -IgnoreExitCode
+    $status = Invoke-AvmProcess -FilePath $GitPath -WorkingDirectory $Root -ArgumentList @('status', '--porcelain', '--', '.') -Label 'git status' -IgnoreExitCode
     $label = if ($head.ExitCode -eq 0) { ([string]$head.StdOut).Trim() } else { 'working tree' }
     if ($status.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace([string]$status.StdOut)) { $label += ' + local changes' }
     return $label
