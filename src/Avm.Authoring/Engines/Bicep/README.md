@@ -13,6 +13,8 @@ supply generated content; authored Notes live in an adjacent
 body into the sidecar before generating documentation. Use
 `avm docs -CheckDrift` to compare without writes; `-IncludeRenderedContent`
 returns generated text only in drift mode.
+Trailing directory separators in `-Path` do not become part of generated
+registry references or module symbols.
 
 The registry's existing generator and CI remain authoritative until the
 independent full-registry byte comparison matches every source-backed README
