@@ -289,10 +289,31 @@ Describe 'Resolve-AvmTerraformUpgradeBaseline' {
         Get-Content -LiteralPath (Join-Path $export $File) | Should -BeExactly '# one second'
     }
 
-    It 'never upgrades a release commit from itself' {
+    It 'prefers a newer release on origin to an older tag in the clone' {
         $clone = New-ShallowClone
-        & $script:git -C $clone fetch -q --depth 1 origin 'refs/tags/tf/res/x/one/0.10.0'
-        & $script:git -C $clone checkout -q FETCH_HEAD
+        & $script:git -C $clone fetch -q --depth 1 origin 'refs/tags/tf/res/x/one/0.9.0:refs/tags/tf/res/x/one/0.9.0'
+        InModuleScope 'Avm.Authoring' -Parameters @{ Git = $script:git; Root = $clone } {
+            param($Git, $Root)
+            Resolve-AvmTerraformUpgradeBaseline -Root $Root -GitPath $Git -TagPrefix 'tf/res/x/one/' | Should -BeExactly 'tf/res/x/one/0.10.0'
+        }
+    }
+
+    It 'warns and uses the clone''s own releases when origin cannot be read' {
+        $clone = New-ShallowClone
+        & $script:git -C $clone fetch -q --depth 1 origin 'refs/tags/tf/res/x/one/0.9.0:refs/tags/tf/res/x/one/0.9.0'
+        & $script:git -C $clone remote set-url origin (Join-Path $TestDrive 'missing')
+        Mock -ModuleName Avm.Authoring Write-AvmLog {}
+        InModuleScope 'Avm.Authoring' -Parameters @{ Git = $script:git; Root = $clone } {
+            param($Git, $Root)
+            Resolve-AvmTerraformUpgradeBaseline -Root $Root -GitPath $Git -TagPrefix 'tf/res/x/one/' | Should -BeExactly 'tf/res/x/one/0.9.0'
+        }
+        Should -Invoke Write-AvmLog -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter { $Level -eq 'Warning' -and $Message -like '*may be out of date*' }
+    }
+
+    It 'never upgrades a release commit from itself, even when it is the only release in the clone' {
+        $clone = New-ShallowClone
+        & $script:git -C $clone fetch -q --depth 1 origin 'refs/tags/tf/res/x/one/0.10.0:refs/tags/tf/res/x/one/0.10.0'
+        & $script:git -C $clone checkout -q 'tf/res/x/one/0.10.0'
         InModuleScope 'Avm.Authoring' -Parameters @{ Git = $script:git; Root = $clone } {
             param($Git, $Root)
             Resolve-AvmTerraformUpgradeBaseline -Root $Root -GitPath $Git -TagPrefix 'tf/res/x/one/' | Should -BeExactly 'tf/res/x/one/0.9.0'
@@ -326,6 +347,69 @@ Describe 'Resolve-AvmTerraformUpgradeBaseline' {
         }
     }
 }
+
+Describe 'Upgrade test workspace inside the module' {
+    BeforeEach {
+        $script:insideModule = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $script:insideWorkspace = Join-Path $script:insideModule '.upgrade'
+        foreach ($file in 'main.tf', 'modules/a/main.tf', 'modules/a/.terraform/x.tf', 'examples/default/main.tf', '.upgrade/t1/examples/default/main.tf', '.upgrade/release/main.tf') {
+            $path = Join-Path $script:insideModule $file
+            $null = New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force
+            Set-Content -LiteralPath $path -Value 'terraform {}'
+        }
+    }
+
+    It 'copies the module into the workspace without the workspace' {
+        $target = Join-Path $script:insideWorkspace 't1'
+        InModuleScope 'Avm.Authoring' -Parameters @{ Module = $script:insideModule; Workspace = $script:insideWorkspace; Target = $target } {
+            param($Module, $Workspace, $Target)
+            Copy-AvmTerraformUpgradeTree -Source $Module -Destination $Target -ExcludePath @((Join-Path $Module 'examples'), $Workspace)
+        }
+        $copied = Get-ChildItem -LiteralPath $target -Recurse -File -Force | ForEach-Object { [IO.Path]::GetRelativePath($target, $_.FullName).Replace('\', '/') }
+        @($copied | Sort-Object) | Should -Be @('examples/default/main.tf', 'main.tf', 'modules/a/main.tf')
+    }
+
+    It 'finishes even when the workspace is not recognized as the one inside the module' {
+        $target = Join-Path $script:insideWorkspace 't1'
+        InModuleScope 'Avm.Authoring' -Parameters @{ Module = $script:insideModule; Target = $target } {
+            param($Module, $Target)
+            Copy-AvmTerraformUpgradeTree -Source $Module -Destination $Target
+        }
+        Test-Path -LiteralPath (Join-Path $target 'main.tf') | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $target '.upgrade' 't1' '.upgrade') | Should -BeFalse
+    }
+
+    It 'does not count the workspace as a local change' {
+        $git = (Get-Command -Name git -CommandType Application | Select-Object -First 1).Source
+        & $git -C $script:insideModule init -q
+        & $git -C $script:insideModule add -- main.tf modules examples
+        & $git -C $script:insideModule -c user.name=avm -c user.email=avm@example.com -c commit.gpgsign=false commit -q -m 'module'
+        InModuleScope 'Avm.Authoring' -Parameters @{ Git = $git; Module = $script:insideModule; Workspace = $script:insideWorkspace } {
+            param($Git, $Module, $Workspace)
+            Get-AvmTerraformUpgradeCandidateLabel -Root $Module -GitPath $Git -Workspace $Workspace | Should -Not -Match 'local changes'
+            Set-Content -LiteralPath (Join-Path $Module 'main.tf') -Value '# edited'
+            Get-AvmTerraformUpgradeCandidateLabel -Root $Module -GitPath $Git -Workspace $Workspace | Should -Match 'local changes'
+        }
+    }
+}
+
+Describe 'Remove-AvmUpgradeLock' {
+    It 'removes every lock in the groups and counts them' {
+        Mock -ModuleName Avm.Authoring Invoke-AvmArmRequest {
+            $locks = if ($Url -like '*/rg-a/providers/Microsoft.Authorization/locks?*') { @(@{ id = '/subscriptions/s/resourceGroups/rg-a/providers/x/locks/one' }, @{ id = '/subscriptions/s/resourceGroups/rg-a/providers/x/locks/two' }) } else { @() }
+            [pscustomobject]@{ Status = 'ok'; Body = @{ value = $locks }; Error = $null }
+        }
+        $removed = InModuleScope 'Avm.Authoring' {
+            Remove-AvmUpgradeLock -ResourceGroupId '/subscriptions/s/resourceGroups/rg-a', '/subscriptions/s/resourceGroups/rg-b' `
+                -Cli ([pscustomobject]@{}) -Policy (Get-AvmTerraformUpgradePolicy) -Confirm:$false
+        }
+        $removed | Should -Be 2
+        foreach ($name in 'one', 'two') {
+            Should -Invoke Invoke-AvmArmRequest -ModuleName Avm.Authoring -Exactly 1 -ParameterFilter { $Method -eq 'delete' -and $Url -like "https://*/rg-a/providers/x/locks/${name}?api-version=*" }
+        }
+    }
+}
+
 Describe 'Export-AvmUpgradeReport' {
     It 'redacts subscription IDs in the Markdown report and keeps them in the JSON report' {
         $result = InModuleScope 'Avm.Authoring' -Parameters @{ Directory = $TestDrive } {

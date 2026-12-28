@@ -366,7 +366,9 @@ function Invoke-AvmTerraformUpgradeChange {
         module and is reported for review. AzAPI resources created at an
         address ending in -RetryAddressSuffix must retry -RetryError: the
         failure it guards against depends on timing, so its absence is
-        reported for review on every run.
+        reported for review on every run. A change that does not plan is
+        undone by putting -Configuration back, because it would break
+        destroy too.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -376,6 +378,7 @@ function Invoke-AvmTerraformUpgradeChange {
         [Parameter(Mandatory)] [string] $Directory,
         [Parameter(Mandatory)] [hashtable] $EnvVars,
         [Parameter(Mandatory)] [string] $CaseRoot,
+        [Parameter(Mandatory)] [hashtable] $Configuration,
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Policy,
         [Parameter(Mandatory)] [string] $Label,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.List[object]] $Findings,
@@ -393,12 +396,14 @@ function Invoke-AvmTerraformUpgradeChange {
 
     $init = Invoke-AvmTerraformUpgradeInit -TerraformPath $TerraformPath -Directory $Directory -EnvVars $EnvVars -Label "${Label}: terraform init ($Name)"
     if ($init.ExitCode -ne 0) {
+        Restore-AvmTerraformUpgradeConfiguration -Directory $Directory -Configuration $Configuration
         $Findings.Add((New-AvmUpgradeFinding -Rule "$Name-init-failed" -Severity 'fail' -Message (Get-AvmTerraformErrorExcerpt -Text ($init.StdOut + "`n" + $init.StdErr))))
         return 'init failed'
     }
     $planPath = Join-Path $CaseRoot "$Name.tfplan"
     $plan = Invoke-AvmTerraformUpgradePlan -TerraformPath $TerraformPath -Directory $Directory -EnvVars $EnvVars -PlanPath $planPath -Policy $Policy -Label "${Label}: terraform plan ($Name)"
     if ($plan.ExitCode -eq 1) {
+        Restore-AvmTerraformUpgradeConfiguration -Directory $Directory -Configuration $Configuration
         if (Test-AvmTerraformUpgradeSetupFailure -Text $plan.Text -SetupAddress $SetupAddress) {
             $Findings.Add((New-AvmUpgradeFinding -Rule "$Name-setup-failed" -Severity 'review' -Message ('The resources the test adds for the {0} change do not plan in this example: {1}' -f $Name, $plan.Error)))
             return 'not applied: the test''s own resources do not plan'
@@ -524,7 +529,10 @@ function Invoke-AvmTerraformUpgradeCleanup {
     .DESCRIPTION
         Reads every case-state.json in the workspace. Each case not yet
         destroyed is destroyed with Terraform using its recorded variables;
-        when that fails, its resource groups are deleted, locks first.
+        when that fails, its resource groups are deleted. Locks are removed
+        and the groups tagged with the run they came from first: a cancelled
+        CI job may stop before the destroy finishes, and whatever cleans up
+        after it has to find the groups and be able to delete them.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -533,6 +541,7 @@ function Invoke-AvmTerraformUpgradeCleanup {
         [Parameter(Mandatory)] [string] $TerraformPath,
         [Parameter(Mandatory)] [object] $Cli,
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Policy,
+        [Parameter(Mandatory)] [string] $ModulePath,
         [Parameter(Mandatory)] [datetime] $StartTime
     )
 
@@ -566,14 +575,18 @@ function Invoke-AvmTerraformUpgradeCleanup {
                     foreach ($resource in @(Get-AvmTerraformUpgradeState -TerraformPath $TerraformPath -Directory $directory -EnvVars $envVars -Label $label)) {
                         if ($resource.Id -and $resource.Id -match '^/subscriptions/[^/]+/resourceGroups/[^/]+$' -and -not $groups.Contains($resource.Id)) { $groups.Add($resource.Id) }
                     }
+                    $null = Remove-AvmUpgradeLock -ResourceGroupId $groups.ToArray() -Cli $Cli -Policy $Policy -Confirm:$false
+                    $cleanup = Invoke-AvmTerraformE2eCleanup -ToolPath $TerraformPath -WorkingDirectory $directory -Environment $envVars -Label $label `
+                        -ResourceTags (Get-AvmTestResourceGroupTag -ModulePath $ModulePath -TestName $state['Example'])
+                    foreach ($problem in $cleanup.TagErrors) { Write-AvmLog ('cleanup {0}: could not tag {1}' -f $label, $problem) -Level Warning }
+                    $destroy = $cleanup.DestroyResult
+                    $destroyed = $destroy.ExitCode -eq 0
+                    if (-not $destroyed) {
+                        $issues.Add((New-AvmE2eIssue -File $label -Severity 'warning' -Message ('terraform destroy failed: {0}' -f (Get-AvmTerraformErrorExcerpt -Text ($destroy.StdOut + "`n" + $destroy.StdErr)))))
+                    }
                 }
                 catch [AvmProcessException] {
-                    Write-AvmLog ('cleanup {0}: could not read state: {1}' -f $label, $_.Exception.Message) -Level Warning
-                }
-                $destroy = Invoke-AvmTerraformUpgradeDestroy -TerraformPath $TerraformPath -Directory $directory -EnvVars $envVars -Label $label
-                $destroyed = $destroy.ExitCode -eq 0
-                if (-not $destroyed) {
-                    $issues.Add((New-AvmE2eIssue -File $label -Severity 'warning' -Message ('terraform destroy failed: {0}' -f (Get-AvmTerraformErrorExcerpt -Text ($destroy.StdOut + "`n" + $destroy.StdErr)))))
+                    $issues.Add((New-AvmE2eIssue -File $label -Severity 'warning' -Message ('Terraform state could not be read: {0}' -f $_.Exception.Message)))
                 }
             }
             else {

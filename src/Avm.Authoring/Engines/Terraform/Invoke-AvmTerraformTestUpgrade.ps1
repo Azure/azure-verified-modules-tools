@@ -81,7 +81,7 @@ function Invoke-AvmTerraformTestUpgrade {
     $runStart = [datetime]::UtcNow
     $policy = Get-AvmTerraformUpgradePolicy
     $workspace = if ($WorkspacePath) {
-        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkspacePath)
+        [System.IO.Path]::TrimEndingDirectorySeparator($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkspacePath))
     }
     else {
         Join-Path (Get-AvmFolder -Kind Temp) ('avm-upgrade-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
@@ -93,7 +93,7 @@ function Invoke-AvmTerraformTestUpgrade {
         if (-not $PSCmdlet.ShouldProcess($workspace, 'Destroy resources left by an interrupted upgrade test')) { return }
         $cleanupTool = Resolve-AvmTool -Name 'terraform' -ModuleRoot $Context.Root -AllowPathFallback:$AllowPathFallback
         return Invoke-AvmTerraformUpgradeCleanup -Workspace $workspace -TerraformPath $cleanupTool.Path `
-            -Cli (Resolve-AvmAzureCli) -Policy $policy -StartTime $runStart
+            -Cli (Resolve-AvmAzureCli) -Policy $policy -ModulePath $Context.Root -StartTime $runStart
     }
     $configuration = Get-AvmUpgradeTestConfiguration -Root $Context.Root
     $skipped = {
@@ -174,7 +174,7 @@ function Invoke-AvmTerraformTestUpgrade {
     }
     $cli = Resolve-AvmAzureCli
     $principalId = Get-AvmAzurePrincipalObjectId -Cli $cli -Policy $policy
-    $candidateLabel = Get-AvmTerraformUpgradeCandidateLabel -Root $Context.Root -GitPath $git.Source
+    $candidateLabel = Get-AvmTerraformUpgradeCandidateLabel -Root $Context.Root -GitPath $git.Source -Workspace $workspace
 
     $fallbackAllowed = $Example.Count -eq 0 -and $configuration.Examples.Count -eq 0
     $queue = [System.Collections.Generic.Queue[object]]::new()
@@ -439,7 +439,7 @@ function Invoke-AvmTerraformUpgradeCase {
             foreach ($item in @(Get-ChildItem -LiteralPath $moduleDir -Force | Where-Object { $_.Name -cne 'examples' })) {
                 Remove-Item -LiteralPath $item.FullName -Recurse -Force -ProgressAction SilentlyContinue
             }
-            Copy-AvmTerraformUpgradeTree -Source $Context.Root -Destination $moduleDir -ExcludeTopLevel @('examples')
+            Copy-AvmTerraformUpgradeTree -Source $Context.Root -Destination $moduleDir -ExcludePath @((Join-Path $Context.Root 'examples'), $Workspace)
             $swapped = $true
             & $saveState 'upgraded'
             if ($callSite.Content) {
@@ -570,13 +570,9 @@ function Invoke-AvmTerraformUpgradeCase {
             }
             if ($generic -or $day2Files.Count -gt 0) {
                 $day2Result = Invoke-AvmTerraformUpgradeChange -Name 'day2' -TerraformPath $TerraformPath -Directory $exampleDir -EnvVars $envVars `
-                    -CaseRoot $caseRoot -Policy $Policy -Label $rel -Findings $findings -NoiseAddress $perpetual -KnownDestroyAddress $perpetualDestroy `
+                    -CaseRoot $caseRoot -Configuration $beforeDay2 -Policy $Policy -Label $rel -Findings $findings -NoiseAddress $perpetual -KnownDestroyAddress $perpetualDestroy `
                     -SetupAddress @('azapi_resource.' + $Policy['day2']['identityResourceName']) -AllowCreate `
                     -RetryAddressSuffix ('["{0}"]' -f $Policy['day2']['newPrincipalRoleAssignmentKey']) -RetryError $Policy['day2']['newPrincipalRetryError']
-                if (-not (Test-Path -LiteralPath (Join-Path $caseRoot 'day2.tfplan') -PathType Leaf)) {
-                    # Without a plan nothing was applied, and a change that does not plan would break destroy too.
-                    Restore-AvmTerraformUpgradeConfiguration -Directory $exampleDir -Configuration $beforeDay2
-                }
                 $day2After = Get-AvmArmSnapshot -Id $armIds -Cli $Cli -ApiVersionCache $apiVersions -Policy $Policy
                 $day2Comparison = @(Compare-AvmArmSnapshot -Baseline $after -Repeat $afterRepeat -After $day2After `
                         -VolatileProperty (@($Policy['arm']['volatileProperties']) + @($Policy['day2']['ignoredProperties'])) `
@@ -594,9 +590,11 @@ function Invoke-AvmTerraformUpgradeCase {
 
             $replaceFiles = [string[]]@(Get-ChildItem -LiteralPath (Join-Path $overrideDir 'replace') -Filter '*.mptf.hcl' -File -ErrorAction SilentlyContinue | ForEach-Object FullName)
             if ($replaceFiles.Count -gt 0) {
+                $beforeReplacement = Read-AvmTerraformUpgradeConfiguration -Directory $exampleDir
                 Invoke-AvmTerraformUpgradeTransform -MapotfPath $MapotfPath -Directory $exampleDir -ConfigFile $replaceFiles -Confirm:$false
                 $replaceResult = Invoke-AvmTerraformUpgradeChange -Name 'replacement' -TerraformPath $TerraformPath -Directory $exampleDir -EnvVars $envVars `
-                    -CaseRoot $caseRoot -Policy $Policy -Label $rel -Findings $findings -NoiseAddress $perpetual -KnownDestroyAddress $perpetualDestroy -AllowCreate -AllowReplace
+                    -CaseRoot $caseRoot -Configuration $beforeReplacement -Policy $Policy -Label $rel -Findings $findings -NoiseAddress $perpetual `
+                    -KnownDestroyAddress $perpetualDestroy -AllowCreate -AllowReplace
                 & $step 'Forced replacement' ('applied {0}/{1}/replace: {2}' -f $Policy['moduleOverrideDirectory'], $Example.Name, $replaceResult)
             }
         } while ($false)
@@ -1106,17 +1104,22 @@ function Get-AvmTerraformApplySummary {
 function Get-AvmTerraformUpgradeCandidateLabel {
     <#
     .SYNOPSIS
-        Describe the working tree under test: commit, plus local changes.
+        Describe the working tree under test: commit, plus local changes
+        outside the test's own workspace.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param(
         [Parameter(Mandatory)] [string] $Root,
-        [Parameter(Mandatory)] [string] $GitPath
+        [Parameter(Mandatory)] [string] $GitPath,
+        [Parameter(Mandatory)] [string] $Workspace
     )
 
     $head = Invoke-AvmProcess -FilePath $GitPath -WorkingDirectory $Root -ArgumentList @('rev-parse', '--short', 'HEAD') -Label 'git rev-parse' -IgnoreExitCode
-    $status = Invoke-AvmProcess -FilePath $GitPath -WorkingDirectory $Root -ArgumentList @('status', '--porcelain', '--', '.') -Label 'git status' -IgnoreExitCode
+    $paths = [string[]]@('.')
+    $relative = [System.IO.Path]::GetRelativePath($Root, $Workspace).Replace('\', '/')
+    if (-not [System.IO.Path]::IsPathRooted($relative) -and $relative -notmatch '\A\.\.?(/|\z)') { $paths += ":(exclude,literal)$relative" }
+    $status = Invoke-AvmProcess -FilePath $GitPath -WorkingDirectory $Root -ArgumentList (@('status', '--porcelain', '--') + $paths) -Label 'git status' -IgnoreExitCode
     $label = if ($head.ExitCode -eq 0) { ([string]$head.StdOut).Trim() } else { 'working tree' }
     if ($status.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace([string]$status.StdOut)) { $label += ' + local changes' }
     return $label
@@ -1162,6 +1165,35 @@ function Get-AvmAzurePrincipalObjectId {
     return $objectId.ToString()
 }
 
+function Remove-AvmUpgradeLock {
+    <#
+    .SYNOPSIS
+        Remove every management lock in resource groups an upgrade test
+        created, and return how many there were.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([int])]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $ResourceGroupId,
+        [Parameter(Mandatory)] [object] $Cli,
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Policy
+    )
+
+    $endpoint = $Policy['arm']['endpoint']
+    $api = $Policy['arm']['lockApiVersion']
+    $count = 0
+    foreach ($id in $ResourceGroupId) {
+        $locks = Invoke-AvmArmRequest -Cli $Cli -Method get -Url "$endpoint$id/providers/Microsoft.Authorization/locks?api-version=$api" -Policy $Policy
+        if ($locks.Status -cne 'ok' -or -not $locks.Body.Contains('value')) { continue }
+        foreach ($lock in $locks.Body['value']) {
+            if (-not $PSCmdlet.ShouldProcess($lock['id'], 'Remove management lock')) { continue }
+            $null = Invoke-AvmArmRequest -Cli $Cli -Method delete -Url "$endpoint$($lock['id'])?api-version=$api" -Policy $Policy
+            $count++
+        }
+    }
+    return $count
+}
+
 function Remove-AvmUpgradeResourceGroup {
     <#
     .SYNOPSIS
@@ -1188,13 +1220,7 @@ function Remove-AvmUpgradeResourceGroup {
         $name = $Matches['name']
         $subscription = $Matches['subscription']
         if (-not $PSCmdlet.ShouldProcess($id, 'Delete resource group left by a failed upgrade test destroy')) { continue }
-        $lockApi = $Policy['arm']['lockApiVersion']
-        $locks = Invoke-AvmArmRequest -Cli $Cli -Method get -Url ('{0}{1}/providers/Microsoft.Authorization/locks?api-version={2}' -f $Policy['arm']['endpoint'], $id, $lockApi) -Policy $Policy
-        $lockIds = [string[]]@(if ($locks.Status -ceq 'ok' -and $locks.Body.Contains('value')) { $locks.Body['value'] | ForEach-Object { [string]$_['id'] } })
-        foreach ($lockId in $lockIds) {
-            $null = Invoke-AvmArmRequest -Cli $Cli -Method delete -Url ('{0}{1}?api-version={2}' -f $Policy['arm']['endpoint'], $lockId, $lockApi) -Policy $Policy
-        }
-        if ($lockIds.Count -gt 0) { Start-Sleep -Seconds 30 }
+        if ((Remove-AvmUpgradeLock -ResourceGroupId $id -Cli $Cli -Policy $Policy -Confirm:$false) -gt 0) { Start-Sleep -Seconds 30 }
         $arguments = [string[]]@($Cli.ArgumentPrefix) + @('group', 'delete', '--name', $name, '--subscription', $subscription, '--yes', '--only-show-errors')
         $delete = Invoke-AvmProcess -FilePath $Cli.Path -ArgumentList $arguments -EnvVars $Cli.EnvVars -Label "az group delete $name" `
             -TimeoutSec $Policy['timeouts']['resourceGroupDeleteSeconds'] -IgnoreExitCode
