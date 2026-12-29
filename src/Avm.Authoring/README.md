@@ -30,6 +30,7 @@ An earlier name-reservation placeholder release exported a single function, `Get
 | `Public/Invoke-AvmPreCommit.ps1`                  | `avm pre-commit` -> validate metadata, then run the ecosystem's authoring chain.  |
 | `Public/Invoke-AvmTestE2e.ps1`                    | `avm test e2e` -> deploy selected examples, run assertions and clean up. |
 | `Public/Invoke-AvmTestCleanup.ps1`                | `avm test cleanup` -> resume Bicep cleanup from retained local state. |
+| `Public/Invoke-AvmTestUpgrade.ps1`                | `avm test upgrade` -> deploy the latest Terraform release, upgrade it to the working tree and report unexpected changes. |
 | `Public/Register-AvmFeature.ps1`                  | `avm register-features` -> register root-declared Azure features on an explicitly selected test subscription. |
 | `Public/Register-AvmProvider.ps1`                 | `avm register-providers` -> register exact-module required resource providers on an explicitly selected test subscription. |
 | `Public/Get-AvmAuthoringPlaceholder.ps1`          | Back-compat shim from the initial placeholder release.                             |
@@ -203,6 +204,51 @@ run-ownership tag. Terraform examples own their configuration, so tagging is
 performed from Terraform state before destroy rather than by injecting provider
 configuration or policy. A process terminated before any state is written
 cannot be tagged by that process.
+
+## Terraform upgrade tests
+
+E2E tests create resources from nothing, so the `moved`, `removed` and
+`import` blocks an upgrade relies on never run. `avm test upgrade` deploys
+examples from the latest release, replaces the module code with the working
+tree over the same state, and fails when the upgrade destroys, replaces or
+newly creates an Azure resource, when the upgrade cannot plan or apply, when
+the next plan still has changes, or when destroy fails. Azure properties are
+read before and after the upgrade, and changes are reported for review.
+Some problems the release already has do not fail the test: changes it makes on
+every plan, a missing role assignment retry, and a lock that can block destroy.
+
+The release examples that together set every interface, child collection and
+submodule are selected automatically; when one cannot be deployed, the release
+example sharing most of its features runs instead. A lock and role
+assignments are added when the release supports them, and
+`resource_group_name` becomes `parent_id` when the new module requires it.
+After the upgrade, a day-2 change adds a tag and assigns a role to an identity
+created in the same apply; it must apply cleanly too, and the report says which
+parts were skipped and why. Each example writes `upgrade-report.md`,
+`upgrade-report.json` and `case-state.json`. A module can adjust the test in
+`.avm/upgrade-test.json` (examples, baseline, injection, day-2 change, allowed
+exceptions with reasons, ignored or required properties, skip) and with
+MaPoTF overrides and a `pre-upgrade.ps1` hook under `tests/upgrade/<example>/`,
+plus `day2/` and `replace/` MaPoTF directories for module-specific day-2
+changes and a forced replacement.
+
+It works in standalone module repositories and from a module directory in the
+`Azure/avm` monorepo, where a module's releases are its
+`<module path>/<version>` tags.
+
+A test subscription whose Azure Policy rejects release examples as written can
+adapt them with MaPoTF files in an environment directory, passed with
+`--environment-path` or `AVM_UPGRADE_TEST_ENVIRONMENT`. After an interrupted
+run, `--cleanup` destroys what it left in Azure.
+
+```powershell
+avm test upgrade --list
+avm test upgrade --baseline v0.2.0 --example default --workspace-path ./.upgrade
+avm test upgrade --cleanup --workspace-path ./.upgrade
+```
+
+Terraform authenticates as in the e2e tier; Azure reads use the signed-in
+Azure CLI. See `Get-Help Invoke-AvmTestUpgrade -Full`.
 
 ## Module metadata
 
