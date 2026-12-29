@@ -366,7 +366,9 @@ function Invoke-AvmTerraformUpgradeChange {
         module and is reported for review. AzAPI resources created at an
         address ending in -RetryAddressSuffix must retry -RetryError: the
         failure it guards against depends on timing, so its absence is
-        reported for review on every run. A change that does not plan is
+        reported for review on every run. When that failure happens it fails
+        the test only if the role assignments of -Release, the resources the
+        release deployed, do retry the error. A change that does not plan is
         undone by putting -Configuration back, because it would break
         destroy too.
     #>
@@ -386,6 +388,7 @@ function Invoke-AvmTerraformUpgradeChange {
         [AllowEmptyCollection()] [string[]] $SetupAddress = @(),
         [string] $RetryAddressSuffix,
         [string] $RetryError,
+        [AllowEmptyCollection()] [object[]] $Release = @(),
         [switch] $AllowCreate,
         [switch] $AllowReplace
     )
@@ -410,20 +413,19 @@ function Invoke-AvmTerraformUpgradeChange {
         $Findings.Add((New-AvmUpgradeFinding -Rule "$Name-plan-failed" -Severity 'fail' -Message ('The change does not plan: {0}' -f $plan.Error)))
         return 'plan failed'
     }
+    $releaseGaps = [System.Collections.Generic.List[string]]::new()
     $knownDestroys = @($Noise | Where-Object { $_.Kind -cin @('delete', 'replace') } | ForEach-Object Address)
     foreach ($change in $plan.Summary.Changes) {
         if ($change.Telemetry -or -not $change.AzureResource) { continue }
-        if ($RetryAddressSuffix -and $RetryError -and $change.Kind -ceq 'create' -and $change.Type -like 'azapi_*' -and
-            $change.Address.EndsWith($RetryAddressSuffix, [System.StringComparison]::Ordinal)) {
-            $retried = $false
-            foreach ($pattern in $change.RetryPatterns) {
-                try { if ([regex]::IsMatch($RetryError, $pattern)) { $retried = $true; break } }
-                catch [System.ArgumentException] { Write-AvmLog ('{0}: ignoring invalid retry pattern {1}' -f $Label, $pattern) -Level Verbose }
+        if ($RetryAddressSuffix -and $RetryError -and $change.Kind -ceq 'create' -and
+            $change.Address.EndsWith($RetryAddressSuffix, [System.StringComparison]::Ordinal) -and
+            -not (Test-AvmTerraformUpgradeRetry -Change $change -RetryError $RetryError)) {
+            $message = 'This role assignment does not retry {0}. AzureRM retried it until a principal created in the same apply had replicated; without a retry the apply fails whenever replication is slow. Default retry in the module.' -f $RetryError
+            if (Test-AvmTerraformUpgradeReleaseGap -Release $Release -Address $change.Address -RetryError $RetryError) {
+                $releaseGaps.Add($change.Address)
+                $message += ' The release does not retry it either.'
             }
-            if (-not $retried) {
-                $Findings.Add((New-AvmUpgradeFinding -Rule "$Name-no-retry" -Severity 'review' -Address $change.Address -Message (
-                            'This role assignment does not retry {0}. AzureRM retried it until a principal created in the same apply had replicated; without a retry the apply fails whenever replication is slow. Default retry in the module.' -f $RetryError)))
-            }
+            $Findings.Add((New-AvmUpgradeFinding -Rule "$Name-no-retry" -Severity 'review' -Address $change.Address -Message $message))
         }
         $destroys = $change.Kind -cin @('delete', 'replace')
         if ($destroys -and $knownDestroys -ccontains $change.Address) { continue }
@@ -439,14 +441,66 @@ function Invoke-AvmTerraformUpgradeChange {
     if ($apply.ExitCode -ne 0) {
         $applyText = [string]$apply.StdOut + "`n" + [string]$apply.StdErr
         $setup = Test-AvmTerraformUpgradeSetupFailure -Text $applyText -SetupAddress $SetupAddress
-        $Findings.Add((New-AvmUpgradeFinding -Rule $(if ($setup) { "$Name-setup-failed" } else { "$Name-apply-failed" }) -Severity $(if ($setup) { 'review' } else { 'fail' }) `
-                    -Message ('The {0} apply failed{1}: {2}' -f $Name, $(if ($setup) { ' in resources the test adds' } else { '' }), (Get-AvmTerraformErrorExcerpt -Text $applyText))))
+        $inRelease = -not $setup -and $releaseGaps.Count -gt 0 -and $applyText.Contains($RetryError) -and
+        (Test-AvmTerraformUpgradeSetupFailure -Text $applyText -SetupAddress $releaseGaps.ToArray())
+        $cause = if ($setup) { ' in resources the test adds' } elseif ($inRelease) { ' on a problem the release already has' } else { '' }
+        $Findings.Add((New-AvmUpgradeFinding -Rule $(if ($setup) { "$Name-setup-failed" } else { "$Name-apply-failed" }) -Severity $(if ($cause) { 'review' } else { 'fail' }) `
+                    -Message ('The {0} apply failed{1}: {2}' -f $Name, $cause, (Get-AvmTerraformErrorExcerpt -Text $applyText))))
         return ('planned {0} to add, {1} to change, {2} to destroy; apply failed' -f $counts.add, $counts.change, $counts.destroy)
     }
     $next = Invoke-AvmTerraformUpgradePlan -TerraformPath $TerraformPath -Directory $Directory -EnvVars $EnvVars `
         -PlanPath (Join-Path $CaseRoot "$Name-next.tfplan") -Policy $Policy -Label "${Label}: terraform plan (after $Name)"
     $nextResult = Get-AvmTerraformUpgradeFollowUp -Plan $next -Noise $Noise -Rule "$Name-plan-changes" -Findings $Findings
     return ('{0}; next plan: {1}' -f (Get-AvmTerraformApplySummary -Text $apply.StdOut), $nextResult)
+}
+
+function Test-AvmTerraformUpgradeRetry {
+    <#
+    .SYNOPSIS
+        Test whether a role assignment retries an error. AzureRM always does.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [object] $Change,
+        [Parameter(Mandatory)] [string] $RetryError
+    )
+
+    if ($Change.Type -like 'azurerm_*') { return $true }
+    foreach ($pattern in $Change.RetryPatterns) {
+        try { if ([regex]::IsMatch($RetryError, $pattern)) { return $true } }
+        catch [System.ArgumentException] { Write-AvmLog ('{0}: ignoring invalid retry pattern {1}' -f $Change.Address, $pattern) -Level Verbose }
+    }
+    return $false
+}
+
+function Test-AvmTerraformUpgradeReleaseGap {
+    <#
+    .SYNOPSIS
+        Test whether the release's role assignments lack a retry too.
+
+    .DESCRIPTION
+        Looks at the role assignments the release deployed through the module
+        call that holds -Address. When it deployed none, the gap counts as new.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [AllowEmptyCollection()] [object[]] $Release = @(),
+        [Parameter(Mandatory)] [string] $Address,
+        [Parameter(Mandatory)] [string] $RetryError
+    )
+
+    $call = [regex]::Match($Address, '\Amodule\.[^.\[]+').Value
+    if (-not $call) { return $false }
+    $found = $false
+    foreach ($resource in $Release) {
+        if ($resource.Address -cnotmatch ('\A{0}[.\[]' -f [regex]::Escape($call)) -or -not $resource.BeforeId -or
+            (Get-AvmArmResourceType -Id $resource.BeforeId) -ine 'Microsoft.Authorization/roleAssignments') { continue }
+        if (Test-AvmTerraformUpgradeRetry -Change $resource -RetryError $RetryError) { return $false }
+        $found = $true
+    }
+    return $found
 }
 
 function Test-AvmTerraformUpgradeSetupFailure {
@@ -480,6 +534,49 @@ function Test-AvmTerraformUpgradeSetupFailure {
         $named = $false
         foreach ($form in $forms) { if ($block.Contains($form)) { $named = $true; break } }
         if (-not $named) { return $false }
+    }
+    return $true
+}
+
+function Test-AvmTerraformUpgradeReleaseLockGap {
+    <#
+    .SYNOPSIS
+        Test whether destroying the release could fail on a lock in the same way.
+
+    .DESCRIPTION
+        Terraform deletes a lock before a resource only when the lock depends
+        on it. True when every error in -Text is a delete that a lock blocked,
+        and no lock the release deployed depends on that kind of resource.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [AllowEmptyCollection()] [object[]] $Release = @(),
+        [AllowEmptyString()] [string] $Text,
+        [Parameter(Mandatory)] [string] $BlockedPattern
+    )
+
+    $types = @{}
+    $lockDependencies = [System.Collections.Generic.List[string]]::new()
+    $locked = $false
+    foreach ($resource in $Release) {
+        if (-not $resource.Id) { continue }
+        $type = [string](Get-AvmArmResourceType -Id $resource.Id)
+        if ($type -ieq 'Microsoft.Authorization/locks') {
+            $locked = $true
+            $lockDependencies.AddRange([string[]]$resource.DependsOn)
+        }
+        if (-not $types.ContainsKey($type)) { $types[$type] = [System.Collections.Generic.List[string]]::new() }
+        $types[$type].Add((Get-AvmTerraformConfigurationAddress -Address $resource.Address))
+    }
+    $errors = @([regex]::Split($Text, '(?m)^[\s\u2502\u2575\u2577|]*Error: ') | Select-Object -Skip 1)
+    if (-not $locked -or $errors.Count -eq 0) { return $false }
+    foreach ($message in $errors) {
+        $blocked = [regex]::Match($message, $BlockedPattern)
+        if (-not $blocked.Success) { return $false }
+        $type = [string](Get-AvmArmResourceType -Id $blocked.Groups['id'].Value)
+        if (-not $types.ContainsKey($type)) { return $false }
+        foreach ($address in $types[$type]) { if ($lockDependencies -ccontains $address) { return $false } }
     }
     return $true
 }

@@ -570,7 +570,8 @@ function Invoke-AvmTerraformUpgradeCase {
                 $day2Result = Invoke-AvmTerraformUpgradeChange -Name 'day2' -TerraformPath $TerraformPath -Directory $exampleDir -EnvVars $envVars `
                     -CaseRoot $caseRoot -Configuration $beforeDay2 -Policy $Policy -Label $rel -Findings $findings -Noise $perpetual `
                     -SetupAddress @('azapi_resource.' + $Policy['day2']['identityResourceName']) -AllowCreate `
-                    -RetryAddressSuffix ('["{0}"]' -f $Policy['day2']['newPrincipalRoleAssignmentKey']) -RetryError $Policy['day2']['newPrincipalRetryError']
+                    -RetryAddressSuffix ('["{0}"]' -f $Policy['day2']['newPrincipalRoleAssignmentKey']) -RetryError $Policy['day2']['newPrincipalRetryError'] `
+                    -Release $noise.Summary.Changes
                 $day2After = Get-AvmArmSnapshot -Id $armIds -Cli $Cli -ApiVersionCache $apiVersions -Policy $Policy
                 $day2Comparison = @(Compare-AvmArmSnapshot -Baseline $after -Repeat $afterRepeat -After $day2After `
                         -VolatileProperty (@($Policy['arm']['volatileProperties']) + @($Policy['day2']['ignoredProperties'])) `
@@ -617,8 +618,10 @@ function Invoke-AvmTerraformUpgradeCase {
                 & $saveState 'destroyed' $true
             }
             else {
-                $rule = if ($swapped) { 'fail' } else { 'review' }
-                & $finding 'destroy-failed' $rule ('terraform destroy failed: {0}' -f (Get-AvmTerraformErrorExcerpt -Text ($destroy.StdOut + "`n" + $destroy.StdErr)))
+                $destroyText = $destroy.StdOut + "`n" + $destroy.StdErr
+                $inRelease = $swapped -and (Test-AvmTerraformUpgradeReleaseLockGap -Release $baselineResources -Text $destroyText -BlockedPattern $Policy['arm']['lockedDeletePattern'])
+                $cause = if ($inRelease) { ' on a problem the release already has, a lock that is not deleted before what it blocks' } else { '' }
+                & $finding 'destroy-failed' $(if ($swapped -and -not $inRelease) { 'fail' } else { 'review' }) ('terraform destroy failed{0}: {1}' -f $cause, (Get-AvmTerraformErrorExcerpt -Text $destroyText))
                 if ($baselineResources.Count -eq 0) {
                     # A baseline that failed part-way never recorded its resources; read what state holds now.
                     try { $baselineResources = @(Get-AvmTerraformUpgradeState -TerraformPath $TerraformPath -Directory $exampleDir -EnvVars $envVars -Label $rel) }
@@ -1053,10 +1056,21 @@ function Test-AvmTerraformUpgradeNoise {
 
     if (@($Noise | Where-Object { $_.Address -ceq $Change.Address }).Count -gt 0) { return $true }
     if ($Change.Kind -cne 'update' -or @($Change.ChangedPaths).Count -eq 0) { return $false }
-    $instance = '\[(?:\d+|"(?:[^"\\]|\\.)*")\]\z'
-    $resource = $Change.Address -replace $instance, ''
-    $known = @($Noise | Where-Object { $_.Kind -ceq 'update' -and ($_.Address -replace $instance, '') -ceq $resource } | ForEach-Object ChangedPaths)
+    $resource = Get-AvmTerraformConfigurationAddress -Address $Change.Address
+    $known = @($Noise | Where-Object { $_.Kind -ceq 'update' -and (Get-AvmTerraformConfigurationAddress -Address $_.Address) -ceq $resource } | ForEach-Object ChangedPaths)
     return @($Change.ChangedPaths | Where-Object { $known -cnotcontains $_ }).Count -eq 0
+}
+
+function Get-AvmTerraformConfigurationAddress {
+    <#
+    .SYNOPSIS
+        Return a resource address without its count and for_each keys.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [string] $Address)
+
+    return $Address -replace '\[(?:\d+|"(?:[^"\\]|\\.)*")\]', ''
 }
 
 function Get-AvmTerraformUpgradeState {

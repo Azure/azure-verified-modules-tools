@@ -106,6 +106,7 @@
     "apiVersionAttempts": 3,
     "idPattern": "^/subscriptions/[0-9a-fA-F-]{36}(?:/[^|]*)?$",
     "notFoundPattern": "(?i)\\b(?:ResourceNotFound|ResourceGroupNotFound|NotFound|LockNotFound|RoleAssignmentNotFound)\\b",
+    "lockedDeletePattern": "The scope '(?<id>/[^']+)' cannot perform delete operation",
     "volatileProperties": [
       "etag",
       "systemData",

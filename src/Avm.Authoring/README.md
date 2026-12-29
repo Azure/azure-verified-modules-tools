@@ -214,6 +214,8 @@ tree over the same state, and fails when the upgrade destroys, replaces or
 newly creates an Azure resource, when the upgrade cannot plan or apply, when
 the next plan still has changes, or when destroy fails. Azure properties are
 read before and after the upgrade, and changes are reported for review.
+Some problems the release already has do not fail the test: changes it makes on
+every plan, a missing role assignment retry, and a lock that can block destroy.
 
 The release examples that together set every interface, child collection and
 submodule are selected automatically; when one cannot be deployed, the release
