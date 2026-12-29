@@ -26,7 +26,10 @@ function New-AvmBicepTestTemplate {
 
         [switch] $DeferResourceLocation,
 
-        [switch] $DeferTokens
+        [switch] $DeferTokens,
+
+        [AllowEmptyCollection()]
+        [System.Collections.IDictionary[]] $ResourceOverride = @()
     )
 
     Set-StrictMode -Version 3.0
@@ -42,7 +45,19 @@ function New-AvmBicepTestTemplate {
         throw [AvmProcessException]::new($message)
     }
 
-    $template = ConvertFrom-AvmStrictJson -Json ([string]$build.StdOut)
+    $compiled = [string]$build.StdOut
+    if ($ResourceOverride.Count -gt 0) {
+        $overridden = ConvertFrom-AvmStrictJson -Json $compiled
+        $changed = if ($overridden -is [System.Collections.IDictionary]) {
+            Set-AvmBicepTemplateResourceOverride -Template $overridden -ResourceOverride $ResourceOverride
+        }
+        else { 0 }
+        if ($changed -gt 0) {
+            $compiled = ConvertTo-Json -InputObject $overridden -Depth 100 -Compress -WarningAction Stop -ErrorAction Stop
+            Write-AvmLog -Level Info -Message "Applied environment resource overrides to $changed resource(s) in '$SourcePath'."
+        }
+    }
+    $template = ConvertFrom-AvmStrictJson -Json $compiled
     if ($template -isnot [System.Collections.IDictionary]) {
         throw [AvmConfigurationException]::new("Bicep test compilation did not return an ARM object: $SourcePath")
     }
@@ -69,7 +84,7 @@ function New-AvmBicepTestTemplate {
     else {
         $Tokens
     }
-    $content = [string]$build.StdOut
+    $content = $compiled
     if (-not $DeferTokens) {
         $content = Resolve-AvmBicepTestToken -Content $content `
             -SourcePath $SourcePath -Tokens $effectiveTokens -DeferResourceLocation:$DeferResourceLocation
@@ -109,7 +124,7 @@ function New-AvmBicepTestTemplate {
         Path               = $DestinationPath
         Scope              = $scope
         Template           = $template
-        CompiledContent    = [string]$build.StdOut
+        CompiledContent    = $compiled
         HasGroupDeployment = $hasGroupDeployment
     }
 }

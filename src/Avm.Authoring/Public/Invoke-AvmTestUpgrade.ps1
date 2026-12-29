@@ -5,10 +5,13 @@ function Invoke-AvmTestUpgrade {
         report anything the upgrade changes unexpectedly.
 
     .DESCRIPTION
-        Terraform only. End-to-end tests create resources from nothing, so
-        they never run the moved, removed and import blocks an upgrade relies
-        on. This test deploys the release a consumer already has, then
-        applies the module in the working tree over the same state.
+        End-to-end tests create resources from nothing, so they never exercise
+        what an upgrade changes. This test deploys the release a consumer
+        already has, then deploys the module in the working tree over it.
+        Terraform modules and Bicep registry modules are supported.
+
+        For Terraform, the upgrade applies over the same state, so it runs
+        the moved, removed and import blocks an upgrade relies on.
 
         The baseline is the newest semantic-version release that is not the
         checked-out commit, or -Baseline. In the Azure/avm monorepo, a
@@ -71,20 +74,40 @@ function Invoke-AvmTestUpgrade {
         same authentication as the e2e tier; Azure reads use the signed-in
         Azure CLI.
 
+        For Bicep, the baseline is the newest '<module path>/<version>' tag
+        that is not the checked-out commit. One release e2e test (max, else
+        waf-aligned, else defaults) is deployed with the release, then
+        deployed again from a copy where only the module files come from the
+        working tree. Both deployments share one run ID, so they use the same
+        names, location and newGuid() or utcNow() parameter values. Bicep
+        deploys incrementally, so resources the new version no longer deploys
+        stay in Azure; they are reported for review, as are property
+        changes. The test fails when the upgrade does not compile or deploy,
+        deletes a resource or creates one the release did not have, fails
+        the release's assertions, or when cleanup fails. Allow rules in
+        .avm/upgrade-test.json match resource IDs. bicep-environment.json in
+        the environment directory can set resource properties in every
+        compiled test template, for example regional isolation on
+        user-assigned identities where Azure Policy requires it. Only
+        subscription-scoped tests are supported; injection, day-2 changes and
+        replacement fallbacks are Terraform only. Deployments use the e2e
+        tier's Azure PowerShell and Azure CLI sign-in.
+
     .PARAMETER Path
         Module root to test. Defaults to the current directory.
 
     .PARAMETER Ecosystem
-        Module ecosystem. 'auto' detects it; only Terraform is supported.
+        Module ecosystem. 'auto' detects it; Terraform and Bicep are supported.
 
     .PARAMETER AllowPathFallback
         Use tools found on PATH when a managed tool is unavailable.
 
     .PARAMETER Example
-        Release examples to run instead of the automatic selection.
+        Release examples (Terraform) or e2e tests (Bicep) to run instead of
+        the automatic selection.
 
     .PARAMETER List
-        Print the selected release examples as a JSON array and stop.
+        Print the selected release examples or tests as a JSON array and stop.
 
     .PARAMETER Baseline
         Release version to upgrade from instead of the latest release.
@@ -95,19 +118,25 @@ function Invoke-AvmTestUpgrade {
         short: modules that Terraform clones with git fail on long paths.
 
     .PARAMETER EnvironmentPath
-        Directory of MaPoTF files that adapt release examples to the test
-        subscription before they deploy. Defaults to the
-        AVM_UPGRADE_TEST_ENVIRONMENT environment variable.
+        Directory that adapts release tests to the test subscription before
+        they deploy: MaPoTF files for Terraform, bicep-environment.json for
+        Bicep. Defaults to the AVM_UPGRADE_TEST_ENVIRONMENT environment
+        variable.
+
+    .PARAMETER Location
+        Bicep only. Azure region for both deployments. Defaults to a region
+        the e2e tier would choose.
 
     .PARAMETER KeepResources
         Leave the deployed resources and state in place after the test.
 
     .PARAMETER Cleanup
-        Destroy what an interrupted run left in Azure instead of testing.
+        Delete what an interrupted run left in Azure instead of testing.
         Needs -WorkspacePath set to that run's workspace.
 
     .PARAMETER MaxRetry
-        Retries for a release deployment that fails with a transient error.
+        Terraform only. Retries for a release deployment that fails with a
+        transient error.
 
     .PARAMETER SkipModuleVersionCheck
         Skip the advisory module-version check.
@@ -128,13 +157,17 @@ function Invoke-AvmTestUpgrade {
         avm test upgrade --cleanup --workspace-path ./.upgrade
 
     .EXAMPLE
+        avm test upgrade --example defaults --location westus2
+
+    .EXAMPLE
         Invoke-AvmTestUpgrade -Path . -KeepResources -WhatIf
 
     .OUTPUTS
-        With -List, a JSON array of example names. Otherwise an engine result
-        with Status ('pass', 'fail', 'inconclusive' or 'skipped'), Issues,
-        Baseline, Workspace, Reports and per-example Cases. With -Cleanup, a
-        result whose Status is 'fail' when resources may remain.
+        With -List, a JSON array of example or test names. Otherwise an
+        engine result with Status ('pass', 'fail', 'inconclusive' or
+        'skipped'), Issues, Baseline, Workspace, Reports and per-example
+        Cases. With -Cleanup, a result whose Status is 'fail' when resources
+        may remain.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType([pscustomobject], [string])]
@@ -159,6 +192,8 @@ function Invoke-AvmTestUpgrade {
 
         [string] $EnvironmentPath,
 
+        [string] $Location,
+
         [switch] $KeepResources,
 
         [switch] $Cleanup,
@@ -176,14 +211,37 @@ function Invoke-AvmTestUpgrade {
         Test-AvmModuleVersion -SkipModuleVersionCheck:$SkipModuleVersionCheck
     }
     $context = Get-AvmModuleContextInternal -Path $Path -Ecosystem $Ecosystem
-    if ($context.Ecosystem -cne 'terraform') {
-        throw [AvmConfigurationException]::new("Upgrade tests support Terraform modules only (got '$($context.Ecosystem)').")
+    if ($context.Ecosystem -cnotin @('terraform', 'bicep')) {
+        throw [AvmConfigurationException]::new("Upgrade tests support Terraform and Bicep modules only (got '$($context.Ecosystem)').")
     }
     if ($Cleanup -and ($List -or $KeepResources)) {
         throw [AvmConfigurationException]::new('-Cleanup cannot be combined with -List or -KeepResources.')
     }
     if ($Cleanup -and -not $WorkspacePath) {
         throw [AvmConfigurationException]::new('-Cleanup needs -WorkspacePath set to the interrupted run''s workspace.')
+    }
+    if ($context.Ecosystem -ceq 'bicep') {
+        if ($PSBoundParameters.ContainsKey('MaxRetry')) {
+            throw [AvmConfigurationException]::new('-MaxRetry applies to Terraform modules only.')
+        }
+        if ($List) {
+            return Invoke-AvmBicepTestUpgrade -Context $context -Example $Example -List -Baseline $Baseline -WorkspacePath $WorkspacePath
+        }
+        if ($Cleanup) {
+            if (-not $PSCmdlet.ShouldProcess($WorkspacePath, 'Delete resources left by an interrupted upgrade test')) {
+                return
+            }
+            return Invoke-AvmBicepTestUpgrade -Context $context -WorkspacePath $WorkspacePath -Cleanup -Confirm:$false
+        }
+        if (-not $PSCmdlet.ShouldProcess($context.Root, 'Deploy the latest release to Azure, upgrade it and delete it')) {
+            return
+        }
+        return Invoke-AvmBicepTestUpgrade -Context $context -AllowPathFallback:$AllowPathFallback -Example $Example `
+            -Baseline $Baseline -WorkspacePath $WorkspacePath -EnvironmentPath $EnvironmentPath -Location $Location `
+            -KeepResources:$KeepResources -Confirm:$false
+    }
+    if ($Location) {
+        throw [AvmConfigurationException]::new('-Location applies to Bicep modules only.')
     }
     if ($List) {
         return Invoke-AvmTerraformTestUpgrade -Context $context -AllowPathFallback:$AllowPathFallback -Example $Example `

@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "Use the canonical HTTP identifier so Test-Json resolves its bundled draft-07 meta-schema without a download.",
+  "$id": "https://raw.githubusercontent.com/Azure/azure-verified-modules-tools/main/src/Avm.Authoring/Resources/Schemas/v1/bicep-upgrade-environment.schema.json",
+  "title": "AVM Bicep upgrade test environment v1",
+  "description": "Resource properties a test subscription needs set in every compiled Bicep test template, for example to satisfy Azure Policy.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["resourceOverrides"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "resourceOverrides": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "reason"],
+        "anyOf": [
+          { "required": ["apiVersion"] },
+          { "required": ["properties"] }
+        ],
+        "properties": {
+          "type": {
+            "description": "Resource type, for example Microsoft.ManagedIdentity/userAssignedIdentities.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9]+(?:\\.[A-Za-z0-9]+)+(?:/[A-Za-z0-9]+)+$"
+          },
+          "apiVersion": {
+            "description": "API version every matching resource is deployed with.",
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-preview)?$"
+          },
+          "properties": {
+            "description": "Values set on the resource's properties object.",
+            "type": "object",
+            "minProperties": 1
+          },
+          "reason": {
+            "description": "Why the environment needs the override; shown in upgrade reports.",
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

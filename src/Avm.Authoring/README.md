@@ -30,7 +30,7 @@ An earlier name-reservation placeholder release exported a single function, `Get
 | `Public/Invoke-AvmPreCommit.ps1`                  | `avm pre-commit` -> validate metadata, then run the ecosystem's authoring chain.  |
 | `Public/Invoke-AvmTestE2e.ps1`                    | `avm test e2e` -> deploy selected examples, run assertions and clean up. |
 | `Public/Invoke-AvmTestCleanup.ps1`                | `avm test cleanup` -> resume Bicep cleanup from retained local state. |
-| `Public/Invoke-AvmTestUpgrade.ps1`                | `avm test upgrade` -> deploy the latest Terraform release, upgrade it to the working tree and report unexpected changes. |
+| `Public/Invoke-AvmTestUpgrade.ps1`                | `avm test upgrade` -> deploy the latest Terraform or Bicep release, upgrade it to the working tree and report unexpected changes. |
 | `Public/Register-AvmFeature.ps1`                  | `avm register-features` -> register root-declared Azure features on an explicitly selected test subscription. |
 | `Public/Register-AvmProvider.ps1`                 | `avm register-providers` -> register exact-module required resource providers on an explicitly selected test subscription. |
 | `Public/Get-AvmAuthoringPlaceholder.ps1`          | Back-compat shim from the initial placeholder release.                             |
@@ -253,6 +253,50 @@ Azure CLI. See `Get-Help Invoke-AvmTestUpgrade -Full`.
 In a Terraform module PR, the `PR: Run Upgrade Tests` label runs each selected
 example in its own CI job and posts the reports to the PR; see
 [Terraform PR test gates](../../repository-management/README.md#terraform-pr-test-gates).
+
+## Bicep upgrade tests
+
+Bicep keeps no state: an upgrade is the consumer deploying the same template
+again with the new module version, and anything the new version no longer
+deploys stays in Azure. In a registry module, `avm test upgrade` deploys one
+release e2e test (`max`, else `waf-aligned`, else `defaults`) with the
+release's module, then deploys the same test again with the working tree's
+module. Both deployments share one run ID, so they use the same names,
+location and `newGuid()` or `utcNow()` parameter values. The upgraded test is
+compiled first, so an interface break fails before anything is deployed.
+
+The test fails when the upgrade does not compile or deploy, deletes a resource
+or creates one the release did not have, fails the release's assertions, or
+when cleanup fails. Resources the new version no longer deploys and property
+changes are reported for review. `.avm/upgrade-test.json` works as for
+Terraform, with allowed exceptions matched against resource IDs. Only
+subscription-scoped tests are supported.
+
+A test subscription whose Azure Policy rejects the tests as written can set
+resource properties in every compiled test template with
+`bicep-environment.json` in the environment directory:
+
+```json
+{
+  "resourceOverrides": [
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2024-11-30",
+      "properties": { "isolationScope": "Regional" },
+      "reason": "Policy denies identities without regional isolation."
+    }
+  ]
+}
+```
+
+```powershell
+avm test upgrade --list
+avm test upgrade --baseline 0.5.3 --example defaults --location westus2
+avm test upgrade --cleanup --workspace-path ./.upgrade
+```
+
+Deployments use the e2e tier's Azure PowerShell and Azure CLI sign-in. The PR
+label runs Terraform upgrade tests only; run Bicep upgrade tests locally.
 
 ## Module metadata
 
