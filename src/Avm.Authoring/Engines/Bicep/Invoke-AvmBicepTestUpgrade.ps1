@@ -208,9 +208,9 @@ function Invoke-AvmBicepTestUpgrade {
     $issues = foreach ($case in $cases) {
         foreach ($finding in $case.Findings) {
             if ($finding.Severity -ceq 'info') { continue }
-            $location = if ($finding.ResourceId) { $finding.ResourceId + ': ' } else { '' }
+            $subject = if ($finding.ResourceId) { $finding.ResourceId + ': ' } else { '' }
             $severity = if ($finding.Severity -ceq 'fail') { 'error' } else { 'warning' }
-            New-AvmE2eIssue -File ('tests/e2e/{0}' -f $case.Example) -Severity $severity -Message ('[{0}] {1}{2}' -f $finding.Rule, $location, $finding.Message)
+            New-AvmE2eIssue -File ('tests/e2e/{0}' -f $case.Example) -Severity $severity -Message ('[{0}] {1}{2}' -f $finding.Rule, $subject, $finding.Message)
         }
         if (-not $KeepResources -and -not $case.Cleaned) {
             New-AvmE2eIssue -File ('tests/e2e/{0}' -f $case.Example) -Severity 'warning' `
@@ -311,7 +311,7 @@ function Invoke-AvmBicepUpgradeCase {
     }
     $common = @{
         Example              = @($Name)
-        RunId                = $runId
+        FixedRunId           = $runId
         SubscriptionId       = $SubscriptionId.ToString('D')
         TenantId             = $TenantId.ToString('D')
         Location             = $Location

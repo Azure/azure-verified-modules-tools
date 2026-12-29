@@ -59,14 +59,14 @@ Describe 'New-AvmBicepTestTemplate' {
     }
 }
 
-Describe 'Invoke-AvmBicepTestE2e -RunId' {
+Describe 'Invoke-AvmBicepTestE2e -FixedRunId' {
     It 'rejects a run ID that is not 32 lower-case hex characters' {
         {
             InModuleScope 'Avm.Authoring' {
                 Mock Get-AvmBicepTestCase { [pscustomobject]@{ RelativeDirectory = 'tests/e2e/max'; RelativePath = 'tests/e2e/max/main.test.bicep'; Ignored = $false } }
-                Invoke-AvmBicepTestE2e -Context ([pscustomobject]@{ Root = 'module'; Ecosystem = 'bicep' }) -RunId ('A' * 32) -Confirm:$false
+                Invoke-AvmBicepTestE2e -Context ([pscustomobject]@{ Root = 'module'; Ecosystem = 'bicep' }) -FixedRunId ('A' * 32) -Confirm:$false
             }
-        } | Should -Throw '*explicit -RunId*'
+        } | Should -Throw '*explicit -FixedRunId*'
     }
 
     It 'rejects a run ID shared by more than one case' {
@@ -76,9 +76,9 @@ Describe 'Invoke-AvmBicepTestE2e -RunId' {
                     [pscustomobject]@{ RelativeDirectory = 'tests/e2e/max'; RelativePath = 'tests/e2e/max/main.test.bicep'; Ignored = $false }
                     [pscustomobject]@{ RelativeDirectory = 'tests/e2e/defaults'; RelativePath = 'tests/e2e/defaults/main.test.bicep'; Ignored = $false }
                 }
-                Invoke-AvmBicepTestE2e -Context ([pscustomobject]@{ Root = 'module'; Ecosystem = 'bicep' }) -RunId ('a' * 32) -Confirm:$false
+                Invoke-AvmBicepTestE2e -Context ([pscustomobject]@{ Root = 'module'; Ecosystem = 'bicep' }) -FixedRunId ('a' * 32) -Confirm:$false
             }
-        } | Should -Throw '*explicit -RunId*'
+        } | Should -Throw '*explicit -FixedRunId*'
     }
 }
 
@@ -303,7 +303,7 @@ Describe 'Invoke-AvmBicepUpgradeCase' {
         Test-Path -LiteralPath (Join-Path $script:workspace 'max' 'upgrade-report.md') | Should -BeTrue
         InModuleScope 'Avm.Authoring' -Parameters @{ Deploys = $Deploys; Completes = $Completes } {
             param($Deploys, $Completes)
-            Should -Invoke Invoke-AvmBicepTestE2e -Exactly $Deploys -ParameterFilter { $Phase -ceq 'Deploy' -and $RunId -cmatch '^[0-9a-f]{32}$' -and $DeploymentRetryLimit -eq 1 }
+            Should -Invoke Invoke-AvmBicepTestE2e -Exactly $Deploys -ParameterFilter { $Phase -ceq 'Deploy' -and $FixedRunId -cmatch '^[0-9a-f]{32}$' -and $DeploymentRetryLimit -eq 1 }
             Should -Invoke Invoke-AvmBicepTestE2e -Exactly $Completes.Count -ParameterFilter { $Phase -ceq 'Complete' }
             foreach ($state in $Completes) {
                 Should -Invoke Invoke-AvmBicepTestE2e -Exactly 1 -ParameterFilter { $Phase -ceq 'Complete' -and $CleanupStatePath -like "*$state" }
