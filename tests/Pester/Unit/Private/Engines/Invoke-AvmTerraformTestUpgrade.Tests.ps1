@@ -210,7 +210,7 @@ Describe 'Get-AvmTerraformUpgradeInjection' {
             $variables = @{ lock = @{}; role_assignments = @{} }
             Get-AvmTerraformUpgradeInjection -RootCall @([pscustomobject]@{ Name = 'nsg'; Inputs = [ordered]@{ name = '"nsg"' } }) `
                 -ReleaseVariable $variables -CandidateVariable $variables -Policy (Get-AvmTerraformUpgradePolicy) `
-                -Configuration ([pscustomobject]@{ InjectLock = $true; InjectRoleAssignments = $true }) -SubscriptionId '10000000-0000-4000-8000-000000000001'
+                -Configuration ([pscustomobject]@{ InjectLock = $true; InjectRoleAssignments = $true }) -Environment @{ ARM_SUBSCRIPTION_ID = '10000000-0000-4000-8000-000000000001' }
         }
         $result.Content | Should -Match 'target_block_address = "module\.nsg"'
         $result.Content | Should -Match 'lock = \{\s+kind = "CanNotDelete"'
@@ -220,6 +220,22 @@ Describe 'Get-AvmTerraformUpgradeInjection' {
         ([regex]::Matches($result.Content, 'principal_id\s+= var\.avm_upgrade_test_principal_id')).Count | Should -Be 3
         $result.RoleCalls | Should -Be @('nsg')
         $result.PrincipalVariable | Should -BeExactly 'avm_upgrade_test_principal_id'
+    }
+
+    It 'takes the subscription from the process when the sign-in does not name it, as with OIDC' {
+        $previous = [Environment]::GetEnvironmentVariable('ARM_SUBSCRIPTION_ID')
+        try {
+            $env:ARM_SUBSCRIPTION_ID = '20000000-0000-4000-8000-000000000002'
+            $injection = InModuleScope 'Avm.Authoring' {
+                Get-AvmTerraformUpgradeInjection -RootCall @([pscustomobject]@{ Name = 'test'; Inputs = @{} }) -ReleaseVariable @{ role_assignments = @{} } `
+                    -CandidateVariable @{ role_assignments = @{} } -Configuration ([pscustomobject]@{ InjectLock = $true; InjectRoleAssignments = $true }) `
+                    -Policy (Get-AvmTerraformUpgradePolicy) -Environment @{ TF_IN_AUTOMATION = '1' }
+            }
+            $injection.Content | Should -Match '"/subscriptions/20000000-0000-4000-8000-000000000002/providers/Microsoft\.Authorization/roleDefinitions/'
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('ARM_SUBSCRIPTION_ID', ($null -eq $previous ? [NullString]::Value : $previous), 'Process')
+        }
     }
 
     It 'injects only what both versions take, the example leaves unset and the module allows: <Case>' -ForEach @(
@@ -233,7 +249,7 @@ Describe 'Get-AvmTerraformUpgradeInjection' {
             foreach ($name in $Release) { $releaseVariables[$name] = @{} }
             Get-AvmTerraformUpgradeInjection -RootCall @([pscustomobject]@{ Name = 'nsg'; Inputs = $Inputs }) `
                 -ReleaseVariable $releaseVariables -CandidateVariable @{ lock = @{}; role_assignments = @{} } -Policy (Get-AvmTerraformUpgradePolicy) `
-                -Configuration ([pscustomobject]@{ InjectLock = $true; InjectRoleAssignments = $Roles }) -SubscriptionId '10000000-0000-4000-8000-000000000001'
+                -Configuration ([pscustomobject]@{ InjectLock = $true; InjectRoleAssignments = $Roles }) -Environment @{ ARM_SUBSCRIPTION_ID = '10000000-0000-4000-8000-000000000001' }
         }
         [bool]($result.Content -match 'lock = \{') | Should -Be $Lock
         [bool]($result.Content -match 'role_assignments = \{') | Should -BeFalse
