@@ -363,7 +363,7 @@ function Invoke-AvmTerraformUpgradeCase {
             }
 
             $injection = Get-AvmTerraformUpgradeInjection -RootCall $rootCalls -ReleaseVariable $Selection.Variables `
-                -CandidateVariable $candidateVariables -Configuration $Configuration -Policy $Policy -SubscriptionId $envVars['ARM_SUBSCRIPTION_ID']
+                -CandidateVariable $candidateVariables -Configuration $Configuration -Policy $Policy -Environment $envVars
             if ($injection.Content) {
                 if ($injection.PrincipalVariable) {
                     [System.IO.File]::WriteAllText((Join-Path $exampleDir 'avm_upgrade_test.tf'),
@@ -685,7 +685,7 @@ function Get-AvmTerraformUpgradeInjection {
         [Parameter(Mandatory)] [System.Collections.IDictionary] $CandidateVariable,
         [Parameter(Mandatory)] [pscustomobject] $Configuration,
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Policy,
-        [string] $SubscriptionId
+        [Parameter(Mandatory)] [hashtable] $Environment
     )
 
     $inputs = $Policy['inputs']
@@ -696,10 +696,12 @@ function Get-AvmTerraformUpgradeInjection {
     $notes = [System.Collections.Generic.List[string]]::new()
     $roleCalls = [System.Collections.Generic.List[string]]::new()
     $roles = [System.Collections.Generic.List[object]]::new()
+    # Only an Azure CLI sign-in puts the subscription in -Environment; other sign-ins leave it in the process.
+    $subscriptionId = if ($Environment['ARM_SUBSCRIPTION_ID']) { [string]$Environment['ARM_SUBSCRIPTION_ID'] } else { [string]$env:ARM_SUBSCRIPTION_ID }
     foreach ($assignment in $injection['roleAssignments']) {
         $roles.Add([pscustomobject]@{
                 Key  = [string]$assignment['key']
-                Role = ([string]$assignment['roleDefinitionIdOrName']).Replace('{subscriptionId}', [string]$SubscriptionId)
+                Role = ([string]$assignment['roleDefinitionIdOrName']).Replace('{subscriptionId}', $subscriptionId)
             })
     }
     foreach ($call in $RootCall) {
