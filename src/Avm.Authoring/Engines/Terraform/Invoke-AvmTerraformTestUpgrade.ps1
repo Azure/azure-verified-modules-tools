@@ -318,8 +318,7 @@ function Invoke-AvmTerraformUpgradeCase {
     $swapped = $false
     $swappedInitialized = $false
     $upgradeApplied = $false
-    $perpetual = [string[]]@()
-    $perpetualDestroy = [string[]]@()
+    $perpetual = @()
     $baselineResources = @()
     $envVars = @{}
     $tfVars = [ordered]@{}
@@ -407,7 +406,6 @@ function Invoke-AvmTerraformUpgradeCase {
                 break
             }
             $noiseChanges = @($noise.Summary.Changes | Where-Object { -not $_.Telemetry -and $_.Kind -cne 'no-op' })
-            $noiseAddresses = [string[]]@($noiseChanges | ForEach-Object Address)
             & $step 'Noise floor' $(if ($noiseChanges.Count -eq 0) { 'No changes' } else { '{0} change(s) before upgrading: {1}' -f $noiseChanges.Count, (($noiseChanges | ForEach-Object { '{0} {1}' -f $_.Kind, $_.Address }) -join ', ') })
 
             $baselineResources = @(Get-AvmTerraformUpgradeState -TerraformPath $TerraformPath -Directory $exampleDir -EnvVars $envVars -Label $rel)
@@ -489,18 +487,18 @@ function Invoke-AvmTerraformUpgradeCase {
                 & $step 'Upgrade apply' (Get-AvmTerraformApplySummary -Text $upgradeApply.StdOut)
                 $second = Invoke-AvmTerraformUpgradePlan -TerraformPath $TerraformPath -Directory $exampleDir -EnvVars $envVars `
                     -PlanPath (Join-Path $caseRoot 'second.tfplan') -Policy $Policy -Label "${rel}: terraform plan (second)"
-                & $step 'Second plan' (Get-AvmTerraformUpgradeFollowUp -Plan $second -NoiseAddress $noiseAddresses -Rule 'second-plan-changes' -Findings $findings)
+                & $step 'Second plan' (Get-AvmTerraformUpgradeFollowUp -Plan $second -Noise $noiseChanges -Rule 'second-plan-changes' -Findings $findings)
                 if ($second.ExitCode -ne 1) {
                     # Day-2 plans see post-move addresses, so carry the noise floor through the upgrade's moves.
                     $moved = @{}
                     foreach ($move in $moves) { $moved[$move.From] = $move.To }
                     $secondChanges = @($second.Summary.Changes | Where-Object { -not $_.Telemetry -and $_.Kind -cne 'no-op' })
-                    $known = @($noiseChanges) + $secondChanges
-                    $perpetual = [string[]]@(foreach ($change in $known) { $change.Address; if ($moved.ContainsKey($change.Address)) { $moved[$change.Address] } })
-                    $perpetualDestroy = [string[]]@(
-                        foreach ($change in @($known | Where-Object { $_.Kind -cin @('replace', 'delete') })) {
-                            $change.Address
-                            if ($moved.ContainsKey($change.Address)) { $moved[$change.Address] }
+                    $perpetual = @(
+                        foreach ($change in @($noiseChanges) + $secondChanges) {
+                            $change
+                            if ($moved.ContainsKey($change.Address)) {
+                                [pscustomobject]@{ Address = $moved[$change.Address]; Kind = $change.Kind; ChangedPaths = $change.ChangedPaths }
+                            }
                         }
                     )
                 }
@@ -508,7 +506,7 @@ function Invoke-AvmTerraformUpgradeCase {
                     Invoke-AvmTerraformUpgradeTransform -MapotfPath $MapotfPath -Directory $exampleDir -Content $callSite.FlagRemoval -Confirm:$false
                     $flagOff = Invoke-AvmTerraformUpgradePlan -TerraformPath $TerraformPath -Directory $exampleDir -EnvVars $envVars `
                         -PlanPath (Join-Path $caseRoot 'flag-removed.tfplan') -Policy $Policy -Label "${rel}: terraform plan (flag removed)"
-                    & $step 'Flag removed' (Get-AvmTerraformUpgradeFollowUp -Plan $flagOff -NoiseAddress $noiseAddresses -Rule 'flag-removed-plan-changes' -Findings $findings)
+                    & $step 'Flag removed' (Get-AvmTerraformUpgradeFollowUp -Plan $flagOff -Noise $noiseChanges -Rule 'flag-removed-plan-changes' -Findings $findings)
                 }
             }
 
@@ -570,7 +568,7 @@ function Invoke-AvmTerraformUpgradeCase {
             }
             if ($generic -or $day2Files.Count -gt 0) {
                 $day2Result = Invoke-AvmTerraformUpgradeChange -Name 'day2' -TerraformPath $TerraformPath -Directory $exampleDir -EnvVars $envVars `
-                    -CaseRoot $caseRoot -Configuration $beforeDay2 -Policy $Policy -Label $rel -Findings $findings -NoiseAddress $perpetual -KnownDestroyAddress $perpetualDestroy `
+                    -CaseRoot $caseRoot -Configuration $beforeDay2 -Policy $Policy -Label $rel -Findings $findings -Noise $perpetual `
                     -SetupAddress @('azapi_resource.' + $Policy['day2']['identityResourceName']) -AllowCreate `
                     -RetryAddressSuffix ('["{0}"]' -f $Policy['day2']['newPrincipalRoleAssignmentKey']) -RetryError $Policy['day2']['newPrincipalRetryError']
                 $day2After = Get-AvmArmSnapshot -Id $armIds -Cli $Cli -ApiVersionCache $apiVersions -Policy $Policy
@@ -593,8 +591,7 @@ function Invoke-AvmTerraformUpgradeCase {
                 $beforeReplacement = Read-AvmTerraformUpgradeConfiguration -Directory $exampleDir
                 Invoke-AvmTerraformUpgradeTransform -MapotfPath $MapotfPath -Directory $exampleDir -ConfigFile $replaceFiles -Confirm:$false
                 $replaceResult = Invoke-AvmTerraformUpgradeChange -Name 'replacement' -TerraformPath $TerraformPath -Directory $exampleDir -EnvVars $envVars `
-                    -CaseRoot $caseRoot -Configuration $beforeReplacement -Policy $Policy -Label $rel -Findings $findings -NoiseAddress $perpetual `
-                    -KnownDestroyAddress $perpetualDestroy -AllowCreate -AllowReplace
+                    -CaseRoot $caseRoot -Configuration $beforeReplacement -Policy $Policy -Label $rel -Findings $findings -Noise $perpetual -AllowCreate -AllowReplace
                 & $step 'Forced replacement' ('applied {0}/{1}/replace: {2}' -f $Policy['moduleOverrideDirectory'], $Example.Name, $replaceResult)
             }
         } while ($false)
@@ -1011,12 +1008,13 @@ function Get-AvmTerraformUpgradeFollowUp {
     <#
     .SYNOPSIS
         Record a follow-up plan's unexpected changes and describe the result.
+        Changes known from an earlier plan (-Noise) are not unexpected.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param(
         [Parameter(Mandatory)] [pscustomobject] $Plan,
-        [AllowEmptyCollection()] [string[]] $NoiseAddress = @(),
+        [AllowEmptyCollection()] [object[]] $Noise = @(),
         [Parameter(Mandatory)] [string] $Rule,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.List[object]] $Findings
     )
@@ -1025,17 +1023,40 @@ function Get-AvmTerraformUpgradeFollowUp {
         $Findings.Add((New-AvmUpgradeFinding -Rule $Rule -Severity 'fail' -Message ('The plan failed: {0}' -f $Plan.Error)))
         return 'failed'
     }
-    $pending = [System.Collections.Generic.List[object]]::new()
-    foreach ($change in $Plan.Summary.Changes) {
-        if ($change.Telemetry -or $change.Kind -ceq 'no-op' -or $NoiseAddress -ccontains $change.Address) { continue }
-        $pending.Add($change)
-    }
+    $changes = @($Plan.Summary.Changes | Where-Object { -not $_.Telemetry -and $_.Kind -cne 'no-op' })
+    $pending = @(foreach ($change in $changes) { if (-not (Test-AvmTerraformUpgradeNoise -Change $change -Noise $Noise)) { $change } })
     foreach ($change in $pending) {
         $detail = if ($change.ChangedPaths.Count) { ': ' + ($change.ChangedPaths -join ', ') } else { '' }
         $Findings.Add((New-AvmUpgradeFinding -Rule $Rule -Severity 'fail' -Address $change.Address -Message ('Still plans to {0}{1}.' -f $change.Kind, $detail)))
     }
-    if ($pending.Count -eq 0) { return 'No changes' }
+    if ($changes.Count -eq 0) { return 'No changes' }
+    if ($pending.Count -eq 0) { return 'No new changes' }
     return '{0} unexpected change(s)' -f $pending.Count
+}
+
+function Test-AvmTerraformUpgradeNoise {
+    <#
+    .SYNOPSIS
+        Test whether an earlier plan already made a change.
+
+    .DESCRIPTION
+        True for any change at an address in -Noise, and for an update of
+        properties that -Noise already updates on another instance of the same
+        resource: a role assignment added later drifts as the others do.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [object] $Change,
+        [AllowEmptyCollection()] [object[]] $Noise = @()
+    )
+
+    if (@($Noise | Where-Object { $_.Address -ceq $Change.Address }).Count -gt 0) { return $true }
+    if ($Change.Kind -cne 'update' -or @($Change.ChangedPaths).Count -eq 0) { return $false }
+    $instance = '\[(?:\d+|"(?:[^"\\]|\\.)*")\]\z'
+    $resource = $Change.Address -replace $instance, ''
+    $known = @($Noise | Where-Object { $_.Kind -ceq 'update' -and ($_.Address -replace $instance, '') -ceq $resource } | ForEach-Object ChangedPaths)
+    return @($Change.ChangedPaths | Where-Object { $known -cnotcontains $_ }).Count -eq 0
 }
 
 function Get-AvmTerraformUpgradeState {

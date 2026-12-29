@@ -358,10 +358,10 @@ function Invoke-AvmTerraformUpgradeChange {
     .DESCRIPTION
         Used for the day-2 and forced-replacement steps. The plan fails the
         test when it destroys or replaces an Azure resource the step does not
-        allow, unless an earlier plan already reported that address doing so
-        (-KnownDestroyAddress), or when it creates one unless -AllowCreate is
-        set. The apply must succeed and the next plan must be clean, apart
-        from -NoiseAddress changes. When every error comes from resources the
+        allow, unless -Noise, the changes earlier plans made, already did so
+        at that address, or when it creates one unless -AllowCreate is set.
+        The apply must succeed and the next plan must be clean, apart from
+        changes in -Noise. When every error comes from resources the
         test itself added (-SetupAddress), the failure says nothing about the
         module and is reported for review. AzAPI resources created at an
         address ending in -RetryAddressSuffix must retry -RetryError: the
@@ -382,8 +382,7 @@ function Invoke-AvmTerraformUpgradeChange {
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Policy,
         [Parameter(Mandatory)] [string] $Label,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.List[object]] $Findings,
-        [AllowEmptyCollection()] [string[]] $NoiseAddress = @(),
-        [AllowEmptyCollection()] [string[]] $KnownDestroyAddress = @(),
+        [AllowEmptyCollection()] [object[]] $Noise = @(),
         [AllowEmptyCollection()] [string[]] $SetupAddress = @(),
         [string] $RetryAddressSuffix,
         [string] $RetryError,
@@ -411,6 +410,7 @@ function Invoke-AvmTerraformUpgradeChange {
         $Findings.Add((New-AvmUpgradeFinding -Rule "$Name-plan-failed" -Severity 'fail' -Message ('The change does not plan: {0}' -f $plan.Error)))
         return 'plan failed'
     }
+    $knownDestroys = @($Noise | Where-Object { $_.Kind -cin @('delete', 'replace') } | ForEach-Object Address)
     foreach ($change in $plan.Summary.Changes) {
         if ($change.Telemetry -or -not $change.AzureResource) { continue }
         if ($RetryAddressSuffix -and $RetryError -and $change.Kind -ceq 'create' -and $change.Type -like 'azapi_*' -and
@@ -426,7 +426,7 @@ function Invoke-AvmTerraformUpgradeChange {
             }
         }
         $destroys = $change.Kind -cin @('delete', 'replace')
-        if ($destroys -and $KnownDestroyAddress -ccontains $change.Address) { continue }
+        if ($destroys -and $knownDestroys -ccontains $change.Address) { continue }
         if (($destroys -and -not $AllowReplace) -or ($change.Kind -ceq 'create' -and -not $AllowCreate)) {
             $detail = if ($change.ReplacePaths.Count -gt 0) { ' (replace triggered by {0})' -f ($change.ReplacePaths -join ', ') } else { '' }
             $Findings.Add((New-AvmUpgradeFinding -Rule "$Name-$($change.Kind)" -Severity 'fail' -Address $change.Address -ResourceId $change.BeforeId `
@@ -445,7 +445,7 @@ function Invoke-AvmTerraformUpgradeChange {
     }
     $next = Invoke-AvmTerraformUpgradePlan -TerraformPath $TerraformPath -Directory $Directory -EnvVars $EnvVars `
         -PlanPath (Join-Path $CaseRoot "$Name-next.tfplan") -Policy $Policy -Label "${Label}: terraform plan (after $Name)"
-    $nextResult = Get-AvmTerraformUpgradeFollowUp -Plan $next -NoiseAddress $NoiseAddress -Rule "$Name-plan-changes" -Findings $Findings
+    $nextResult = Get-AvmTerraformUpgradeFollowUp -Plan $next -Noise $Noise -Rule "$Name-plan-changes" -Findings $Findings
     return ('{0}; next plan: {1}' -f (Get-AvmTerraformApplySummary -Text $apply.StdOut), $nextResult)
 }
 
