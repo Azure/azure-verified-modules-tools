@@ -4,20 +4,81 @@
 BeforeAll {
     Import-Module -FullyQualifiedName @{ ModuleName = 'powershell-yaml'; RequiredVersion = '0.4.12' }
     $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' '..')).Path
-    $workflow = ConvertFrom-Yaml (Get-Content -Raw (Join-Path $root '.github' 'workflows' 'authoring-bootstrap.yml'))
-    $script:validate = [scriptblock]::Create(($workflow.jobs.bootstrap.steps | Where-Object name -EQ 'Validate selection').run)
+    $action = ConvertFrom-Yaml (Get-Content -Raw (Join-Path $root '.github' 'actions' 'prepare-authoring' 'action.yml'))
+    $script:validate = [scriptblock]::Create(($action.runs.steps | Where-Object name -EQ 'Validate selection').run)
+    $script:resolveRepository = [string]($action.runs.steps |
+        Where-Object name -EQ 'Resolve repository commit').with.script
+    $bootstrap = ConvertFrom-Yaml (Get-Content -Raw (
+            Join-Path $root '.github' 'workflows' 'authoring-bootstrap.yml'))
+    $script:bootstrapInput = $bootstrap.on.workflow_call.inputs.requireReviewedRef
+    $script:bootstrapActionInput = [string]($bootstrap.jobs.bootstrap.steps |
+        Where-Object uses -Like '*prepare-authoring*').with.requireReviewedRef
+
+    function Invoke-AvmAuthoringRepositoryResolution {
+        param(
+            [string] $Ref = ('a' * 40),
+            [bool] $RequireReviewedRef,
+            [string] $MainSha = ('a' * 40),
+            [string] $MergeBase = ('a' * 40)
+        )
+
+        $prefix = @'
+const outputs = {};
+const core = {
+  info: () => {},
+  setOutput: (name, value) => { outputs[name] = value; }
+};
+const github = { rest: { repos: {
+  listTags: async () => [],
+  getCommit: async ({ ref }) => ({ data: { sha: ref } }),
+  getBranch: async () => ({ data: { commit: { sha: process.env.MAIN_SHA } } }),
+  compareCommits: async () => ({ data: { merge_base_commit: { sha: process.env.MERGE_BASE } } })
+} }, paginate: async (method, args) => method(args) };
+(async () => {
+  await (async () => {
+'@
+        $suffix = @'
+  })();
+console.log(JSON.stringify(outputs));
+})().catch(error => { console.error(error); process.exit(1); });
+'@
+        $path = Join-Path $TestDrive 'resolve-authoring.js'
+        Set-Content -LiteralPath $path -Value ($prefix + "`n" + $script:resolveRepository +
+            "`n" + $suffix) -Encoding utf8NoBOM
+        $previous = @{}
+        foreach ($name in @('AUTHORING_REF', 'REQUIRE_REVIEWED_REF', 'MAIN_SHA', 'MERGE_BASE')) {
+            $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        }
+        try {
+            $env:AUTHORING_REF = $Ref
+            $env:REQUIRE_REVIEWED_REF = $RequireReviewedRef.ToString().ToLowerInvariant()
+            $env:MAIN_SHA = $MainSha
+            $env:MERGE_BASE = $MergeBase
+            $stderr = Join-Path $TestDrive 'resolve-authoring.err'
+            $stdout = & (Get-Command node -CommandType Application).Source $path 2>$stderr
+            [pscustomobject]@{ ExitCode = $LASTEXITCODE; StdOut = ($stdout -join "`n") }
+        }
+        finally {
+            foreach ($name in $previous.Keys) {
+                $value = if ($null -eq $previous[$name]) {
+                    [NullString]::Value
+                }
+                else { $previous[$name] }
+                [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+            }
+        }
+    }
 }
 
 Describe 'Authoring bootstrap selection' {
     BeforeEach {
         $script:saved = @{}
-        foreach ($name in @('SOURCE', 'REF', 'LEGACY_VERSION', 'EVENT_NAME', 'AVM_OFFLINE')) {
+        foreach ($name in @('SOURCE', 'REF', 'LEGACY_VERSION', 'AVM_OFFLINE')) {
             $script:saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
             [Environment]::SetEnvironmentVariable($name, [NullString]::Value, 'Process')
         }
 
         $env:SOURCE = 'gallery'
-        $env:EVENT_NAME = 'workflow_dispatch'
     }
 
     AfterEach {
@@ -59,19 +120,44 @@ Describe 'Authoring bootstrap selection' {
         { & $script:validate } | Should -Not -Throw
     }
 
-    It 'keeps automatic events on Gallery without new overrides' {
-        $env:EVENT_NAME = 'pull_request'
-        { & $script:validate } | Should -Not -Throw
+    It 'keeps authoring selection independent on automatic events' {
         $env:SOURCE = 'repo'
-        { & $script:validate } | Should -Throw '*require manual dispatch*'
-        $env:SOURCE = 'gallery'
         $env:REF = '0.35.0'
-        { & $script:validate } | Should -Throw '*require manual dispatch*'
+        { & $script:validate } | Should -Not -Throw
     }
 
     It 'fails offline before bootstrap' {
         $env:AVM_OFFLINE = '1'
         { & $script:validate } | Should -Throw '*AVM_OFFLINE=1*'
+    }
+
+    It 'allows an arbitrary repository ref only when a reviewed ref is not required' {
+        $result = Invoke-AvmAuthoringRepositoryResolution `
+            -Ref ('a' * 40) -RequireReviewedRef $false `
+            -MainSha ('b' * 40) -MergeBase ('b' * 40)
+        $result.ExitCode | Should -Be 0
+        ($result.StdOut | ConvertFrom-Json).sha | Should -BeExactly ('a' * 40)
+    }
+
+    It 'allows a reviewed repository ref on the Tools main history' {
+        $result = Invoke-AvmAuthoringRepositoryResolution `
+            -Ref ('a' * 40) -RequireReviewedRef $true `
+            -MainSha ('b' * 40) -MergeBase ('a' * 40)
+        $result.ExitCode | Should -Be 0
+    }
+
+    It 'rejects a writing repository ref outside the Tools main history' {
+        $result = Invoke-AvmAuthoringRepositoryResolution `
+            -Ref ('a' * 40) -RequireReviewedRef $true `
+            -MainSha ('b' * 40) -MergeBase ('b' * 40)
+        $result.ExitCode | Should -Be 1
+    }
+
+    It 'passes reviewed-ref policy through the bootstrap workflow' {
+        $script:bootstrapInput.type | Should -BeExactly 'boolean'
+        $script:bootstrapInput.default | Should -BeFalse
+        $script:bootstrapActionInput |
+            Should -BeExactly '${{ inputs.requireReviewedRef }}'
     }
 }
 

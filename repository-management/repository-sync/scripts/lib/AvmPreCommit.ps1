@@ -206,7 +206,8 @@ function Invoke-AvmPreCommitForRepository {
         }
         $template = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..' '..' 'CODEOWNERS.template') -Raw -ErrorAction Stop
         $codeowners = ConvertTo-TerraformCodeowners -Organization $orgAndRepoName.Split('/')[0] `
-            -DefaultTeams $codeOwnersDefaultTeams -FileProtectionTeams $codeOwnersFileProtectionTeams -Template $template
+            -DefaultTeams $codeOwnersDefaultTeams -FileProtectionTeams $codeOwnersFileProtectionTeams `
+            -Template $template
         if (-not $planOnly -and [string]::IsNullOrWhiteSpace($candidateOutputDirectory)) {
             throw [System.InvalidOperationException]::new('Terraform apply requires candidate staging followed by successful candidate validation and publication.')
         }
@@ -255,4 +256,65 @@ function Invoke-AvmPreCommitForRepository {
         Write-Error "avm pre-commit failed for $orgAndRepoName. Administrative corrective action is required. $($_.Exception.Message)"
         throw
     }
+}
+
+function Invoke-AvmPolicySyncForRepository {
+    param(
+        [Parameter(Mandatory)] [string] $orgAndRepoName,
+        [Parameter(Mandatory)] [string] $defaultBranch,
+        [Parameter(Mandatory)] [hashtable] $migration,
+        [bool] $planOnly
+    )
+
+    if ($migration.Mode -cne 'publishing-only') {
+        throw [System.InvalidOperationException]::new(
+            "Repository policy sync requires publishing-only mode for '$orgAndRepoName'.")
+    }
+    if ([string]$migration.Repository -cne $orgAndRepoName) {
+        throw [System.InvalidOperationException]::new(
+            "Repository policy sync destination '$orgAndRepoName' does not match the trusted migration record.")
+    }
+    $baseSha = Get-RepositoryBranchHead -Repository $orgAndRepoName -Branch $defaultBranch
+    if ($baseSha -cnotmatch '\A[0-9a-f]{40}\z') {
+        throw [System.IO.InvalidDataException]::new("Could not verify the default branch for '$orgAndRepoName'.")
+    }
+    $policy = Get-AvmPublishingPolicy -Migration $migration
+    Invoke-RepositoryFileSync -Repository $orgAndRepoName -DefaultBranch $defaultBranch `
+        -PlanOnly:$planOnly -DirectCommit -ExpectedRepositoryId $migration.RepositoryId -ExpectedBaseSha $baseSha `
+        -GeneratedFiles $policy.GeneratedFiles -AllowedPaths @($policy.PolicyBlobs.Keys) `
+        -Title 'chore: sync shared AVM repository files [skip ci]' `
+        -CommitMessage 'chore: sync shared AVM repository files [skip ci]'
+}
+
+function Get-AvmPublishingPolicy {
+    param([Parameter(Mandatory)] [hashtable] $Migration)
+
+    $publishingFilesRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..' '..' 'publishing-files')).ProviderPath
+    $generated = @{}
+    $policyBlobs = @{}
+    foreach ($entry in $migration.PolicyFiles) {
+        $sourcePath = Join-Path $publishingFilesRoot ([string]$entry.source)
+        if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
+            throw [System.IO.InvalidDataException]::new(
+                "Publishing file '$($entry.source)' was not found for '$($Migration.Repository)'.")
+        }
+        $target = [string]$entry.target
+        $bytes = [System.IO.File]::ReadAllBytes($sourcePath)
+        $treeEntry = Invoke-RepositoryGit -WorkingDirectory $publishingFilesRoot -Arguments @(
+            'ls-tree', 'HEAD', '--', [string]$entry.source
+        )
+        if ($treeEntry -cnotmatch '^100(?:644|755) blob ([0-9a-f]{40})\t' -or
+            (Get-RepositoryGitBlobSha -Bytes $bytes) -cne $Matches[1]) {
+            throw [System.IO.InvalidDataException]::new(
+                "Publishing file '$($entry.source)' differs from the reviewed Tools checkout.")
+        }
+        $content = [System.Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+        if ($target -ceq 'CONTRIBUTING.md') {
+            $content = $content.Replace('{{modulePath}}', $Migration.ModulePath)
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($content)
+        }
+        $policyBlobs[$target] = Get-RepositoryGitBlobSha -Bytes $bytes
+        $generated[$target] = $content
+    }
+    return @{ GeneratedFiles = $generated; PolicyBlobs = $policyBlobs }
 }

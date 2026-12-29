@@ -112,10 +112,10 @@ Describe 'Public: Bicep workflow package APIs' -Tag Unit {
         $release.Parameters['PendingRelease'].SwitchParameter | Should -BeTrue
     }
 
-    It 'builds and revalidates package-only E2E context with empty CI maps' {
+    It 'builds and revalidates package-only E2E context with a published shared client and empty CI maps' {
         $subscription = '11111111-2222-4333-8444-555555555555'
         $tenant = '11111111-2222-4333-8444-666666666666'
-        $mapping = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006"}'
+        $mapping = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006","avm/res/mock/other":"10000000-0000-4000-8000-000000000006"}'
         $savedVariables = $env:AVM_CI_VARIABLES
         $savedSecrets = $env:AVM_CI_SECRETS
         $env:AVM_CI_VARIABLES = '{}'
@@ -147,6 +147,53 @@ Describe 'Public: Bicep workflow package APIs' -Tag Unit {
         finally {
             $env:AVM_CI_VARIABLES = $savedVariables
             $env:AVM_CI_SECRETS = $savedSecrets
+        }
+    }
+
+    It 'binds an Azure Local route to its reserved subscription and fixture lock' {
+        $subscription = '11111111-2222-4333-8444-555555555555'
+        $tenant = '11111111-2222-4333-8444-666666666666'
+        $mapping = '{"avm/res/mock/widget":"10000000-0000-4000-8000-000000000006"}'
+        $pool = ConvertTo-Json -InputObject @(
+            @{ id = $subscription; name = 'Azure Local'; tag = 'Azure Local' }
+        ) -Compress
+        $mapPath = Join-Path $script:root '.reserved-test-subscriptions.json'
+        $savedMap = Get-Content -LiteralPath $mapPath -Raw
+        try {
+            $reservations = @{}
+            $reservations[$script:modulePath] = 'Azure Local'
+            ConvertTo-Json -InputObject $reservations -Compress |
+                Set-Content -LiteralPath $mapPath -Encoding utf8NoBOM
+            Mock Get-AvmModuleContext -ModuleName Avm.Authoring { [pscustomobject]@{ Ecosystem = 'bicep' } }
+            Mock Get-AvmTool -ModuleName Avm.Authoring { [pscustomobject]@{ Status = 'installed'; Path = 'fixture-bicep' } }
+            Mock Invoke-AvmProcess -ModuleName Avm.Authoring {
+                [pscustomobject]@{ ExitCode = 0; StdOut = '{"resources":[]}'; StdErr = '' }
+            }
+            $testFile = [pscustomobject]@{
+                path = 'tests/e2e/defaults/main.test.bicep'; name = 'defaults'; e2eIgnore = $false
+            }
+            $matrix = @(Get-AvmBicepE2eDeploymentMatrix -Root $script:root -ModulePath $script:modulePath `
+                    -TestFiles @($testFile) -PoolJson $pool -ModuleClientIds $mapping -TenantId $tenant `
+                    -ExpectedSubscriptionTag 'Azure Local' -SkipModuleVersionCheck)
+            $context = Get-AvmBicepE2eTestContext -Root $script:root -ModulePath $script:modulePath `
+                -TestCase $matrix[0] -PoolJson $pool -ModuleClientIds $mapping -TenantId $tenant `
+                -ExpectedSubscriptionTag 'Azure Local' -SkipModuleVersionCheck
+
+            $expectedKey = [Convert]::ToHexString(
+                [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($subscription))
+            ).ToLowerInvariant()
+            $matrix[0].SubscriptionKey | Should -BeExactly $expectedKey
+            $matrix[0].EnvironmentConcurrencyGroup | Should -BeExactly "avm-hci-$expectedKey"
+            $context.EnvironmentConcurrencyGroup | Should -BeExactly "avm-hci-$expectedKey"
+            $context.RequireResourceIsolation | Should -BeFalse
+            {
+                Get-AvmBicepE2eDeploymentMatrix -Root $script:root -ModulePath $script:modulePath `
+                    -TestFiles @($testFile) -PoolJson $pool -ModuleClientIds $mapping -TenantId $tenant `
+                    -ExpectedSubscriptionTag 'General' -SkipModuleVersionCheck
+            } | Should -Throw '*protected whole-lifecycle locking*'
+        }
+        finally {
+            Set-Content -LiteralPath $mapPath -Value $savedMap -Encoding utf8NoBOM -NoNewline
         }
     }
 

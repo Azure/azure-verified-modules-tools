@@ -47,7 +47,7 @@ function Get-AvmVerbRegistry {
         [pscustomobject]@{
             Path    = [string[]]@('init')
             Cmdlet  = 'Initialize-AvmModule'
-            Summary = 'Initialize a local Bicep module, or create and set up a Terraform module repository (resumable).'
+            Summary = 'Initialize a local Bicep module, or an existing Terraform module repository (resumable).'
         }
         [pscustomobject]@{
             Path    = [string[]]@('release-branch')
@@ -133,6 +133,11 @@ function Get-AvmVerbRegistry {
             Path    = [string[]]@('register-features')
             Cmdlet  = 'Register-AvmFeature'
             Summary = 'Ensure required Azure features are registered in a selected test subscription.'
+        }
+        [pscustomobject]@{
+            Path    = [string[]]@('register-providers')
+            Cmdlet  = 'Register-AvmProvider'
+            Summary = 'Ensure required Azure resource providers are registered in a selected test subscription.'
         }
         [pscustomobject]@{
             Path    = [string[]]@('docs')

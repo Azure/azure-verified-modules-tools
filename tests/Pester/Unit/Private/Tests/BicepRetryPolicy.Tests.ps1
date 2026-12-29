@@ -44,7 +44,8 @@ Describe 'Bicep retry policy validation and generic matching' {
         @{ Invalid = 'invalid propagation status' }, @{ Invalid = 'invalid propagation code' }
         @{ Invalid = 'missing authorization category' }, @{ Invalid = 'invalid nested category' }
         @{ Invalid = 'invalid nested pattern' }, @{ Invalid = 'unanchored nested pattern' }
-        @{ Invalid = 'nested pattern without name' }
+        @{ Invalid = 'nested pattern without name' }, @{ Invalid = 'missing in-place delays' }
+        @{ Invalid = 'empty in-place delays' }, @{ Invalid = 'unbounded in-place delay' }
     ) {
         InModuleScope Avm.Authoring -Parameters @{ Invalid = $Invalid } {
             param($Invalid)
@@ -83,6 +84,9 @@ Describe 'Bicep retry policy validation and generic matching' {
                 'invalid nested pattern' { $policy['nestedRead']['messagePattern'] = '[' }
                 'unanchored nested pattern' { $policy['nestedRead']['messagePattern'] = '(?<name>.+)' }
                 'nested pattern without name' { $policy['nestedRead']['messagePattern'] = '\A.+\z' }
+                'missing in-place delays' { $policy['modes']['InPlace'].Remove('delaySeconds') }
+                'empty in-place delays' { $policy['modes']['InPlace']['delaySeconds'] = @() }
+                'unbounded in-place delay' { $policy['modes']['InPlace']['delaySeconds'] = @(60, 301) }
                 'case-duplicate field' {
                     $copy = [Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
                     foreach ($key in $policy.psbase.Keys) { $copy.Add($key, $policy[$key]) }
@@ -113,6 +117,42 @@ Describe 'Bicep retry policy validation and generic matching' {
             Test-AvmBicepRetryErrorNode -Node $node -Policy $policy | Should -BeFalse
             $node = @{ code = 'AllocationFailed'; message = 'Insufficient capacity in the region.' }
             Test-AvmBicepRetryErrorNode -Node $node -Policy $policy | Should -BeFalse
+        }
+    }
+
+    It 'classifies only complete APIM transition evidence as transient' {
+        InModuleScope Avm.Authoring {
+            $subscriptionId = '11111111-1111-1111-1111-111111111111'
+            $target = "/subscriptions/$subscriptionId/resourceGroups/retry-fixture/providers/Microsoft.ApiManagement/service/apim-fixture"
+            $newEvidence = {
+                @{
+                    code    = 'DeploymentFailed'
+                    target  = "/subscriptions/$subscriptionId/providers/Microsoft.Resources/deployments/root"
+                    details = @(@{
+                            code    = 'ServiceLocked'
+                            message = 'The API Service apim-fixture is transitioning at this time. Please try the request again later.'
+                        })
+                }
+            }
+            foreach ($targetKind in @('absent', 'APIM')) {
+                $node = & $newEvidence
+                if ($targetKind -eq 'APIM') { $node.details[0].target = $target }
+                Test-AvmBicepRetryErrorNode -Node $node -RetryKind Transient -SubscriptionId $subscriptionId | Should -BeTrue
+                Test-AvmBicepRetryErrorNode -Node $node -RetryKind Regional -SubscriptionId $subscriptionId | Should -BeFalse
+            }
+            foreach ($change in @('wrong code', 'generic lock', 'trailing error', 'unrelated target', 'wrong subscription', 'mixed failure', 'inner failure')) {
+                $node = & $newEvidence
+                switch ($change) {
+                    'wrong code' { $node.details[0].code = 'Conflict' }
+                    'generic lock' { $node.details[0].message = 'Please try the request again later.' }
+                    'trailing error' { $node.details[0].message += ' Invalid configuration.' }
+                    'unrelated target' { $node.details[0].target = $target.Replace('Microsoft.ApiManagement/service', 'Microsoft.Storage/storageAccounts') }
+                    'wrong subscription' { $node.details[0].target = $target.Replace($subscriptionId, '22222222-2222-2222-2222-222222222222') }
+                    'mixed failure' { $node.details += @{ code = 'BadRequest'; message = 'Invalid configuration.' } }
+                    'inner failure' { $node.details[0].innererror = @{ code = 'BadRequest'; message = 'Invalid configuration.' } }
+                }
+                Test-AvmBicepRetryErrorNode -Node $node -RetryKind Transient -SubscriptionId $subscriptionId | Should -BeFalse
+            }
         }
     }
 

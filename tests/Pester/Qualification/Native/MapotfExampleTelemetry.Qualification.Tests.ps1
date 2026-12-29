@@ -48,7 +48,7 @@ BeforeAll {
         }
 
         function Invoke-TelemetryProfiles {
-            param([string] $Root, [string[]] $Profile = @('example', 'provider-cleanup', 'common'))
+            param([string] $Root, [string[]] $Profile = @('example', 'common'))
 
             $arguments = @('transform', '--tf-dir', $Root)
             foreach ($name in $Profile) {

@@ -4,6 +4,7 @@
 param(
     [Parameter(Mandatory)][string] $DocumentationRoot,
     [Parameter(Mandatory)][string] $BicepRoot,
+    [Parameter(Mandatory)][string] $TerraformMonorepoRoot,
     [Parameter(Mandatory)][string] $SnapshotPath,
     [string] $ConfigurationPath = (Join-Path $PSScriptRoot '..' 'config.json')
 )
@@ -56,12 +57,8 @@ try {
         $revision = Invoke-AvmCatalogProcess -FilePath $git -ArgumentList @('rev-parse', 'HEAD') -WorkingDirectory $inputRepository.Path
         $revisions.Add([ordered]@{ repository = $inputRepository.Name; commit = $revision.StdOut.Trim(); status = 'collected' })
     }
-    $repositories = Get-AvmCatalogTerraformRepositories -GitHubToken $token -LegacyPath $legacy -Configuration $configuration
-    Write-AvmCatalogProgress ("Discovered {0} Terraform module repositories." -f $repositories.Count)
-    $sources = Save-AvmCatalogTerraformSourceSet -GitHubToken $token -Confirm:$false -Target @(foreach ($repository in $repositories) {
-            @{ Repository = $repository; Destination = (Join-Path $terraform $repository.Substring('Azure/'.Length)) }
-        })
-    foreach ($result in $sources) {
+    foreach ($result in (Save-AvmCatalogTerraformSnapshotSources -MonorepoRoot $TerraformMonorepoRoot `
+            -Destination $terraform -LegacyPath $legacy -Configuration $configuration -GitHubToken $token -Git $git)) {
         $revisions.Add($result)
     }
     Write-AvmCatalogProgress 'Building the local catalog inventory.'

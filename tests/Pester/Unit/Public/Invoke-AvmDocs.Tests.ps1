@@ -76,13 +76,36 @@ Describe 'Invoke-AvmDocs' {
                 }
             }
             $script:capturedFile = $null
+            $script:capturedOverride = $false
             Mock Invoke-AvmTerraformDocs {
-                param($Context, $AllowPathFallback, $OutputFile)
+                param($Context, $AllowPathFallback, $OutputFile, $OverrideOutputFile)
                 $script:capturedFile = $OutputFile
+                $script:capturedOverride = [bool]$OverrideOutputFile
                 [pscustomobject]@{ Engine = 'terraform'; Status = 'pass'; FilesProcessed = 1; Changed = @() }
             }
             Invoke-AvmDocs -Path $D -OutputFile 'docs/MODULE.md' | Out-Null
             $script:capturedFile | Should -Be 'docs/MODULE.md'
+            $script:capturedOverride | Should -BeTrue
+        }
+    }
+
+    It 'preserves a configured output when -OutputFile is not supplied' {
+        $dir = Join-Path $TestDrive ("docs-default-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        InModuleScope 'Avm.Authoring' -Parameters @{ D = $dir } {
+            param($D)
+            Mock Get-AvmModuleContextInternal {
+                [pscustomobject]@{
+                    Kind = 'terraform-module-repo'; Root = $D; Ecosystem = 'terraform'; Source = 'path-heuristic'
+                }
+            }
+            Mock Invoke-AvmTerraformDocs {
+                [pscustomobject]@{ Engine = 'terraform'; Status = 'pass'; FilesProcessed = 1; Changed = @() }
+            }
+            Invoke-AvmDocs -Path $D | Out-Null
+            Should -Invoke Invoke-AvmTerraformDocs -Exactly 1 -ParameterFilter {
+                -not $OverrideOutputFile
+            }
         }
     }
     It 'threads -CheckDrift to the terraform engine' {

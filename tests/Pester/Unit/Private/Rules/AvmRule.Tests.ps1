@@ -106,6 +106,18 @@ Describe 'Test-AvmRule + New-AvmRule schema' {
             }
         }
 
+        It 'accepts multiple paths for FileMustNotExist' {
+            InModuleScope 'Avm.Authoring' {
+                $rule = New-AvmRule -Definition @{
+                    Id          = 'avm.test.multiple-paths'
+                    Kind        = 'FileMustNotExist'
+                    Description = 'multiple forbidden paths'
+                    Parameters  = @{ Paths = @('LICENSE', 'examples/*/_header.md') }
+                }
+                @($rule.Parameters.Paths) | Should -Be @('LICENSE', 'examples/*/_header.md')
+            }
+        }
+
         It 'classifies only rules with an associated deterministic fix as fixable' {
             InModuleScope 'Avm.Authoring' {
                 $definitions = @(
@@ -303,7 +315,21 @@ Describe 'Test-AvmRule + New-AvmRule schema' {
                 }
                 $err = $null
                 try { Test-AvmRule -Definition $def } catch { $err = $_.Exception }
-                $err.Message | Should -Match 'FileMustNotExist requires Parameters.Path'
+                $err.Message | Should -Match 'FileMustNotExist requires Parameters.Path or Parameters.Paths'
+            }
+        }
+
+        It 'rejects FileMustNotExist with both Path and Paths' {
+            InModuleScope 'Avm.Authoring' {
+                $def = @{
+                    Id          = 'avm.test.ambiguous-path'
+                    Kind        = 'FileMustNotExist'
+                    Description = 'd'
+                    Parameters  = @{ Path = 'x'; Paths = @('y') }
+                }
+                $err = $null
+                try { Test-AvmRule -Definition $def } catch { $err = $_.Exception }
+                $err.Message | Should -Match 'cannot combine Parameters.Path and Parameters.Paths'
             }
         }
 

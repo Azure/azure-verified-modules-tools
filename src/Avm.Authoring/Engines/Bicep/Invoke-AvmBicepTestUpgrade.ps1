@@ -143,7 +143,7 @@ function Invoke-AvmBicepTestUpgrade {
         throw [AvmToolException]::new('git is required to export the baseline release. Install git and retry.')
     }
     $requested = if ($Baseline) { $Baseline } else { $configuration.Baseline }
-    $tag = Resolve-AvmBicepUpgradeBaseline -RepositoryRoot $repositoryRoot -ModulePath $modulePath -GitPath $git.Source -Requested $requested
+    $tag = Resolve-AvmTerraformUpgradeBaseline -Root $repositoryRoot -GitPath $git.Source -Requested $requested -TagPrefix "$modulePath/"
     if (-not $tag) {
         if ($List) { return '[]' }
         return & $skipped 'The module has no release to upgrade from.'
@@ -652,76 +652,6 @@ function Get-AvmBicepUpgradeEnvironment {
         Path              = $file
         ResourceOverrides = [System.Collections.IDictionary[]]@($document['resourceOverrides'])
     }
-}
-
-function Resolve-AvmBicepUpgradeBaseline {
-    <#
-    .SYNOPSIS
-        Choose the release tag of a registry module to upgrade from.
-
-    .DESCRIPTION
-        Registry release tags are named '<module path>/<version>'. Returns the
-        tag of -Requested, or of the newest release that is not the checked-out
-        commit, or $null when the module has no release. When no tag of the
-        module is present, as in shallow CI checkouts, they are fetched from
-        origin first.
-    #>
-    [CmdletBinding()]
-    [OutputType([string])]
-    param(
-        [Parameter(Mandatory)] [string] $RepositoryRoot,
-        [Parameter(Mandatory)] [string] $ModulePath,
-        [Parameter(Mandatory)] [string] $GitPath,
-        [string] $Requested
-    )
-
-    Set-StrictMode -Version 3.0
-    $ErrorActionPreference = 'Stop'
-
-    $gitOptions = @{ Root = $RepositoryRoot; GitPath = $GitPath }
-    $git = {
-        param([string[]] $Argument, [switch] $Network)
-        Invoke-AvmTerraformUpgradeGit @gitOptions -Argument $Argument -Network:$Network
-    }
-    $pattern = '^{0}/(?<major>0|[1-9][0-9]*)\.(?<minor>0|[1-9][0-9]*)\.(?<patch>0|[1-9][0-9]*)$' -f [regex]::Escape($ModulePath)
-    $list = {
-        $output = & $git @('for-each-ref', '--format=%(refname:strip=2)|%(objectname)|%(*objectname)', "refs/tags/$ModulePath")
-        if ($output.ExitCode -ne 0) {
-            throw [AvmConfigurationException]::new("Cannot list release tags in '$RepositoryRoot': $(([string]$output.StdErr).Trim())")
-        }
-        foreach ($line in ([string]$output.StdOut -split "`r?`n")) {
-            $parts = $line.Split('|')
-            if ($parts.Count -ne 3 -or $parts[0] -cnotmatch $pattern) { continue }
-            [pscustomobject]@{
-                Name    = $parts[0]
-                Version = [version]::new([int]$Matches['major'], [int]$Matches['minor'], [int]$Matches['patch'])
-                Commit  = if ($parts[2]) { $parts[2] } else { $parts[1] }
-            }
-        }
-    }
-    $fetch = {
-        param([string] $RefSpec)
-        $arguments = [System.Collections.Generic.List[string]]::new([string[]]@('fetch', '--no-tags'))
-        if (([string](& $git @('rev-parse', '--is-shallow-repository')).StdOut).Trim() -ceq 'true') { $arguments.Add('--depth=1') }
-        $arguments.AddRange([string[]]@('origin', $RefSpec))
-        $null = & $git $arguments.ToArray() -Network
-    }
-    $tags = @(& $list)
-    $name = if ($Requested) { '{0}/{1}' -f $ModulePath, $Requested.TrimStart('v') } else { $null }
-    if ($tags.Count -eq 0 -or ($name -and @($tags | Where-Object { $_.Name -ceq $name }).Count -eq 0)) {
-        & $fetch $(if ($name) { "+refs/tags/${name}:refs/tags/$name" } else { "+refs/tags/${ModulePath}/*:refs/tags/${ModulePath}/*" })
-        $tags = @(& $list)
-    }
-    if ($name) {
-        $match = @($tags | Where-Object { $_.Name -ceq $name })
-        if ($match.Count -eq 0) {
-            throw [AvmConfigurationException]::new("Baseline release '$name' does not exist locally or on origin.")
-        }
-        return $match[0].Name
-    }
-    $head = ([string](& $git @('rev-parse', 'HEAD')).StdOut).Trim()
-    $chosen = @($tags | Where-Object { $_.Commit -cne $head } | Sort-Object -Property Version -Descending)
-    if ($chosen.Count -gt 0) { return $chosen[0].Name }
 }
 
 function Export-AvmBicepUpgradeRelease {

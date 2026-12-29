@@ -24,6 +24,10 @@ $script:AvmWorkflowFailureIgnoredWorkflowNames = @(
     '.Platform - Semantic PR Check'
     'Semantic PR Check'
 )
+# Hourly no-work runs would reset the streak, so only full backfill runs count and one failure alerts.
+$script:AvmWorkflowFailureBackfillRunNames = @{
+    'Repos: Terraform Publish' = 'Repos: Terraform Publish (backfill)'
+}
 $script:AvmWorkflowFailureAvmLabel = 'Type: AVM :a: :v: :m:'
 $script:AvmWorkflowFailureBugLabel = 'Type: Bug :bug:'
 $script:AvmWorkflowFailureDuplicateLabel = 'Type: Duplicate :palms_up_together:'
@@ -68,8 +72,14 @@ function Get-AvmWorkflowFailureWorkflows {
         return $selected
     }
     return @($workflows | Where-Object {
-            $_.name -match $script:AvmWorkflowFailureWorkflowFilter -and
-            $script:AvmWorkflowFailureIgnoredWorkflowNames -notcontains $_.name
+            if ($Repository -ieq 'Azure/avm') {
+                $_.name -match '(?i)^Terraform[: ].*' -and
+                $script:AvmWorkflowFailureIgnoredWorkflowNames -notcontains $_.name
+            }
+            else {
+                $_.name -match $script:AvmWorkflowFailureWorkflowFilter -and
+                $script:AvmWorkflowFailureIgnoredWorkflowNames -notcontains $_.name
+            }
         })
 }
 
@@ -112,7 +122,8 @@ function Get-AvmWorkflowFailureRunHistory {
         [Parameter(Mandatory)][string] $Repository,
         [Parameter(Mandatory)][string] $WorkflowId,
         [string] $Branch = 'main',
-        [ValidateRange(1, 100)][int] $Count = 3
+        [ValidateRange(1, 100)][int] $Count = 3,
+        [string] $DisplayTitle
     )
 
     $history = [System.Collections.Generic.List[object]]::new()
@@ -123,6 +134,7 @@ function Get-AvmWorkflowFailureRunHistory {
             ))
         foreach ($run in $runs) {
             if ($run.event -in @('pull_request', 'pull_request_target')) { continue }
+            if ($DisplayTitle -and $run.display_title -cne $DisplayTitle) { continue }
             if ($run.conclusion -ceq 'success' -or (Test-AvmWorkflowFailureConclusion -Conclusion $run.conclusion)) {
                 $history.Add($run)
                 if ($run.conclusion -ceq 'success' -or $history.Count -ge $Count) {
@@ -274,10 +286,11 @@ function Resolve-AvmWorkflowFailureRouting {
         [string] $PlatformTeam,
         [AllowEmptyCollection()] [string[]] $PlatformMembers = @(),
         [bool] $FailureThresholdMet = $true,
-        [bool] $MaintenanceReminderDue = $true
+        [bool] $MaintenanceReminderDue = $true,
+        [string] $WorkflowName = $WorkflowRun.name
     )
 
-    $issueTitle = "$script:AvmWorkflowFailureIssueTitlePrefix $($WorkflowRun.name)"
+    $issueTitle = "$script:AvmWorkflowFailureIssueTitlePrefix $WorkflowName"
     $runUrl = [string]$WorkflowRun.html_url
 
     # Every branch below returns the same fully-keyed shape (defaulting unused keys to $null/@())
@@ -323,7 +336,7 @@ function Resolve-AvmWorkflowFailureRouting {
     if (-not $IsModule -and $PlatformTeam) {
         $handles = @($PlatformTeam) + @($PlatformMembers)
         $mentions = ($handles | ForEach-Object { "@$_" }) -join ', '
-        $failedRunText += "`n`n$mentions, the ``$($WorkflowRun.name)`` workflow has failed. Please investigate the linked run.`n`n$script:AvmMaintenanceMemberMentionMarker"
+        $failedRunText += "`n`n$mentions, the ``$WorkflowName`` workflow has failed. Please investigate the linked run.`n`n$script:AvmMaintenanceMemberMentionMarker"
         $result.NotifiedHandles = $handles
     }
 
@@ -336,10 +349,10 @@ function Resolve-AvmWorkflowFailureRouting {
             $taggingComment = $script:AvmWorkflowFailurePlatformTaggingComment
         }
         elseif ($isOrphaned) {
-            $taggingComment = "> [!IMPORTANT]`n> This module is currently orphaned (has no owner), therefore expect a higher response time.`n> @Azure/azure-verified-modules-tooling-contributors, the workflow for the ``$($WorkflowRun.name)`` module has failed. Please investigate the failed workflow run."
+            $taggingComment = "> [!IMPORTANT]`n> This module is currently orphaned (has no owner), therefore expect a higher response time.`n> @Azure/azure-verified-modules-tooling-contributors, the workflow for the ``$WorkflowName`` module has failed. Please investigate the failed workflow run."
         }
         else {
-            $taggingComment = "> [!IMPORTANT]`n> $mentions, the workflow for the ``$($WorkflowRun.name)`` module has failed. Please investigate the failed workflow run. If you are not able to do so, please inform the AVM core team to take over."
+            $taggingComment = "> [!IMPORTANT]`n> $mentions, the workflow for the ``$WorkflowName`` module has failed. Please investigate the failed workflow run. If you are not able to do so, please inform the AVM core team to take over."
         }
 
         $result.CreateIssueTitle = $issueTitle
@@ -400,10 +413,10 @@ function Set-AvmWorkflowFailureIssueForRun {
         [string] $PlatformTeam,
         [AllowEmptyCollection()] [string[]] $PlatformMembers = @(),
         [bool] $FailureThresholdMet = $true,
-        [ValidateRange(1, 8760)] [int] $ReminderIntervalHours = 24
+        [ValidateRange(1, 8760)] [int] $ReminderIntervalHours = 24,
+        [string] $WorkflowName = $WorkflowRun.name
     )
 
-    $workflowName = [string]$WorkflowRun.name
     $runUrl = [string]$WorkflowRun.html_url
     $outcome = [ordered]@{
         Workflow           = $workflowName
@@ -439,7 +452,7 @@ function Set-AvmWorkflowFailureIssueForRun {
     $routing = Resolve-AvmWorkflowFailureRouting -WorkflowRun $WorkflowRun -ExistingIssues $ExistingIssues `
         -Owners $Owners -IsModule $IsModule -ExistingCommentBodiesToday $existingCommentBodiesToday `
         -PlatformTeam $PlatformTeam -PlatformMembers $PlatformMembers -FailureThresholdMet $FailureThresholdMet `
-        -MaintenanceReminderDue $maintenanceReminderDue
+        -MaintenanceReminderDue $maintenanceReminderDue -WorkflowName $workflowName
     if ($routing.BelowThreshold) {
         $outcome.Status = 'BelowThreshold'
         return $outcome
@@ -608,6 +621,8 @@ function Invoke-AvmWorkflowFailureIssues {
         [string] $DefaultRef = 'main',
         [string[]] $WorkflowName = @(),
         [string] $PlatformTeam,
+        [ValidateNotNullOrEmpty()][ValidateLength(1, 39)]
+        [ValidatePattern('^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$')][string[]] $PlatformMembers = @(),
         [ValidateRange(1, 100)][int] $FailureThreshold = 1,
         [ValidateRange(1, 8760)][int] $ReminderIntervalHours = 24
     )
@@ -616,8 +631,7 @@ function Invoke-AvmWorkflowFailureIssues {
         $workflows = @(Get-AvmWorkflowFailureWorkflows -Repository $Repository -WorkflowName $WorkflowName)
         Write-Verbose "Evaluating [$($workflows.Count)] workflow(s) in [$Repository]." -Verbose
         $openIssues = @(Get-AvmWorkflowFailureOpenIssues -Repository $Repository -Maintenance:([bool]$PlatformTeam))
-        $platformMembers = @()
-        if ($PlatformTeam) {
+        if ($PlatformTeam -and -not $PSBoundParameters.ContainsKey('PlatformMembers')) {
             $platformMembers = @(Get-AvmWorkflowFailureTeamMembers -Team $PlatformTeam)
         }
         $catalogIndex = @{}
@@ -649,13 +663,15 @@ function Invoke-AvmWorkflowFailureIssues {
         try {
             $failureCount = 1
             $latestRun = $null
-            if ($FailureThreshold -gt 1) {
+            $backfillRunName = $script:AvmWorkflowFailureBackfillRunNames[$workflow.name]
+            $threshold = if ($backfillRunName) { 1 } else { $FailureThreshold }
+            if ($threshold -gt 1 -or $backfillRunName) {
                 $history = @(Get-AvmWorkflowFailureRunHistory -Repository $Repository -WorkflowId $workflow.id `
-                        -Branch $Branch -Count $FailureThreshold)
+                        -Branch $Branch -Count $threshold -DisplayTitle $backfillRunName)
                 if ($history.Count -gt 0) {
                     $latestRun = $history[0]
                     $failureCount = @($history | Where-Object { Test-AvmWorkflowFailureConclusion -Conclusion $_.conclusion }).Count
-                    Write-Host "Workflow [$($workflow.name)]: $failureCount/$FailureThreshold consecutive failure(s)."
+                    Write-Host "Workflow [$($workflow.name)]: $failureCount/$threshold consecutive failure(s)."
                 }
             }
             else {
@@ -677,9 +693,9 @@ function Invoke-AvmWorkflowFailureIssues {
                 $owners = @(Get-AvmModuleOwners -TopLevelModulePath $topLevelModulePath -CatalogIndex $catalogIndex -Repository $Repository -Ref $DefaultRef)
             }
 
-            $outcome = Set-AvmWorkflowFailureIssueForRun -WorkflowRun $latestRun -Repository $Repository `
+            $outcome = Set-AvmWorkflowFailureIssueForRun -WorkflowRun $latestRun -WorkflowName $workflow.name -Repository $Repository `
                 -ExistingIssues $existingIssues -Owners $owners -IsModule $isModule -PlatformTeam $PlatformTeam `
-                -PlatformMembers $platformMembers -FailureThresholdMet:($failureCount -ge $FailureThreshold) `
+                -PlatformMembers $platformMembers -FailureThresholdMet:($failureCount -ge $threshold) `
                 -ReminderIntervalHours $ReminderIntervalHours -WhatIf:$WhatIfPreference
             $outcomes.Add($outcome)
         }

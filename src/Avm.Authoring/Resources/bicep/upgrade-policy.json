@@ -40,6 +40,11 @@
   },
   "ignore": [
     {
+      "type": "Microsoft.Resources/resourceGroups",
+      "path": "tags.avm-created",
+      "reason": "The e2e engine tags its resource group with the time of each deployment."
+    },
+    {
       "type": "Microsoft.Logic/workflows",
       "path": "properties.version",
       "reason": "Logic Apps record a new workflow version on every deployment."

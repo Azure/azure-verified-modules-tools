@@ -13,8 +13,8 @@ Routes to the engine matching the module's ecosystem:
   - bicep      -> Format-AvmBicepModule (bicep format)
   - terraform  -> Format-AvmTerraformModule (terraform fmt -recursive)
 
-The ecosystem is determined by Get-AvmModuleContext, which honours
-the .avm/context.psd1 override file and the -Ecosystem filter.
+The ecosystem is determined by Get-AvmModuleContext from exact-root
+metadata, module sources, and monorepo signatures, with the -Ecosystem filter.
 
 The required tool binary (bicep or terraform) is resolved against
 the bundled avm.pins; install missing tools beforehand with

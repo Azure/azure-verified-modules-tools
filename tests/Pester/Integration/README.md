@@ -18,6 +18,11 @@ no mocks. Currently:
 - **`Http.Tests.ps1`** — the `Invoke-AvmHttp` download primitive against a
   published GitHub release artefact (the smallest tool we manage,
   `terraform-docs`).
+- **`BicepDocsScoped.Integration.Tests.ps1`** and
+  **`BicepPackagedCompliance.Integration.Tests.ps1`** — real Bicep docs
+  rendering using `bicepconfig.json` and
+  `docs/templates/avm-readme-v1.scriban` fetched from the same pinned BRM
+  commit. The scoped test also covers Bicep's built-in-template path.
 - **`Invoke-AvmTerraform.RealBinaries.Integration.Tests.ps1`** — the full
   Terraform `pre-commit` / `pr-check` chains end to end against the on-disk
   fixture modules using the actual pinned binaries (`terraform`,

@@ -38,6 +38,10 @@ function Invoke-AvmTerraformTestSuite {
           5. For integration only, retries recognized capacity failures up to
              MaxRetry times after confirmed Terraform-owned teardown. Setup,
              init, arguments, environment, and subscription remain unchanged.
+             On Windows, init and test use a short temporary TF_DATA_DIR when
+             neither dotenv nor the process environment supplies one, avoiding
+             Windows path limits from Terraform's generated test-module clone
+             paths. The temporary directory is removed after the suite.
 
         Status is 'fail' when any target reports a failing/errored run or a
         setup.ps1 hook fails; otherwise 'pass'. A terraform init failure or an
@@ -149,178 +153,197 @@ function Invoke-AvmTerraformTestSuite {
     $runsPassed = 0
     $runsFailed = 0
     $anyFail = $false
+    $ownedDataDirectories = New-Object System.Collections.Generic.List[string]
 
-    foreach ($target in $targets) {
-        $targetDir = $target.Path
-        $relPrefix = if ($target.Rel) { $target.Rel + '/' } else { '' }
-        $filesProcessed += $target.Files.Count
+    try {
+        foreach ($target in $targets) {
+            $targetDir = $target.Path
+            $relPrefix = if ($target.Rel) { $target.Rel + '/' } else { '' }
+            $filesProcessed += $target.Files.Count
 
-        $setup = Invoke-AvmTerraformSetupHook `
-            -PwshPath $pwshPath `
-            -HookPath (Join-Path $targetDir (Join-Path 'tests' (Join-Path $Tier 'setup.ps1'))) `
-            -WorkingDirectory $targetDir `
-            -StreamOutput
-        if ($null -ne $setup -and $setup.ExitCode -ne 0) {
-            $detail = if ($setup.StdErr) { $setup.StdErr.Trim() } elseif ($setup.StdOut) { $setup.StdOut.Trim() } else { '' }
-            $issues.Add([pscustomobject][ordered]@{
-                    File     = ('{0}{1}/setup.ps1' -f $relPrefix, $testDir)
-                    Line     = 0
-                    Column   = 0
-                    Severity = 'error'
-                    Code     = ''
-                    Message  = ('setup.ps1 hook failed (exit {0}): {1}' -f $setup.ExitCode, $detail)
-                })
-            $anyFail = $true
-            continue
-        }
-
-        $envVars = ConvertFrom-AvmDotEnv -Path (Join-Path $targetDir '.env')
-        if ($Tier -eq 'integration') {
-            $envVars = Get-AvmTerraformAuthenticationEnvironment -Environment $envVars
-        }
-
-        if (-not $NoInit) {
-            $initResult = Invoke-AvmProcess `
-                -FilePath $tool.Path `
-                -ArgumentList @('init', '-backend=false', '-upgrade', '-input=false', '-no-color', ('-test-directory={0}' -f $testDir)) `
+            $setup = Invoke-AvmTerraformSetupHook `
+                -PwshPath $pwshPath `
+                -HookPath (Join-Path $targetDir (Join-Path 'tests' (Join-Path $Tier 'setup.ps1'))) `
                 -WorkingDirectory $targetDir `
-                -EnvVars $envVars `
-                -StreamOutput `
-                -Label ('terraform init {0}' -f $targetDir) `
-                -IgnoreExitCode `
-                -RetryNetworkFailure
+                -StreamOutput
+            if ($null -ne $setup -and $setup.ExitCode -ne 0) {
+                $detail = if ($setup.StdErr) { $setup.StdErr.Trim() } elseif ($setup.StdOut) { $setup.StdOut.Trim() } else { '' }
+                $issues.Add([pscustomobject][ordered]@{
+                        File     = ('{0}{1}/setup.ps1' -f $relPrefix, $testDir)
+                        Line     = 0
+                        Column   = 0
+                        Severity = 'error'
+                        Code     = ''
+                        Message  = ('setup.ps1 hook failed (exit {0}): {1}' -f $setup.ExitCode, $detail)
+                    })
+                $anyFail = $true
+                continue
+            }
 
-            if ($initResult.ExitCode -ne 0) {
+            $envVars = ConvertFrom-AvmDotEnv -Path (Join-Path $targetDir '.env')
+            if ($Tier -eq 'integration') {
+                $envVars = Get-AvmTerraformAuthenticationEnvironment -Environment $envVars
+            }
+
+            if ($IsWindows -and -not $NoInit -and
+                -not $envVars.ContainsKey('TF_DATA_DIR') -and
+                $null -eq [Environment]::GetEnvironmentVariable('TF_DATA_DIR', 'Process')) {
+                $dataDirectory = Join-Path ([IO.Path]::GetTempPath()) ('avm-tf-test-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+                $null = New-Item -ItemType Directory -Path $dataDirectory -Force -ErrorAction Stop
+                $envVars.TF_DATA_DIR = $dataDirectory
+                $ownedDataDirectories.Add($dataDirectory)
+            }
+
+            if (-not $NoInit) {
+                $initResult = Invoke-AvmProcess `
+                    -FilePath $tool.Path `
+                    -ArgumentList @('init', '-backend=false', '-upgrade', '-input=false', '-no-color', ('-test-directory={0}' -f $testDir)) `
+                    -WorkingDirectory $targetDir `
+                    -EnvVars $envVars `
+                    -StreamOutput `
+                    -Label ('terraform init {0}' -f $targetDir) `
+                    -IgnoreExitCode `
+                    -RetryNetworkFailure
+
+                if ($initResult.ExitCode -ne 0) {
+                    $message = Add-AvmProcessFailureDetail `
+                        -Message ('terraform init failed with exit code {0}.' -f $initResult.ExitCode) `
+                        -StdOut $initResult.StdOut `
+                        -StdErr $initResult.StdErr
+                    throw [AvmProcessException]::new(
+                        $message)
+                }
+            }
+
+            $runStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+            # Must stay a plain scriptblock: .GetNewClosure() rebinds it to a fresh
+            # dynamic module, so module-private helpers like Read-AvmTerraformTestRunEvent
+            # stop resolving. Unit tests mock Invoke-AvmProcess and never invoke this
+            # callback, so only the component tier catches a regression here.
+            $progress = {
+                param($line)
+                $runEvent = Read-AvmTerraformTestRunEvent -Line $line
+                if ($null -eq $runEvent) { return }
+                $elapsed = $runStopwatch.Elapsed
+                $runStopwatch.Restart()
+                $name = if ($runEvent.Name) { $runEvent.Name } else { '(unnamed)' }
+                $where = if ($runEvent.Path) { '{0} ' -f $runEvent.Path } else { '' }
+                # F41: a failing run is narration, not a diagnostic. Writing it at
+                # Error level turned every failing run into a GitHub Actions
+                # annotation, so the positionless progress line was shown first and
+                # the anchored diagnostic last, behind the 10-per-step cap.
+                Write-AvmLog ('    run {0}"{1}" -> {2} ({3})' -f $where, $name, $runEvent.Status, (Format-AvmDuration -Duration $elapsed))
+            }
+
+            $retryAllowed = $Tier -eq 'integration' -and $MaxRetry -gt 0
+            $retryDisabledReason = ''
+            if ($retryAllowed) {
+                foreach ($file in $target.Files) {
+                    if ((Get-Content -LiteralPath $file.FullName -Raw) -match '\b(skip_cleanup|state_store|backend)\b') {
+                        $retryDisabledReason = 'test configuration declares cleanup or persistent-state controls'
+                        $retryAllowed = $false
+                        break
+                    }
+                }
+            }
+            $attempt = 0
+            while ($true) {
+                $runStopwatch.Restart()
+                $result = Invoke-AvmProcess `
+                    -FilePath $tool.Path `
+                    -ArgumentList @('test', ('-test-directory={0}' -f $testDir), '-no-color', '-json') `
+                    -WorkingDirectory $targetDir `
+                    -EnvVars $envVars `
+                    -StreamOutput `
+                    -OnStdOutLine $progress `
+                    -Label ('terraform test {0}{1}' -f $relPrefix, $testDir) `
+                    -SuccessExitCode @(0, 1) `
+                    -IgnoreExitCode
+
+                $attemptIssues = @(ConvertFrom-AvmTerraformTestJson -Payload ([string]$result.StdOut) -TestDir $testDir -RelPrefix $relPrefix `
+                        -IncludeUnstructuredOutput:($Tier -eq 'integration' -and $result.ExitCode -ne 0))
+                if ($retryDisabledReason -and $result.ExitCode -ne 0) {
+                    Write-AvmLog ('integration retries disabled for {0}{1}: {2}.' -f $relPrefix, $testDir, $retryDisabledReason) -Level Warning
+                }
+                if (-not $retryAllowed -or $attempt -ge $MaxRetry -or -not (Test-AvmTerraformTestCompleted -Result $result -RetryableFailure)) {
+                    break
+                }
+                $attempt++
+                foreach ($issue in $attemptIssues) {
+                    $issue.Severity = 'warning'
+                    $issue.Message = 'Attempt {0}: {1}' -f $attempt, $issue.Message
+                    $issues.Add($issue)
+                }
+                Write-AvmLog ('terraform test {0}{1} hit a transient capacity or region error; Terraform teardown completed, retrying ({2} of {3}).' -f $relPrefix, $testDir, $attempt, $MaxRetry) -Level Info
+            }
+
+            $targetRuns = 0
+            $targetPassed = 0
+            $targetFailed = 0
+            foreach ($rawLine in ([string]$result.StdOut -split "`r?`n")) {
+                $runEvent = Read-AvmTerraformTestRunEvent -Line $rawLine
+                if ($null -eq $runEvent) { continue }
+                $runsTotal++
+                $targetRuns++
+                if ($runEvent.Status -in @('fail', 'error')) {
+                    $runsFailed++
+                    $targetFailed++
+                }
+                elseif ($runEvent.Status -eq 'pass') {
+                    $runsPassed++
+                    $targetPassed++
+                }
+            }
+
+            # terraform test exit codes: 0 = all runs passed, 1 = one or more failing
+            # or errored runs. Anything else is a terraform-internal failure -> rethrow.
+            if ($result.ExitCode -ne 0 -and $result.ExitCode -ne 1) {
                 $message = Add-AvmProcessFailureDetail `
-                    -Message ('terraform init failed with exit code {0}.' -f $initResult.ExitCode) `
-                    -StdOut $initResult.StdOut `
-                    -StdErr $initResult.StdErr
+                    -Message ('terraform test exited with code {0}.' -f $result.ExitCode) `
+                    -StdOut $result.StdOut `
+                    -StdErr $result.StdErr
                 throw [AvmProcessException]::new(
                     $message)
             }
-        }
+            if ($result.ExitCode -ne 0) { $anyFail = $true }
 
-        $runStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-        # Must stay a plain scriptblock: .GetNewClosure() rebinds it to a fresh
-        # dynamic module, so module-private helpers like Read-AvmTerraformTestRunEvent
-        # stop resolving. Unit tests mock Invoke-AvmProcess and never invoke this
-        # callback, so only the component tier catches a regression here.
-        $progress = {
-            param($line)
-            $runEvent = Read-AvmTerraformTestRunEvent -Line $line
-            if ($null -eq $runEvent) { return }
-            $elapsed = $runStopwatch.Elapsed
-            $runStopwatch.Restart()
-            $name = if ($runEvent.Name) { $runEvent.Name } else { '(unnamed)' }
-            $where = if ($runEvent.Path) { '{0} ' -f $runEvent.Path } else { '' }
-            # F41: a failing run is narration, not a diagnostic. Writing it at
-            # Error level turned every failing run into a GitHub Actions
-            # annotation, so the positionless progress line was shown first and
-            # the anchored diagnostic last, behind the 10-per-step cap.
-            Write-AvmLog ('    run {0}"{1}" -> {2} ({3})' -f $where, $name, $runEvent.Status, (Format-AvmDuration -Duration $elapsed))
-        }
-
-        $retryAllowed = $Tier -eq 'integration' -and $MaxRetry -gt 0
-        $retryDisabledReason = ''
-        if ($retryAllowed) {
-            foreach ($file in $target.Files) {
-                if ((Get-Content -LiteralPath $file.FullName -Raw) -match '\b(skip_cleanup|state_store|backend)\b') {
-                    $retryDisabledReason = 'test configuration declares cleanup or persistent-state controls'
-                    $retryAllowed = $false
-                    break
+            foreach ($issue in $attemptIssues) {
+                $issues.Add($issue)
+            }
+            if ($Tier -eq 'integration') {
+                if ($targetFailed -gt 0 -or $attemptIssues.Count -gt 0) { $anyFail = $true }
+                if ($result.ExitCode -eq 0 -and
+                    ($targetRuns -eq 0 -or $targetPassed -ne $targetRuns -or
+                    ($attempt -gt 0 -and -not (Test-AvmTerraformTestCompleted -Result $result)))) {
+                    $anyFail = $true
+                    $issues.Add([pscustomobject][ordered]@{
+                            File     = ('{0}{1}' -f $relPrefix, $testDir)
+                            Line     = 0
+                            Column   = 0
+                            Severity = 'error'
+                            Code     = ''
+                            Message  = 'terraform test did not confirm a complete integration pass; skipped, empty, or incomplete retries cannot recover a failure.'
+                        })
+                }
+                if ($result.ExitCode -ne 0 -and ($attemptIssues.Count -eq 0 -or -not [string]::IsNullOrWhiteSpace($result.StdErr))) {
+                    $issues.Add([pscustomobject][ordered]@{
+                            File     = ('{0}{1}' -f $relPrefix, $testDir)
+                            Line     = 0
+                            Column   = 0
+                            Severity = 'error'
+                            Code     = ''
+                            Message  = Add-AvmProcessFailureDetail `
+                                -Message ('terraform test failed (exit {0}) after {1} retries.' -f $result.ExitCode, $attempt) `
+                                -StdErr $result.StdErr
+                        })
                 }
             }
         }
-        $attempt = 0
-        while ($true) {
-            $runStopwatch.Restart()
-            $result = Invoke-AvmProcess `
-                -FilePath $tool.Path `
-                -ArgumentList @('test', ('-test-directory={0}' -f $testDir), '-no-color', '-json') `
-                -WorkingDirectory $targetDir `
-                -EnvVars $envVars `
-                -StreamOutput `
-                -OnStdOutLine $progress `
-                -Label ('terraform test {0}{1}' -f $relPrefix, $testDir) `
-                -SuccessExitCode @(0, 1) `
-                -IgnoreExitCode
-
-            $attemptIssues = @(ConvertFrom-AvmTerraformTestJson -Payload ([string]$result.StdOut) -TestDir $testDir -RelPrefix $relPrefix `
-                    -IncludeUnstructuredOutput:($Tier -eq 'integration' -and $result.ExitCode -ne 0))
-            if ($retryDisabledReason -and $result.ExitCode -ne 0) {
-                Write-AvmLog ('integration retries disabled for {0}{1}: {2}.' -f $relPrefix, $testDir, $retryDisabledReason) -Level Warning
-            }
-            if (-not $retryAllowed -or $attempt -ge $MaxRetry -or -not (Test-AvmTerraformTestCompleted -Result $result -RetryableFailure)) {
-                break
-            }
-            $attempt++
-            foreach ($issue in $attemptIssues) {
-                $issue.Severity = 'warning'
-                $issue.Message = 'Attempt {0}: {1}' -f $attempt, $issue.Message
-                $issues.Add($issue)
-            }
-            Write-AvmLog ('terraform test {0}{1} hit a transient capacity or region error; Terraform teardown completed, retrying ({2} of {3}).' -f $relPrefix, $testDir, $attempt, $MaxRetry) -Level Info
-        }
-
-        $targetRuns = 0
-        $targetPassed = 0
-        $targetFailed = 0
-        foreach ($rawLine in ([string]$result.StdOut -split "`r?`n")) {
-            $runEvent = Read-AvmTerraformTestRunEvent -Line $rawLine
-            if ($null -eq $runEvent) { continue }
-            $runsTotal++
-            $targetRuns++
-            if ($runEvent.Status -in @('fail', 'error')) {
-                $runsFailed++
-                $targetFailed++
-            }
-            elseif ($runEvent.Status -eq 'pass') {
-                $runsPassed++
-                $targetPassed++
-            }
-        }
-
-        # terraform test exit codes: 0 = all runs passed, 1 = one or more failing
-        # or errored runs. Anything else is a terraform-internal failure -> rethrow.
-        if ($result.ExitCode -ne 0 -and $result.ExitCode -ne 1) {
-            $message = Add-AvmProcessFailureDetail `
-                -Message ('terraform test exited with code {0}.' -f $result.ExitCode) `
-                -StdOut $result.StdOut `
-                -StdErr $result.StdErr
-            throw [AvmProcessException]::new(
-                $message)
-        }
-        if ($result.ExitCode -ne 0) { $anyFail = $true }
-
-        foreach ($issue in $attemptIssues) {
-            $issues.Add($issue)
-        }
-        if ($Tier -eq 'integration') {
-            if ($targetFailed -gt 0 -or $attemptIssues.Count -gt 0) { $anyFail = $true }
-            if ($result.ExitCode -eq 0 -and
-                ($targetRuns -eq 0 -or $targetPassed -ne $targetRuns -or
-                ($attempt -gt 0 -and -not (Test-AvmTerraformTestCompleted -Result $result)))) {
-                $anyFail = $true
-                $issues.Add([pscustomobject][ordered]@{
-                        File     = ('{0}{1}' -f $relPrefix, $testDir)
-                        Line     = 0
-                        Column   = 0
-                        Severity = 'error'
-                        Code     = ''
-                        Message  = 'terraform test did not confirm a complete integration pass; skipped, empty, or incomplete retries cannot recover a failure.'
-                    })
-            }
-            if ($result.ExitCode -ne 0 -and ($attemptIssues.Count -eq 0 -or -not [string]::IsNullOrWhiteSpace($result.StdErr))) {
-                $issues.Add([pscustomobject][ordered]@{
-                        File     = ('{0}{1}' -f $relPrefix, $testDir)
-                        Line     = 0
-                        Column   = 0
-                        Severity = 'error'
-                        Code     = ''
-                        Message  = Add-AvmProcessFailureDetail `
-                            -Message ('terraform test failed (exit {0}) after {1} retries.' -f $result.ExitCode, $attempt) `
-                            -StdErr $result.StdErr
-                    })
+    }
+    finally {
+        foreach ($dataDirectory in $ownedDataDirectories) {
+            if (Test-Path -LiteralPath $dataDirectory -PathType Container) {
+                Remove-Item -LiteralPath $dataDirectory -Recurse -Force -ErrorAction Stop -ProgressAction SilentlyContinue
             }
         }
     }

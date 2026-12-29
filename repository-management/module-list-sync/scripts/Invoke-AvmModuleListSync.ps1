@@ -6,7 +6,9 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [string] $Repository = 'Azure/bicep-registry-modules',
-    [string] $DefaultBranch = 'main'
+    [string] $DefaultBranch = 'main',
+    [ValidateSet('bicep', 'terraform')]
+    [string] $Ecosystem = 'bicep'
 )
 
 Set-StrictMode -Version 3.0
@@ -25,7 +27,8 @@ $libDir = Join-Path $PSScriptRoot 'lib'
 . (Join-Path $libDir 'ModuleListSync.ps1')
 
 try {
-    Invoke-AvmModuleListSync -Repository $Repository -DefaultBranch $DefaultBranch -WhatIf:$WhatIfPreference
+    Invoke-AvmModuleListSync -Repository $Repository -DefaultBranch $DefaultBranch `
+        -Ecosystem $Ecosystem -WhatIf:$WhatIfPreference
 }
 catch {
     # Defense-in-depth: guarantee full exception detail always reaches the workflow log,

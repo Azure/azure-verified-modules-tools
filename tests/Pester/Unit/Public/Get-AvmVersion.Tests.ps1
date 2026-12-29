@@ -40,6 +40,32 @@ Describe 'Get-AvmVersion' {
         }
     }
 
+    It 'auto-skips repository lookup for source-loaded 0.0.0 outside the test harness' {
+        $savedRunId = $env:AVM_TEST_RUN_ID
+        $savedSkip = $env:AVM_TEST_SKIP_MODULE_VERSION_CHECK
+        try {
+            Remove-Item Env:AVM_TEST_RUN_ID -ErrorAction SilentlyContinue
+            Remove-Item Env:AVM_TEST_SKIP_MODULE_VERSION_CHECK -ErrorAction SilentlyContinue
+            InModuleScope 'Avm.Authoring' {
+                Mock Find-PSResource {
+                    throw [System.InvalidOperationException]::new('must not query')
+                }
+
+                $records = @(Get-AvmVersion 3>&1)
+                $warnings = @($records | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+                $result = @($records | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] })
+
+                $result.Count | Should -Be 1
+                $warnings.Count | Should -Be 0
+                Should -Invoke Find-PSResource -Times 0 -Exactly
+            }
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('AVM_TEST_RUN_ID', $(if ($null -eq $savedRunId) { [NullString]::Value } else { $savedRunId }))
+            [Environment]::SetEnvironmentVariable('AVM_TEST_SKIP_MODULE_VERSION_CHECK', $(if ($null -eq $savedSkip) { [NullString]::Value } else { $savedSkip }))
+        }
+    }
+
     It 'returns the running version with an update warning when a newer release exists' {
         InModuleScope 'Avm.Authoring' {
             $previousTestSkip = $env:AVM_TEST_SKIP_MODULE_VERSION_CHECK

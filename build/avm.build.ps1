@@ -26,6 +26,7 @@
       clean       - Remove ./out.
       docs        - Generate docs/reference from public comment-based help.
       docs-check  - Fail when docs/reference is missing, stale, or has extra pages.
+      workflow-generate - Regenerate the Terraform monorepo workflows from the standalone runtime.
       pre-commit-fast - Local feedback gate: docs-check + layout + lint + unit tests.
       pre-commit  - Composite: docs-check + layout + lint + test + component.
       ci          - Full local CI gate: docs-check + layout + lint + coverage + component.
@@ -443,22 +444,6 @@ task 'test-repository-management' {
     }
 }
 
-task infra {
-    $infraRoot = Join-Path $script:repoRoot 'infra'
-    $initArguments = @('init', '-backend=false', '-input=false')
-    foreach ($arguments in @(
-        @('fmt', '-check', '-diff'),
-        $initArguments,
-        @('validate', '-no-color')
-    )) {
-        & terraform "-chdir=$infraRoot" @arguments
-        if ($LASTEXITCODE -ne 0) {
-            throw "Terraform state bootstrap validation failed: $($arguments[0])."
-        }
-    }
-    Write-Build Green '  infra OK: Terraform AVM bootstrap validated (no deployment)'
-}
-
 . (Join-Path $script:repoRoot 'repository-management' 'repository-management.build.ps1')
 
 task test {
@@ -520,8 +505,6 @@ task coverage {
     $componentCoverage = @(
         'TerraformCheckPolicy.Component.Tests.ps1'
         'TerraformTransform.Component.Tests.ps1'
-        'TerraformUnitTestMigration.Component.Tests.ps1'
-        'TerraformUtilityMigration.Component.Tests.ps1'
     )
     $componentFiles = @(Get-AvmScopedTestFile -Path (Join-Path $script:testsRoot 'Component') -Tier Component -Group $TestGroup |
         Where-Object Name -CIn $componentCoverage)
@@ -648,6 +631,10 @@ task docs {
 task 'docs-check' {
     & $script:cmdletDocsGenerator -Check
     Write-Build Green '  docs-check OK: generated reference is current'
+}
+
+task 'workflow-generate' {
+    & (Join-Path $PSScriptRoot 'Update-TerraformMonorepoWorkflows.ps1')
 }
 
 # Spec section 18 Component tier: real FS + real subprocess, stub binaries on

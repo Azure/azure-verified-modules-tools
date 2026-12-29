@@ -1,0 +1,117 @@
+name: 'Reusable: Terraform Module Runtime Release'
+
+on:
+  workflow_call:
+    inputs:
+      modulePath:
+        type: string
+        required: true
+      expectedTag:
+        type: string
+        required: true
+      expectedProposalId:
+        type: string
+        required: true
+      targetCommit:
+        type: string
+        required: true
+      authoringArtifact:
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  release:
+    name: 'Create ${{ inputs.modulePath }}: ${{ inputs.expectedTag }}'
+    runs-on: ubuntu-latest
+    if: github.repository == 'Azure/avm' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
+      pull-requests: read
+    concurrency:
+      group: avm-publish-${{ inputs.modulePath }}
+      cancel-in-progress: false
+    steps:
+      - name: Validate release target
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          TARGET_COMMIT: ${{ inputs.targetCommit }}
+        with:
+          script: |
+            if (context.repo.owner !== 'Azure' || context.repo.repo !== 'avm' ||
+                context.ref !== 'refs/heads/main' || context.eventName !== 'workflow_dispatch') {
+              throw new Error('Terraform releases are restricted to manual runs on Azure/avm main.');
+            }
+            const target = process.env.TARGET_COMMIT || '';
+            if (!/^[0-9a-f]{40}$/.test(target)) {
+              throw new Error('targetCommit must be a full lowercase SHA-1 commit identifier.');
+            }
+            const main = await github.rest.repos.getBranch({
+              owner: 'Azure', repo: 'avm', branch: 'main'
+            });
+            if (target !== main.data.commit.sha) {
+              throw new Error('Terraform release target must remain the current upstream main SHA; upstream main advanced after approval.');
+            }
+      - name: Check out caller
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ inputs.targetCommit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download prepared authoring runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.authoringArtifact }}
+          path: ${{ runner.temp }}/avm-authoring
+      - name: Revalidate and create tag
+        shell: pwsh
+        env:
+          MODULE_PATH: ${{ inputs.modulePath }}
+          EXPECTED_TAG: ${{ inputs.expectedTag }}
+          EXPECTED_PROPOSAL_ID: ${{ inputs.expectedProposalId }}
+          TARGET_COMMIT: ${{ inputs.targetCommit }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
+          if ($capabilities.TerraformMonorepoRelease -ne 8) {
+              throw 'Metadata-aware Terraform releases require Avm.Authoring with TerraformMonorepoRelease = 8. Publish the compatible Avm.Authoring package before using this workflow.'
+          }
+          if ($capabilities['TerraformMonorepoReleaseNotes'] -ne 1) {
+              throw 'GitHub release notes require Avm.Authoring with TerraformMonorepoReleaseNotes = 1.'
+          }
+          $result = Set-AvmTerraformReleaseTags -Root $env:GITHUB_WORKSPACE `
+              -ModulePath $env:MODULE_PATH -ExpectedTag $env:EXPECTED_TAG `
+              -ExpectedProposalId $env:EXPECTED_PROPOSAL_ID `
+              -TargetCommit $env:TARGET_COMMIT `
+              -SkipModuleVersionCheck -Confirm:$false
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'terraform-release-notes.md'), $result.Notes)
+          Write-Output "$($result.Tag): created=$($result.Created), reused=$($result.Reused)"
+      - name: Publish GitHub release notes
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          RELEASE_TAG: ${{ inputs.expectedTag }}
+        with:
+          script: |
+            const { readFileSync } = require('node:fs');
+            const { join } = require('node:path');
+            const tag = process.env.RELEASE_TAG;
+            const body = readFileSync(join(process.env.RUNNER_TEMP, 'terraform-release-notes.md'), 'utf8');
+            const repo = context.repo;
+            let existing;
+            try {
+              ({ data: existing } = await github.rest.repos.getReleaseByTag({ ...repo, tag }));
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            if (existing) {
+              if (existing.draft || existing.body !== body) {
+                throw new Error(`Existing GitHub Release for '${tag}' does not match the approved notes.`);
+              }
+              return;
+            }
+            await github.rest.repos.createRelease({
+              ...repo, tag_name: tag, name: tag, body, make_latest: 'true'
+            });

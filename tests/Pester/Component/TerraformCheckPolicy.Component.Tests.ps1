@@ -265,6 +265,7 @@ Describe 'Invoke-AvmTerraformCheckPolicy' -Tag Component {
                             $EnvVars.ContainsKey('TF_DATA_DIR') -and
                             (Test-Path -LiteralPath (Join-Path $EnvVars.TF_DATA_DIR 'modules' 'cached' 'main.tf'))
                         )
+                        RetryNetworkFailure = [bool]$RetryNetworkFailure
                         CacheLockHeld    = (
                             $null -ne $script:providerCacheLock -and
                             $script:providerCacheLock.CanRead
@@ -308,6 +309,7 @@ Describe 'Invoke-AvmTerraformCheckPolicy' -Tag Component {
         $probe.Calls[0].Arguments[-1] | Should -BeLike '*pre.ps1'
         $probe.Calls[1].Arguments | Should -Be @('init', '-input=false', '-no-color')
         $probe.Calls[2].Arguments | Should -Be @('plan', '-out=tfplan', '-input=false', '-no-color')
+        $probe.Calls[2].RetryNetworkFailure | Should -BeTrue
         $probe.Calls[3].Arguments | Should -Be @('show', '-json', 'tfplan')
         foreach ($terraformCall in @($probe.Calls[1], $probe.Calls[2], $probe.Calls[3])) {
             $terraformCall.CacheLockHeld | Should -BeTrue

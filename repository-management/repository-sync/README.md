@@ -5,18 +5,21 @@ one Terraform root, one `<repoId>.tfstate`, and one saved plan/apply per
 repository. The GitHub and Azure child modules remain separate for organization.
 The backend in TME uses its own state-only identity; AzAPI/AzureAD use BAMI.
 
-[State infrastructure](../../../infra/README.md) provisions the TME resource
-group, storage account, container, and federated state-only managed identity.
-Terraform AVM creates the infrastructure once using disposable local bootstrap
-state. That bootstrap state is separate from the live repo-sync state blobs.
+The [one-time TME state bootstrap record](https://msft.ghe.com/azure-cloud-native/Azure-Verified-Modules-Tooling-BAMI/blob/main/bootstrap/terraform/repository-sync-state/README.md)
+documents the already-deployed resource group, storage account, container, and
+federated state-only managed identity. It is retained in the private BAMI
+tooling repository and is not the live repo-sync identity implementation or a
+routine deployment path. Its local bootstrap state was discarded; live
+repo-sync state remains in the TME container.
 
 ## Authentication and configuration
 
-The identity and storage settings below are GitHub **`avm` environment variables**, not secrets.
+The state identity and storage settings below are GitHub **`avm` environment
+variables**, not secrets. BAMI inputs are read from the two consumer
+repositories and are not accepted from this environment.
 
 | Settings | Purpose |
 | --- | --- |
-| Eight `TEST_BAMI_*` values | BAMI identity provisioning and validated test settings |
 | `ARM_BACKEND_CLIENT_ID`, `ARM_BACKEND_TENANT_ID`, `ARM_BACKEND_SUBSCRIPTION_ID` | TME state-only identity |
 | `ARM_BACKEND_STORAGE_ACCOUNT_NAME`, `ARM_BACKEND_STORAGE_CONTAINER_NAME` | TME state location, selected with the state identity |
 
@@ -27,6 +30,14 @@ is required for normal BAMI sync. Direct calls to
 `Invoke-RepositorySync.ps1` must supply `stateTenantId`, `stateSubscriptionId`,
 `stateClientId`, `stateStorageAccountName`, and `stateContainerName`.
 Repository-creation mode continues to use a local backend without these values.
+
+Before OIDC or mutation, protected sync workflows mint read-only Actions
+Variables tokens scoped separately to `Azure/avm` and
+`Azure/bicep-registry-modules`. They read `TEST_BAMI_SYNC_CONFIG`, the shared
+`Azure/avm` tenant/pool variables, and the Bicep shared variables; exact keys,
+GUIDs, subscription pools, control bindings, and the derived HCI storage account
+are validated as one contract. Old Tools-environment `TEST_BAMI_*` values are
+not fallbacks.
 
 The sync script passes the complete backend configuration through `terraform init
 -backend-config`, together with Entra/OIDC authentication and disabled CLI/MSI
@@ -57,6 +68,699 @@ variable. Disabling stops manual dispatch as well as automatic runs.
 Re-enabling permits scheduled and repository-dispatch applies too; obtain
 approval for that consequence before running manual canaries.
 
+## Terraform monorepo cutover
+
+A valid metadata file on `Azure/avm` `main` selects `publishing-only` when
+its module ID and repository match the sync destination. Sync binds policy
+writes to the destination's verified GitHub repository ID. Absence keeps an
+unmigrated repository in `legacy`. A repository that previously recorded
+`AVM_TERRAFORM_MONOREPO_MIGRATION=publishing-only` fails closed if that metadata
+disappears.
+
+Publishing-only sync skips module authoring and copies only the configured
+allowlist under `repository-sync/publishing-files/`: `LICENSE`, `SECURITY.md`,
+`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `SUPPORT.md`. These centrally
+managed files are added when missing and overwritten when their contents differ.
+Publishing-only sync reduces existing team write, maintain, and admin grants
+to triage without raising read grants. Even the AVM App cannot rewind or
+delete the default branch, or change an existing tag.
+
+Terraform publication preparation overlays the same reviewed policy files and
+verifies the projected Git tree before Terraform initialization. Validation
+must use a disposable copy, not the candidate tree.
+
+Publishing-only sync writes the persistent migration marker and retires the
+dedicated standalone test identity, its federated credentials and individual
+group memberships, and its Actions variable and Dependabot secret test
+settings. It uses the existing Terraform state and
+`repository-sync-state-<moduleId>` lock. Azure/avm test identities and
+unmigrated repositories are unaffected.
+
+Before merging the metadata-dependent sync workflow, release Avm.Authoring
+with `Get-AvmTerraformMonorepoModuleIndex` to PowerShell Gallery using the
+[maintainer release procedure](../../CONTRIBUTING.md#8-cut-a-release-maintainers-only).
+Scheduled and repository-dispatch sync use the released package and stop if
+it lacks the index command. Manual previews can use the workflow checkout.
+
+The `Azure/avm` repository's
+[v1+ tag ruleset](../../CONTRIBUTING.md#approve-terraform-monorepo-releases)
+is separate from standalone repo sync. The publishing workflow is deferred.
+
+### Azure/avm workflow callers
+
+Replace each `REVIEWED_TOOLS_SHA` with the same reviewed Tools commit SHA.
+Require the top-level **Report check status** and
+**Release labels / Validate release labels** from GitHub Actions, plus
+**label-check (Status: Do Not Merge :no_entry:)**. No path filters: the
+aggregate must report even for an empty matrix.
+The merge-hold workflow must run for fork PRs and reevaluate the same commit
+when the hold label changes. Inbound fork PRs run through `check`; GitHub withholds
+secrets and the Terraform runtime does not admit Azure-backed tests.
+The initializer prepares one runtime for all modules. The module workflow
+groups required and optional E2E jobs by example, as Bicep does. The aggregate
+publishes one PR comment for same-repository runs; fork feedback stays in the run.
+After changing the shared Terraform runtime, run `.\build.ps1 workflow-generate`
+to refresh the three monorepo workflows. Workflow tests check that they are current.
+
+#### `.github/workflows/pr-check.yml`
+
+```yaml
+name: ".Module - PR Check"
+
+on:
+  workflow_dispatch:
+    inputs:
+      modulePaths:
+        type: string
+        description: "Module path or comma-separated module paths"
+        required: true
+      authoringSource:
+        type: choice
+        description: "Where to obtain the Avm.Authoring PowerShell module."
+        required: true
+        default: gallery
+        options:
+          - gallery
+          - repo
+      authoringRef:
+        type: string
+        description: "Avm.Authoring reference: gallery uses a package version; repo uses a Tools ref (writing runs require its commit on Tools main; dry runs allow other refs)."
+        required: false
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+
+permissions: {}
+
+jobs:
+  initialize:
+    name: "Initialize module checks"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      hasModules: ${{ steps.initialize.outputs.hasModules }}
+      moduleMatrix: ${{ steps.initialize.outputs.moduleMatrix }}
+      targetCommit: ${{ steps.initialize.outputs.targetCommit }}
+      authoringArtifact: ${{ steps.initialize.outputs.authoringArtifact }}
+      requiredRequested: ${{ steps.initialize.outputs.requiredRequested }}
+      optionalRequested: ${{ steps.initialize.outputs.optionalRequested }}
+    steps:
+      - name: "Prepare module checks"
+        id: initialize
+        uses: Azure/azure-verified-modules-tools/.github/actions/terraform-pr-check-initializer@REVIEWED_TOOLS_SHA
+        with:
+          tools-ref: REVIEWED_TOOLS_SHA
+          module-client-ids: ${{ vars.TEST_CLIENT_IDS }}
+          modulePaths: ${{ inputs.modulePaths || '' }}
+          authoringSource: ${{ inputs.authoringSource || 'gallery' }}
+          authoringRef: ${{ inputs.authoringRef || '' }}
+
+  check:
+    name: "Module checks: ${{ matrix.modulePath }}"
+    needs: initialize
+    if: needs.initialize.outputs.hasModules == 'true' && !(github.event_name == 'workflow_dispatch' && github.event.repository.fork)
+    permissions:
+      contents: read
+      id-token: write
+      issues: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-module.yml@REVIEWED_TOOLS_SHA
+    with:
+      toolsRef: REVIEWED_TOOLS_SHA
+      authoringArtifact: ${{ needs.initialize.outputs.authoringArtifact }}
+      moduleId: ${{ matrix.moduleId }}
+      modulePath: ${{ matrix.modulePath }}
+      moduleType: ${{ matrix.moduleType }}
+      environmentName: ${{ matrix.environmentName }}
+      approvedModuleSha: ${{ needs.initialize.outputs.targetCommit }}
+    secrets: inherit
+
+  check-fork:
+    name: "Fork module checks: ${{ matrix.modulePath }}"
+    needs: initialize
+    if: needs.initialize.outputs.hasModules == 'true' && github.event_name == 'workflow_dispatch' && github.event.repository.fork
+    permissions:
+      contents: read
+      id-token: write
+      issues: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-module.yml@REVIEWED_TOOLS_SHA
+    with:
+      toolsRef: REVIEWED_TOOLS_SHA
+      authoringArtifact: ${{ needs.initialize.outputs.authoringArtifact }}
+      moduleId: ${{ matrix.moduleId }}
+      modulePath: ${{ matrix.modulePath }}
+      moduleType: ${{ matrix.moduleType }}
+      environmentName: ${{ matrix.environmentName }}
+      approvedModuleSha: ${{ needs.initialize.outputs.targetCommit }}
+
+  module-gate:
+    name: "Report check status"
+    if: always()
+    needs: [initialize, check, check-fork]
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: "Evaluate and report check status"
+        uses: Azure/azure-verified-modules-tools/.github/actions/report-check-status@REVIEWED_TOOLS_SHA
+        with:
+          ecosystem: terraform
+          results: ${{ toJSON(needs) }}
+```
+
+#### `.github/workflows/pr-check-release-labels.yml`
+
+This check reads live labels, changed paths, and release notes on same-repository
+and fork PRs. Changes to `tf/` require exactly one `major`, `minor`, or `patch`
+label and a title the Terraform release parser accepts; other PRs must have no
+bump labels. Edits and label changes do not start a new `.Module - PR Check`
+suite. The separate semantic-title workflow remains unchanged.
+The release-label check context is
+`Release labels / Validate release labels`.
+
+```yaml
+name: ".Module - Release Labels"
+
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - edited
+      - labeled
+      - unlabeled
+
+permissions: {}
+
+jobs:
+  release-labels:
+    name: "Release labels"
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-pr-release-labels.yml@REVIEWED_TOOLS_SHA
+```
+
+#### `.github/workflows/upgrade-test.yml`
+
+Optional. `PR: Run Upgrade Tests` on a same-repository PR runs
+`avm test upgrade` for each changed module and reports every module in one PR
+comment; pushes run it again while the label stays. It is not part of the PR
+check, so an upgrade test never delays **Report check status** or an E2E label.
+A dispatch tests the modules it names and reports in the job summaries.
+
+```yaml
+name: ".Module - Upgrade Test"
+
+on:
+  workflow_dispatch:
+    inputs:
+      modulePaths:
+        type: string
+        description: "Module path or comma-separated module paths"
+        required: true
+      authoringSource:
+        type: choice
+        description: "Where to obtain the Avm.Authoring PowerShell module."
+        required: true
+        default: gallery
+        options:
+          - gallery
+          - repo
+      authoringRef:
+        type: string
+        description: "Avm.Authoring reference: gallery uses a package version; repo uses a Tools ref."
+        required: false
+  pull_request:
+    types:
+      - labeled
+      - synchronize
+
+permissions: {}
+
+jobs:
+  initialize:
+    name: "Initialize upgrade tests"
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        contains(github.event.pull_request.labels.*.name, 'PR: Run Upgrade Tests') &&
+        (github.event.action == 'synchronize' || github.event.label.name == 'PR: Run Upgrade Tests')
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      hasModules: ${{ steps.initialize.outputs.hasModules }}
+      moduleMatrix: ${{ steps.initialize.outputs.moduleMatrix }}
+      targetCommit: ${{ steps.initialize.outputs.targetCommit }}
+      authoringArtifact: ${{ steps.initialize.outputs.authoringArtifact }}
+    steps:
+      - name: "Prepare upgrade tests"
+        id: initialize
+        uses: Azure/azure-verified-modules-tools/.github/actions/terraform-pr-check-initializer@REVIEWED_TOOLS_SHA
+        with:
+          tools-ref: REVIEWED_TOOLS_SHA
+          module-client-ids: ${{ vars.TEST_CLIENT_IDS }}
+          modulePaths: ${{ inputs.modulePaths || '' }}
+          authoringSource: ${{ inputs.authoringSource || 'gallery' }}
+          authoringRef: ${{ inputs.authoringRef || '' }}
+
+  upgrade:
+    name: "Upgrade tests: ${{ matrix.modulePath }}"
+    needs: initialize
+    if: needs.initialize.outputs.hasModules == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-upgrade.yml@REVIEWED_TOOLS_SHA
+    with:
+      toolsRef: REVIEWED_TOOLS_SHA
+      authoringArtifact: ${{ needs.initialize.outputs.authoringArtifact }}
+      moduleId: ${{ matrix.moduleId }}
+      modulePath: ${{ matrix.modulePath }}
+      moduleType: ${{ matrix.moduleType }}
+      environmentName: ${{ matrix.environmentName }}
+      approvedModuleSha: ${{ needs.initialize.outputs.targetCommit }}
+    secrets: inherit
+
+  report:
+    name: "Report upgrade tests"
+    needs: [initialize, upgrade]
+    if: always() && github.event_name == 'pull_request' && needs.upgrade.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: "Report upgrade tests"
+        uses: Azure/azure-verified-modules-tools/.github/actions/report-upgrade-tests@REVIEWED_TOOLS_SHA
+        with:
+          modules: ${{ needs.initialize.outputs.moduleMatrix }}
+```
+
+#### `.github/workflows/pr-check-label-observer.yml`
+
+As in Bicep, the E2E observer requests a rerun of the existing same-repository
+PR-check suite. Bump and unrelated labels do not request a rerun.
+
+```yaml
+name: ".Module - PR Check Label Observer"
+
+on:
+  pull_request:
+    types:
+      - labeled
+      - unlabeled
+
+permissions: {}
+
+jobs:
+  observe-labels:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    uses: Azure/azure-verified-modules-tools/.github/workflows/pr-check-label-observer.yml@REVIEWED_TOOLS_SHA
+```
+
+#### `.github/workflows/pr-check-label-rerun.yml`
+
+```yaml
+name: ".Module - PR Check Label Rerun"
+
+on:
+  workflow_run:
+    workflows:
+      - ".Module - PR Check Label Observer"
+    types:
+      - completed
+
+permissions: {}
+
+jobs:
+  rerun-pr-check:
+    permissions:
+      actions: write
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: Azure/azure-verified-modules-tools/.github/workflows/pr-check-label-rerun.yml@REVIEWED_TOOLS_SHA
+    with:
+      tools-ref: REVIEWED_TOOLS_SHA
+      observer-workflow-path: ".github/workflows/pr-check-label-observer.yml"
+```
+
+#### `.github/workflows/release.yml`
+
+The selector and tag writer both require `TerraformMonorepoRelease = 8`
+and `TerraformMonorepoReleaseNotes = 1`. Update the caller pins after a
+compatible Avm.Authoring package is available in the configured source.
+
+After creating or verifying the approved tag, the release job writes a
+GitHub Release in `Azure/avm` using `GITHUB_TOKEN` and the same approved
+notes. The tag is the title, and breaking changes are called out explicitly.
+Terraform uses Releases instead of Bicep's `CHANGELOG.md` because the version
+is computed from PR labels at release time. If Release creation fails after
+the tag push, rerun the **failed job** while its target is still current
+`main`. A published Release with the same body is a no-op; the job does not
+overwrite a conflicting Release. If `main` has moved, an authorized owner
+can recover the missing Release manually. Use the same fallback if the
+proposal digest changed after tagging even though `main` did not move.
+Compare the remote annotated tag and peeled commit to the approved run,
+including the digest in the annotation. Recover the notes after the blank
+line following the digest into `$notesFile` without rebuilding them from
+current PRs. Verify the Release is absent, then run
+`gh release create $tag --repo Azure/avm --verify-tag --latest=false "--title=$tag" --notes-file $notesFile`.
+This does not publish to the Terraform Registry.
+
+```yaml
+name: ".Module - Release"
+
+on:
+  workflow_dispatch:
+    inputs:
+      modulePath:
+        type: string
+        description: "One or more exact Terraform module paths, comma- or newline-separated (blank selects all modules and requires approval)."
+        required: false
+      targetCommit:
+        type: string
+        description: "Optional full lowercase SHA of the current Azure/avm main commit to release from. Leave blank to use the dispatched main SHA; the run fails if main has advanced."
+        required: false
+      dryRun:
+        type: boolean
+        description: "Preview the exact release proposals without creating tags or GitHub Releases."
+        required: false
+        default: false
+      authoringSource:
+        type: choice
+        description: "Where to obtain the Avm.Authoring PowerShell module."
+        required: true
+        default: gallery
+        options:
+          - gallery
+          - repo
+      authoringRef:
+        type: string
+        description: "Avm.Authoring reference: authoringSource=gallery uses a package version (blank = latest); authoringSource=repo uses a tools SHA, tag or branch (blank = latest stable tag)."
+        required: false
+permissions: {}
+
+jobs:
+  initialize:
+    name: "Select pending module releases"
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-release.yml@REVIEWED_TOOLS_SHA
+    with:
+      initializeOnly: true
+      authoringSource: ${{ inputs.authoringSource || 'gallery' }}
+      authoringRef: ${{ inputs.authoringRef || '' }}
+      targetCommit: ${{ inputs.targetCommit || '' }}
+      modulePath: ${{ inputs.modulePath || '' }}
+      dryRun: ${{ inputs.dryRun }}
+
+  release:
+    name: "${{ matrix.modulePath }}"
+    needs: initialize
+    if: needs.initialize.result == 'success' && !inputs.dryRun && needs.initialize.outputs.hasModules == 'true'
+    permissions:
+      contents: write
+      pull-requests: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-module-runtime-release.yml@REVIEWED_TOOLS_SHA
+    with:
+      modulePath: ${{ matrix.modulePath }}
+      expectedTag: ${{ matrix.expectedTag }}
+      expectedProposalId: ${{ matrix.proposalId }}
+      targetCommit: ${{ needs.initialize.outputs.targetCommit }}
+      authoringArtifact: ${{ needs.initialize.outputs.authoringArtifact }}
+```
+
+#### `.github/workflows/platform.on-pull-request-check-labels.yml`
+
+```yaml
+name: .Platform - Check Labels
+
+on:
+  pull_request:
+    types:
+      - opened
+      - labeled
+      - unlabeled
+      - synchronize
+
+jobs:
+  label-check:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        labels:
+          - "Status: Do Not Merge :no_entry:"
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: mheap/github-action-required-labels@23e10fde7e062233401931a0eece796cd9bf3177 # v5.6.0
+        with:
+          mode: exactly
+          count: 0
+          labels: ${{ matrix.labels }}
+          add_comment: true
+          message: "This PR is being prevented from merging because it is pending on label: ${{ matrix.labels }}."
+```
+
+The shared identity workflow publishes the `TEST_CLIENT_IDS` repository
+variable. A valid entry for the canonical module path admits authenticated
+checks in `avm-validation`.
+One flexible credential per dedicated test identity binds the shared environment to the
+`terraform-monorepo-*.yml` workflow family in Tools and the default immutable
+GitHub OIDC subject. Do not customize the Azure/avm subject template.
+Unmigrated standalone module federations remain bound to their existing workflow.
+
+Reviewer routing can request owners from validated import PR-head metadata.
+A directory in place of import `metadata.json` routes that root to the core
+team without blocking routing for other modules on the same PR.
+Repository sync, catalog cutover, and publication still use protected `main`.
+
+### One-off import procedure
+
+Run a bounded batch. Before every live step, the executing session must use
+`ask_user` to request Jared's explicit approval for that step. The coordinator
+must relay the question to Jared for his answer and must never approve a step on
+Jared's behalf.
+
+#### Batch order
+
+1. Pause the repositories with a Tools PR and let in-flight runs finish.
+1. Inventory repository, workflow, identity, variable, ref, tag, Release, issue,
+   and pull-request state.
+1. Use approved JIT admin to create branch and tag freeze rulesets and disable
+   Actions; drain the queue before capturing final refs.
+1. Open the complete, unfiltered import PR from an `Azure/avm` branch.
+1. Dispatch the Terraform identity sync and confirm every path/client pair in
+   `TEST_CLIENT_IDS`.
+1. Copy any required `TF_VAR_*` repository variables to `Azure/avm`.
+1. Add `PR: Run All E2E Tests` once and run every example.
+1. Obtain an independent review of history, tag targets, tree fidelity,
+   documentation, and idempotency.
+1. Merge with `--merge`, not squash or rebase.
+1. Normalize and transfer issues before publishing-only sync disables issues
+   and pull requests in the legacy repositories.
+1. Copy and verify historical annotated tags and Releases. Do not dispatch a
+   new module release yet.
+1. From Tools `main`, dispatch one repository with all other toggles off:
+   `plan_only=true`, review, then `plan_only=false`. Expect about 2 add, 5
+   change, and 75 destroy resources. The first apply completes Terraform, then
+   its policy-file push is expected to fail while the temporary freeze rulesets
+   protect `main`.
+1. After verifying the marker and publishing policy, use JIT admin to delete the
+   two named freeze rulesets. The apply removes ordinary grants, including an
+   earlier JIT grant.
+1. Remove the JIT elevation.
+1. Rerun the apply; expect Terraform 0/0/0 and a successful shared-policy commit.
+1. Open a separate Tools PR to unpause the migrated repositories.
+1. Release the new module versions after the legacy baseline tags exist.
+1. Allow the automatic catalog and module-list syncs to restore the new
+   dropdown entries; no publishing-only gate is required.
+
+The catalog moves a module to `Azure/avm` as soon as its metadata is on
+`Azure/avm` `main`. The four-hourly module-metadata-sync publication then runs
+module-list sync; module-list sync also runs independently on `13 */6` with an
+admin auto-merge. The dropdown can drop new entries for up to ~4h after the
+import merges, until the next catalog publication restores them automatically.
+Commit-message rewrites must not reinterpret URL fragments as issue references.
+They do not rewrite `#N` when preceded by a word character, `.`, `/`, or `-`,
+for example
+`(?<![A-Za-z0-9_./-])#(?=\d)`.
+
+#### Implementation details
+
+These references support the batch steps above; they do not replace the
+per-step approval requirements or define a separate order.
+Do not turn the migration into an always-running framework.
+
+- **Batch steps 1-3: pause and inventory.** Isolate the selected repository
+   without disabling fleet sync. Add it to a
+   group with `syncPaused: true`, such as `migration-paused`, to keep it
+   out of fleet matrices. Let its in-flight jobs finish and account for reruns from old
+   workflow revisions before freezing. Snapshot repository settings, rulesets,
+   Actions, environments, variables, default branch, HEAD, and tags.
+- **Batch step 3: freeze.** Apply the temporary branch and tag freeze. It must
+   prevent create, update,
+   and delete for ordinary identities without adding a broad bypass. Before
+   using the intended rule JSON, verify in the live repository API that the
+   selected GitHub ruleset capabilities and bypass actor semantics support
+   every required operation; the capability is not assumed by Tools.
+- **Batch step 3: drain Actions.** Disable Actions and let in-flight runs drain.
+   Capture final refs only after
+   the queue is empty.
+- **Batch steps 4 and 11: import and tags.** Import the reviewed history into
+   the exact mapped module path. Resolve every
+   existing standalone release to an annotated `<module-path>/X.Y.Z` tag
+   in the monorepo. Preserve existing annotation text; for a lightweight
+   legacy tag, annotate the new tag with its original repository and ref.
+   Leave all legacy tags unchanged. Reject missing objects, collisions,
+   divergent aliases, or annotation text that cannot be preserved byte-for-byte.
+   Save the annotated tag object, peeled commit and original legacy ref and
+   commit in the migration evidence, not in the import PR. Historical tags
+   can share a module tree. The latest valid tag is the release baseline; the
+   publisher skips versions with a corresponding legacy tag and published
+   GitHub Release. Resolve any missing historical Releases during inventory.
+- **Batch step 4: clean the import.** In the import PR's final cleanup commit,
+   review the legacy doc fragments at
+   the module root, in examples, and in submodules. Move useful guidance and
+   example descriptions from `_header.md` into the corresponding
+   `README.notes.md`. Omit legacy headings and boilerplate; the renderer supplies
+   each `Example - <Title>` heading. Remove `.gitignore`, `.terraform-docs.yml`,
+   `_header.md`, `_footer.md`, and the duplicated `LICENSE`, `SECURITY.md`,
+   `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `SUPPORT.md` with the other
+   standalone scaffolding. The monorepo root `.gitignore` covers Terraform
+   working directories, state, and other local artifacts. Keep Terraform
+   sources, generated READMEs, metadata, notes sidecars, and functional test
+   and E2E files. Do not filter the imported history; each historical tag's
+   subtree must still match its source.
+   The publishing-only repository receives shared policy files separately.
+   Run `avm pre-commit` twice; stop if any removed file is recreated or the
+   second run changes the generated docs.
+- **Batch step 4: verify the import.** Rebuild docs and verify metadata, local
+   source projection, tag ancestry,
+   annotation bytes, release bodies, policy files, and the shared environment,
+   OIDC claims. A failed check stops the batch before merge.
+- **Batch steps 4-5: identity sync.** Open the import pull request from an
+   `Azure/avm` branch, not a fork. The
+   shared monorepo identity workflow scans `main` and open same-repository
+   pull requests for every `tf/` `metadata.json`. Wait for its four-hourly run
+   or use an approved protected-main dispatch with `ecosystem=Terraform` and
+   `plan_only=false`. Confirm `TEST_CLIENT_IDS` contains the expected module
+   path and client ID before relying on credentialed checks.
+- **Batch steps 9-15: merge and publishing-only.** Submit and merge the import
+   only with approval. Repository sync then derives
+   publishing-only from the merged metadata, writes the persistent migration
+   marker, synchronizes policy state, and retires the legacy test identity and
+   its credentials. While still paused, run it with a single-repository
+   dispatch from Tools `main`: `repositories=<module-id>`, other toggles off,
+   `plan_only=true`, then `plan_only=false`.
+   Transfer every open issue and close every open pull request before this
+   cutover, because publishing-only disables their repository tabs and hides
+   any remaining items.
+- **Batch step 11: copy Releases.** After the approved historical tags are
+   pushed and verified, copy their
+   Release notes to `Azure/avm` with separate approval. Use the reviewed
+   version list and the authenticated GitHub CLI. Title each Release with
+   its full monorepo tag and preserve the legacy body except for compare
+   and version-history links, which must target the imported tags. Use a
+   migration note for a tag without a legacy Release. Do not dispatch a
+   module release or change the legacy repository.
+
+   ```powershell
+   $legacy = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+   $modulePath = 'tf/ptn/example-repo'
+   $versions = '0.1.0', '0.1.1', '0.1.2', '0.1.3'
+   $source = @(gh api --paginate "repos/$legacy/releases" --jq '.[] | select(.draft == false) | {tag_name,body}')
+   if ($LASTEXITCODE -ne 0) { throw 'Cannot read legacy Releases.' }
+   $source = @($source | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+   $destination = @(gh api --paginate 'repos/Azure/avm/releases' --jq '.[] | {tag_name,draft,name,body}')
+   if ($LASTEXITCODE -ne 0) { throw 'Cannot read monorepo Releases.' }
+   $destination = @($destination | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+   $legacyUrl = [regex]::Escape("https://github.com/$legacy")
+   $versionPattern = '\d+\.\d+\.\d+'
+   $linkPattern = "$legacyUrl/(?:compare/v($versionPattern)\.\.\.v($versionPattern)|commits/v($versionPattern))(?![0-9A-Za-z_/-])"
+   $notesFile = New-TemporaryFile
+   try {
+       foreach ($version in $versions) {
+           $legacyTag = "v$version"
+           $tag = "$modulePath/$version"
+           $release = $source | Where-Object tag_name -CEQ $legacyTag
+           $body = if ($release) { [string]$release.body } else { "Migrated from $legacy $legacyTag." }
+           $body = [regex]::Replace($body, $linkPattern, {
+               param($link)
+               $linkedVersions = @($link.Groups | Select-Object -Skip 1 | Where-Object Success | ForEach-Object Value)
+               if ($linkedVersions | Where-Object { $_ -cnotin $versions }) {
+                   throw "No imported tag for '$($link.Value)'."
+               }
+               $refs = @($linkedVersions | ForEach-Object { [uri]::EscapeDataString("$modulePath/$_") })
+               if ($refs.Count -eq 1) { "https://github.com/Azure/avm/commits/$($refs[0])" }
+               else { "https://github.com/Azure/avm/compare/$($refs -join '...')" }
+           })
+           $existing = $destination | Where-Object tag_name -CEQ $tag
+           if ($existing) {
+               if ($existing.draft -or $existing.name -cne $tag -or [string]$existing.body -cne $body) {
+                   throw "Conflicting monorepo Release for '$tag'."
+               }
+               continue
+           }
+           [IO.File]::WriteAllText($notesFile.FullName, $body)
+           gh release create $tag --repo Azure/avm --verify-tag --latest=false "--title=$tag" --notes-file $notesFile.FullName
+           if ($LASTEXITCODE -ne 0) { throw "Cannot create monorepo Release for '$tag'." }
+       }
+   }
+   finally {
+       Remove-Item -LiteralPath $notesFile.FullName
+   }
+   ```
+
+   Read back each Release with `gh release view "$modulePath/$version"
+   --repo Azure/avm --json tagName,name,body,isDraft` and verify the tag title,
+   rewritten source notes or migration note, and published state.
+- **Batch steps 13-17: handoff.** Before removing the temporary freeze, verify
+   the marker, publishing policy, required `Report check status`, and registry
+   publication state. In `Azure/avm`, verify the `avm-validation` environment
+   and the module path's federated credential and `TEST_CLIENT_IDS` entry. The
+   legacy repository should have no managed test environments or credentials;
+   #580 and #585 remove them. Before enabling the module, run the release planner
+   against the actual imported tags on `Azure/avm` main.
+   Publishing-only
+   sync preserves temporary repository rulesets; retry any policy commit
+   blocked by the freeze only after its approved removal. After handoff,
+   remove the module from its paused group to return it to fleet sync.
+
+For permanent abandonment, close the import pull request, remove the temporary
+freeze, and restore Actions from the inventory snapshot. Then remove the module
+from `migration-paused`. The shared identity workflow retires the path identity
+after the path disappears from `main` and all open same-repository pull
+requests.
+
+GitHub repository environments, rule changes, Azure federated credentials, and
+workflow-disable/resume operations require their normal live authorization.
+The procedure only defines and verifies desired state; Tools does not perform
+them while planning.
+
 ## Unified BAMI ownership
 
 The central `testTenant` default selects BAMI for all repositories discovered by
@@ -73,8 +777,8 @@ The [ordinary root](terraform/main.tf) owns live BAMI objects at `module.bami[0]
 alongside `module.github`. GitHub repository/owner IDs feed federation, and
 the created identity's client ID feeds GitHub test settings through Terraform
 references. PowerShell and managed-file generation do not need to provision an
-identity first. The eight-field producer and five-field Bicep projection remain
-unchanged. This is not a shared state for all repositories.
+identity first. The control/shared projection remains validated as one contract. This is not a
+shared state for all repositories.
 The full BAMI input retains optional subscription tags. Actions test-pool
 variables and Dependabot secret mirrors receive only the ordered `General`
 projection, including legacy
@@ -113,11 +817,29 @@ plan, even when a new identity's client ID is unknown. Apply validates that save
 plan and applies it once. Foreign GitHub ownership, unexpected addresses/providers,
 and unrelated identity deletions or replacements are rejected. Only the exact
 naming transition and permission retirement below are allowed. Failed or uncertain
-operations stop without a second plan/apply, automatic import, or state rewrite.
+operations stop without a second plan/apply or automatic import.
 The sole retry exception is a verified lock-acquisition failure before the native
 operation starts, as described below. `-WhatIf` returns before external discovery
 or file writes.
 Sync does not run module deployment tests.
+
+### BAMI tenant rotation
+
+After initialization and before plan, sync reads current state without
+refreshing it and compares its BAMI identity tenant and administration
+subscription with the configured `TEST_BAMI_*` values. Matching or empty BAMI
+state is a no-op. A state owned by one consistent previous tenant is first
+copied with `terraform state pull` to a timestamped
+`<repoId>.tfstate.bami-rotation-*` blob in the same TME container. Sync then
+runs `terraform state rm module.bami[0]` under the backend lock. This removes
+only Terraform's BAMI ownership records; it does not call providers, refresh,
+delete Azure objects, or touch `module.github`.
+
+The normal guarded plan then creates the BAMI identity resources in the new
+tenant and updates repository settings. Mixed current/previous or
+multiple-previous-tenant evidence fails closed. The timestamped state backup
+and the old tenant variables remain the rollback evidence; old-tenant objects
+are left for separate cleanup.
 
 ### Automatic state-lock recovery
 
@@ -132,8 +854,9 @@ downloaded, parsed or rewritten.
 This runs from any branch of the Tools Terraform Sync workflow. GitHub
 Actions provides serialization: each repository job's concurrency group is
 `repository-sync-state-${{ matrix.repoId }}`, with `cancel-in-progress: false`.
-The key is independent of branch and repository naming prefix. The existing
-workflow-wide `repository-sync` concurrency group is retained. No custom
+The Terraform publisher uses `repository-sync-state-<moduleId>` for the same
+lock as the standalone or migrated repository worker.
+The key is independent of branch and repository naming prefix. No custom
 run/job polling or additional Actions token is required.
 
 The initialized backend must match all five configured identity/storage
@@ -279,14 +1002,14 @@ Manual plan-only runs perform the same candidate checks without publishing.
 They use the authoring source from the selected workflow branch by default;
 set `use_workflow_authoring_source=false` to test the released Gallery module.
 Scheduled and manually requested apply runs continue to use Gallery.
-Plan-only does not provision a missing `avm-validation` federated credential;
-that federation is retained but is not used by the combined job. Authenticated
-candidate checks must not be restored without a compatible isolation and
-federation design. Sharing the `avm` environment and runner with module-owned
+Repo sync removes the unused Tools `fic-v` credential, not the standalone
+module workflow credentials. Authenticated candidate checks must not be
+restored without a compatible isolation and federation design. Sharing the
+`avm` environment and runner with module-owned
 checks removes the former validation isolation boundary and requires recorded
 SFI sign-off before merge. BAMI's
 trusted-main restriction remains in force for applies; a manually dispatched
-branch preview is plan-only. If its identity or validation federation is
+branch preview is plan-only. If changes to its identity resources are
 still pending, BAMI preparation stops and no module checks run for that
 repository. The validation step can run
 module-owned PowerShell hooks and Terraform unit-test apply blocks, so
@@ -340,6 +1063,45 @@ edges without a publisher change. There is no fixed group-ID interface or
 `avm-bootstrap-fabric-admins` is not a consumer group. Tenant registration,
 licensing, first portal access, and Fabric tenant settings remain bootstrap
 operator work outside repository sync.
+
+### Azure Local fixture activation
+
+Repository sync selects all active AVM HCI and Azure Local Terraform modules
+through the checked-in `azure-local-*` groups. Each repository has an explicit
+`consumer`, `lifecycle`, or `migration` role. The reusable Terraform workflow
+implements consumer readiness today. Lifecycle and migration roles retain their
+existing E2E path and remain explicitly unsupported until their module-specific
+contracts are added.
+
+To activate a supported consumer, the Tools `avm` environment must provide both:
+
+- `AVM_AZURE_LOCAL_ENVIRONMENT_LOCK`: the exact nonsecret version-1 BRM lock
+  configuration containing the storage account resource ID, container, canonical
+  subscription-digest blob name, and control resource-group ID.
+- `AVM_AZURE_LOCAL_ENTRA_GROUPS`: a JSON array of existing Entra group display
+  names. Together these groups must grant control-resource-group Reader and
+  lock-container Blob Data Contributor access without broadening unrelated
+  identities.
+
+Repository sync reads the target repository's own
+`AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER` before activating a consumer. A missing
+adapter leaves that repository unchanged even if the global values are
+present. Once the adapter is present, supplying either global value alone
+fails; when both are present, repository
+sync validates them before local writes or GitHub/Azure operations, adds the
+supplied groups to the dedicated test identity, and publishes
+`AVM_AZURE_LOCAL_ENVIRONMENT_LOCK` plus `AVM_AZURE_LOCAL_ENVIRONMENT_MODE` only
+to consumer repositories. Lifecycle and migration repositories remain on the
+existing path. The lock source must be a verified BRM bootstrap output, not a
+hand-authored production value in this repository.
+
+Each consumer repository must also publish the module-owned
+`AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER` variable. It is version-1 JSON with
+`terraformVariables` mapping exact Terraform input names to supported BRM
+projection fields. The shared workflow writes those bindings as `TF_VAR_*`;
+publishing the projection alone does not imply that a module example consumed
+it. Repositories without the adapter remain fail-closed until their own
+module/fixture contract is implemented.
 
 BAMI creates no direct Owner assignment. A future approved saved plan destroys
 only the obsolete deterministic
@@ -399,12 +1161,12 @@ performing the copy needs Blob Data Reader on the old container and Blob Data
 Contributor on the new container. Provision access separately; do not grant the
 runtime state identity cross-tenant or provider-management permissions.
 
-1. Deploy the [Terraform AVM bootstrap](../../../infra/README.md). Save its
-   `workflowVariables` output to `infra/tme.outputs.json` before discarding the
-   local bootstrap state. This non-secret file contains the five backend environment
-   values and is ignored by Git. For an already-deployed bootstrap with no local
-   file, use the infrastructure README's read-only output recovery commands.
-   Leave provider and test-tenant variables unchanged.
+1. Use the already-deployed bootstrap only as an audit record; do not apply it
+   again. Its source and read-only output recovery commands are in the private
+   [BAMI archive](https://msft.ghe.com/azure-cloud-native/Azure-Verified-Modules-Tooling-BAMI/blob/main/bootstrap/terraform/repository-sync-state/README.md).
+   If the non-secret `workflowVariables` output is not already saved locally,
+   reconstruct it with those read-only commands and save it to
+   `infra/tme.outputs.json`. Leave provider and test-tenant variables unchanged.
 1. Before merging the tools change, disable the workflow
    and agree that no other
    operators will run manual sync or Terraform during the copy:

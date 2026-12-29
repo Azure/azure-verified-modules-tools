@@ -1,5 +1,6 @@
 mock_provider "azapi" {}
 mock_provider "azuread" {}
+mock_provider "time" {}
 mock_provider "github" {}
 
 override_data {
@@ -97,14 +98,48 @@ override_resource {
   }
 }
 
+override_resource {
+  target = module.bami[0].azapi_resource.federated_credentials["module-pr-check"]
+  values = {
+    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-terraform-azurerm-avm-ptn-example-repo/federatedIdentityCredentials/id-test-terraform-azurerm-avm-ptn-example-repo-fic-m-pr-check"
+  }
+}
+
+override_resource {
+  target = module.bami[0].azapi_resource.federated_credentials["module-integration-test"]
+  values = {
+    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-terraform-azurerm-avm-ptn-example-repo/federatedIdentityCredentials/id-test-terraform-azurerm-avm-ptn-example-repo-fic-m-integration-test"
+  }
+}
+
+override_resource {
+  target = module.bami[0].azapi_resource.federated_credentials["module-examples-test-execution"]
+  values = {
+    id = "/subscriptions/10000000-0000-4000-8000-000000000003/resourceGroups/rg-bami-test/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-test-terraform-azurerm-avm-ptn-example-repo/federatedIdentityCredentials/id-test-terraform-azurerm-avm-ptn-example-repo-fic-m-examples-test-execution"
+  }
+}
+
+override_resource {
+  target = module.bami[0].azuread_group_member.test_permissions["avm-test-entra-readers"]
+  values = {
+    id = "10000000-0000-4000-8000-000000000008/member/10000000-0000-4000-8000-000000000007"
+  }
+}
+
+override_resource {
+  target = module.bami[0].azuread_group_member.test_permissions["avm-test-management-group-owners"]
+  values = {
+    id = "10000000-0000-4000-8000-000000000009/member/10000000-0000-4000-8000-000000000007"
+  }
+}
+
 variables {
-  entra_group_names             = ["avm-test-entra-readers", "avm-test-management-group-owners"]
-  github_repository_name        = "terraform-azurerm-avm-ptn-example-repo"
-  github_teams                  = {}
-  module_id                     = "avm-ptn-example-repo"
-  module_name                   = "Example"
-  github_job_workflow_path      = "Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml"
-  repository_sync_repository_id = "1239632211"
+  entra_group_names        = ["avm-test-entra-readers", "avm-test-management-group-owners"]
+  github_repository_name   = "terraform-azurerm-avm-ptn-example-repo"
+  github_teams             = {}
+  module_id                = "avm-ptn-example-repo"
+  module_name              = "Example"
+  github_job_workflow_path = "Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml"
   bami_test_settings = {
     tenant_id                    = "10000000-0000-4000-8000-000000000001"
     management_group_id          = "mg-bami-test"
@@ -120,28 +155,12 @@ variables {
   }
 }
 
-run "tools_repository_id_is_required" {
-  command = plan
-  variables {
-    repository_sync_repository_id = null
-  }
-  expect_failures = [var.repository_sync_repository_id]
-}
-
-run "tools_repository_id_must_be_positive" {
-  command = plan
-  variables {
-    repository_sync_repository_id = "0"
-  }
-  expect_failures = [var.repository_sync_repository_id]
-}
-
 run "standard_labels_are_read_from_tools_json" {
   command = plan
 
   assert {
     condition = (
-      length(local.labels) == 48 &&
+      alltrue([for label in ["major", "minor", "patch"] : contains(keys(local.labels), label)]) &&
       local.labels["PR: Run Required E2E Tests"].name == "PR: Run Required E2E Tests" &&
       local.labels["PR: Run All E2E Tests"].name == "PR: Run All E2E Tests" &&
       local.labels["PR: Run Upgrade Tests"].name == "PR: Run Upgrade Tests" &&
@@ -149,7 +168,7 @@ run "standard_labels_are_read_from_tools_json" {
       local.labels["Needs: Module Owner :mega:"].color == "FF0019" &&
       local.labels["Needs: Module Owner :mega:"].description == "This module needs an owner to develop or maintain it"
     )
-    error_message = "Terraform must use the local JSON labels, including the E2E and upgrade test labels, and preserve the GitHub-safe description."
+    error_message = "Terraform must load the release and E2E labels from local JSON and preserve the GitHub-safe description."
   }
 }
 
@@ -167,7 +186,6 @@ run "repository_creation_remains_independent" {
 
   variables {
     repository_creation_mode_enabled = true
-    repository_sync_repository_id    = null
     bami_test_settings               = null
   }
   assert {
@@ -406,6 +424,20 @@ run "single_apply_populates_identity_and_consumer_settings" {
       length(output.test_group_contract.groups) == 2
     )
     error_message = "A single apply must resolve the identity and GitHub consumer dependencies."
+  }
+}
+
+run "publishing_only_retires_test_identity" {
+  command = plan
+
+  variables {
+    terraform_monorepo_migration_state = "publishing-only"
+    terraform_monorepo_module_path     = "tf/ptn/example-repo"
+  }
+
+  assert {
+    condition     = length(module.bami) == 0 && output.test_identity == null && output.test_group_contract == null
+    error_message = "Publishing-only repositories must not provision a BAMI test identity."
   }
 }
 

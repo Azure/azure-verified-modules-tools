@@ -1,5 +1,6 @@
 ---
 name: 'Repos: Terraform Sync'
+run-name: "Repos: Terraform Sync (${{ github.event_name == 'workflow_dispatch' && inputs.plan_only && 'plan' || 'apply' }}: ${{ github.event_name == 'workflow_dispatch' && inputs.repositories || 'All' }})"
 
 on:
   repository_dispatch:
@@ -13,8 +14,8 @@ on:
         description: 'Whether to only plan the changes'
         default: true
         type: boolean
-      allow_example_repository_branch_apply:
-        description: 'Allow one non-main apply only for avm-ptn-example-repo. This always uses this workflow source.'
+      allow_repository_branch_apply:
+        description: 'Allow one non-main apply for exactly one selected repository. This always uses this workflow source.'
         default: false
         type: boolean
       use_workflow_authoring_source:
@@ -57,9 +58,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Authorize example repository branch apply
-        if: github.event_name == 'workflow_dispatch' && inputs.allow_example_repository_branch_apply
+      - name: Authorize repository branch apply
+        if: github.event_name == 'workflow_dispatch' && inputs.allow_repository_branch_apply
         shell: pwsh
+        env:
+          REPOSITORIES: ${{ inputs.repositories }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_REPOSITORY -cne 'Azure/azure-verified-modules-tools' -or
@@ -67,14 +70,22 @@ jobs:
               $env:GITHUB_REF -notmatch '^refs/heads/[^/\r\n][^\r\n]*$' -or
               $env:GITHUB_REF -ceq 'refs/heads/main' -or
               "${{ inputs.plan_only }}".ToLowerInvariant() -ne 'false' -or
-              "${{ inputs.repositories }}" -cne 'avm-ptn-example-repo') {
+              $env:REPOSITORIES -cnotmatch '^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$') {
             throw [System.InvalidOperationException]::new(
-              'The branch-apply opt-in is limited to one manual avm-ptn-example-repo apply from a non-main tools branch.')
+              'The branch-apply opt-in is limited to one manual single-repository apply from a non-main tools branch.')
           }
 
       - name: Generate matrix
         uses: ./repository-management/repository-sync/actions/avm-repos
         id: matrix
+        env:
+          AVM_PAUSED_DISPATCH_SAFE_OPTIONS: >-
+            ${{ !inputs.allow_repository_branch_apply &&
+                !inputs.use_workflow_authoring_source &&
+                !inputs.force_file_update &&
+                !inputs.sync_project_items &&
+                !inputs.include_closed_project_items }}
+          AVM_REQUIRE_SINGLE_REPOSITORY: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_repository_branch_apply }}
         with:
           repositories: ${{ case(github.event_name == 'workflow_dispatch', inputs.repositories, 'All') }}
           clientId: ${{ vars.AVM_APP_CLIENT_ID }}
@@ -95,18 +106,28 @@ jobs:
     runs-on: ubuntu-latest
     environment: avm
     concurrency:
-      group: repository-sync-state-${{ matrix.repoId }}
+      group: ${{ format('repository-sync-state-{0}', matrix.repoId) }}
       cancel-in-progress: false
+      queue: max
     defaults:
       run:
         working-directory: ./repository-management/repository-sync
     env:
       PROJECT_URL: 'https://github.com/orgs/Azure/projects/1011'
-      USE_WORKFLOW_AUTHORING_SOURCE: ${{ github.event_name == 'workflow_dispatch' && (inputs.allow_example_repository_branch_apply || (inputs.plan_only && inputs.use_workflow_authoring_source)) }}
+      USE_WORKFLOW_AUTHORING_SOURCE: ${{ github.event_name == 'workflow_dispatch' && (inputs.allow_repository_branch_apply || (inputs.plan_only && inputs.use_workflow_authoring_source)) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout Terraform monorepo metadata
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Azure/avm
+          ref: main
+          path: .avm-monorepo
           persist-credentials: false
 
       - name: Set up Terraform
@@ -116,23 +137,8 @@ jobs:
           terraform_wrapper: false
 
       - name: Install Avm.Authoring
-        if: env.USE_WORKFLOW_AUTHORING_SOURCE != 'true' || (github.event_name == 'workflow_dispatch' && inputs.allow_example_repository_branch_apply)
+        if: env.USE_WORKFLOW_AUTHORING_SOURCE != 'true' || (github.event_name == 'workflow_dispatch' && inputs.allow_repository_branch_apply)
         uses: Azure/azure-verified-modules-tools/.github/actions/install-avm-authoring@d44d0021b58a51e9630f3ce22008736507b57f81 # v0.0.0
-      - name: Load Avm.Authoring
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:USE_WORKFLOW_AUTHORING_SOURCE -eq 'true') {
-            $moduleToLoad = Join-Path $env:GITHUB_WORKSPACE 'src' 'Avm.Authoring' 'Avm.Authoring.psd1'
-          }
-          else {
-            $moduleToLoad = 'Avm.Authoring'
-          }
-          Import-Module -Name $moduleToLoad -Force -ErrorAction Stop
-          if (-not (Get-Command Invoke-AvmPreCommit).Parameters.ContainsKey('RepoId')) {
-            throw [System.InvalidOperationException]::new('The selected Avm.Authoring module does not support repository sync options on avm pre-commit.')
-          }
-
       - name: Create GitHub App token
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
@@ -140,6 +146,36 @@ jobs:
           client-id: ${{ vars.AVM_APP_CLIENT_ID }}
           private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+
+      - name: Create Azure/avm BAMI Variables read token
+        id: bami-avm-variables-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        env:
+          INPUT_PERMISSION-ACTIONS-VARIABLES: read
+        with:
+          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+          owner: Azure
+          repositories: avm
+
+      - name: Create Bicep BAMI Variables read token
+        id: bami-bicep-variables-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        env:
+          INPUT_PERMISSION-ACTIONS-VARIABLES: read
+        with:
+          client-id: ${{ vars.AVM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
+          owner: Azure
+          repositories: bicep-registry-modules
+
+      - name: Resolve BAMI sync configuration
+        id: bami-config
+        shell: pwsh
+        env:
+          AVM_BAMI_AVM_VARIABLE_TOKEN: ${{ steps.bami-avm-variables-token.outputs.token }}
+          AVM_BAMI_BICEP_VARIABLE_TOKEN: ${{ steps.bami-bicep-variables-token.outputs.token }}
+        run: ../shared/Resolve-BamiSyncConfig.ps1
 
       - name: Resolve state backend
         id: state-backend
@@ -175,26 +211,36 @@ jobs:
 
       - name: Run Terraform, reconcile repository settings and prepare file updates
         run: |
-
-          $triggerType = "${{ github.event_name }}"
+          $ErrorActionPreference = 'Stop'
+          $triggerType = $env:SYNC_EVENT
 
           $planOnly = $false
-          $allowExampleRepositoryBranchApply = $false
+          $allowRepositoryBranchApply = $false
           $forceFileUpdate = $false
 
           if($triggerType -eq "workflow_dispatch") {
-            $planOnly = "${{ inputs.plan_only }}".ToLower() -eq "true"
-            $allowExampleRepositoryBranchApply = "${{ inputs.allow_example_repository_branch_apply }}".ToLower() -eq "true"
-            $forceFileUpdate = "${{ inputs.force_file_update }}".ToLower() -eq "true"
+            $planOnly = $env:SYNC_PLAN_ONLY -eq 'true'
+            $allowRepositoryBranchApply = $env:SYNC_ALLOW_BRANCH_APPLY -eq 'true'
+            $forceFileUpdate = $env:SYNC_FORCE_FILE_UPDATE -eq 'true'
           }
           $authoringModulePath = ''
-          if ($triggerType -eq 'workflow_dispatch' -and $env:USE_WORKFLOW_AUTHORING_SOURCE -eq 'true') {
+          if ($env:USE_WORKFLOW_AUTHORING_SOURCE -eq 'true') {
             $authoringModulePath = Join-Path $env:GITHUB_WORKSPACE 'src' 'Avm.Authoring' 'Avm.Authoring.psd1'
           }
+          $moduleToLoad = if ($authoringModulePath) { $authoringModulePath } else { 'Avm.Authoring' }
+          $authoring = Import-Module -Name $moduleToLoad -Force -PassThru -ErrorAction Stop
+          $preCommit = $authoring.ExportedCommands['Invoke-AvmPreCommit']
+          $moduleIndex = $authoring.ExportedCommands['Get-AvmTerraformMonorepoModuleIndex']
+          if ($null -eq $preCommit -or -not $preCommit.Parameters.ContainsKey('RepoId') -or $null -eq $moduleIndex) {
+            throw [System.InvalidOperationException]::new(
+              'The selected Avm.Authoring module does not support repository sync metadata and pre-commit options. Install the compatible released Gallery package before enabling automated sync.')
+          }
+          $monorepoRoot = Join-Path $env:GITHUB_WORKSPACE '.avm-monorepo'
+          $terraformMonorepoModule = @(& $moduleIndex -RepositoryRoot $monorepoRoot -SkipModuleVersionCheck)
           $candidateDirectory = Join-Path $env:RUNNER_TEMP 'avm-sync-candidates' $env:SYNC_REPO_NAME
 
           Write-Output "Plan Only: $planOnly"
-          Write-Output "Example repository branch apply: $allowExampleRepositoryBranchApply"
+          Write-Output "Repository branch apply: $allowRepositoryBranchApply"
           Write-Output "Force File Update: $forceFileUpdate"
           Write-Output "Avm.Authoring source: $(if ($authoringModulePath) { 'workflow checkout' } else { 'PowerShell Gallery' })"
 
@@ -221,11 +267,9 @@ jobs:
           }
 
           Write-Host "Running repo sync"
-          $moduleToLoad = if ($authoringModulePath) { $authoringModulePath } else { 'Avm.Authoring' }
-          Import-Module -Name $moduleToLoad -Force -ErrorAction Stop
           ./scripts/Invoke-RepositorySync.ps1 `
             -planOnly $planOnly `
-            -allowExampleRepositoryBranchApply $allowExampleRepositoryBranchApply `
+            -allowRepositoryBranchApply $allowRepositoryBranchApply `
             -stateStorageAccountName $env:ARM_BACKEND_STORAGE_ACCOUNT_NAME `
             -stateContainerName $env:ARM_BACKEND_STORAGE_CONTAINER_NAME `
             -stateTenantId $env:ARM_BACKEND_TENANT_ID `
@@ -234,7 +278,10 @@ jobs:
             -repoId $env:REPO_ID `
             -repoUrl $env:REPO_URL `
             -repoMetaData $repoMetaData `
-            -outputDirectory "${{ github.workspace }}" `
+            -terraformMonorepoModule $terraformMonorepoModule `
+            -azureLocalEnvironmentLock $env:AVM_AZURE_LOCAL_ENVIRONMENT_LOCK `
+            -azureLocalEntraGroups $env:AVM_AZURE_LOCAL_ENTRA_GROUPS `
+            -outputDirectory $env:GITHUB_WORKSPACE `
             -bamiSettings $bamiSettings `
             -candidateOutputDirectory $candidateDirectory `
             -authoringModulePath $authoringModulePath `
@@ -242,6 +289,10 @@ jobs:
 
         shell: pwsh
         env:
+          SYNC_EVENT: ${{ github.event_name }}
+          SYNC_PLAN_ONLY: ${{ inputs.plan_only }}
+          SYNC_ALLOW_BRANCH_APPLY: ${{ inputs.allow_repository_branch_apply }}
+          SYNC_FORCE_FILE_UPDATE: ${{ inputs.force_file_update }}
           SYNC_REPO_NAME: ${{ matrix.repoName }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           AVM_APP_BOT_LOGIN: ${{ vars.AVM_APP_BOT_LOGIN }}
@@ -251,19 +302,8 @@ jobs:
           ARM_BACKEND_CLIENT_ID: ${{ steps.state-backend.outputs.client-id }}
           ARM_BACKEND_STORAGE_ACCOUNT_NAME: ${{ steps.state-backend.outputs.storage-account }}
           ARM_BACKEND_STORAGE_CONTAINER_NAME: ${{ steps.state-backend.outputs.container }}
-          TEST_BAMI_TENANT_ID: ${{ vars.TEST_BAMI_TENANT_ID }}
-          TEST_BAMI_CONTROLLER_CLIENT_ID: ${{ vars.TEST_BAMI_CONTROLLER_CLIENT_ID }}
-          TEST_BAMI_ADMIN_SUBSCRIPTION_ID: ${{ vars.TEST_BAMI_ADMIN_SUBSCRIPTION_ID }}
-          TEST_BAMI_SUBSCRIPTION_IDS: ${{ vars.TEST_BAMI_SUBSCRIPTION_IDS }}
-          TEST_BAMI_MANAGEMENT_GROUP_ID: ${{ vars.TEST_BAMI_MANAGEMENT_GROUP_ID }}
-          TEST_BAMI_IDENTITY_RESOURCE_GROUP_NAME: ${{ vars.TEST_BAMI_IDENTITY_RESOURCE_GROUP_NAME }}
-          TEST_BAMI_BICEP_CLIENT_ID: ${{ vars.TEST_BAMI_BICEP_CLIENT_ID }}
-          TEST_BAMI_PERSISTENT_SUBSCRIPTION_ID: ${{ vars.TEST_BAMI_PERSISTENT_SUBSCRIPTION_ID }}
-          TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_RESOURCE_ID: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_RESOURCE_ID }}
-          TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_CLIENT_ID: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_CLIENT_ID }}
-          TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_PRINCIPAL_ID: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_IDENTITY_PRINCIPAL_ID }}
-          TEST_BAMI_SUBSCRIPTION_VENDING_MANAGEMENT_GROUP_ID: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_MANAGEMENT_GROUP_ID }}
-          TEST_BAMI_SUBSCRIPTION_VENDING_BILLING_SCOPE: ${{ vars.TEST_BAMI_SUBSCRIPTION_VENDING_BILLING_SCOPE }}
+          AVM_AZURE_LOCAL_ENVIRONMENT_LOCK: ${{ vars.AVM_AZURE_LOCAL_ENVIRONMENT_LOCK }}
+          AVM_AZURE_LOCAL_ENTRA_GROUPS: ${{ vars.AVM_AZURE_LOCAL_ENTRA_GROUPS }}
           REPO_META_DATA_JSON: ${{ toJson(matrix.repoMetaData) }}
           REPO_ID: ${{ matrix.repoId }}
           REPO_URL: ${{ matrix.repoUrl }}

@@ -136,6 +136,20 @@ Describe 'Built-in AVM convention rules (Slice D port of grept policies)' -Tag '
             (& $script:mod { param($Rule) Test-AvmRuleFixable -Rule $Rule } $r) | Should -BeFalse
         }
 
+        It 'ships the monorepo legacy standalone-file rule' {
+            $r = $script:rulesById['avm.tf.monorepo-legacy-files-must-not-exist']
+            $r | Should -Not -BeNullOrEmpty
+            $r.Kind | Should -Be 'FileMustNotExist'
+            $r.Severity | Should -Be 'error'
+            @($r.AppliesTo) | Should -Be @('root')
+            @($r.Parameters.Paths) | Should -Not -Contain 'README.md'
+            @($r.Parameters.Paths) | Should -Not -Contain 'README.notes.md'
+            @($r.Parameters.Paths) | Should -Contain '.github'
+            @($r.Parameters.Paths) | Should -Contain 'examples/*/_footer.md'
+            @($r.Parameters.Paths) | Should -Contain 'locals.telemetry.tf'
+            (& $script:mod { param($Rule) Test-AvmRuleFixable -Rule $Rule } $r) | Should -BeFalse
+        }
+
     }
 
     Context 'Every shipped rule passes the schema validator' {

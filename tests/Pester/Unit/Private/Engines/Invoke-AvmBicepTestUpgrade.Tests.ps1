@@ -140,52 +140,6 @@ Describe 'Select-AvmBicepUpgradeCase' {
     }
 }
 
-Describe 'Resolve-AvmBicepUpgradeBaseline' {
-    It 'starts from the newest release of the module that is not the checked-out commit: <Case>' -ForEach @(
-        @{ Case = 'unreleased commit'; Head = 'c00'; Expected = 'avm/res/x/y/0.10.0' }
-        @{ Case = 'commit of the newest release'; Head = 'c10'; Expected = 'avm/res/x/y/0.9.0' }
-    ) {
-        $result = InModuleScope 'Avm.Authoring' -Parameters @{ Head = $Head } {
-            param($Head)
-            Mock Invoke-AvmTerraformUpgradeGit {
-                [pscustomobject]@{ ExitCode = 0; StdOut = "avm/res/x/y/0.9.0|c09|`navm/res/x/y/0.10.0|t10|c10`navm/res/x/y-z/1.0.0|c20|`navm/res/x/y/1.0.0-rc.1|c11|`n"; StdErr = '' }
-            } -ParameterFilter { $Argument[0] -ceq 'for-each-ref' }
-            Mock Invoke-AvmTerraformUpgradeGit { [pscustomobject]@{ ExitCode = 0; StdOut = "$Head`n"; StdErr = '' } } -ParameterFilter { $Argument[0] -ceq 'rev-parse' }
-            Resolve-AvmBicepUpgradeBaseline -RepositoryRoot 'repo' -ModulePath 'avm/res/x/y' -GitPath 'git'
-        }
-        $result | Should -BeExactly $Expected
-    }
-
-    It 'fetches the module''s tags when none are local, and has no baseline for a module that was never released' {
-        $result = InModuleScope 'Avm.Authoring' {
-            Mock Invoke-AvmTerraformUpgradeGit { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } }
-            [pscustomobject]@{ Baseline = Resolve-AvmBicepUpgradeBaseline -RepositoryRoot 'repo' -ModulePath 'avm/res/x/y' -GitPath 'git' }
-        }
-        $result.Baseline | Should -BeNullOrEmpty
-        InModuleScope 'Avm.Authoring' {
-            Should -Invoke Invoke-AvmTerraformUpgradeGit -Exactly 1 -ParameterFilter {
-                $Network -and $Argument[0] -ceq 'fetch' -and $Argument -ccontains '+refs/tags/avm/res/x/y/*:refs/tags/avm/res/x/y/*'
-            }
-        }
-    }
-
-    It 'fetches a requested release from origin, shallowly in a shallow clone, and rejects one that does not exist' {
-        {
-            InModuleScope 'Avm.Authoring' {
-                Mock Invoke-AvmTerraformUpgradeGit { [pscustomobject]@{ ExitCode = 0; StdOut = "avm/res/x/y/0.1.0|c01|`n"; StdErr = '' } } -ParameterFilter { $Argument[0] -ceq 'for-each-ref' }
-                Mock Invoke-AvmTerraformUpgradeGit { [pscustomobject]@{ ExitCode = 0; StdOut = "true`n"; StdErr = '' } } -ParameterFilter { $Argument[0] -ceq 'rev-parse' }
-                Mock Invoke-AvmTerraformUpgradeGit { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = '' } } -ParameterFilter { $Argument[0] -ceq 'fetch' }
-                Resolve-AvmBicepUpgradeBaseline -RepositoryRoot 'repo' -ModulePath 'avm/res/x/y' -GitPath 'git' -Requested '0.2.0'
-            }
-        } | Should -Throw "*Baseline release 'avm/res/x/y/0.2.0' does not exist locally or on origin*"
-        InModuleScope 'Avm.Authoring' {
-            Should -Invoke Invoke-AvmTerraformUpgradeGit -Exactly 1 -ParameterFilter {
-                $Network -and $Argument -ccontains '--depth=1' -and $Argument -ccontains '+refs/tags/avm/res/x/y/0.2.0:refs/tags/avm/res/x/y/0.2.0'
-            }
-        }
-    }
-}
-
 Describe 'Get-AvmBicepUpgradeFailure' {
     It 'reports the specific error codes that nested deployments return' {
         $statePath = Join-Path $TestDrive 'state.json'
@@ -377,7 +331,12 @@ Describe 'Invoke-AvmBicepUpgradeCase' {
                 $script:snapshotReads++
                 $upgraded = $script:snapshotReads -ge 3
                 $body = @{ properties = @{ version = $(if ($upgraded) { '2' } else { '1' }); state = $(if ($upgraded) { 'Disabled' } else { 'Enabled' }) } }
-                [ordered]@{ ($workflow.ToLowerInvariant()) = [pscustomobject]@{ Id = $workflow; Type = 'Microsoft.Logic/workflows'; ApiVersion = '1'; Status = 'ok'; Body = $body; Error = $null } }
+                $group = '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg'
+                $groupBody = @{ tags = @{ 'avm-created' = $(if ($upgraded) { 'later' } else { 'earlier' }) } }
+                [ordered]@{
+                    ($workflow.ToLowerInvariant()) = [pscustomobject]@{ Id = $workflow; Type = 'Microsoft.Logic/workflows'; ApiVersion = '1'; Status = 'ok'; Body = $body; Error = $null }
+                    ($group.ToLowerInvariant())    = [pscustomobject]@{ Id = $group; Type = 'Microsoft.Resources/resourceGroups'; ApiVersion = '1'; Status = 'ok'; Body = $groupBody; Error = $null }
+                }
             }
             Mock Add-AvmBicepUpgradeCleanupResource {}
             Mock Read-AvmBicepCleanupState { @{ status = 'Complete' } }
@@ -520,7 +479,7 @@ Describe 'Invoke-AvmBicepTestUpgrade' {
             Mock Write-AvmLog {}
             Mock Get-AvmUpgradeTestConfiguration { $testConfiguration }
             Mock Get-AvmBicepTestRepositoryRoot { $TestRoot }
-            Mock Resolve-AvmBicepUpgradeBaseline { $TestBaseline }
+            Mock Resolve-AvmTerraformUpgradeBaseline { $TestBaseline }
             Mock Export-AvmBicepUpgradeRelease { throw 'Nothing may be exported.' }
             $context = [pscustomobject]@{ Root = $(if ($TestRoot -ceq 'module') { 'module' } else { Join-Path 'repo' 'avm' 'res' 'x' 'y' }); Ecosystem = 'bicep' }
             [pscustomobject]@{
@@ -542,7 +501,7 @@ Describe 'Invoke-AvmBicepTestUpgrade' {
                 param($Workspace, $Defaults)
                 Mock Get-AvmUpgradeTestConfiguration { $Defaults }
                 Mock Get-AvmBicepTestRepositoryRoot { 'repo' }
-                Mock Resolve-AvmBicepUpgradeBaseline { 'avm/res/x/y/0.1.0' }
+                Mock Resolve-AvmTerraformUpgradeBaseline { 'avm/res/x/y/0.1.0' }
                 Invoke-AvmBicepTestUpgrade -Context ([pscustomobject]@{ Root = (Join-Path 'repo' 'avm' 'res' 'x' 'y'); Ecosystem = 'bicep' }) -WorkspacePath $Workspace -Confirm:$false
             }
         } | Should -Throw "*holds state for tests/e2e/max*--cleanup*"
@@ -555,7 +514,7 @@ Describe 'Invoke-AvmBicepTestUpgrade' {
             Mock Write-AvmLog {}
             Mock Get-AvmUpgradeTestConfiguration { $Defaults }
             Mock Get-AvmBicepTestRepositoryRoot { 'repo' }
-            Mock Resolve-AvmBicepUpgradeBaseline { 'avm/res/x/y/0.1.0' }
+            Mock Resolve-AvmTerraformUpgradeBaseline { 'avm/res/x/y/0.1.0' }
             Mock Export-AvmBicepUpgradeRelease {}
             Mock Copy-AvmBicepUpgradeCandidate {}
             Mock Get-AvmModuleContextInternal { [pscustomobject]@{ Root = $Path; Ecosystem = 'bicep' } }

@@ -54,7 +54,7 @@ jobs:
           client-id: ${{ vars.AVM_APP_CLIENT_ID }}
           private-key: ${{ secrets.AVM_APP_PRIVATE_KEY }}
           owner: Azure
-          repositories: bicep-registry-modules
+          repositories: bicep-registry-modules,avm
           permission-issues: write
           permission-actions: read
 
@@ -70,6 +70,9 @@ jobs:
 
           ./repository-management/workflow-failure-issues/scripts/Invoke-AvmWorkflowFailureIssues.ps1 `
             -Repository 'Azure/bicep-registry-modules' `
+            -WhatIf:$whatIf
+          ./repository-management/workflow-failure-issues/scripts/Invoke-AvmWorkflowFailureIssues.ps1 `
+            -Repository 'Azure/avm' `
             -WhatIf:$whatIf
 
           $global:LASTEXITCODE = 0

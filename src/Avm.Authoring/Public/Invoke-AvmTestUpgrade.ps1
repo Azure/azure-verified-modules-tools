@@ -13,10 +13,12 @@ function Invoke-AvmTestUpgrade {
         For Terraform, the upgrade applies over the same state, so it runs
         the moved, removed and import blocks an upgrade relies on.
 
-        The baseline is the newest semantic-version release tag that is not
-        the checked-out commit, or -Baseline. Examples come from the release,
-        never from the working tree, because they are the configurations
-        consumers already run. By default the fewest release examples that
+        The baseline is the newest semantic-version release that is not the
+        checked-out commit, or -Baseline. In the Azure/avm monorepo, a
+        module's releases are its '<module path>/<version>' tags. Origin is
+        checked for releases the clone does not have. Examples come from the
+        release, never from the working tree, because they are the
+        configurations consumers already run. By default the fewest release examples that
         together set every interface, child collection and submodule the
         examples use are selected. When the release declares lock and
         role_assignments inputs that an example leaves unset, a CanNotDelete

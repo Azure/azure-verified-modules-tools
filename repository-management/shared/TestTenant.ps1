@@ -16,11 +16,19 @@ function Get-AvmTestIdentityName {
     [OutputType([string])]
     param(
         [Parameter(Mandatory, ParameterSetName = 'Terraform')] [string] $Repository,
-        [Parameter(Mandatory, ParameterSetName = 'Bicep')] [string] $ModulePath,
+        [Parameter(Mandatory, ParameterSetName = 'Monorepo')] [string] $ModulePath,
         [switch] $Legacy
     )
 
-    if ($PSCmdlet.ParameterSetName -ceq 'Bicep') {
+    if ($PSCmdlet.ParameterSetName -ceq 'Monorepo' -and $ModulePath.StartsWith('tf/', [StringComparison]::Ordinal)) {
+        $segment = '[a-z0-9]+(?:-[a-z0-9]+)*'
+        if ($Legacy -or $ModulePath -cnotmatch "\Atf/(?:res/$segment/$segment|(?:ptn|utl)/$segment)\z") {
+            throw [ArgumentException]::new('Terraform monorepo identities require a canonical root path and have no legacy name.')
+        }
+        $stem = $ModulePath.Replace('/', '-')
+        $prefix = 'id-test-terraform-'
+    }
+    elseif ($PSCmdlet.ParameterSetName -ceq 'Monorepo') {
         Assert-AvmBicepModulePath -Path $ModulePath
         $source = $ModulePath
         $stem = $source.Replace('/', '-')
@@ -91,23 +99,31 @@ function ConvertTo-AvmBicepModuleClientIdJson {
     [OutputType([string])]
     param(
         [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.IDictionary] $ClientIds,
-        [string[]] $ForbiddenClientIds = @()
+        [string[]] $ForbiddenClientIds = @(),
+        [System.Collections.IDictionary] $ExistingIdentityClientIds = @{},
+        [switch] $PublishedMapping
     )
 
     if ($ClientIds.Count -eq 0) {
         throw [System.ArgumentException]::new('The module client-ID mapping must not be empty.')
     }
     $normalized = [ordered]@{}
-    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $seen = @{}
     foreach ($path in @($ClientIds.Keys | Sort-Object -CaseSensitive)) {
         if ($path -isnot [string]) { throw [System.ArgumentException]::new('Module mapping keys must be canonical path strings.') }
         Assert-AvmBicepModulePath -Path $path
         $id = [guid]::Empty
         if ($ClientIds[$path] -isnot [string] -or -not [guid]::TryParseExact($ClientIds[$path], 'D', [ref]$id) -or
-            $id -eq [guid]::Empty -or $id.ToString() -in $ForbiddenClientIds -or -not $seen.Add($id.ToString())) {
-            throw [System.ArgumentException]::new('Each module must have its own nonempty client ID, never a shared or controller identity.')
+            $id -eq [guid]::Empty -or $id.ToString() -in $ForbiddenClientIds) {
+            throw [System.ArgumentException]::new('Each module must have a nonempty client ID, never the legacy Bicep or controller identity.')
         }
-        $normalized[$path] = $id.ToString()
+        $client = $id.ToString()
+        if (-not $PublishedMapping -and $seen.ContainsKey($client) -and
+            ($ExistingIdentityClientIds[$seen[$client]] -ine $client -or $ExistingIdentityClientIds[$path] -ine $client)) {
+            throw [System.ArgumentException]::new('Bicep modules may share client IDs only through explicitly configured existing identities.')
+        }
+        $seen[$client] = $path
+        $normalized[$path] = $client
     }
     $json = ConvertTo-Json -InputObject $normalized -Compress -Depth 3
     if ([System.Text.Encoding]::UTF8.GetByteCount($json) -gt 48KB) {
@@ -193,6 +209,34 @@ function Get-AvmBamiSettings {
         throw [System.ArgumentException]::new('BAMI controller and Bicep execution client IDs must be separate identities.')
     }
     return $result
+}
+
+function Get-AvmHciImageReceiptStorageAccount {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [System.Collections.IDictionary] $Settings)
+
+    $bundle = Get-AvmBamiSettings -Values $Settings
+    $subscriptions = ConvertFrom-AvmTestTenantJson -Json $bundle.TEST_BAMI_SUBSCRIPTION_IDS
+    $azureLocal = @(
+        $subscriptions | Where-Object {
+            $_.Contains('tag') -and $_['tag'] -ceq 'Azure Local'
+        }
+    )
+    if ($azureLocal.Count -ne 1) {
+        throw [System.ArgumentException]::new(
+            'TEST_BAMI_SUBSCRIPTION_IDS must contain exactly one subscription tagged Azure Local for HCI receipt storage.'
+        )
+    }
+
+    $tenant = ([guid]$bundle.TEST_BAMI_TENANT_ID).ToString('D')
+    $subscription = ([guid]$azureLocal[0]['id']).ToString('D')
+    $digest = [Convert]::ToHexString(
+        [Security.Cryptography.SHA256]::HashData(
+            [Text.Encoding]::UTF8.GetBytes("$tenant|$subscription")
+        )
+    ).ToLowerInvariant()
+    return 'sthcircp' + $digest.Substring(0, 13)
 }
 
 function Resolve-AvmSubscriptionVendingIdentity {

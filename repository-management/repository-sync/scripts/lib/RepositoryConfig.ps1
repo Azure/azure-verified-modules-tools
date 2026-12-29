@@ -11,6 +11,110 @@
 
 . (Join-Path $PSScriptRoot '..' '..' '..' 'shared' 'GroupSettings.ps1')
 
+function Assert-AvmRepositoryConfigGroup {
+    param([Parameter(Mandatory)] [object[]] $Groups)
+
+    $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $Groups) {
+        $group = ConvertTo-AvmSettingDictionary -Value $entry
+        $name = $group['name']
+        if ($name -isnot [string] -or [string]::IsNullOrWhiteSpace($name)) {
+            throw [System.ArgumentException]::new('Every repository group must have a nonempty name.')
+        }
+        if (-not $names.Add($name)) {
+            throw [System.ArgumentException]::new("Duplicate repository group name '$name'.")
+        }
+        if ($group['repositories'] -isnot [System.Collections.IList]) {
+            throw [System.ArgumentException]::new("Group '$name' must declare a repositories array. Use an empty array for module-only groups.")
+        }
+    }
+}
+
+function Resolve-AvmTerraformMonorepoConfiguration {
+    param([Parameter(Mandatory)] [object] $RepositoryConfig)
+
+    if (-not $RepositoryConfig.PSObject.Properties['terraformMonorepo']) {
+        return $null
+    }
+    $value = $RepositoryConfig.terraformMonorepo
+    $required = @(
+        'repository', 'repositoryId', 'ownerId', 'defaultBranch',
+        'requiredCheck'
+    )
+    foreach ($name in $required) {
+        if (-not $value.PSObject.Properties[$name]) {
+            throw [System.ArgumentException]::new(
+                "terraformMonorepo is missing '$name'.")
+        }
+    }
+    foreach ($name in @('repositoryId', 'ownerId')) {
+        if ($value.$name -isnot [long] -and $value.$name -isnot [int] -or
+            [long]$value.$name -le 0) {
+            throw [System.ArgumentException]::new(
+                "terraformMonorepo.$name must be a positive integer.")
+        }
+    }
+    if ($value.repository -cne 'Azure/avm' -or
+        $value.defaultBranch -cne 'main' -or
+        $value.requiredCheck -cne 'Report check status') {
+        throw [System.ArgumentException]::new(
+            'terraformMonorepo must describe Azure/avm main and the Terraform monorepo aggregate check.')
+    }
+    return [pscustomobject]@{
+        Repository = [string]$value.repository
+        RepositoryId = [long]$value.repositoryId
+        OwnerId = [long]$value.ownerId
+        DefaultBranch = [string]$value.defaultBranch
+        RequiredCheck = [string]$value.requiredCheck
+    }
+}
+
+function Resolve-AvmRepositoryMigration {
+    param(
+        [Parameter(Mandatory)] [string] $RepositoryId,
+        [string] $Repository,
+        [AllowEmptyCollection()] [object[]] $TerraformModule = @(),
+        [bool] $PreviouslyMigrated = $false
+    )
+
+    $metadataMatches = @(
+        $TerraformModule | Where-Object {
+            $_.ModuleId -ceq $RepositoryId -or ($Repository -and $_.Repository -ceq $Repository)
+        }
+    )
+    if ($metadataMatches.Count -gt 1) {
+        throw [System.ArgumentException]::new(
+            "Repository '$RepositoryId' matches more than one Terraform monorepo metadata entry.")
+    }
+    if ($metadataMatches.Count -eq 0) {
+        if ($PreviouslyMigrated) {
+            throw [System.ArgumentException]::new(
+                "Repository '$RepositoryId' is marked as migrated, but no matching Terraform monorepo metadata entry exists.")
+        }
+        return @{ Mode = 'legacy' }
+    }
+
+    $module = $metadataMatches[0]
+    if ($module.ModuleId -cne $RepositoryId -or -not $Repository -or $module.Repository -cne $Repository) {
+        throw [System.ArgumentException]::new(
+            "Terraform monorepo metadata for '$RepositoryId' does not match the selected repository '$Repository'.")
+    }
+    $paths = @('LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md')
+    $policyFiles = foreach ($path in $paths) {
+        [pscustomobject]@{ source = $path; target = $path }
+    }
+
+    return @{
+        Mode = 'publishing-only'
+        ModuleId = [string]$module.ModuleId
+        ModulePath = [string]$module.ModulePath
+        Repository = [string]$module.Repository
+        RegistryAddress = [string]$module.RegistryAddress
+        Environment = 'avm-validation'
+        PolicyFiles = @($policyFiles)
+    }
+}
+
 function Resolve-AvmRepositoryEntraGroups {
     [CmdletBinding()]
     param(
@@ -21,10 +125,31 @@ function Resolve-AvmRepositoryEntraGroups {
     return Resolve-AvmGroupEntraGroups -Groups $Groups -SelectorProperty 'repositories' -Item $RepositoryId
 }
 
+function Resolve-RepositorySyncPaused {
+    param(
+        [AllowEmptyCollection()] [object[]] $Groups,
+        [string] $RepoId
+    )
+
+    $paused = $false
+    foreach ($entry in @(Get-AvmOrderedGroup -Groups $Groups -SelectorProperty 'repositories' -Item $RepoId)) {
+        if ($entry.Group.Contains('syncPaused')) {
+            if ($entry.Group['syncPaused'] -isnot [bool]) {
+                throw [System.ArgumentException]::new("Repository group '$($entry.Group['name'])' syncPaused must be a boolean.")
+            }
+            $paused = $entry.Group['syncPaused']
+        }
+    }
+    return $paused
+}
+
 function Resolve-RepositorySettings {
     param(
         [object]$repositoryConfig,
-        [string]$repoId
+        [string]$repoId,
+        [string]$Repository,
+        [AllowEmptyCollection()] [object[]] $TerraformModule = @(),
+        [bool] $PreviouslyMigrated = $false
     )
 
     # A group whose `repositories` contains "*" matches every repository. The
@@ -32,7 +157,10 @@ function Resolve-RepositorySettings {
     # the former root-level blocks and the implicit "all" pseudo-group.
     $repositoryGroups = @(
         $repositoryConfig.repositoryGroups |
-            Where-Object { $_.repositories -contains '*' -or $_.repositories -contains $repoId }
+            Where-Object {
+                $selectors = (ConvertTo-AvmSettingDictionary -Value $_)['repositories']
+                $selectors -contains '*' -or $selectors -contains $repoId
+            }
     )
 
     $repositoryGroupNames = @($repositoryGroups | ForEach-Object { $_.name })
@@ -69,15 +197,13 @@ function Resolve-RepositorySettings {
             $pullRequestBypassTeams += $teamSlug
         }
     }
+
     $pullRequestBypassTeams = @($pullRequestBypassTeams | Select-Object -Unique)
 
-    # Collect the CODEOWNERS default teams from every repository group that
-    # contains this repo. These teams become required reviewers for all files
-    # in the repo (e.g. tier 1 modules require review from the engineering
-    # owners team).
     $codeOwnersDefaultTeams = @()
     foreach ($repositoryGroup in $repositoryGroups) {
-        if ($repositoryGroup.PSObject.Properties.Name -contains 'codeOwnersTeams' -and $repositoryGroup.codeOwnersTeams) {
+        if ($repositoryGroup.PSObject.Properties.Name -contains 'codeOwnersTeams' -and
+            $repositoryGroup.codeOwnersTeams) {
             $codeOwnersDefaultTeams += $repositoryGroup.codeOwnersTeams
         }
     }
@@ -137,9 +263,35 @@ function Resolve-RepositorySettings {
         CodeOwnersDefaultTeams                          = $codeOwnersDefaultTeams
         CodeOwnersFileProtectionTeams                   = $codeOwnersFileProtectionTeams
         Topics                                          = $repositoryTopics
+        TerraformMonorepo                               = Resolve-AvmTerraformMonorepoConfiguration -RepositoryConfig $repositoryConfig
         WorkloadIdentityFederationSubjectClaimOverrides = $workloadIdentityFederationSubjectClaimOverrides
         TestTenant                                      = Resolve-AvmGroupTestTenant -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
         EntraGroups                                     = Resolve-AvmRepositoryEntraGroups -Groups $repositoryConfig.repositoryGroups -RepositoryId $repoId
         ExistingIdentity                                = Resolve-AvmGroupExistingIdentity -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
+        Migration                                       = Resolve-AvmRepositoryMigration -RepositoryId $repoId -Repository $Repository -TerraformModule $TerraformModule -PreviouslyMigrated $PreviouslyMigrated
+        AzureLocalEnvironment                           = Resolve-AvmGroupAzureLocalEnvironment -Groups $repositoryConfig.repositoryGroups -SelectorProperty 'repositories' -Item $repoId
     }
+}
+
+function Get-AvmRepositoryAzureLocalAdapter {
+    [CmdletBinding()]
+    [OutputType([System.Collections.IDictionary])]
+    param([Parameter(Mandatory)] [string] $Repository)
+
+    try {
+        $variable = Invoke-RepositoryGitHubApi `
+            -Endpoint "repos/$Repository/actions/variables/AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER"
+    }
+    catch [System.InvalidOperationException] {
+        if ($_.Exception.Message -match 'HTTP 404|Not Found') { return $null }
+        throw
+    }
+    if ($variable -isnot [System.Collections.IDictionary] -or
+        $variable['name'] -cne 'AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER' -or
+        $variable['value'] -isnot [string]) {
+        throw [System.IO.InvalidDataException]::new(
+            "Repository '$Repository' returned an invalid Azure Local adapter variable."
+        )
+    }
+    return ConvertFrom-AvmAzureLocalEnvironmentAdapter -Json $variable['value']
 }

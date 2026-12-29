@@ -1,4 +1,9 @@
 BeforeAll {
+    function Protect-RepositorySyncLogText {
+        param([string] $Text, [hashtable] $Environment)
+        return $Text
+    }
+
     $script:repoRoot = (Resolve-Path (
         Join-Path $PSScriptRoot '..' '..' '..' '..'
     )).Path
@@ -8,6 +13,75 @@ BeforeAll {
     . (Join-Path $script:repoRoot (
             'repository-management/repository-sync/scripts/lib/TerraformOperations.ps1'
         ))
+}
+
+Describe 'Invoke-RepositorySyncTerraform' {
+    It 'forwards an explicit apply timeout without changing the default for other calls' {
+        Mock Invoke-RepositorySyncProcess { @{ ExitCode = 0; StdOut = ''; StdErr = '' } }
+
+        Invoke-RepositorySyncTerraform -Root $TestDrive -Arguments @('apply', 'saved.tfplan') -TimeoutSec 3600
+        Invoke-RepositorySyncTerraform -Root $TestDrive -Arguments @('plan') -Quiet
+
+        Should -Invoke Invoke-RepositorySyncProcess -Exactly 1 -ParameterFilter {
+            $Arguments[0] -eq 'apply' -and $TimeoutSec -eq 3600
+        }
+        Should -Invoke Invoke-RepositorySyncProcess -Exactly 1 -ParameterFilter {
+            $Arguments[0] -eq 'plan' -and $TimeoutSec -eq 1800
+        }
+    }
+
+    It 'retries only transient init failures and stops after three attempts' {
+        $script:initCall = 0
+        $script:planCall = 0
+        $script:permanentInitCall = 0
+        Mock Start-Sleep {}
+        Mock Invoke-RepositorySyncProcess {
+            if ($Arguments[0] -ceq 'init' -and $Arguments -contains '-upgrade') {
+                $script:initCall++
+                if ($script:initCall -le 2) {
+                    return @{ ExitCode = 1; StdOut = ''; StdErr = 'net/http: TLS handshake timeout' }
+                }
+                return @{ ExitCode = 0; StdOut = ''; StdErr = '' }
+            }
+            if ($Arguments[0] -ceq 'init') {
+                $script:permanentInitCall++
+                return @{ ExitCode = 1; StdOut = ''; StdErr = 'Error: Invalid backend configuration' }
+            }
+            if ($Arguments[0] -ceq 'plan') {
+                $script:planCall++
+                return @{ ExitCode = 1; StdOut = ''; StdErr = 'net/http: TLS handshake timeout' }
+            }
+            throw 'Unexpected Terraform command'
+        }
+
+        Invoke-RepositorySyncTerraform -Root $TestDrive -Arguments @('init', '-upgrade') -Quiet
+        $script:initCall | Should -Be 3
+        Should -Invoke Start-Sleep -Exactly 2 -ParameterFilter { $Seconds -eq 2 }
+
+        { Invoke-RepositorySyncTerraform -Root $TestDrive -Arguments @('plan') -Quiet } |
+            Should -Throw '*no automatic retry was attempted*'
+        $script:planCall | Should -Be 1
+
+        { Invoke-RepositorySyncTerraform -Root $TestDrive -Arguments @('init', '-reconfigure') -Quiet } |
+            Should -Throw '*no automatic retry was attempted*'
+        $script:permanentInitCall | Should -Be 1
+    }
+
+    It 'reports retry exhaustion after exactly three transient init attempts' {
+        $script:initCall = 0
+        Mock Start-Sleep {}
+        Mock Invoke-RepositorySyncProcess {
+            $script:initCall++
+            @{ ExitCode = 1; StdOut = ''; StdErr = 'net/http: TLS handshake timeout' }
+        }
+
+        {
+            Invoke-RepositorySyncTerraform -Root $TestDrive -Arguments @('init', '-upgrade') -Quiet
+        } | Should -Throw '*transient error retry exhausted after 3 attempts*'
+
+        $script:initCall | Should -Be 3
+        Should -Invoke Start-Sleep -Exactly 2 -ParameterFilter { $Seconds -eq 2 }
+    }
 }
 
 Describe 'Invoke-TerraformInit' {
@@ -111,6 +185,139 @@ Describe 'Invoke-TerraformInit' {
     }
 }
 
+Describe 'Invoke-RepositorySyncBamiStateRotation' {
+    BeforeAll {
+        function New-RotationState {
+            param(
+                [string] $TenantId,
+                [string] $SubscriptionId,
+                [string[]] $Addresses
+            )
+
+            @{
+                values = @{
+                    root_module = @{
+                        child_modules = @($Addresses | ForEach-Object {
+                            $address = $_
+                            @{
+                                address = $address
+                                resources = @(@{
+                                    address = "$address.azapi_resource.identity[0]"
+                                    mode = 'managed'
+                                    type = 'azapi_resource'
+                                    values = @{
+                                        parent_id = "/subscriptions/$SubscriptionId/resourceGroups/rg-avm-test"
+                                        output = @{ properties = @{ tenantId = $TenantId } }
+                                    }
+                                })
+                            }
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    BeforeEach {
+        $script:rotationRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $script:rotationRoot
+        $script:settings = @{
+            TEST_BAMI_TENANT_ID = '10000000-0000-4000-8000-000000000001'
+            TEST_BAMI_ADMIN_SUBSCRIPTION_ID = '10000000-0000-4000-8000-000000000003'
+        }
+        $script:backend = [pscustomobject]@{
+            StorageAccountName = 'tmestorage'
+            ContainerName = 'tfstate'
+            SubscriptionId = '20000000-0000-4000-8000-000000000002'
+        }
+        $script:commands = [System.Collections.Generic.List[object]]::new()
+        $script:uploaded = $null
+        $script:rawState = ConvertTo-Json -Compress -InputObject @{
+            version = 4
+            terraform_version = '1.13.0'
+            serial = 12
+            lineage = 'lineage'
+            outputs = @{}
+            resources = @()
+        }
+    }
+
+    It 'backs up and forgets the previous-tenant <Kind> state without plan or destroy' -ForEach @(
+        @{ Kind = 'Repository'; Addresses = @('module.bami[0]') }
+        @{ Kind = 'Bicep'; Addresses = @('module.bicep["avm/res/fabric/capacity"]', 'module.bicep["avm/res/storage/storage-account"]') }
+    ) {
+        $state = New-RotationState `
+            -TenantId '30000000-0000-4000-8000-000000000001' `
+            -SubscriptionId '30000000-0000-4000-8000-000000000002' `
+            -Addresses $Addresses
+        Mock Invoke-RepositorySyncTerraform {
+            param($Arguments, $Capture, $Json)
+            $script:commands.Add(@{ Arguments = @($Arguments); Capture = [bool]$Capture; Json = [bool]$Json })
+            if (($Arguments -join ' ') -ceq 'show -json') { return $state }
+            if (($Arguments -join ' ') -ceq 'state pull') { return $script:rawState }
+            if ($Arguments[0] -ceq 'state' -and $Arguments[1] -ceq 'rm') { return }
+            throw "Unexpected Terraform arguments: $($Arguments -join ' ')"
+        }
+        Mock Invoke-RepositorySyncProcess {
+            param($Command, $Arguments)
+            $Command | Should -BeExactly 'az'
+            $fileIndex = [array]::IndexOf($Arguments, '--file') + 1
+            $nameIndex = [array]::IndexOf($Arguments, '--name') + 1
+            $script:uploaded = [pscustomobject]@{
+                Name = $Arguments[$nameIndex]
+                Content = [IO.File]::ReadAllText($Arguments[$fileIndex])
+            }
+            [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        $result = Invoke-RepositorySyncBamiStateRotation `
+            -Root $script:rotationRoot -Settings $script:settings -Backend $script:backend `
+            -BlobName 'example.tfstate' -Kind $Kind -Environment @{}
+
+        $result | Should -BeTrue
+        $script:uploaded.Name |
+            Should -Match '^example\.tfstate\.bami-rotation-\d{8}T\d{13}Z$'
+        $script:uploaded.Content | Should -BeExactly $script:rawState
+        @($script:commands | ForEach-Object { $_.Arguments -join ' ' } |
+            Where-Object { $_ -match '^(show -json|state pull|state rm )' }) |
+            Should -Be (@('show -json', 'state pull') + @($Addresses | ForEach-Object { "state rm $_" }))
+        @($script:commands | ForEach-Object { $_.Arguments[0] }) |
+            Should -Not -Contain 'plan'
+        @($script:commands | ForEach-Object { $_.Arguments[0] }) |
+            Should -Not -Contain 'apply'
+        @($script:commands | ForEach-Object { $_.Arguments -join ' ' }) |
+            Should -Not -Match 'refresh|destroy'
+        @(Get-ChildItem -LiteralPath $script:rotationRoot -File -Filter '.bami-state-*') |
+            Should -HaveCount 0
+        Should -Invoke Invoke-RepositorySyncProcess -Exactly 1
+    }
+
+    It 'does nothing when the <Kind> state already matches the configured tenant' -ForEach @(
+        @{ Kind = 'Repository'; Addresses = @('module.bami[0]') }
+        @{ Kind = 'Bicep'; Addresses = @('module.bicep["avm/res/storage/storage-account"]') }
+    ) {
+        $state = New-RotationState `
+            -TenantId $script:settings.TEST_BAMI_TENANT_ID `
+            -SubscriptionId $script:settings.TEST_BAMI_ADMIN_SUBSCRIPTION_ID `
+            -Addresses $Addresses
+        Mock Invoke-RepositorySyncTerraform {
+            param($Arguments)
+            $script:commands.Add(@{ Arguments = @($Arguments) })
+            ($Arguments -join ' ') | Should -BeExactly 'show -json'
+            return $state
+        }
+        Mock Invoke-RepositorySyncProcess { throw 'Matching state must not upload a backup.' }
+
+        $result = Invoke-RepositorySyncBamiStateRotation `
+            -Root $script:rotationRoot -Settings $script:settings -Backend $script:backend `
+            -BlobName 'example.tfstate' -Kind $Kind -Environment @{}
+
+        $result | Should -BeFalse
+        $script:commands | Should -HaveCount 1
+        Should -Invoke Invoke-RepositorySyncProcess -Exactly 0
+    }
+}
+
 Describe 'State identity wiring' {
     It 'starts ordinary previews and applies directly after matrix generation' {
         $workflow = Get-Content -LiteralPath (Join-Path $script:repoRoot (
@@ -137,17 +344,18 @@ Describe 'State identity wiring' {
         $planOnly.Value | Should -Match '(?m)^        type: boolean\r?$'
         @([regex]::Matches($dispatch.Value, '(?m)^      ([a-z][a-z0-9_]+):\r?$') |
             ForEach-Object { $_.Groups[1].Value }) | Should -Be @(
-            'repositories', 'plan_only', 'allow_example_repository_branch_apply', 'use_workflow_authoring_source', 'force_file_update',
+            'repositories', 'plan_only', 'allow_repository_branch_apply', 'use_workflow_authoring_source', 'force_file_update',
             'sync_project_items', 'include_closed_project_items', 'project_lookback_days'
         )
-        $branchApply = [regex]::Match($dispatch.Value, '(?ms)^      allow_example_repository_branch_apply:\r?\n.*?(?=^      \S|\z)')
+        $branchApply = [regex]::Match($dispatch.Value, '(?ms)^      allow_repository_branch_apply:\r?\n.*?(?=^      \S|\z)')
         $branchApply.Success | Should -BeTrue
         $branchApply.Value | Should -Match '(?m)^        default: false\r?$'
         $branchApply.Value | Should -Match '(?m)^        type: boolean\r?$'
-        $workflow | Should -Match 'Authorize example repository branch apply'
-        $workflow | Should -Match 'inputs\.repositories }}" -cne ''avm-ptn-example-repo'''
-        $workflow | Should -Match 'inputs\.allow_example_repository_branch_apply \|\|'
-        $workflow | Should -Match '-allowExampleRepositoryBranchApply \$allowExampleRepositoryBranchApply'
+        $workflow | Should -Match 'Authorize repository branch apply'
+        $workflow | Should -Match ([regex]::Escape("AVM_REQUIRE_SINGLE_REPOSITORY: `${{ github.event_name == 'workflow_dispatch' && inputs.allow_repository_branch_apply }}"))
+        $workflow | Should -Match ([regex]::Escape('$env:REPOSITORIES -cnotmatch ''^avm-(res|ptn|utl)-[a-z0-9]+(?:-[a-z0-9]+)*$'''))
+        $workflow | Should -Match 'inputs\.allow_repository_branch_apply \|\|'
+        $workflow | Should -Match '-allowRepositoryBranchApply \$allowRepositoryBranchApply'
     }
 
     It 'plans, privately reads, and applies one guarded plan without legacy retries or state rewrites' {
@@ -174,6 +382,9 @@ Describe 'State identity wiring' {
         }
         $function.Extent.Text | Should -Match 'Assert-AvmRepositorySyncPlan'
         $function.Extent.Text | Should -Not -Match 'Invoke-TerraformWithRetry|force-unlock|state (rm|mv|push)|Start-Process'
+        $rotationIndex = $function.Extent.Text.IndexOf('Invoke-RepositorySyncBamiStateRotation')
+        $rotationIndex | Should -BeGreaterThan 0
+        $rotationIndex | Should -BeLessThan $function.Extent.Text.IndexOf("Invoke-RepositorySyncTerraform -Root")
     }
 
     It 'requires complete state configuration before any repository mutations' {
@@ -199,7 +410,6 @@ Describe 'State identity wiring' {
             '(?ms)^      - name: Run Terraform, reconcile repository settings and prepare file updates\r?\n.*?(?=^      - name:)'
         ).Value
         $syncStep | Should -Not -BeNullOrEmpty
-        $workflow | Should -Match '(?s)Write-Host "Running repo sync"\s+\$moduleToLoad = .*?Import-Module -Name \$moduleToLoad -Force -ErrorAction Stop\s+\./scripts/Invoke-RepositorySync\.ps1'
         $worker = [regex]::Match($workflow, '(?ms)^  sync-repository:.*?(?=^  [a-z][a-z0-9-]+:|\z)').Value
         $worker | Should -Not -BeNullOrEmpty
         foreach ($name in 'TENANT', 'SUBSCRIPTION', 'CLIENT') {
@@ -207,9 +417,10 @@ Describe 'State identity wiring' {
             $workflow | Should -Match ('ARM_BACKEND_' + $name + '_ID: \$\{\{ vars\.ARM_BACKEND_' + $name + '_ID \}\}')
         }
         foreach ($name in @('TEST_BAMI_TENANT_ID', 'TEST_BAMI_CONTROLLER_CLIENT_ID', 'TEST_BAMI_ADMIN_SUBSCRIPTION_ID')) {
-            $syncStep | Should -Match ($name + ': \$\{\{ vars\.' + $name + ' \}\}')
             $syncStep | Should -Match ($name + '\s*=\s*\$env:' + $name + '\b')
         }
+        $worker | Should -Match 'Resolve-BamiSyncConfig.ps1'
+        $worker | Should -Not -Match 'vars\.TEST_BAMI_'
         $syncStep | Should -Match '-bamiSettings \$bamiSettings'
         $syncStep | Should -Not -Match '-(?:managementGroupId|testSubscriptionIds|identityResourceGroupName)\b'
         $worker | Should -Not -Match 'gh auth login'
@@ -248,7 +459,8 @@ Describe 'State identity wiring' {
         $worker = [regex]::Match($workflow, '(?ms)^  sync-repository:.*?(?=^  [a-z][a-z0-9-]+:|\z)').Value
         $concurrency = [regex]::Match($worker, '(?ms)^    concurrency:\r?\n(?<settings>.*?)(?=^    \S|\z)')
         $concurrency.Success | Should -BeTrue
-        $concurrency.Groups['settings'].Value | Should -Match '(?m)^      group: repository-sync-state-\$\{\{ matrix\.repoId \}\}\r?$'
+        $group = '      group: ${{ format(''repository-sync-state-{0}'', matrix.repoId) }}'
+        $concurrency.Groups['settings'].Value -split '\r?\n' | Should -Contain $group
         $concurrency.Groups['settings'].Value | Should -Match '(?m)^      cancel-in-progress: false\r?$'
         $concurrency.Value | Should -Not -Match 'github\.(ref|sha|run_id)|matrix\.repoName'
         $worker | Should -Match '(?m)^          REPO_ID: \$\{\{ matrix\.repoId \}\}\r?$'

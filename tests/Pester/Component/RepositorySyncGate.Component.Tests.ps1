@@ -24,42 +24,57 @@ Describe 'Repository sync unified driver' -Tag Component {
         $null = New-Item -ItemType Directory -Path $script:terraformRoot -Force
         $script:configPath = Join-Path $TestDrive 'repository-config.json'
         $script:config = @{
+            terraformMonorepo = @{
+                repository = 'Azure/avm'
+                repositoryId = 1480483029
+                ownerId = 6844498
+                defaultBranch = 'main'
+                requiredCheck = 'Report check status'
+            }
             repositoryGroups = @(@{
-                name = 'default'; order = -1; repositories = @('*'); testTenant = 'bami'
-                entraGroups = @('avm-test-entra-readers', 'avm-test-management-group-owners')
-                workloadIdentityFederationSubjectClaimOverrides = @{
-                    jobWorkflowPath = 'Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml'
-                }
-            })
+                    name = 'default'; order = -1; repositories = @('*'); testTenant = 'bami'
+                    entraGroups                                     = @('avm-test-entra-readers', 'avm-test-management-group-owners')
+                    workloadIdentityFederationSubjectClaimOverrides = @{
+                        jobWorkflowPath = 'Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml'
+                    }
+                })
         }
         $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
         $script:arguments = @{
-            repoId = 'avm-ptn-example-repo'
-            repoUrl = 'https://github.com/Azure/terraform-azurerm-avm-ptn-example-repo'
-            repoConfigFilePath = $script:configPath
-            terraformModulePath = $script:terraformRoot
-            outputDirectory = $TestDrive
-            stateTenantId = '44444444-4444-4444-8444-444444444444'
-            stateSubscriptionId = '55555555-5555-4555-8555-555555555555'
-            stateClientId = '66666666-6666-4666-8666-666666666666'
-            stateStorageAccountName = 'tmestorage'
-            stateContainerName = 'tme-state'
-            bamiSettings = New-AvmTestBamiSettings
+            repoId                     = 'avm-ptn-example-repo'
+            repoUrl                    = 'https://github.com/Azure/terraform-azurerm-avm-ptn-example-repo'
+            repoConfigFilePath         = $script:configPath
+            terraformModulePath        = $script:terraformRoot
+            outputDirectory            = $TestDrive
+            stateTenantId              = '44444444-4444-4444-8444-444444444444'
+            stateSubscriptionId        = '55555555-5555-4555-8555-555555555555'
+            stateClientId              = '66666666-6666-4666-8666-666666666666'
+            stateStorageAccountName    = 'tmestorage'
+            stateContainerName         = 'tme-state'
+            bamiSettings               = New-AvmTestBamiSettings
             repositorySyncRepositoryId = '1239632211'
+            terraformMonorepoModule = @()
+        }
+        $script:terraformMetadataModule = [pscustomobject]@{
+            ModuleId = 'avm-ptn-example-repo'
+            ModulePath = 'tf/ptn/example-repo'
+            Repository = 'Azure/terraform-azurerm-avm-ptn-example-repo'
+            RegistryAddress = 'Azure/avm-ptn-example-repo/azurerm'
         }
         $script:fixture = @{
-            Events = [System.Collections.Generic.List[string]]::new()
-            FailAt = ''
-            CandidatePlan = New-AvmTestRepositorySyncPlan -KnownClient
+            Events              = [System.Collections.Generic.List[string]]::new()
+            FailAt              = ''
+            CandidatePlan       = New-AvmTestRepositorySyncPlan -KnownClient
             CandidateHasChanges = $false
-            Tools = [pscustomobject]@{
+            Tools               = [pscustomobject]@{
                 full_name = 'Azure/azure-verified-modules-tools'; id = 1239632211; fork = $false
                 owner = [pscustomobject]@{ login = 'Azure'; id = 6844498 }
             }
-            Repository = [pscustomobject]@{
+            Repository          = [pscustomobject]@{
                 full_name = 'Azure/terraform-azurerm-avm-ptn-example-repo'; id = 1234; fork = $false
                 owner = [pscustomobject]@{ login = 'Azure'; id = 6844498 }
             }
+            AzureLocalAdapterValue = $null
         }
         $script:fixture.CandidatePlan.planned_values.outputs.test_settings = @{
             value = ConvertTo-AvmBamiConsumerSettings `
@@ -72,54 +87,73 @@ Describe 'Repository sync unified driver' -Tag Component {
             $fixture.Events.Add("api:$Endpoint")
             if ($Endpoint -ceq 'repos/Azure/azure-verified-modules-tools') { return $fixture.Tools }
             if ($Endpoint -ceq 'repos/Azure/terraform-azurerm-avm-ptn-example-repo') { return $fixture.Repository }
+            if ($Endpoint -ceq
+                'repos/Azure/terraform-azurerm-avm-ptn-example-repo/actions/variables/AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER') {
+                if ([string]::IsNullOrEmpty($fixture.AzureLocalAdapterValue)) {
+                    throw [System.InvalidOperationException]::new('GitHub operation failed: HTTP 404: Not Found')
+                }
+                return @{
+                    name = 'AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER'
+                    value = $fixture.AzureLocalAdapterValue
+                }
+            }
             throw 'Unexpected API endpoint in isolated driver test.'
         }.GetNewClosure())
+        Mock Get-RepositoryTerraformMonorepoMigrationState { $false }
         Mock Invoke-RepositorySyncProcess { throw 'External process forbidden in isolated driver test.' }
         Mock Start-Process { throw 'Legacy process forbidden in isolated driver test.' }
         Mock Clear-TerraformWorkspace ({ $fixture.Events.Add('cleanup') }.GetNewClosure())
         Mock Get-RepositoryDefaultBranchTree ({
-            $fixture.Events.Add('tree')
-            @{ Success = $true; DefaultBranch = 'main' }
-        }.GetNewClosure())
+                $fixture.Events.Add('tree')
+                @{ Success = $true; DefaultBranch = 'main' }
+            }.GetNewClosure())
         Mock Resolve-GitHubTeams ({
-            param($issueLog)
-            $fixture.Events.Add('teams')
-            @{ GithubTeams = @{}; IssueLog = @($issueLog) }
-        }.GetNewClosure())
+                param($issueLog)
+                $fixture.Events.Add('teams')
+                @{ GithubTeams = @{}; IssueLog = @($issueLog) }
+            }.GetNewClosure())
         Mock Invoke-TerraformInit ({ param($issueLog) $fixture.Events.Add('init'); $issueLog }.GetNewClosure())
         Mock Invoke-TerraformPlanAndApply ({
-            param($issueLog)
-            $fixture.Events.Add('terraform')
-            if ($fixture.FailAt -ceq 'terraform') { throw 'verified Terraform operation failed' }
-            $issueLog
-        }.GetNewClosure())
+                param($issueLog)
+                $fixture.Events.Add('terraform')
+                if ($fixture.FailAt -ceq 'terraform') { throw 'verified Terraform operation failed' }
+                $issueLog
+            }.GetNewClosure())
         Mock Invoke-RepositorySyncTerraform ({
-            param($Arguments, $Json)
-            if (-not $Json) { throw 'Only private candidate output reads are permitted.' }
-            if ($Arguments[0] -ceq 'show') { return $fixture.CandidatePlan }
-            if ($Arguments[0] -ceq 'output') { return $fixture.CandidatePlan.planned_values.outputs }
-            throw 'Unexpected Terraform operation in candidate preparation.'
-        }.GetNewClosure())
+                param($Arguments, $Json)
+                if (-not $Json) { throw 'Only private candidate output reads are permitted.' }
+                if ($Arguments[0] -ceq 'show') { return $fixture.CandidatePlan }
+                if ($Arguments[0] -ceq 'output') { return $fixture.CandidatePlan.planned_values.outputs }
+                throw 'Unexpected Terraform operation in candidate preparation.'
+            }.GetNewClosure())
         Mock Set-RepositoryForkApprovalPolicy ({
-            $fixture.Events.Add('fork-approval')
-            if ($fixture.FailAt -ceq 'fork-approval') { throw 'fork workflow approval configuration failed' }
-            [pscustomobject]@{ Status = 'Unchanged' }
-        }.GetNewClosure())
+                $fixture.Events.Add('fork-approval')
+                if ($fixture.FailAt -ceq 'fork-approval') { throw 'fork workflow approval configuration failed' }
+                [pscustomobject]@{ Status = 'Unchanged' }
+            }.GetNewClosure())
+        Mock Set-RepositoryPublishingOnlyApiSettings ({
+                $fixture.Events.Add('publishing-api')
+                [pscustomobject]@{ Status = 'Planned' }
+            }.GetNewClosure())
         Mock Remove-LegacyBranchProtection ({
-            param($issueLog)
-            $fixture.Events.Add('protection')
-            @{ IssueLog = @($issueLog) }
-        }.GetNewClosure())
+                param($issueLog)
+                $fixture.Events.Add('protection')
+                @{ IssueLog = @($issueLog) }
+            }.GetNewClosure())
         Mock Remove-UnmanagedRulesets ({ param($issueLog) $fixture.Events.Add('rulesets'); @{ IssueLog = @($issueLog) } }.GetNewClosure())
         Mock Disable-CodeQlDefaultSetup ({ param($issueLog) $fixture.Events.Add('codeql'); @{ IssueLog = @($issueLog) } }.GetNewClosure())
         Mock Remove-DirectCollaborators ({ param($issueLog) $fixture.Events.Add('collaborators'); $issueLog }.GetNewClosure())
         Mock Remove-UnmanagedRepositoryTeams ({ param($issueLog) $fixture.Events.Add('unmanaged-teams'); $issueLog }.GetNewClosure())
         Mock Invoke-AvmPreCommitForRepository ({
-            param($issueLog)
-            $fixture.Events.Add('files')
-            if ($fixture.FailAt -ceq 'files') { throw 'authoring pre-commit failed' }
-            @{ HasChanges = $fixture.CandidateHasChanges; IssueLog = @($issueLog) }
-        }.GetNewClosure())
+                param($issueLog)
+                $fixture.Events.Add('files')
+                if ($fixture.FailAt -ceq 'files') { throw 'authoring pre-commit failed' }
+                @{ HasChanges = $fixture.CandidateHasChanges; IssueLog = @($issueLog) }
+            }.GetNewClosure())
+        Mock Invoke-AvmPolicySyncForRepository ({
+                $fixture.Events.Add('policy')
+                @{ Status = 'Planned'; HasChanges = $true }
+            }.GetNewClosure())
     }
 
     AfterEach {
@@ -127,7 +161,9 @@ Describe 'Repository sync unified driver' -Tag Component {
             $value = $script:previousEnvironment[$name]
             [Environment]::SetEnvironmentVariable($name, ($null -eq $value ? [NullString]::Value : $value), 'Process')
         }
-        Should -Invoke Invoke-RepositorySyncProcess -Exactly 0
+        Should -Invoke Invoke-RepositorySyncProcess -Exactly 0 -ParameterFilter {
+            -not ($Arguments -like 'repos/Azure/avm/actions/variables*')
+        }
         Should -Invoke Start-Process -Exactly 0
     }
 
@@ -149,7 +185,6 @@ Describe 'Repository sync unified driver' -Tag Component {
         $variables = Get-Content -Raw -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') | ConvertFrom-Json -AsHashtable
         $variables.bami_test_settings.ContainsKey('client_id') | Should -BeFalse
         $variables.bami_test_settings.Count | Should -Be 8
-        $variables.repository_sync_repository_id | Should -Be '1239632211'
         $variables.github_job_workflow_path | Should -Be 'Azure/azure-verified-modules-tools/.github/workflows/terraform-module.yml'
         $variables.ContainsKey('state_layout') | Should -BeFalse
         $variables.entra_group_names | Should -Be @('avm-test-entra-readers', 'avm-test-management-group-owners')
@@ -175,6 +210,221 @@ Describe 'Repository sync unified driver' -Tag Component {
         }
     }
 
+    It 'publishes the verified Azure Local lock and explicit identity groups to marked repositories' {
+        $script:config.repositoryGroups += @{
+            name = 'azure-local'
+            repositories = @('avm-ptn-example-repo')
+            azureLocalEnvironment = 'consumer'
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $subscription = '22222222-2222-4222-8222-222222222222'
+        $digest = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($subscription))
+        ).ToLowerInvariant()
+        $script:arguments.azureLocalEnvironmentLock = @{
+            schemaVersion = 1
+            storageAccountResourceId =
+                '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-avm-ci-state/providers/Microsoft.Storage/storageAccounts/avmreceipts'
+            containerName = 'avm-azure-local-locks'
+            blobName = "avm-hci-$digest"
+            fixtureResourceGroupId = "/subscriptions/$subscription/resourceGroups/rg-avm-ci-azure-local-control"
+        } | ConvertTo-Json -Compress
+        $script:arguments.azureLocalEntraGroups =
+            '["avm-test-azure-local-lock-operators","avm-test-subscription-persistent-readers"]'
+        $script:fixture.AzureLocalAdapterValue = @{
+            schemaVersion = 1
+            terraformVariables = @{
+                custom_location_id = 'customLocationResourceId'
+            }
+        } | ConvertTo-Json -Compress
+
+        $null = & $script:driver @script:arguments
+        $variables = Get-Content -Raw -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') |
+            ConvertFrom-Json -AsHashtable
+        $variables.azure_local_environment_lock.schemaVersion | Should -Be 1
+        $variables.azure_local_environment_mode | Should -BeExactly 'consumer'
+        $variables.azure_local_environment_lock.blobName | Should -BeExactly "avm-hci-$digest"
+        $variables.entra_group_names | Should -Be @(
+            'avm-test-entra-readers',
+            'avm-test-management-group-owners',
+            'avm-test-azure-local-lock-operators',
+            'avm-test-subscription-persistent-readers'
+        )
+        Should -Invoke Invoke-TerraformPlanAndApply -Exactly 1 -ParameterFilter {
+            ($entraGroupNames -join ',') -ceq (@(
+                'avm-test-entra-readers',
+                'avm-test-management-group-owners',
+                'avm-test-azure-local-lock-operators',
+                'avm-test-subscription-persistent-readers'
+            ) -join ',')
+        }
+    }
+
+    It 'retains the existing path when a consumer adapter is not published' {
+        $script:config.repositoryGroups += @{
+            name = 'azure-local'
+            repositories = @('avm-ptn-example-repo')
+            azureLocalEnvironment = 'consumer'
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $subscription = '22222222-2222-4222-8222-222222222222'
+        $digest = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($subscription))
+        ).ToLowerInvariant()
+        $script:arguments.azureLocalEnvironmentLock = @{
+            schemaVersion = 1
+            storageAccountResourceId =
+                '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-avm-ci-state/providers/Microsoft.Storage/storageAccounts/avmreceipts'
+            containerName = 'avm-azure-local-locks'
+            blobName = "avm-hci-$digest"
+            fixtureResourceGroupId = "/subscriptions/$subscription/resourceGroups/rg-avm-ci-azure-local-control"
+        } | ConvertTo-Json -Compress
+        $script:arguments.azureLocalEntraGroups = '["avm-test-azure-local-lock-operators"]'
+
+        $null = & $script:driver @script:arguments
+        $variables = Get-Content -Raw -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') |
+            ConvertFrom-Json -AsHashtable
+        $variables.ContainsKey('azure_local_environment_lock') | Should -BeFalse
+        $variables.ContainsKey('azure_local_environment_mode') | Should -BeFalse
+        $variables.entra_group_names | Should -Be @(
+            'avm-test-entra-readers',
+            'avm-test-management-group-owners'
+        )
+    }
+
+    It 'rejects a malformed published consumer adapter' {
+        $script:config.repositoryGroups += @{
+            name = 'azure-local'
+            repositories = @('avm-ptn-example-repo')
+            azureLocalEnvironment = 'consumer'
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $subscription = '22222222-2222-4222-8222-222222222222'
+        $digest = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($subscription))
+        ).ToLowerInvariant()
+        $script:arguments.azureLocalEnvironmentLock = @{
+            schemaVersion = 1
+            storageAccountResourceId =
+                '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-avm-ci-state/providers/Microsoft.Storage/storageAccounts/avmreceipts'
+            containerName = 'avm-azure-local-locks'
+            blobName = "avm-hci-$digest"
+            fixtureResourceGroupId = "/subscriptions/$subscription/resourceGroups/rg-avm-ci-azure-local-control"
+        } | ConvertTo-Json -Compress
+        $script:arguments.azureLocalEntraGroups = '["avm-test-azure-local-lock-operators"]'
+        $script:fixture.AzureLocalAdapterValue =
+            '{"schemaVersion":1,"terraformVariables":{"not-a-field":"fixtureFingerprint"}}'
+
+        { & $script:driver @script:arguments } |
+            Should -Throw '*validated version 1 JSON object*'
+        Test-Path -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') | Should -BeFalse
+    }
+
+    It 'preserves existing behavior for a marked consumer without Azure Local inputs' {
+        $script:config.repositoryGroups += @{
+            name = 'azure-local'
+            repositories = @('avm-ptn-example-repo')
+            azureLocalEnvironment = 'consumer'
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+
+        $null = & $script:driver @script:arguments
+        $variables = Get-Content -Raw -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') |
+            ConvertFrom-Json -AsHashtable
+        $variables.ContainsKey('azure_local_environment_lock') | Should -BeFalse
+        $variables.ContainsKey('azure_local_environment_mode') | Should -BeFalse
+        $variables.entra_group_names | Should -Be @(
+            'avm-test-entra-readers',
+            'avm-test-management-group-owners'
+        )
+    }
+
+    It 'does not route <Mode> modules into consumer fixture activation' -ForEach @(
+        @{ Mode = 'lifecycle' }
+        @{ Mode = 'migration' }
+    ) {
+        $script:config.repositoryGroups += @{
+            name = 'azure-local'
+            repositories = @('avm-ptn-example-repo')
+            azureLocalEnvironment = $Mode
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $subscription = '22222222-2222-4222-8222-222222222222'
+        $digest = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($subscription))
+        ).ToLowerInvariant()
+        $script:arguments.azureLocalEnvironmentLock = @{
+            schemaVersion = 1
+            storageAccountResourceId =
+                '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-avm-ci-state/providers/Microsoft.Storage/storageAccounts/avmreceipts'
+            containerName = 'avm-azure-local-locks'
+            blobName = "avm-hci-$digest"
+            fixtureResourceGroupId = "/subscriptions/$subscription/resourceGroups/rg-avm-ci-azure-local-control"
+        } | ConvertTo-Json -Compress
+        $script:arguments.azureLocalEntraGroups = '["avm-test-azure-local-lock-operators"]'
+
+        $null = & $script:driver @script:arguments
+        $variables = Get-Content -Raw -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') |
+            ConvertFrom-Json -AsHashtable
+        $variables.ContainsKey('azure_local_environment_lock') | Should -BeFalse
+        $variables.ContainsKey('azure_local_environment_mode') | Should -BeFalse
+        $variables.entra_group_names | Should -Be @(
+            'avm-test-entra-readers',
+            'avm-test-management-group-owners'
+        )
+    }
+
+    It 'fails closed for a marked Azure Local repository without identity groups' {
+        $script:config.repositoryGroups += @{
+            name = 'azure-local'
+            repositories = @('avm-ptn-example-repo')
+            azureLocalEnvironment = 'consumer'
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $subscription = '22222222-2222-4222-8222-222222222222'
+        $digest = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($subscription))
+        ).ToLowerInvariant()
+        $script:arguments.azureLocalEnvironmentLock = @{
+            schemaVersion = 1
+            storageAccountResourceId =
+                '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-avm-ci-state/providers/Microsoft.Storage/storageAccounts/avmreceipts'
+            containerName = 'avm-azure-local-locks'
+            blobName = "avm-hci-$digest"
+            fixtureResourceGroupId = "/subscriptions/$subscription/resourceGroups/rg-avm-ci-azure-local-control"
+        } | ConvertTo-Json -Compress
+        $script:fixture.AzureLocalAdapterValue = @{
+            schemaVersion = 1
+            terraformVariables = @{ custom_location_id = 'customLocationResourceId' }
+        } | ConvertTo-Json -Compress
+
+        { & $script:driver @script:arguments } | Should -Throw '*must be supplied together*'
+        $script:fixture.Events | Should -Be @(
+            'api:repos/Azure/terraform-azurerm-avm-ptn-example-repo/actions/variables/AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER'
+        )
+        Test-Path -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') | Should -BeFalse
+    }
+
+    It 'fails closed when only one Azure Local source is configured' {
+        $script:config.repositoryGroups += @{
+            name = 'azure-local'
+            repositories = @('avm-ptn-example-repo')
+            azureLocalEnvironment = 'consumer'
+        }
+        $script:config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:configPath
+        $script:arguments.azureLocalEntraGroups = '["avm-test-azure-local-lock-operators"]'
+        $script:fixture.AzureLocalAdapterValue = @{
+            schemaVersion = 1
+            terraformVariables = @{ custom_location_id = 'customLocationResourceId' }
+        } | ConvertTo-Json -Compress
+
+        { & $script:driver @script:arguments } | Should -Throw '*must be supplied together*'
+        $script:fixture.Events | Should -Be @(
+            'api:repos/Azure/terraform-azurerm-avm-ptn-example-repo/actions/variables/AVM_AZURE_LOCAL_ENVIRONMENT_ADAPTER'
+        )
+        Test-Path -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') | Should -BeFalse
+    }
+
     It 'ignores a retired cutover environment value: <Value>' -ForEach @(
         @{ Value = 'split' }
         @{ Value = 'unified-v1' }
@@ -185,6 +435,95 @@ Describe 'Repository sync unified driver' -Tag Component {
         $script:fixture.Events[-1] | Should -Be 'files'
         $variables = Get-Content -Raw -LiteralPath (Join-Path $script:terraformRoot 'terraform.tfvars.json') | ConvertFrom-Json -AsHashtable
         $variables.ContainsKey('state_layout') | Should -BeFalse
+    }
+
+    It 'derives publishing-only behavior from matching monorepo metadata' {
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
+        $script:arguments.planOnly = $true
+
+        $null = & $script:driver @script:arguments
+
+        Should -Invoke Invoke-AvmPreCommitForRepository -Exactly 0
+        Should -Invoke Invoke-AvmPolicySyncForRepository -Exactly 1 -ParameterFilter {
+            $migration.RepositoryId -eq 1234
+        }
+        $script:fixture.Events | Should -Not -Contain 'files'
+        $script:fixture.Events | Should -Contain 'policy'
+    }
+
+    It 'preserves unmanaged freeze rulesets during a verified publishing-only apply' {
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
+        $script:arguments.planOnly = $false
+
+        $null = & $script:driver @script:arguments
+        Should -Invoke Invoke-TerraformInit -Exactly 1
+        Should -Invoke Invoke-TerraformPlanAndApply -Exactly 1
+        Should -Invoke Invoke-AvmPreCommitForRepository -Exactly 0
+        Should -Invoke Remove-UnmanagedRulesets -Exactly 0
+    }
+
+    It 'writes a terminal skipped candidate manifest for a nonlegacy plan' {
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
+        $script:arguments.planOnly = $true
+        $script:arguments.candidateOutputDirectory = Join-Path $script:terraformRoot 'candidate'
+
+        $null = & $script:driver @script:arguments
+        $candidate = Read-RepositorySyncCandidate `
+            -Directory $script:arguments.candidateOutputDirectory `
+            -Repository 'Azure/terraform-azurerm-avm-ptn-example-repo'
+
+        $candidate.phase | Should -Be 'skipped'
+        $candidate.hasChanges | Should -BeFalse
+    }
+
+    It 'runs only policy sync in publishing-only mode' {
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
+        $script:arguments.planOnly = $true
+
+        $null = & $script:driver @script:arguments
+
+        Should -Invoke Invoke-AvmPreCommitForRepository -Exactly 0
+        Should -Invoke Invoke-AvmPolicySyncForRepository -Exactly 1 -ParameterFilter {
+            $orgAndRepoName -ceq 'Azure/terraform-azurerm-avm-ptn-example-repo' -and
+            $defaultBranch -ceq 'main' -and $migration.Mode -ceq 'publishing-only'
+        }
+        $variables = Get-Content -Raw -LiteralPath (
+            Join-Path $script:terraformRoot 'terraform.tfvars.json'
+        ) | ConvertFrom-Json -AsHashtable
+        $variables.terraform_monorepo_migration_state | Should -BeExactly 'publishing-only'
+        $variables.terraform_monorepo_module_path | Should -BeExactly 'tf/ptn/example-repo'
+        @($variables.Keys -like 'github_monorepo_*').Count | Should -Be 0
+        Should -Invoke Invoke-TerraformPlanAndApply -Exactly 1 -ParameterFilter {
+            $publishingOnlyModuleId -ceq 'avm-ptn-example-repo' -and
+            $publishingOnlyModulePath -ceq 'tf/ptn/example-repo' -and
+            $publishingOnlyModuleName -ceq 'avm-ptn-example-repo'
+        }
+        Should -Invoke Set-RepositoryPublishingOnlyApiSettings -Exactly 1 -ParameterFilter {
+            $Repository -ceq 'Azure/terraform-azurerm-avm-ptn-example-repo' -and
+            $ExpectedRepositoryId -eq 1234 -and $PlanOnly
+        }
+        $script:fixture.Events[-1] | Should -Be 'policy'
+    }
+
+    It 'refuses publishing-only policy sync without a verified target tree' {
+        $script:arguments.terraformMonorepoModule = @($script:terraformMetadataModule)
+        $fixture = $script:fixture
+        Mock Get-RepositoryDefaultBranchTree ({
+            $fixture.Events.Add('tree')
+            @{ Success = $false; DefaultBranch = 'main'; Blobs = @{} }
+        }.GetNewClosure())
+
+        { & $script:driver @script:arguments } |
+            Should -Throw '*requires a verified target tree*'
+        Should -Invoke Invoke-AvmPolicySyncForRepository -Exactly 0
+    }
+
+    It 'fails closed when migrated metadata is absent' {
+        $script:arguments.terraformMonorepoModule = @()
+        Mock Get-RepositoryTerraformMonorepoMigrationState { $true }
+
+        { & $script:driver @script:arguments } |
+            Should -Throw '*marked as migrated*'
     }
 
     It 'preserves the complete tagged input for Terraform filtering in plan-only <PlanOnly>' -ForEach @(
@@ -343,7 +682,7 @@ Describe 'Repository sync unified driver' -Tag Component {
 
     It 'leaves a manual branch candidate pending for <Case>' -ForEach @(
         @{ Case = 'new identity'; Plan = { New-AvmTestRepositorySyncPlan } }
-        @{ Case = 'validation federation'; Plan = { New-AvmTestRepositorySyncPlan -KnownClient -ValidationPending } }
+        @{ Case = 'validation credential retirement'; Plan = { New-AvmTestRepositorySyncPlan -KnownClient -RetireValidation } }
         @{ Case = 'Owner migration'; Plan = { New-AvmTestRepositorySyncPlan -KnownClient -OwnerMigration } }
         @{ Case = 'membership removal'; Plan = { New-AvmTestRepositorySyncPlan -KnownClient -LegacyMembershipMigration } }
     ) {

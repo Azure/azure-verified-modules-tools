@@ -24,10 +24,17 @@ $libDir = Join-Path $PSScriptRoot 'lib'
 . (Join-Path $libDir 'ModuleOwners.ps1')
 . (Join-Path $libDir 'RunSummary.ps1')
 . (Join-Path $libDir 'IssueOwnerRouting.ps1')
+. (Join-Path $libDir 'PrReviewerRoutingDiscovery.ps1')
 
 try {
+    $modules = @()
+    if ($Repository -ieq 'Azure/avm') {
+        $modules = @(Get-AvmTerraformMonorepoRoutingPath)
+        if ($modules.Count -eq 0) { return }
+    }
     Invoke-AvmIssueOwnerRouting -Repository $Repository -IssueUrl $IssueUrl `
-        -UpdatedWithinMinutes $UpdatedWithinMinutes -DefaultRef $DefaultRef -WhatIf:$WhatIfPreference
+        -UpdatedWithinMinutes $UpdatedWithinMinutes -DefaultRef $DefaultRef `
+        -TerraformMonorepoModulePath $modules -WhatIf:$WhatIfPreference
 }
 catch {
     # Defense-in-depth: guarantee full exception detail always reaches the workflow log,

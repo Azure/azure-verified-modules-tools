@@ -44,6 +44,7 @@ function Invoke-AvmTerraformPolicyExample {
                 -ArgumentList @('plan', '-out=tfplan', '-input=false', '-no-color') `
                 -WorkingDirectory $Example.StagedPath `
                 -EnvVars $terraformEnv `
+                -RetryNetworkFailure `
                 -Label ("terraform plan ({0})" -f $Example.Name)
 
             $showResult = Invoke-AvmProcess `

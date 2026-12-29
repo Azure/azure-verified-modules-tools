@@ -409,7 +409,7 @@ MigrationBackup/
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
 
-# Local-only one-shot state infrastructure bootstrap artifacts
+# Legacy local-only artifacts from the archived one-shot state bootstrap
 infra/.terraform/
 infra/.terraform.lock.hcl
 infra/tme.outputs.json

@@ -204,7 +204,6 @@ Describe 'Module Resources packaging' {
                 'sort_outputs.mptf.hcl'
             )
             'module-call' = @(
-                'optional_telemetry_location.mptf.hcl'
                 'propagate_telemetry.mptf.hcl'
             )
             'variable-order' = @(
@@ -215,29 +214,6 @@ Describe 'Module Resources packaging' {
             )
             example = @(
                 'disable_telemetry.mptf.hcl'
-                'location.mptf.hcl'
-            )
-            'provider-cleanup' = @(
-                'remove_modtm_provider.mptf.hcl'
-            )
-            'provider-restore' = @(
-                'retain_modtm_test_provider.mptf.hcl'
-            )
-            'provider-inheritance' = @(
-                'inherit_default_providers.mptf.hcl'
-            )
-            'provider-contract' = @(
-                'retain_provider_contracts.mptf.hcl'
-            )
-            'unit-test-inspect' = @(
-                'inspect.mptf.hcl'
-            )
-            'unit-test' = @(
-                'location.mptf.hcl'
-                'telemetry.mptf.hcl'
-            )
-            'utility-module' = @(
-                'migration.mptf.hcl'
             )
         }
 

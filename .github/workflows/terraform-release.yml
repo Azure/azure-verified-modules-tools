@@ -1,0 +1,252 @@
+name: 'Reusable: Terraform release selector'
+
+on:
+  workflow_call:
+    inputs:
+      modulePath:
+        description: One or more exact metadata-declared module paths, comma- or newline-separated; blank selects all modules and requires approval.
+        type: string
+        default: ''
+      targetCommit:
+        description: Optional full lowercase SHA of the current Azure/avm main commit to release from; blank uses the dispatched SHA and fails if main has advanced.
+        type: string
+        default: ''
+      dryRun:
+        description: Preview the exact release proposals without creating tags or GitHub Releases and without requiring approval.
+        type: boolean
+        default: false
+      authoringSource:
+        description: Where to obtain the Avm.Authoring PowerShell module.
+        type: string
+        required: true
+      authoringRef:
+        description: 'Avm.Authoring reference: gallery uses a package version; repo uses a Tools ref (writing runs require its commit on Tools main; dry runs allow other refs).'
+        type: string
+        required: true
+      initializeOnly:
+        description: The caller owns release execution and must select initialization only.
+        type: boolean
+        required: true
+    outputs:
+      hasModules:
+        value: ${{ jobs.initialize.outputs.hasModules }}
+      moduleMatrix:
+        value: ${{ jobs.initialize.outputs.moduleMatrix }}
+      targetCommit:
+        value: ${{ jobs.initialize.outputs.targetCommit }}
+      authoringArtifact:
+        value: ${{ jobs.bootstrap.outputs.artifact }}
+
+permissions: {}
+
+jobs:
+  bootstrap:
+    name: Prepare authoring runtime
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/authoring-bootstrap.yml
+    with:
+      authoringSource: ${{ inputs.authoringSource }}
+      authoringRef: ${{ inputs.authoringRef }}
+      requireReviewedRef: ${{ !inputs.dryRun }}
+
+  initialize:
+    name: Select pending module releases
+    needs: bootstrap
+    if: needs.bootstrap.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      moduleMatrix: ${{ steps.initialize.outputs.moduleMatrix }}
+      hasModules: ${{ steps.initialize.outputs.hasModules }}
+      requiresApproval: ${{ steps.initialize.outputs.requiresApproval }}
+      targetCommit: ${{ steps.target.outputs.sha }}
+    steps:
+      - name: Validate release target
+        id: target
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          REQUESTED_COMMIT: ${{ inputs.targetCommit }}
+          INITIALIZE_ONLY: ${{ inputs.initializeOnly }}
+        with:
+          script: |
+            if (process.env.INITIALIZE_ONLY !== 'true') {
+              throw new Error('Terraform release selection requires initializeOnly: true; the caller owns release execution.');
+            }
+            if (context.repo.owner !== 'Azure' || context.repo.repo !== 'avm' ||
+                context.ref !== 'refs/heads/main') {
+              throw new Error('Terraform releases are restricted to Azure/avm main.');
+            }
+            const requested = process.env.REQUESTED_COMMIT || '';
+            if (context.eventName !== 'workflow_dispatch') {
+              throw new Error('Terraform releases are manual only.');
+            }
+            const main = await github.rest.repos.getBranch({
+              owner: 'Azure', repo: 'avm', branch: 'main'
+            });
+            const target = requested || context.sha;
+            if (!/^[0-9a-f]{40}$/.test(target)) {
+              throw new Error('targetCommit must be a full lowercase SHA-1 commit identifier.');
+            }
+            if (target !== main.data.commit.sha) {
+              throw new Error('Terraform release target must be the current upstream main SHA; upstream main has advanced or the dispatched SHA is off-main.');
+            }
+            core.setOutput('sha', target);
+      - name: Check out caller
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ steps.target.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download prepared authoring runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.bootstrap.outputs.artifact }}
+          path: ${{ runner.temp }}/avm-authoring
+      - name: Select release requests
+        id: initialize
+        shell: pwsh
+        env:
+          TARGET_COMMIT: ${{ steps.target.outputs.sha }}
+          MODULE_PATH: ${{ inputs.modulePath }}
+          DRY_RUN: ${{ inputs.dryRun }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module (Join-Path $env:RUNNER_TEMP 'avm-authoring' 'Avm.Authoring.psd1') -ErrorAction Stop
+          $capabilities = (Get-Module Avm.Authoring).PrivateData.AvmCapabilities
+          if ($capabilities.TerraformMonorepoRelease -ne 8) {
+              throw 'Metadata-aware Terraform releases require Avm.Authoring with TerraformMonorepoRelease = 8. Publish the compatible Avm.Authoring package before using this workflow.'
+          }
+          if ($capabilities['TerraformMonorepoReleaseNotes'] -ne 1) {
+              throw 'GitHub release notes require Avm.Authoring with TerraformMonorepoReleaseNotes = 1.'
+          }
+          if ($capabilities['TerraformMonorepoReleaseApprovalSummary'] -ne 1) {
+              throw 'Approval summaries require Avm.Authoring with TerraformMonorepoReleaseApprovalSummary = 1. Publish the compatible Avm.Authoring package before using this workflow.'
+          }
+          $requestedPaths = $env:MODULE_PATH.Trim()
+          $modulePaths = if ([string]::IsNullOrWhiteSpace($requestedPaths)) { @() }
+          else {
+              @($requestedPaths -split "[,\r\n]+" |
+                  ForEach-Object { $_.Trim() })
+          }
+          $modulePaths = @($modulePaths | Where-Object { $_ -ne '' })
+          if (-not [string]::IsNullOrWhiteSpace($requestedPaths) -and $modulePaths.Count -eq 0) {
+              throw 'Terraform release module paths must contain at least one path or be blank.'
+          }
+          $duplicatePaths = @(
+              $modulePaths | Group-Object -CaseSensitive |
+                  Where-Object Count -GT 1 |
+                  ForEach-Object Name
+          )
+          if ($duplicatePaths.Count -gt 0) {
+              throw "Duplicate Terraform release module paths: $($duplicatePaths -join ', ')."
+          }
+          $skipped = @()
+          $plan = @(
+              if ($modulePaths.Count -eq 0) {
+                  Initialize-AvmTerraformReleaseMatrix -Root $env:GITHUB_WORKSPACE `
+                      -TargetCommit $env:TARGET_COMMIT -SkipModuleVersionCheck `
+                      -WarningVariable skipped
+              }
+              else {
+                  foreach ($modulePath in $modulePaths) {
+                      Initialize-AvmTerraformReleaseMatrix -Root $env:GITHUB_WORKSPACE `
+                          -ModulePath $modulePath -TargetCommit $env:TARGET_COMMIT `
+                          -SkipModuleVersionCheck
+                  }
+              }
+          )
+          foreach ($proposal in $plan) {
+              $baseVersion = $proposal.PSObject.Properties['BaseVersion']
+              $pullRequestLabels = $proposal.PSObject.Properties['PullRequestLabels']
+              if ($null -eq $baseVersion -or
+                  [string]::IsNullOrWhiteSpace([string]$baseVersion.Value) -or
+                  $null -eq $pullRequestLabels -or
+                  @($pullRequestLabels.Value).Count -eq 0 -or
+                  @($pullRequestLabels.Value | Where-Object {
+                      $null -eq $_.PSObject.Properties['Number'] -or
+                      $null -eq $_.PSObject.Properties['Label'] -or
+                      [string]::IsNullOrWhiteSpace([string]$_.Label)
+                  }).Count -gt 0) {
+                  throw 'The selected Avm.Authoring runtime returned an incomplete Terraform release approval summary. Publish a package with TerraformMonorepoReleaseApprovalSummary = 1.'
+              }
+          }
+          $matrix = @{ include = @($plan | ForEach-Object {
+              @{
+                modulePath = $_.ModulePath
+                expectedTag = $_.Tag
+                proposalId = $_.ProposalId
+                baseVersion = $_.BaseVersion
+                version = $_.Version
+                bump = $_.Bump
+                pullRequestLabels = @($_.PullRequestLabels)
+              }
+          }) }
+          $summary = @(
+              "Target commit: ``$($env:TARGET_COMMIT)``"
+              if ($plan.Count -eq 0) { 'No eligible Terraform release requests were found.' }
+              else {
+                  if ($env:DRY_RUN -ceq 'true') {
+                      'Preview only. No tags or GitHub Releases will be created.'
+                  }
+                  elseif ($modulePaths.Count -eq 0) {
+                      'Select **Approve deployments** to continue with the releases below.'
+                  }
+                  else {
+                      'The exact selected module proposals will be released.'
+                  }
+                  ''
+                  '| Module | Current version | Next version | Tag / GitHub Release | Bump | Pull requests |'
+                  '| --- | --- | --- | --- | --- | --- |'
+                  $plan | ForEach-Object {
+                      $requests = @($_.PullRequestLabels | ForEach-Object {
+                          "#$($_.Number) ($($_.Label))"
+                      }) -join ', '
+                      "| ``$($_.ModulePath)`` | ``$($_.BaseVersion)`` | ``$($_.Version)`` | ``$($_.Tag)`` | ``$($_.Bump)`` | $requests |"
+                  }
+                  $plan | ForEach-Object {
+                      ''
+                      "### ``$($_.ModulePath)``"
+                      "- Current version: ``$($_.BaseVersion)``"
+                      "- Version: ``$($_.Version)``"
+                      "- Bump: ``$($_.Bump)``"
+                      "- Tag: ``$($_.Tag)``"
+                      "- GitHub Release: ``$($_.Tag)``"
+                      "- Pull requests: $((@($_.PullRequestLabels | ForEach-Object { "#$($_.Number) ($($_.Label))" }) -join ', '))"
+                      "- Proposal digest: ``$($_.ProposalId)``"
+                      '- Proposed annotation:'
+                      "<pre>$([Net.WebUtility]::HtmlEncode([string]$_.Annotation))</pre>"
+                  }
+              }
+              if ($skipped.Count -gt 0) {
+                  ''
+                  '### Skipped releases'
+                  $skipped | ForEach-Object { "- $([Net.WebUtility]::HtmlEncode([string]$_))" }
+              }
+          )
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($summary -join "`n") -Encoding utf8
+          "moduleMatrix=$(ConvertTo-Json -InputObject $matrix -Depth 8 -Compress)" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $hasModules = ($plan.Count -gt 0).ToString().ToLowerInvariant()
+          "hasModules=$hasModules" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $requiresApproval = (
+              $modulePaths.Count -eq 0 -and $hasModules -ceq 'true' -and
+              $env:DRY_RUN -cne 'true'
+          ).ToString().ToLowerInvariant()
+          "requiresApproval=$requiresApproval" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+  approval:
+    name: Approve all-module release
+    needs: initialize
+    if: needs.initialize.result == 'success' && needs.initialize.outputs.requiresApproval == 'true'
+    runs-on: ubuntu-latest
+    environment: publish-approval
+    steps:
+      - name: Confirm approved release selection
+        run: echo 'The selected release matrix has been approved.'

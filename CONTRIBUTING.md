@@ -262,6 +262,63 @@ Version stamping and release-note extraction happen in the pipeline, so the stag
 
 Note that `build` produces an **unsigned** staged module. Only the ADO pipeline can sign, so a locally built module is for inspection and break-glass publishing, never for a normal release.
 
+### Release Terraform monorepo modules
+
+Use the [Azure/avm caller YAML](repository-management/repository-sync/README.md#azureavm-workflow-callers)
+for the Bicep-style PR check, label rerun, manual release, and Do Not Merge
+workflows.
+
+Before enabling write runs, configure `Restrict v1+ release tags` in
+`Azure/avm` under **Settings > Rules > Rulesets**. Tools repository sync
+manages standalone module rulesets, not the monorepo's settings.
+
+| Setting | Value |
+|---|---|
+| Target and enforcement | Tags; Active |
+| Include ref | `refs/tags/tf/**/[1-9]*.[0-9]*.[0-9]*` |
+| Rule | Restrict creations |
+| Only bypass actor | `@Azure/azure-verified-modules-engineering-owners`; Always |
+
+The pattern matches nested module tags such as `tf/res/network/foo/1.2.3`
+but not `tf/res/network/foo/0.2.3`. Verify effective protection before the
+canary, including a separate no-bypass rule for tag updates/deletions. As in
+standalone repositories, write-access actors can also create 0.x tags.
+
+For now, a `major` label increments the minor version. Fleet release runs
+report skipped v1+ proposals in the summary and continue with eligible 0.x
+modules. Explicit v1+ requests fail. This is enforced at release time, not
+by an extra PR approval.
+
+Blank module-path and non-dry-run releases pause in the selector's
+`publish-approval` job after its proposal summary is complete. Azure/avm configures
+the engineering owners team as required reviewers; path-scoped and dry-run
+selections do not reference the environment. The writer revalidates the approved
+digest and confirms that the target is still upstream main immediately before
+creating a tag. A blank target uses the dispatched commit and fails if main has
+moved. The workflow creates the annotated monorepo tag and its GitHub Release.
+
+Both release jobs require `Avm.Authoring` with `TerraformMonorepoRelease = 8`,
+`TerraformMonorepoReleaseNotes = 1`, and
+`TerraformMonorepoReleaseApprovalSummary = 1`. Publish a compatible package
+before updating the Azure/avm caller pins; older packages cannot produce the
+approval summary required by the workflow.
+
+### Publish a released Terraform module
+
+**Repos: Terraform Publish** runs hourly for modules with `tf/` tags created in
+the last seven days and daily for every module in Azure/avm. Run it manually
+with a module path or tag, or blank for every module. Unlike Bicep, Terraform
+needs this step because the Registry still reads the standalone repository. The
+publisher uses the existing AVM App and shares repo sync's per-module lock. Repo
+sync owns the publishing repository's rulesets; the publisher does not check them.
+
+For each module, it publishes every pending version in order: it fast-forwards
+the default branch to the snapshot, then writes the legacy tag and Release. A
+failure stops that module only; the next run resumes from the remote state. It
+then checks for up to five minutes that the public Registry lists each version,
+and only warns if it does not.
+Escalate conflicting state or Registry issues to AVM engineering owners.
+
 ---
 
 ## 9. Publish to PSGallery by hand (break-glass only)

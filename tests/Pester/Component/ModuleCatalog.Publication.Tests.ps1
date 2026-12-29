@@ -780,7 +780,7 @@ Describe 'Component: module catalog workflow safety' -Tag Component {
         $workflow | Should -Match "(?m)^concurrency:\n  group: module-metadata-sync\n  cancel-in-progress: false$"
         $terraform = [System.IO.File]::ReadAllText((Join-Path $repoRoot '.github' 'workflows' 'repository-management-sync.yml'))
         $terraform | Should -Match "(?m)^    - cron: '33 \*/4 \* \* 1-5'$"
-        $bicep = [System.IO.File]::ReadAllText((Join-Path $repoRoot '.github' 'workflows' 'repository-management-bicep-sync.yml'))
+        $bicep = [System.IO.File]::ReadAllText((Join-Path $repoRoot '.github' 'workflows' 'repository-management-monorepo-identities.yml'))
         $bicep | Should -Match "(?m)^    - cron: '33 2-23/4 \* \* \*'$"
     }
 

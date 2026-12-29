@@ -63,6 +63,21 @@ switch ($args[0]) {
         exit 0
     }
     'init' {
+        if ($env:AVM_STUB_TERRAFORM_NESTED_GIT_SOURCE) {
+            $dataDirectory = if ($env:TF_DATA_DIR) {
+                $env:TF_DATA_DIR
+            }
+            else {
+                Join-Path (Get-Location).Path '.terraform'
+            }
+            $modulesDirectory = Join-Path $dataDirectory 'modules'
+            $null = New-Item -ItemType Directory -Path $modulesDirectory -Force
+            $nestedModule = 'test.tests\unit\module_owned_agent_host_example.module_owned_example_exposes_both_hosts.private_byor.storage_account'
+            & git clone --no-checkout $env:AVM_STUB_TERRAFORM_NESTED_GIT_SOURCE (Join-Path $modulesDirectory $nestedModule)
+            if ($LASTEXITCODE -ne 0) {
+                exit $LASTEXITCODE
+            }
+        }
         if ($env:TF_DATA_DIR) {
             $modulesDirectory = Join-Path $env:TF_DATA_DIR 'modules'
             $null = New-Item -ItemType Directory -Path $modulesDirectory -Force
