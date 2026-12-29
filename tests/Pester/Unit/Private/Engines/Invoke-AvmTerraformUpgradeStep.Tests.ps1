@@ -249,8 +249,9 @@ Describe 'Invoke-AvmTerraformUpgradeChange' {
             param($Root)
             $list = [System.Collections.Generic.List[object]]::new()
             $null = Invoke-AvmTerraformUpgradeChange -Name 'day2' -TerraformPath 'terraform' -Directory $Root -EnvVars @{} -CaseRoot $Root -Configuration @{} `
-                -Policy (Get-AvmTerraformUpgradePolicy) -Label 'examples/default' -Findings $list -NoiseAddress @('module.m.azapi_resource.role["a"]') `
-                -KnownDestroyAddress @('module.m.azapi_resource.role["b"]') -AllowCreate
+                -Policy (Get-AvmTerraformUpgradePolicy) -Label 'examples/default' -Findings $list -AllowCreate -Noise @(
+                [pscustomobject]@{ Address = 'module.m.azapi_resource.role["a"]'; Kind = 'update'; ChangedPaths = [string[]]@('tags') }
+                [pscustomobject]@{ Address = 'module.m.azapi_resource.role["b"]'; Kind = 'replace'; ChangedPaths = [string[]]@() })
             , $list.ToArray()
         }
         $findings.Count | Should -Be 1
