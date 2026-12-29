@@ -364,6 +364,27 @@ Describe 'Resolve-AvmTerraformUpgradeBaseline' {
     }
 }
 
+Describe 'Get-AvmTerraformUpgradeFollowUp' {
+    It 'accepts drift the release already has, also on an instance added later, and fails anything else: <Case>' -ForEach @(
+        @{ Case = 'known address'; Address = 'module.m.azapi_resource.role["a.b"]'; Kind = 'replace'; Paths = @('body.x'); Unexpected = $false }
+        @{ Case = 'new instance, same drift'; Address = 'module.m.azapi_resource.role["new[0]"]'; Kind = 'update'; Paths = @('body.properties.principalType'); Unexpected = $false }
+        @{ Case = 'new instance, more than that drift'; Address = 'module.m.azapi_resource.role["new"]'; Kind = 'update'; Paths = @('body.properties.principalType', 'body.properties.principalId'); Unexpected = $true }
+        @{ Case = 'new instance, replaced'; Address = 'module.m.azapi_resource.role["new"]'; Kind = 'replace'; Paths = @('body.properties.principalType'); Unexpected = $true }
+        @{ Case = 'another resource'; Address = 'module.m.azapi_resource.other["a.b"]'; Kind = 'update'; Paths = @('body.properties.principalType'); Unexpected = $true }
+    ) {
+        $result = InModuleScope 'Avm.Authoring' -Parameters @{ Change = [pscustomobject]@{ Address = $Address; Kind = $Kind; Telemetry = $false; ChangedPaths = [string[]]$Paths } } {
+            param($Change)
+            $findings = [System.Collections.Generic.List[object]]::new()
+            $text = Get-AvmTerraformUpgradeFollowUp -Plan ([pscustomobject]@{ ExitCode = 2; Error = $null; Summary = [pscustomobject]@{ Changes = @($Change) } }) `
+                -Rule 'day2-plan-changes' -Findings $findings -Noise @(
+                [pscustomobject]@{ Address = 'module.m.azapi_resource.role["a.b"]'; Kind = 'update'; ChangedPaths = [string[]]@('body.properties.principalType', 'output (known after apply)') })
+            [pscustomobject]@{ Text = $text; Findings = $findings.Count }
+        }
+        $result.Findings | Should -Be ([int]$Unexpected)
+        $result.Text | Should -BeExactly $(if ($Unexpected) { '1 unexpected change(s)' } else { 'No new changes' })
+    }
+}
+
 Describe 'Upgrade test workspace inside the module' {
     BeforeEach {
         $script:insideModule = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
