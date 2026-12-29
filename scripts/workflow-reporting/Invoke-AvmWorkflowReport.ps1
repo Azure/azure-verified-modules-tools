@@ -135,11 +135,11 @@ function Write-AvmReportAnnotation {
 }
 
 function Get-AvmMonorepoFeedbackComments {
-    param([string] $Endpoint)
+    param([string] $Endpoint, [string] $Marker = 'avm-terraform-monorepo-e2e-label')
 
     foreach ($comment in Invoke-AvmGitHubApiCollection -Endpoint $Endpoint) {
         if ($comment['user']['login'] -cne 'github-actions[bot]' -or $comment['body'] -isnot [string]) { continue }
-        $match = [regex]::Match($comment['body'], '\A<!-- avm-terraform-monorepo-e2e-label: ([0-9]{19}\.[0-9]{19}) -->\r?\n')
+        $match = [regex]::Match($comment['body'], "\A<!-- $([regex]::Escape($Marker)): ([0-9]{19}\.[0-9]{19}) -->\r?\n")
         if ($match.Success) {
             @{ Id = [long]$comment['id']; Order = $match.Groups[1].Value }
         }
@@ -147,20 +147,21 @@ function Get-AvmMonorepoFeedbackComments {
 }
 
 function Publish-AvmMonorepoFeedback {
-    param([string] $Repository, [int] $PullRequest, [string] $Body, [long] $RunNumber, [long] $RunAttempt)
+    param([string] $Repository, [int] $PullRequest, [string] $Body, [long] $RunNumber, [long] $RunAttempt,
+        [string] $Marker = 'avm-terraform-monorepo-e2e-label')
 
     if ($RunNumber -lt 1 -or $RunAttempt -lt 1) {
         throw [IO.InvalidDataException]::new('The Terraform PR-check run number and attempt are required for feedback.')
     }
     $order = '{0:D19}.{1:D19}' -f $RunNumber, $RunAttempt
     $endpoint = "repos/$Repository/issues/$PullRequest/comments"
-    $comments = @(Get-AvmMonorepoFeedbackComments -Endpoint $endpoint)
+    $comments = @(Get-AvmMonorepoFeedbackComments -Endpoint $endpoint -Marker $Marker)
     if ($comments.Where({ [string]::CompareOrdinal($_.Order, $order) -ge 0 }).Count) { return $false }
 
     # Use a comment owned by this attempt: GitHub has no conditional comment PATCH.
     $created = Invoke-AvmGitHubApi -Endpoint $endpoint -Method POST `
-        -Body @{ body = "<!-- avm-terraform-monorepo-e2e-label: $order -->`n`n$Body" }
-    $comments = @(Get-AvmMonorepoFeedbackComments -Endpoint $endpoint)
+        -Body @{ body = "<!-- ${Marker}: $order -->`n`n$Body" }
+    $comments = @(Get-AvmMonorepoFeedbackComments -Endpoint $endpoint -Marker $Marker)
     $superseded = $comments.Where({ [string]::CompareOrdinal($_.Order, $order) -gt 0 }).Count -gt 0
     $cleanup = if ($superseded) { @([long]$created['id']) }
     else {

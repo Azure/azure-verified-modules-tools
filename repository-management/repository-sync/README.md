@@ -120,7 +120,7 @@ The initializer prepares one runtime for all modules. The module workflow
 groups required and optional E2E jobs by example, as Bicep does. The aggregate
 publishes one PR comment for same-repository runs; fork feedback stays in the run.
 After changing the shared Terraform runtime, run `.\build.ps1 workflow-generate`
-to refresh the two monorepo workflows. Workflow tests check that they are current.
+to refresh the three monorepo workflows. Workflow tests check that they are current.
 
 #### `.github/workflows/pr-check.yml`
 
@@ -269,6 +269,108 @@ jobs:
       contents: read
       pull-requests: read
     uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-pr-release-labels.yml@REVIEWED_TOOLS_SHA
+```
+
+#### `.github/workflows/upgrade-test.yml`
+
+Optional. `PR: Run Upgrade Tests` on a same-repository PR runs
+`avm test upgrade` for each changed module and reports every module in one PR
+comment; pushes run it again while the label stays. It is not part of the PR
+check, so an upgrade test never delays **Report check status** or an E2E label.
+A dispatch tests the modules it names and reports in the job summaries.
+
+```yaml
+name: ".Module - Upgrade Test"
+
+on:
+  workflow_dispatch:
+    inputs:
+      modulePaths:
+        type: string
+        description: "Module path or comma-separated module paths"
+        required: true
+      authoringSource:
+        type: choice
+        description: "Where to obtain the Avm.Authoring PowerShell module."
+        required: true
+        default: gallery
+        options:
+          - gallery
+          - repo
+      authoringRef:
+        type: string
+        description: "Avm.Authoring reference: gallery uses a package version; repo uses a Tools ref."
+        required: false
+  pull_request:
+    types:
+      - labeled
+      - synchronize
+
+permissions: {}
+
+jobs:
+  initialize:
+    name: "Initialize upgrade tests"
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        contains(github.event.pull_request.labels.*.name, 'PR: Run Upgrade Tests') &&
+        (github.event.action == 'synchronize' || github.event.label.name == 'PR: Run Upgrade Tests')
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      hasModules: ${{ steps.initialize.outputs.hasModules }}
+      moduleMatrix: ${{ steps.initialize.outputs.moduleMatrix }}
+      targetCommit: ${{ steps.initialize.outputs.targetCommit }}
+      authoringArtifact: ${{ steps.initialize.outputs.authoringArtifact }}
+    steps:
+      - name: "Prepare upgrade tests"
+        id: initialize
+        uses: Azure/azure-verified-modules-tools/.github/actions/terraform-pr-check-initializer@REVIEWED_TOOLS_SHA
+        with:
+          tools-ref: REVIEWED_TOOLS_SHA
+          module-client-ids: ${{ vars.TEST_CLIENT_IDS }}
+          modulePaths: ${{ inputs.modulePaths || '' }}
+          authoringSource: ${{ inputs.authoringSource || 'gallery' }}
+          authoringRef: ${{ inputs.authoringRef || '' }}
+
+  upgrade:
+    name: "Upgrade tests: ${{ matrix.modulePath }}"
+    needs: initialize
+    if: needs.initialize.outputs.hasModules == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.initialize.outputs.moduleMatrix) }}
+    uses: Azure/azure-verified-modules-tools/.github/workflows/terraform-monorepo-upgrade.yml@REVIEWED_TOOLS_SHA
+    with:
+      toolsRef: REVIEWED_TOOLS_SHA
+      authoringArtifact: ${{ needs.initialize.outputs.authoringArtifact }}
+      moduleId: ${{ matrix.moduleId }}
+      modulePath: ${{ matrix.modulePath }}
+      moduleType: ${{ matrix.moduleType }}
+      environmentName: ${{ matrix.environmentName }}
+      approvedModuleSha: ${{ needs.initialize.outputs.targetCommit }}
+    secrets: inherit
+
+  report:
+    name: "Report upgrade tests"
+    needs: [initialize, upgrade]
+    if: always() && github.event_name == 'pull_request' && needs.upgrade.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: "Report upgrade tests"
+        uses: Azure/azure-verified-modules-tools/.github/actions/report-upgrade-tests@REVIEWED_TOOLS_SHA
+        with:
+          modules: ${{ needs.initialize.outputs.moduleMatrix }}
 ```
 
 #### `.github/workflows/pr-check-label-observer.yml`
