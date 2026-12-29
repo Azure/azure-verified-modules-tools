@@ -57,7 +57,11 @@ The test fails when the upgrade destroys, replaces or newly creates
 an Azure resource, when the upgrade plan or apply fails, when the
 next plan still has changes, when a resource is gone from Azure
 afterwards, when the day-2 change fails, or when destroy fails. Azure
-property changes are reported for review. A release that cannot be
+property changes are reported for review. Some problems a release may
+already have do not fail the test: changes its every plan makes are
+listed as the noise floor, and a day-2 failure from a retry its own
+role assignments lack, or a destroy blocked by a lock that it does not
+delete first either, is reported for review. A release that cannot be
 deployed makes the result inconclusive. A module's
 .avm/upgrade-test.json can choose examples or the baseline, turn off
 injection or the day-2 change, allow named exceptions with reasons,
