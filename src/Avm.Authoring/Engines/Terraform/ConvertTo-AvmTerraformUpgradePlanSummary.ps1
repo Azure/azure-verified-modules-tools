@@ -221,7 +221,8 @@ function Get-AvmTerraformUpgradePlanFinding {
 function Get-AvmTerraformStateResource {
     <#
     .SYNOPSIS
-        List managed resources and their IDs from 'terraform show -json' state.
+        List managed resources, their IDs and what they depend on from
+        'terraform show -json' state.
     #>
     [CmdletBinding()]
     [OutputType([object[]])]
@@ -242,9 +243,10 @@ function Get-AvmTerraformStateResource {
                 if ($resource['mode'] -cne 'managed') { continue }
                 $values = $resource['values']
                 [pscustomobject][ordered]@{
-                    Address = [string]$resource['address']
-                    Type    = [string]$resource['type']
-                    Id      = if ($values -is [System.Collections.IDictionary] -and $values.Contains('id') -and $values['id'] -is [string]) { [string]$values['id'] } else { $null }
+                    Address   = [string]$resource['address']
+                    Type      = [string]$resource['type']
+                    Id        = if ($values -is [System.Collections.IDictionary] -and $values.Contains('id') -and $values['id'] -is [string]) { [string]$values['id'] } else { $null }
+                    DependsOn = [string[]]@(if ($resource.Contains('depends_on')) { $resource['depends_on'] })
                 }
             }
         }

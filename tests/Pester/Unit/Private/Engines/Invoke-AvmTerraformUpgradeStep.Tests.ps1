@@ -316,6 +316,61 @@ Describe 'Invoke-AvmTerraformUpgradeChange' {
     }
 }
 
+Describe 'Invoke-AvmTerraformUpgradeChange with a role assignment that hits PrincipalNotFound' {
+    It 'fails only when the release would have retried: <Case>' -ForEach @(
+        @{ Case = 'release has the same gap'; Type = 'azapi_resource'; Patterns = @(); Release = 'module.m.azapi_resource.role_assignments["a"]'; Code = 'PrincipalNotFound'; Severity = 'review' }
+        @{ Case = 'release used AzureRM'; Type = 'azurerm_role_assignment'; Patterns = @(); Release = 'module.m.azurerm_role_assignment.this["a"]'; Code = 'PrincipalNotFound'; Severity = 'fail' }
+        @{ Case = 'release retried'; Type = 'azapi_resource'; Patterns = @('PrincipalNotFound'); Release = 'module.m.azapi_resource.role_assignments["a"]'; Code = 'PrincipalNotFound'; Severity = 'fail' }
+        @{ Case = 'gap is in another module call'; Type = 'azapi_resource'; Patterns = @(); Release = 'module.main.azapi_resource.role_assignments["a"]'; Code = 'PrincipalNotFound'; Severity = 'fail' }
+        @{ Case = 'another error'; Type = 'azapi_resource'; Patterns = @(); Release = 'module.m.azapi_resource.role_assignments["a"]'; Code = 'AuthorizationFailed'; Severity = 'fail' }
+    ) {
+        $script:applyError = $Code
+        Mock -ModuleName Avm.Authoring Invoke-AvmTerraformUpgradeInit { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = ''; ProviderChanges = [string[]]@() } }
+        Mock -ModuleName Avm.Authoring Invoke-AvmTerraformUpgradePlan {
+            $change = [pscustomobject]@{
+                Address = 'module.m.azapi_resource.role_assignments["new"]'; Type = 'azapi_resource'; Kind = 'create'; Telemetry = $false; AzureResource = $true
+                BeforeId = $null; ReplacePaths = [string[]]@(); ChangedPaths = [string[]]@(); RetryPatterns = [string[]]@()
+            }
+            [pscustomobject]@{ ExitCode = 2; Error = $null; Text = $null; Summary = [pscustomobject]@{ Changes = @($change); Counts = [pscustomobject]@{ add = 1; change = 0; destroy = 0 } } }
+        }
+        Mock -ModuleName Avm.Authoring Invoke-AvmProcess {
+            [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = "Error: Failed to create/update resource`n`n  with module.m.azapi_resource.role_assignments[`"new`"],`n`nERROR CODE: $($script:applyError)`n" }
+        }
+        $released = [pscustomobject]@{ Address = $Release; Type = $Type; BeforeId = '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Authorization/roleAssignments/1'; RetryPatterns = [string[]]$Patterns }
+        $findings = InModuleScope 'Avm.Authoring' -Parameters @{ Root = $TestDrive; Released = $released } {
+            param($Root, $Released)
+            $list = [System.Collections.Generic.List[object]]::new()
+            $null = Invoke-AvmTerraformUpgradeChange -Name 'day2' -TerraformPath 'terraform' -Directory $Root -EnvVars @{} -CaseRoot $Root -Configuration @{} `
+                -Policy (Get-AvmTerraformUpgradePolicy) -Label 'examples/default' -Findings $list -AllowCreate -RetryAddressSuffix '["new"]' -RetryError 'PrincipalNotFound' -Release @($Released)
+            , $list.ToArray()
+        }
+        ($findings | Where-Object Rule -EQ 'day2-apply-failed').Severity | Should -BeExactly $Severity
+    }
+}
+
+Describe 'Test-AvmTerraformUpgradeReleaseLockGap' {
+    It 'recognizes a blocked destroy the release is open to as well: <Case>' -ForEach @(
+        @{ Case = 'lock does not wait'; LockDependsOn = @('module.m.azapi_resource.this'); Lock = $true; Other = ''; Blocked = 'Microsoft.Authorization/roleAssignments/1'; Expected = $true }
+        @{ Case = 'lock waits for them'; LockDependsOn = @('module.m.azapi_resource.this', 'module.m.azapi_resource.role'); Lock = $true; Other = ''; Blocked = 'Microsoft.Authorization/roleAssignments/1'; Expected = $false }
+        @{ Case = 'kind of resource the release lacks'; LockDependsOn = @('module.m.azapi_resource.this'); Lock = $true; Other = ''; Blocked = 'Microsoft.Insights/diagnosticSettings/1'; Expected = $false }
+        @{ Case = 'release without a lock'; LockDependsOn = @(); Lock = $false; Other = ''; Blocked = 'Microsoft.Authorization/roleAssignments/1'; Expected = $false }
+        @{ Case = 'another error as well'; LockDependsOn = @('module.m.azapi_resource.this'); Lock = $true; Other = "Error: Failed to delete resource`n`nERROR CODE: AuthorizationFailed`n"; Blocked = 'Microsoft.Authorization/roleAssignments/1'; Expected = $false }
+    ) {
+        $scope = '/subscriptions/s/resourceGroups/rg/providers/Microsoft.X/things/t'
+        $resources = @(
+            @{ address = 'module.m["k"].azapi_resource.this'; mode = 'managed'; type = 'azapi_resource'; values = @{ id = $scope } }
+            @{ address = 'module.m["k"].azapi_resource.role["a.b"]'; mode = 'managed'; type = 'azapi_resource'; values = @{ id = "$scope/providers/Microsoft.Authorization/roleAssignments/1" }; depends_on = @('module.m.azapi_resource.this') }
+            if ($Lock) { @{ address = 'module.m["k"].azapi_resource.lock[0]'; mode = 'managed'; type = 'azapi_resource'; values = @{ id = "$scope/providers/Microsoft.Authorization/locks/l" }; depends_on = $LockDependsOn } }
+        )
+        $text = "Error: Failed to delete resource`n`nERROR CODE: ScopeLocked`n  `"message`": `"The scope '$scope/providers/$Blocked' cannot perform delete operation because following scope(s) are locked: '$scope'.`"`n$Other"
+        InModuleScope 'Avm.Authoring' -Parameters @{ Resources = $resources; Text = $text } {
+            param($Resources, $Text)
+            $release = Get-AvmTerraformStateResource -State @{ values = @{ root_module = @{ child_modules = @(@{ resources = $Resources }) } } }
+            Test-AvmTerraformUpgradeReleaseLockGap -Release $release -Text $Text -BlockedPattern (Get-AvmTerraformUpgradePolicy)['arm']['lockedDeletePattern']
+        } | Should -Be $Expected
+    }
+}
+
 Describe 'Test-AvmTerraformUpgradeSetupFailure' {
     It 'blames the test only when every error names a resource the test added' {
         $result = InModuleScope 'Avm.Authoring' {
